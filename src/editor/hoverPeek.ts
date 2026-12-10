@@ -5,17 +5,28 @@ import type { ArticleStructure, ArticleTheoremObj } from '../features/article/ar
 import { tr, Lang } from '../ui/i18n';
 
 export interface BibPeekEntry { key: string; title: string; author: string; year: string; venue: string; }
+export interface ResolvedLabelTarget {
+  filePath: string;
+  line: number;
+  kind: 'equation' | 'figure' | 'table' | 'section' | 'label';
+  title?: string;
+  mathTex?: string;
+  rawSnippet: string;
+}
 export interface HoverPeekProvider {
   getLang: () => Lang;
   getArticleStruct: () => ArticleStructure | null;
   getBibEntries: () => BibPeekEntry[];
   onJumpToLine: (filePath: string, line: number) => void;
   onPinTheorem: (thm: ArticleTheoremObj) => void;
+  resolveLabelAcrossProject?: (label: string) => Promise<ResolvedLabelTarget | null>;
   requestLspHover?: (line0: number, col0: number) => Promise<string | null>;
 }
 
 const REF_RE = /\\(ref|eqref|autoref|cref|Cref|pageref)\{([^}]+)\}/g;
 const CITE_RE = /\\(cite|citet|citep|citeauthor|citeyear|citealp|citealt)(?:\[[^\]]*\])*\{([^}]+)\}/g;
+const MATH_ENV_NAMES = 'equation\\*?|align\\*?|gather\\*?|multline\\*?|flalign\\*?|alignat\\*?|eqnarray\\*?';
+const MATH_ENV_BLOCK_RE = new RegExp(`\\\\begin\\{(${MATH_ENV_NAMES})\\}([\\s\\S]*?)\\\\end\\{\\1\\}`, 'g');
 
 const extractBibField = (body: string, field: string) => {
   const m = new RegExp(`\\b${field}\\s*=\\s*(\\{([\\s\\S]*?)\\}|"([^"]*)"|([0-9]+))`, 'i').exec(body);
@@ -40,12 +51,116 @@ export function parseBibPeekEntries(bibTexts: string[]): BibPeekEntry[] {
   return out;
 }
 
-function findLabelInDoc(docText: string, label: string): { line: number; snippet: string } | null {
-  const lines = docText.split('\n'), needle = `\\label{${label}}`;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].includes(needle)) return { line: i + 1, snippet: lines.slice(Math.max(0, i - 1), Math.min(lines.length, i + 5)).join('\n') };
+function stripLatexComments(src: string): string {
+  return src.split('\n').map((ln) => {
+    for (let i = 0; i < ln.length; i++) {
+      if (ln[i] === '%') {
+        let bs = 0; for (let j = i - 1; j >= 0 && ln[j] === '\\'; j--) bs++;
+        if ((bs & 1) === 0) return ln.slice(0, i);
+      }
+    }
+    return ln;
+  }).join('\n');
+}
+
+export function normalizeEnvToKatex(env: string, inner: string): string {
+  let clean = stripLatexComments(inner)
+    .replace(/\\label\{[^}]*\}/g, '')
+    .replace(/\\(nonumber|notag|tag\*?\{[^}]*\})/g, '')
+    .trim();
+  if (env.startsWith('alignat')) clean = clean.replace(/^\s*\{[^}]*\}/, '').trim();
+  if (env.startsWith('align') || env.startsWith('flalign') || env.startsWith('eqnarray')) return `\\begin{aligned}${clean}\\end{aligned}`;
+  if (env.startsWith('gather') || env.startsWith('multline')) return `\\begin{gathered}${clean}\\end{gathered}`;
+  return clean;
+}
+
+export function resolveLabelInText(docText: string, label: string, filePath = ''): ResolvedLabelTarget | null {
+  const needle = `\\label{${label}}`;
+  let pos = -1;
+  let searchFrom = 0;
+  while (searchFrom < docText.length) {
+    const idx = docText.indexOf(needle, searchFrom);
+    if (idx < 0) break;
+    const lineStart = docText.lastIndexOf('\n', idx) + 1;
+    const prefix = docText.slice(lineStart, idx);
+    let commented = false;
+    for (let i = 0; i < prefix.length; i++) {
+      if (prefix[i] === '%') {
+        let bs = 0; for (let j = i - 1; j >= 0 && prefix[j] === '\\'; j--) bs++;
+        if ((bs & 1) === 0) { commented = true; break; }
+      }
+    }
+    if (!commented) { pos = idx; break; }
+    searchFrom = idx + needle.length;
   }
-  return null;
+  if (pos < 0) return null;
+
+  const line = docText.slice(0, pos).split('\n').length;
+  const winStart = Math.max(0, pos - 2800), winEnd = Math.min(docText.length, pos + 2800);
+  const slice = docText.slice(winStart, winEnd), rel = pos - winStart;
+
+  // 1. Check enclosing display math environment (\begin{equation/align/gather/...})
+  MATH_ENV_BLOCK_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = MATH_ENV_BLOCK_RE.exec(slice)) !== null) {
+    if (rel >= m.index && rel <= m.index + m[0].length) {
+      const mathTex = normalizeEnvToKatex(m[1], m[2]);
+      if (mathTex) return { filePath, line, kind: 'equation', mathTex, rawSnippet: m[0].trim() };
+    }
+  }
+  // 2. Check enclosing \[ ... \] or $$ ... $$
+  const brRe = /\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$/g;
+  while ((m = brRe.exec(slice)) !== null) {
+    if (rel >= m.index && rel <= m.index + m[0].length) {
+      const mathTex = stripLatexComments(m[1] ?? m[2] ?? '').replace(/\\label\{[^}]*\}/g, '').trim();
+      if (mathTex) return { filePath, line, kind: 'equation', mathTex, rawSnippet: m[0].trim() };
+    }
+  }
+
+  // 3. Check section / figure / table context
+  const lines = docText.split('\n');
+  const rawSnippet = lines.slice(Math.max(0, line - 2), Math.min(lines.length, line + 5)).join('\n').trim();
+  const near = lines.slice(Math.max(0, line - 3), Math.min(lines.length, line + 2)).join('\n');
+  const secM = /\\(chapter|section|subsection|subsubsection|paragraph)\*?\{([^}]+)\}/.exec(near);
+  if (secM) return { filePath, line, kind: 'section', title: secM[2].trim(), rawSnippet };
+  const capM = /\\caption(?:\[[^\]]*\])?\{([^}]+)\}/.exec(near);
+  if (capM) {
+    const isTab = /\\begin\{table/.test(lines.slice(Math.max(0, line - 12), line).join('\n'));
+    return { filePath, line, kind: isTab ? 'table' : 'figure', title: capM[1].trim(), rawSnippet };
+  }
+  return { filePath, line, kind: 'label', rawSnippet };
+}
+
+function renderMixedTheoremBody(body: HTMLElement, rawExcerpt: string): void {
+  const clean = rawExcerpt
+    .replace(/\\begin\{[^}]+\}(?:\[[^\]]*\])?/, '')
+    .replace(/\\end\{[^}]+\}\s*$/, '')
+    .replace(/\\label\{[^}]*\}/g, '')
+    .trim();
+  const mathRe = new RegExp(`\\\\begin\\{(${MATH_ENV_NAMES})\\}([\\s\\S]*?)\\\\end\\{\\1\\}|\\\\\\[([\\s\\S]*?)\\\\\\]|\\$([^$]+)\\$`, 'g');
+  let last = 0, mm: RegExpExecArray | null;
+  while ((mm = mathRe.exec(clean)) !== null) {
+    if (mm.index > last) body.appendChild(document.createTextNode(clean.slice(last, mm.index)));
+    const isDisplay = Boolean(mm[1] || mm[3]);
+    const tex = mm[1] ? normalizeEnvToKatex(mm[1], mm[2]) : (mm[3] || mm[4] || '').trim();
+    const sp = document.createElement(isDisplay ? 'div' : 'span');
+    if (isDisplay) sp.className = 'tl-peek-math-block';
+    renderMathToElement(sp, { tex, displayMode: isDisplay, from: 0, to: 0 });
+    body.appendChild(sp);
+    last = mm.index + mm[0].length;
+  }
+  if (last < clean.length) body.appendChild(document.createTextNode(clean.slice(last)));
+}
+
+function formatLabelHeader(label: string, target: ResolvedLabelTarget | null, thm: ArticleTheoremObj | null, lang: Lang): string {
+  if (thm) return `${thm.displayKind}${thm.title ? ` (${thm.title})` : ''}`;
+  if (!target) return tr(lang, 'peekRefNotFound');
+  const en = lang === 'en';
+  if (target.kind === 'equation') return en ? `Equation · ${label}` : `公式 · ${label}`;
+  if (target.kind === 'section') return target.title || label;
+  if (target.kind === 'figure') return `${en ? 'Figure' : '图'} · ${target.title || label}`;
+  if (target.kind === 'table') return `${en ? 'Table' : '表'} · ${target.title || label}`;
+  return `\\label{${label}}`;
 }
 
 export function createHoverPeekExtension(provider: HoverPeekProvider): Extension {
@@ -56,37 +171,41 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
     REF_RE.lastIndex = 0;
     while ((m = REF_RE.exec(text)) !== null) {
       if (rel < m.index || rel > m.index + m[0].length) continue;
-      const label = m[2].trim();
+      const label = m[2].split(',')[0].trim();
       const thm = provider.getArticleStruct()?.theorems.find((t) => t.label === label) || null;
-      const fallback = thm ? null : findLabelInDoc(view.state.doc.toString(), label);
+      let target: ResolvedLabelTarget | null = null;
+      if (!thm) {
+        target = resolveLabelInText(view.state.doc.toString(), label);
+        if (!target && provider.resolveLabelAcrossProject) {
+          target = await provider.resolveLabelAcrossProject(label).catch(() => null);
+        }
+      }
       return {
         pos: line.from + m.index, end: line.from + m.index + m[0].length, above: true,
         create() {
           const dom = document.createElement('div'); dom.className = 'tl-peek-card';
           const head = document.createElement('div'); head.className = 'tl-peek-head';
           const title = document.createElement('span'); title.className = 'tl-peek-title';
-          title.textContent = thm ? `${thm.displayKind}${thm.title ? ` (${thm.title})` : ''}` : fallback ? `\\label{${label}}` : tr(lang, 'peekRefNotFound');
+          title.textContent = formatLabelHeader(label, target, thm, lang);
           const actions = document.createElement('div'); actions.className = 'tl-peek-actions';
           const mkBtn = (txt: string, fn: () => void) => { const b = document.createElement('button'); b.className = 'tl-peek-btn'; b.textContent = txt; b.onclick = fn; actions.appendChild(b); };
-          if (thm || fallback) mkBtn(tr(lang, 'peekJump'), () => provider.onJumpToLine(thm?.filePath || '', thm ? thm.startLine : fallback!.line));
+          if (thm || target) mkBtn(tr(lang, 'peekJump'), () => provider.onJumpToLine(thm?.filePath || target?.filePath || '', thm ? thm.startLine : target!.line));
           if (thm) mkBtn(tr(lang, 'peekPin'), () => provider.onPinTheorem(thm));
           head.append(title, actions);
           const body = document.createElement('div'); body.className = 'tl-peek-body';
           if (thm) {
-            const clean = thm.sourceExcerpt.replace(/\\begin\{[^}]+\}(?:\[[^\]]*\])?/, '').replace(/\\end\{[^}]+\}/, '').replace(/\\label\{[^}]*\}/g, '').trim();
-            const mathRe = /\\\[([\s\S]*?)\\\]|\$([^$]+)\$/g;
-            let last = 0, mm: RegExpExecArray | null;
-            while ((mm = mathRe.exec(clean)) !== null) {
-              if (mm.index > last) body.appendChild(document.createTextNode(clean.slice(last, mm.index)));
-              const sp = document.createElement(mm[1] ? 'div' : 'span');
-              if (mm[1]) sp.className = 'tl-peek-math-block';
-              renderMathToElement(sp, { tex: (mm[1] || mm[2]).trim(), displayMode: Boolean(mm[1]), from: 0, to: 0 });
-              body.appendChild(sp); last = mm.index + mm[0].length;
-            }
-            if (last < clean.length) body.appendChild(document.createTextNode(clean.slice(last)));
-          } else if (fallback) {
-            const pre = document.createElement('pre'); pre.className = 'tl-peek-code'; pre.textContent = fallback.snippet.trim(); body.appendChild(pre);
-          } else { body.textContent = `\\label{${label}}`; body.style.color = 'var(--ink-muted)'; }
+            renderMixedTheoremBody(body, thm.sourceExcerpt);
+          } else if (target?.kind === 'equation' && target.mathTex) {
+            body.classList.add('tl-peek-eq-body');
+            const eqEl = document.createElement('div'); eqEl.className = 'tl-peek-math-block';
+            const ok = renderMathToElement(eqEl, { tex: target.mathTex, displayMode: true, from: 0, to: 0 });
+            if (ok) body.appendChild(eqEl);
+            else { const pre = document.createElement('pre'); pre.className = 'tl-peek-code'; pre.textContent = target.rawSnippet; body.appendChild(pre); }
+          } else if (target) {
+            const pre = document.createElement('pre'); pre.className = 'tl-peek-code'; pre.textContent = target.rawSnippet; body.appendChild(pre);
+          } else {
+            body.textContent = `\\label{${label}}`; body.style.color = 'var(--ink-muted)';
+          }
           dom.append(head, body);
           return { dom };
         },

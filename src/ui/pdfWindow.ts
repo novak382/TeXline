@@ -59,6 +59,11 @@ export class PdfWindowApp {
   private pageTotalEl!: HTMLElement;
   private loupeEl!: HTMLElement;
   private loupeCanvasEl!: HTMLCanvasElement;
+  private selPillEl!: HTMLElement;
+  private selCopyBtn!: HTMLButtonElement;
+  private selAnnBtn!: HTMLButtonElement;
+  private selSrcBtn!: HTMLButtonElement;
+  private pendingSelection: { text: string; page: number; xPt: number; yPt: number; wPt: number; hPt: number; anchorX: number; anchorY: number } | null = null;
   private activePopover: HTMLElement | null = null;
   private viewPopover!: HTMLElement;
   private morePopover!: HTMLElement;
@@ -88,6 +93,9 @@ export class PdfWindowApp {
         this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
       },
+      onOpenExternalUrl: (url) => { bridge.invoke('shell.openExternal', { url }).catch(() => {}); },
+      getLang: () => this.lang,
+      isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
     });
     this.annManager = new PdfAnnotationManager(() => this.syncAnnotationUi());
     this.applyPaperColor(this.settings.pdfPaperColor || 'white');
@@ -110,7 +118,55 @@ export class PdfWindowApp {
       await this.applySavedReadingState(st);
     });
     bridge.on('pdf.stale', (ev: { stale?: boolean }) => this.setStale(Boolean(ev?.stale)));
-    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean }) => {
+    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean }) => {
+      if (ev?.demoGoPage) { this.viewer.goToPage(ev.demoGoPage, true); return; }
+      if (ev?.demoClickLink) {
+        const beforePage = this.viewer.getCurrentPageNumber();
+        const clicked = this.viewer.demoClickLink(ev.demoClickLink);
+        window.setTimeout(() => {
+          bridge.invoke('window.pdfReportState', { verifyKind: 'linkJump', clicked, beforePage, afterPage: this.viewer.getCurrentPageNumber() }).catch(() => {});
+        }, 420);
+        return;
+      }
+      if (ev?.demoGoBack) {
+        const ok = this.viewer.goBack();
+        window.setTimeout(() => {
+          bridge.invoke('window.pdfReportState', { verifyKind: 'linkBack', ok, afterPage: this.viewer.getCurrentPageNumber() }).catch(() => {});
+        }, 420);
+        return;
+      }
+      if (ev?.demoLinkHover !== undefined) {
+        if (ev.demoLinkHover === false) { this.viewer.hideLinkPreview(); return; }
+        void this.viewer.demoHoverLink(typeof ev.demoLinkHover === 'string' ? ev.demoLinkHover : 'equation').then((r) => {
+          const spans = document.querySelectorAll('.pdf-text-layer span').length;
+          bridge.invoke('window.pdfReportState', { verifyKind: 'linkHover', hint: ev.demoLinkHover, ...r, textLayerSpans: spans }).catch(() => {});
+        });
+        return;
+      }
+      if (ev?.demoTextSelect !== undefined) {
+        if (!ev.demoTextSelect) { window.getSelection()?.removeAllRanges(); this.hideSelectionPill(); return; }
+        const curPage = this.viewer.getCurrentPageNumber() || 1;
+        const pageWrap = document.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${curPage}"]`) || document.querySelector<HTMLElement>('.pdf-page-wrap');
+        const spans = Array.from((pageWrap || document).querySelectorAll<HTMLElement>('.pdf-text-layer span')).filter((s) => (s.textContent || '').trim().length >= 4);
+        const startIdx = spans.findIndex((s) => /established|spectral|sharp|community|拉普拉斯|算子|Ihara/i.test(s.textContent || ''));
+        const idx = startIdx >= 0 ? startIdx : Math.min(1, spans.length - 1);
+        const firstSpan = spans[idx];
+        const endSpan = spans[Math.min(spans.length - 1, idx + 1)] || firstSpan;
+        if (firstSpan) {
+          const range = document.createRange();
+          range.setStartBefore(firstSpan);
+          range.setEndAfter(endSpan);
+          const sel = window.getSelection();
+          if (sel) { sel.removeAllRanges(); sel.addRange(range); this.inspectTextSelection(); }
+        }
+        bridge.invoke('window.pdfReportState', {
+          verifyKind: 'textSelect',
+          textLayerSpans: document.querySelectorAll('.pdf-text-layer span').length,
+          selPillVisible: this.selPillEl.classList.contains('visible'),
+          selectedText: this.pendingSelection?.text || '',
+        }).catch(() => {});
+        return;
+      }
       if (ev?.page) this.viewer.highlightSyncBox(ev.page, ev.x, ev.y, ev.w, ev.h);
       if (ev?.demoLoupe === true) {
         window.setTimeout(() => {
@@ -236,6 +292,13 @@ export class PdfWindowApp {
           <button class="pdf-stale-pill" id="pdf-stale-pill">重编</button>
         </div>
       </div>
+      <div class="pdf-sel-pill" id="pdf-sel-pill" role="toolbar">
+        <button type="button" class="pdf-sel-btn" id="btn-sel-copy">复制</button>
+        <span class="pdf-sel-sep" aria-hidden="true"></span>
+        <button type="button" class="pdf-sel-btn" id="btn-sel-ann">批注</button>
+        <span class="pdf-sel-sep" aria-hidden="true"></span>
+        <button type="button" class="pdf-sel-btn" id="btn-sel-src">源码</button>
+      </div>
       <div class="popover" id="popover-view"></div><div class="popover" id="popover-more"></div>
     </div>`;
     const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -246,7 +309,9 @@ export class PdfWindowApp {
     this.findInputEl = $('pdf-find-input'); this.findStatusEl = $('pdf-find-status'); this.statusLeftEl = $('pdf-status-left');
     this.zoomLabelEl = $('pdf-zoom-label'); this.prevPageBtn = $('btn-pdf-prev'); this.nextPageBtn = $('btn-pdf-next');
     this.pageInputEl = $('pdf-page-input'); this.pageTotalEl = $('pdf-page-total');
-    this.loupeEl = $('pdf-loupe'); this.loupeCanvasEl = $('pdf-loupe-canvas'); this.viewPopover = $('popover-view'); this.morePopover = $('popover-more');
+    this.loupeEl = $('pdf-loupe'); this.loupeCanvasEl = $('pdf-loupe-canvas');
+    this.selPillEl = $('pdf-sel-pill'); this.selCopyBtn = $('btn-sel-copy'); this.selAnnBtn = $('btn-sel-ann'); this.selSrcBtn = $('btn-sel-src');
+    this.viewPopover = $('popover-view'); this.morePopover = $('popover-more');
   }
 
   private applyLanguageUi(): void {
@@ -268,7 +333,50 @@ export class PdfWindowApp {
     this.zoomLabelEl.title = l === 'en' ? 'Toggle Fit Width / 100%' : '切换适合页宽 / 100%';
     document.getElementById('btn-pdf-zoom-out')!.title = tr(l, 'pdfZoomOut'); document.getElementById('btn-pdf-zoom-in')!.title = tr(l, 'pdfZoomIn');
     this.pageInputEl.title = tr(l, 'pdfPageInputTitle');
+    this.selCopyBtn.textContent = l === 'en' ? 'Copy' : '复制';
+    this.selAnnBtn.textContent = l === 'en' ? 'Annotate' : '批注';
+    this.selSrcBtn.textContent = l === 'en' ? 'Source' : '源码';
     this.syncDockStatus();
+  }
+
+  private hideSelectionPill(): void {
+    this.pendingSelection = null;
+    this.selPillEl.classList.remove('visible');
+  }
+
+  private inspectTextSelection(): void {
+    if (this.mouseTool === 'grab' || this.marqueeArmed || this.loupeActive) { this.hideSelectionPill(); return; }
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) { this.hideSelectionPill(); return; }
+    const text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!text) { this.hideSelectionPill(); return; }
+    const scrollEl = document.getElementById('pdf-scroll');
+    const range = sel.getRangeAt(0);
+    const anc = range.commonAncestorContainer;
+    const ancEl = anc.nodeType === Node.ELEMENT_NODE ? (anc as HTMLElement) : anc.parentElement;
+    if (!scrollEl || !ancEl || !scrollEl.contains(ancEl)) { this.hideSelectionPill(); return; }
+    const wrap = ancEl.closest<HTMLElement>('.pdf-page-wrap');
+    if (!wrap) { this.hideSelectionPill(); return; }
+    const rect = range.getBoundingClientRect();
+    if (rect.width < 2 && rect.height < 2) { this.hideSelectionPill(); return; }
+
+    const page = parseInt(wrap.dataset.page || '1', 10);
+    const meta = this.viewer.getPageMeta(page);
+    const wrapR = wrap.getBoundingClientRect();
+    const scale = meta?.scale || (wrapR.width / 595.28);
+    const xPt = Math.max(0, (rect.left - wrapR.left) / scale);
+    const yPt = Math.max(0, (rect.top - wrapR.top) / scale);
+    const wPt = Math.max(10, rect.width / scale);
+    const hPt = Math.max(10, rect.height / scale);
+    this.pendingSelection = { text, page, xPt, yPt, wPt, hPt, anchorX: rect.left + rect.width / 2, anchorY: rect.bottom + 8 };
+
+    this.selPillEl.classList.add('visible');
+    const pw = this.selPillEl.offsetWidth || 168, ph = this.selPillEl.offsetHeight || 32;
+    const left = Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left + rect.width / 2 - pw / 2));
+    const preferTop = rect.top - ph - 10 >= 52 ? rect.top - ph - 10 : rect.bottom + 10;
+    const top = Math.max(52, Math.min(window.innerHeight - ph - 64, preferTop));
+    this.selPillEl.style.left = `${Math.round(left)}px`;
+    this.selPillEl.style.top = `${Math.round(top)}px`;
   }
 
   private hideLoupe(): void {
@@ -289,6 +397,7 @@ export class PdfWindowApp {
   }
   public setLoupePinned(pinned: boolean): void {
     this.loupePinned = pinned; this.loupeBtn.classList.toggle('active', pinned); this.loupeBtn.setAttribute('aria-pressed', String(pinned));
+    if (pinned) { this.viewer.hideLinkPreview(); this.hideSelectionPill(); }
     if (!pinned && !this.altHeld) this.hideLoupe(); else if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY);
   }
 
@@ -331,6 +440,42 @@ export class PdfWindowApp {
     };
 
     const scrollEl = document.getElementById('pdf-scroll')!;
+    scrollEl.addEventListener('scroll', () => this.hideSelectionPill(), { passive: true });
+    scrollEl.addEventListener('mouseup', () => {
+      if (this.marqueeArmed || this.mouseTool === 'grab' || this.loupeActive) return;
+      window.requestAnimationFrame(() => this.inspectTextSelection());
+    });
+    this.selPillEl.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+    this.selCopyBtn.onclick = async () => {
+      const p = this.pendingSelection; if (!p) return;
+      try { await navigator.clipboard.writeText(p.text); } catch { /* ignore */ }
+      this.hideSelectionPill();
+      window.getSelection()?.removeAllRanges();
+      if (!this.isCompiling && !this.isStale) {
+        this.statusLeftEl.textContent = this.lang === 'en' ? 'Copied' : '已复制';
+        window.setTimeout(() => this.syncDockStatus(), 1400);
+      }
+    };
+    this.selAnnBtn.onclick = () => {
+      const p = this.pendingSelection; if (!p) return;
+      this.hideSelectionPill();
+      window.getSelection()?.removeAllRanges();
+      this.annManager.openComposerPopover({
+        anchorX: p.anchorX, anchorY: p.anchorY, page: p.page,
+        xPt: p.xPt, yPt: p.yPt, wPt: p.wPt, hPt: p.hPt,
+        excerpt: p.text.slice(0, 180),
+      });
+    };
+    this.selSrcBtn.onclick = () => {
+      const p = this.pendingSelection; if (!p) return;
+      this.hideSelectionPill();
+      window.getSelection()?.removeAllRanges();
+      void this.handleInverseSync(p.page, p.xPt + p.wPt / 2, p.yPt + p.hPt / 2);
+    };
+    document.addEventListener('selectionchange', () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) this.hideSelectionPill();
+    });
     let marquee: { wrap: HTMLElement; page: number; sx: number; sy: number; rectEl: HTMLDivElement } | null = null;
     scrollEl.addEventListener('mousedown', (ev) => {
       if (!this.marqueeArmed || ev.button !== 0) return;
@@ -361,11 +506,15 @@ export class PdfWindowApp {
     this.findInputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') void runFind(); if (e.key === 'Escape') this.toggleFindBar(false); });
     on('pdf-find-close', 'click', () => this.toggleFindBar(false));
     this.pageInputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const n = parseInt(this.pageInputEl.value, 10); if (!Number.isNaN(n)) this.viewer.goToPage(n); this.pageInputEl.blur(); } });
-    window.addEventListener('mousedown', (e) => { if (this.activePopover && !this.activePopover.contains(e.target as Node)) this.closePopovers(); });
+    window.addEventListener('mousedown', (e) => {
+      const t = e.target as Node;
+      if (this.activePopover && !this.activePopover.contains(t)) this.closePopovers();
+      if (this.selPillEl.classList.contains('visible') && !this.selPillEl.contains(t)) this.hideSelectionPill();
+    });
     window.addEventListener('keydown', (ev) => {
       const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
-      if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && !ev.repeat) { this.altHeld = true; if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY); }
-      if (ev.key === 'Escape') { this.closePopovers(); this.toggleFindBar(false); if (this.loupePinned) this.setLoupePinned(false); this.marqueeArmed = false; scrollEl.classList.remove('marquee-active'); }
+      if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && !ev.repeat) { this.altHeld = true; this.viewer.hideLinkPreview(); this.hideSelectionPill(); if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY); }
+      if (ev.key === 'Escape') { this.closePopovers(); this.toggleFindBar(false); this.viewer.hideLinkPreview(); this.hideSelectionPill(); window.getSelection()?.removeAllRanges(); if (this.loupePinned) this.setLoupePinned(false); this.marqueeArmed = false; scrollEl.classList.remove('marquee-active'); }
       if (ev.key === 'F11') { ev.preventDefault(); bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}); }
       if (mod && k === 'f') { ev.preventDefault(); this.toggleFindBar(true); }
       if (mod && k === 't') { ev.preventDefault(); bridge.invoke('window.requestCompile').catch(() => {}); }

@@ -1,5 +1,14 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.7.0 PDF 超链接精准裁剪悬停预览、透明文字层选区与源码 `\eqref` 跨文件 KaTeX 预读（已安装）
+
+- **PDF 与 Beamer 超链接悬停预览及点击跳转/返回：** 新增共享模块 [pdfLinkPreview.ts](../src/pdf/pdfLinkPreview.ts) 并集成至 [pdfViewer.ts](../src/pdf/pdfViewer.ts) 与 [beamerMode.ts](../src/features/beamer/beamerMode.ts)，为每页按需挂载基于 PDF.js `getAnnotations({ intent: 'display' })` 的热区层（`.pdf-link-layer`），并保持 100% 原样 TeX 字体保真：
+  - **高分精准裁剪液态玻璃预读卡（`.pdf-link-preview`）：** 悬停在 `\eqref` 单行/多行公式（`align`）、定理、图表、章节或参考文献 `[1]` 等内部超链接上时，自动解析 PDF 目标位置，在离屏高清画布上结合内容像素边界扫描与左对齐正文/定理缩进跳变守卫，精准裁切出目标公式块、定理段或参考文献条目（多行 `align` 完整框入且不溢出至下文定理），以真实 Snell 折射液态玻璃卡就近浮现，夜间护眼模式下同步切换暗色玻璃与柔反色公式；
+  - **点击直达、历史返回与安全外链：** 点击内部链接平滑滚动到目标位置并记录进顶栏 `<` 返回栈（`#btn-nav-back`），保留 `Ctrl+点击` 反向 SyncTeX 跳转源码；原生 [main.cpp](../native/src/main.cpp) 新增严格校验协议白名单（`https://` / `http://` / `mailto:`）的 `shell.openExternal`，点击外部链接安全调起系统默认浏览器；
+- **PDF 透明文字层与选区悬浮胶囊：** 在 [pdfViewer.ts](../src/pdf/pdfViewer.ts) 接入 PDF.js 4.10 `TextLayer`（`--scale-factor` 对齐、双缓冲重编自动同步、抓手/框选/放大镜模式自动退让），底层仍完全呈现原样 TeX 位图渲染，仅文字选区叠加透明钴蓝高亮；在 [pdfWindow.ts](../src/ui/pdfWindow.ts) 挂载视口边界自适应的 Snell 液态玻璃选区操作胶囊（`.pdf-sel-pill`），划词后就地提供 `复制`、`批注`（按 `meta.scale` 换算精确 PDF 点坐标并带摘录打开批注框）与 `源码`（选区中心点触发反向 SyncTeX），无任何新增常驻工具栏；
+- **源码编辑器 `\eqref` / `\ref` KaTeX 渲染与跨文件解析：** 升级 [hoverPeek.ts](../src/editor/hoverPeek.ts) 与 [main.ts](../src/main.ts)，源码区悬停 `\eqref{...}` / `\ref{...}` 时按当前缓冲 → 已打开多标签缓冲 → 项目 `\input`/`\include` 及 `.tex` 文件顺序跨文件检索 `\label`，自动注入导言区自定义宏并用 KaTeX 真实渲染 `equation`/`align`/`gather`/`multline`/`flalign`/`alignat`/`eqnarray`/`\[...\]`/`$$...$$` 及定理内嵌公式块；
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,577,390 字节，SHA-256 `FDF870FF1D2F67ADDE2EF2264F72465A5DE711F87C9443D8A8260C5F72C5F5CA`，308 份 `dist/` 资源全一致，前后端编译零警告）在 150% DPI 隔离隐藏桌面通过全部自动化断言，其中新增 `pdfLinksAndTextLayer` 实测双页 `hyperref` + `bibtex` 论文通过全部 11 项检查（`pdfLinkCount = 4`、`pdfEqHoverShown = true`、`pdfMultiEqHoverShown = true`、`pdfThmHoverShown = true`、`pdfCiteHoverShown = true`、`pdfLinkJumpAndBackOk = true`、`pdfTextLayerSpans = 131`、`pdfSelPillVisible = true`、`editorEqrefKatexOk = true`、`crossFileLabelOk = true`），并经三轮调优后目检确认 `v2_pdf_link_hover.png`、`v2_pdf_multi_eq_hover.png`、`v2_pdf_link_hover_night.png`、`v2_pdf_thm_hover.png`、`v2_pdf_cite_hover.png`、`v2_pdf_text_sel_pill.png` 与 `v2_pdf_window.png`（隐藏桌面未替代物理鼠标悬停/拖选、真实系统剪贴板与输入法、前台 DWM 合成、外部链接拉起浏览器及 Beamer 实机点击悬停验收）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v270-20261211-053145\installed-before`，未新增快捷方式）；项目目录实测 **0.180 GB**。
+
 ## 2026-12-10 2.6.5 原生一键智能多轮编译（BibTeX / Biber + 交叉引用自动收敛，已安装）
 
 - **按需原生多轮智能编排（零 Perl / `latexmk` 依赖）：** 在 [tex_engine.cpp](file:///c:/Users/胡洁洋/Desktop/projects/TeXline/native/src/tex_engine.cpp) 与 [tex_engine.h](file:///c:/Users/胡洁洋/Desktop/projects/TeXline/native/src/tex_engine.h) 自动探测 `bibtex.exe` / `biber.exe`（同步支持 `tex.setBinDir` 自定义路径），并把 `CompileManager::startCompile` 升级为智能多轮引擎：

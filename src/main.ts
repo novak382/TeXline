@@ -5,7 +5,7 @@ import {
 } from './bridge/nativeBridge';
 import { LatexEditorController, OutlineHeading, LabelAnchor, EditorBufferSnapshot } from './editor/latexEditor';
 import { AmbientContextChipController, ContextActionKind } from './editor/contextChips';
-import { parseBibPeekEntries, BibPeekEntry } from './editor/hoverPeek';
+import { parseBibPeekEntries, BibPeekEntry, resolveLabelInText, ResolvedLabelTarget } from './editor/hoverPeek';
 import { findMathAtCursor, setDynamicKatexMacros } from './editor/mathPreview';
 import { escHtml, mountModal, qs } from './ui/dom';
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
@@ -209,6 +209,7 @@ class TeXEditorApp {
         getLang: () => this.lang, getArticleStruct: () => this.articleStruct, getBibEntries: () => this.cachedBibEntries,
         onJumpToLine: async (fp, ln) => { if (fp && fp.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(fp); this.editor.jumpToLine(ln, true); },
         onPinTheorem: (thm) => void this.pinTheoremObject(thm),
+        resolveLabelAcrossProject: (label) => this.resolveLabelAcrossProject(label),
         requestLspHover: (line0, col0) => this.texlab?.isRunning() && this.currentFilePath ? this.texlab.requestHover(this.currentFilePath, line0, col0) : Promise.resolve(null),
       },
     });
@@ -1914,6 +1915,34 @@ class TeXEditorApp {
       if (cur) this.pinnedRef.updateOnSourceEdit(this.articleStruct.theorems.find((t) => (cur.label && t.label === cur.label) || (t.filePath === cur.filePath && Math.abs(t.startLine - cur.startLine) <= 20 && t.displayKind === cur.kind)) || null);
     }
     this.renderSidebar();
+  }
+
+  public async resolveLabelAcrossProject(label: string): Promise<ResolvedLabelTarget | null> {
+    if (!label) return null;
+    const curLower = this.currentFilePath.toLowerCase();
+    for (const b of this.openBuffers) {
+      if (!b.filePath || b.filePath.toLowerCase() === curLower) continue;
+      const txt = b.stateSnap?.state?.doc?.toString() || '';
+      if (txt) { const hit = resolveLabelInText(txt, label, b.filePath); if (hit) return hit; }
+    }
+    if (!bridge.isNative) return null;
+    const seen = new Set<string>([curLower]);
+    const candidates: string[] = [];
+    for (const f of this.articleStruct?.files || []) {
+      const k = f.toLowerCase(); if (f && !seen.has(k)) { seen.add(k); candidates.push(f); }
+    }
+    for (const e of this.projectEntries) {
+      if (e.isDir || !e.fullPath.toLowerCase().endsWith('.tex')) continue;
+      const k = e.fullPath.toLowerCase(); if (!seen.has(k)) { seen.add(k); candidates.push(e.fullPath); }
+    }
+    for (const fp of candidates.slice(0, 24)) {
+      const rd = await bridge.invoke<{ content?: string }>('file.read', { path: fp }).catch(() => null);
+      if (rd?.content) {
+        const hit = resolveLabelInText(rd.content, label, fp);
+        if (hit) return hit;
+      }
+    }
+    return null;
   }
 
   private insertFigureSnippet(relPath: string): void {

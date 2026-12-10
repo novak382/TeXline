@@ -1,6 +1,8 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PdfPaperColor, PdfFitMode } from '../bridge/nativeBridge';
+import type { Lang } from '../ui/i18n';
+import { PdfLinkHoverPopover, PdfResolvedDest, mountPdfLinkLayer } from './pdfLinkPreview';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -27,8 +29,15 @@ export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: 
 export interface PdfViewerCallbacks {
   onInverseSync: (page: number, xPt: number, yPt: number) => void;
   onStatusChange: (currentPage: number, numPages: number, zoomPercent: number) => void;
+  onOpenExternalUrl?: (url: string) => void;
+  getLang?: () => Lang;
+  isOverlaySuppressed?: () => boolean;
 }
-export interface PageMeta { pageNum: number; wrap: HTMLDivElement; canvas: HTMLCanvasElement; widthPt: number; heightPt: number; scale: number; }
+export interface PageMeta {
+  pageNum: number; wrap: HTMLDivElement; canvas: HTMLCanvasElement;
+  widthPt: number; heightPt: number; scale: number;
+  textLayer?: pdfjsLib.TextLayer | null;
+}
 
 export class PdfViewerController {
   private doc: pdfjsLib.PDFDocumentProxy | null = null;
@@ -46,6 +55,7 @@ export class PdfViewerController {
   private destroyed = false;
   private loupeTask: pdfjsLib.RenderTask | null = null;
   private loupeReqId = 0;
+  private linkPopover: PdfLinkHoverPopover;
   private ro: ResizeObserver;
   private onScroll: () => void;
   private onWheel: (ev: WheelEvent) => void;
@@ -54,13 +64,22 @@ export class PdfViewerController {
   private onWinMouseUp: () => void;
 
   constructor(private container: HTMLElement, private scrollEl: HTMLElement, private callbacks: PdfViewerCallbacks) {
-    this.onScroll = () => this.reportCurrentPage();
-    this.onWheel = (ev: WheelEvent) => { if (ev.ctrlKey) { ev.preventDefault(); void this.setZoom(this.activeScale * (ev.deltaY < 0 ? 1.1 : 1 / 1.1)); } };
+    this.linkPopover = new PdfLinkHoverPopover(container, {
+      getLang: () => this.callbacks.getLang?.() || 'zh',
+      getDoc: () => this.doc,
+      getPage: (p) => this.getCachedPage(this.doc!, p),
+      getScale: () => this.activeScale,
+      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()),
+      onJumpDest: (dest) => this.goToDest(dest),
+    });
+    this.onScroll = () => { this.linkPopover.hideNow(); this.reportCurrentPage(); };
+    this.onWheel = (ev: WheelEvent) => { if (ev.ctrlKey) { ev.preventDefault(); this.linkPopover.hideNow(); void this.setZoom(this.activeScale * (ev.deltaY < 0 ? 1.1 : 1 / 1.1)); } };
     this.scrollEl.addEventListener('scroll', this.onScroll, { passive: true });
     this.scrollEl.addEventListener('wheel', this.onWheel, { passive: false });
 
     let dragging = false, sx = 0, sy = 0, ol = 0, ot = 0;
     this.onScrollMouseDown = (ev: MouseEvent) => {
+      this.linkPopover.hideNow();
       if (!this.grabMode || ev.button !== 0 || ev.ctrlKey) return;
       dragging = true; sx = ev.clientX; sy = ev.clientY; ol = this.scrollEl.scrollLeft; ot = this.scrollEl.scrollTop; ev.preventDefault();
     };
@@ -80,6 +99,7 @@ export class PdfViewerController {
 
   destroy(): void {
     this.destroyed = true; this.renderToken++; this.loadToken++; this.cancelLoupe();
+    this.cancelAllTextLayers(); this.linkPopover.destroy();
     if (this.resizeTimer) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; }
     this.ro.disconnect();
     this.scrollEl.removeEventListener('scroll', this.onScroll);
@@ -90,8 +110,58 @@ export class PdfViewerController {
     this.pageCache.clear(); this.doc?.destroy(); this.doc = null; this.pages = [];
   }
 
+  private cancelAllTextLayers(): void {
+    for (const p of this.pages) {
+      if (p.textLayer) { try { p.textLayer.cancel(); } catch { /* ignore */ } p.textLayer = null; }
+    }
+  }
+
+  hideLinkPreview(): void { this.linkPopover.hideNow(); }
+  isLinkPreviewVisible(): boolean { return this.linkPopover.isVisible(); }
+  getPageMeta(pageNum: number): PageMeta | undefined { return this.pages.find((p) => p.pageNum === pageNum); }
+
+  async demoHoverLink(destHint?: string): Promise<{ shown: boolean; linkCount: number; destName: string }> {
+    const links = Array.from(this.scrollEl.querySelectorAll<HTMLElement>('.pdf-link-hot[data-has-dest="1"]'));
+    if (!links.length) return { shown: false, linkCount: 0, destName: '' };
+    const chosen = (destHint ? links.find((el) => (el.dataset.destName || '').toLowerCase().includes(destHint.toLowerCase())) : null) || links[0];
+    const rawDest = (chosen as any).__texlineDest;
+    if (!rawDest) return { shown: false, linkCount: links.length, destName: chosen.dataset.destName || '' };
+    const shown = await this.linkPopover.showForDest(chosen, rawDest);
+    return { shown, linkCount: links.length, destName: chosen.dataset.destName || '' };
+  }
+
+  demoClickLink(destHint?: string): boolean {
+    const links = Array.from(this.scrollEl.querySelectorAll<HTMLElement>('.pdf-link-hot[data-has-dest="1"]'));
+    const chosen = (destHint ? links.find((el) => (el.dataset.destName || '').toLowerCase().includes(destHint.toLowerCase())) : null) || links[0];
+    if (!chosen) return false;
+    chosen.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    return true;
+  }
+
+  goToDest(dest: PdfResolvedDest): void {
+    const meta = this.pages.find((p) => p.pageNum === dest.pageNum);
+    if (!meta) return;
+    this.linkPopover.hideNow();
+    this.pushHistory();
+    const yCss = dest.yPt !== null
+      ? Math.max(0, Math.min(meta.wrap.clientHeight - 24, (meta.heightPt - dest.yPt) * meta.scale))
+      : 16;
+    const targetTop = Math.max(0, meta.wrap.offsetTop + yCss - Math.min(140, this.scrollEl.clientHeight * 0.24));
+    this.scrollEl.scrollTo({ top: targetTop, behavior: this.scrollBehavior() });
+    const box = document.createElement('div');
+    box.className = 'pdf-synctex-highlight';
+    Object.assign(box.style, {
+      left: '14px',
+      top: `${Math.max(4, yCss - 4)}px`,
+      width: `${Math.max(80, meta.wrap.clientWidth - 28)}px`,
+      height: '24px',
+    });
+    meta.wrap.appendChild(box);
+    window.setTimeout(() => box.remove(), 1250);
+  }
+
   setPaperColor(color: PdfPaperColor): void { this.container.classList.remove('tint-white', 'tint-warm', 'tint-cool', 'tint-sage', 'tint-night'); this.container.classList.add(`tint-${color}`); }
-  setMouseTool(mode: 'select' | 'grab'): void { this.grabMode = mode === 'grab'; this.scrollEl.classList.toggle('grab-mode', this.grabMode); }
+  setMouseTool(mode: 'select' | 'grab'): void { this.grabMode = mode === 'grab'; this.scrollEl.classList.toggle('grab-mode', this.grabMode); if (this.grabMode) this.linkPopover.hideNow(); }
   getFitMode(): PdfFitMode { return this.fitMode; }
   getActiveScale(): number { return this.activeScale; }
   getNumPages(): number { return this.pages.length; }
@@ -178,7 +248,8 @@ export class PdfViewerController {
   }
 
   clear(emptyMessage = ''): void {
-    this.renderToken++; this.loadToken++; this.cancelLoupe(); this.currentPath = ''; this.pageCache.clear();
+    this.renderToken++; this.loadToken++; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
+    this.currentPath = ''; this.pageCache.clear();
     this.doc?.destroy(); this.doc = null; this.pages = [];
     this.scrollEl.innerHTML = `<div class="pdf-empty"><span>${emptyMessage}</span></div>`;
     this.callbacks.onStatusChange(0, 0, Math.round(this.activeScale * 100));
@@ -199,7 +270,7 @@ export class PdfViewerController {
       });
       const nextDoc = await loadingTask.promise;
       if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
-      const prevDoc = this.doc; this.cancelLoupe(); this.pageCache.clear(); this.doc = nextDoc;
+      const prevDoc = this.doc; this.cancelLoupe(); this.linkPopover.hideNow(); this.pageCache.clear(); this.doc = nextDoc;
       try { await this.renderAllPages(isReload, isReload); } finally { if (prevDoc && prevDoc !== nextDoc) prevDoc.destroy().catch(() => {}); }
       if (isReload && !this.destroyed && loadId === this.loadToken) this.setScrollTop(prevScrollTop);
       this.reportCurrentPage(); return true;
@@ -242,9 +313,41 @@ export class PdfViewerController {
     return off;
   }
 
+  private async attachInteractiveLayers(doc: pdfjsLib.PDFDocumentProxy, page: pdfjsLib.PDFPageProxy, meta: PageMeta, token: number): Promise<void> {
+    if (token !== this.renderToken || this.destroyed || !meta.wrap.isConnected) return;
+    // 1. Transparent PDF.js TextLayer (100% authentic TeX canvas underneath, zero pixel alteration)
+    if (meta.textLayer) { try { meta.textLayer.cancel(); } catch { /* ignore */ } meta.textLayer = null; }
+    meta.wrap.querySelector('.pdf-text-layer')?.remove();
+    const tlHost = document.createElement('div');
+    tlHost.className = 'pdf-text-layer textLayer';
+    tlHost.style.setProperty('--scale-factor', String(meta.scale));
+    meta.wrap.appendChild(tlHost);
+    try {
+      const vpCss = page.getViewport({ scale: meta.scale });
+      const tl = new pdfjsLib.TextLayer({
+        textContentSource: page.streamTextContent(),
+        container: tlHost,
+        viewport: vpCss,
+      });
+      meta.textLayer = tl;
+      await tl.render();
+    } catch { /* ignore cancelled text layer */ }
+    if (token !== this.renderToken || this.destroyed || !meta.wrap.isConnected) return;
+
+    // 2. Hyperlink Layer (click jump + cropped authentic TeX hover preview)
+    await mountPdfLinkLayer({
+      doc, page, wrap: meta.wrap, scale: meta.scale,
+      popover: this.linkPopover,
+      onJumpDest: (d) => this.goToDest(d),
+      onOpenExternal: (u) => this.callbacks.onOpenExternalUrl?.(u),
+      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()),
+    });
+  }
+
   private async renderAllPages(preserveScroll: boolean, doubleBuffer: boolean): Promise<void> {
     const doc = this.doc; if (!doc || this.destroyed) return;
     const token = ++this.renderToken, prevTop = this.scrollEl.scrollTop, numPages = doc.numPages;
+    this.linkPopover.hideNow();
     const firstPage = await this.getCachedPage(doc, 1);
     if (token !== this.renderToken || this.destroyed) return;
     const baseVp = firstPage.getViewport({ scale: 1.0 }), scale = this.computeScale(baseVp.width, baseVp.height);
@@ -272,12 +375,14 @@ export class PdfViewerController {
           }
           res();
         }));
+        await this.attachInteractiveLayers(doc, page, meta, token);
       }
       if (token === this.renderToken && !this.destroyed) { if (preserveScroll) this.setScrollTop(prevTop); else this.reportCurrentPage(); }
       return;
     }
 
-    const frag = document.createDocumentFragment(), nextPages: PageMeta[] = [];
+    this.cancelAllTextLayers();
+    const frag = document.createDocumentFragment(), nextPages: PageMeta[] = [], pageObjs: pdfjsLib.PDFPageProxy[] = [];
     for (let p = 1; p <= numPages; p++) {
       if (token !== this.renderToken || this.destroyed) return;
       const page = p === 1 ? firstPage : await this.getCachedPage(doc, p);
@@ -287,7 +392,7 @@ export class PdfViewerController {
       const off = await this.renderPageToOffscreen(page, cssW, cssH, scale, dpr);
       if (token !== this.renderToken || this.destroyed) return;
       meta.canvas.getContext('2d', { alpha: false })?.drawImage(off, 0, 0);
-      frag.appendChild(meta.wrap); nextPages.push(meta);
+      frag.appendChild(meta.wrap); nextPages.push(meta); pageObjs.push(page);
     }
     if (token !== this.renderToken || this.destroyed) return;
     await new Promise<void>((res) => window.requestAnimationFrame(() => {
@@ -297,6 +402,10 @@ export class PdfViewerController {
       }
       res();
     }));
+    for (let i = 0; i < nextPages.length; i++) {
+      if (token !== this.renderToken || this.destroyed) return;
+      await this.attachInteractiveLayers(doc, pageObjs[i], nextPages[i], token);
+    }
   }
 
   highlightSyncBox(pageNum: number, xPt: number, yPt: number, wPt: number, hPt: number): void {

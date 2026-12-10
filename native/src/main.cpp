@@ -500,6 +500,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return ok();
     }
     if (m == "pdf.print") { if (!g_app.activePdfPath.empty()) ShellExecuteW(slot.hwnd, L"open", utf8ToWide(g_app.activePdfPath).c_str(), nullptr, nullptr, SW_SHOWNORMAL); return ok(); }
+    if (m == "shell.openExternal") {
+        std::string url = sArg(p, "url");
+        bool safeScheme = url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0 || url.rfind("mailto:", 0) == 0;
+        bool safeChars = url.size() <= 2048 && std::all_of(url.begin(), url.end(), [](unsigned char c) { return c >= 0x21 && c <= 0x7E && c != '"' && c != '<' && c != '>'; });
+        if (!safeScheme || !safeChars) return sendError(slot, id, "Blocked unsafe external URL");
+        ShellExecuteW(slot.hwnd, L"open", utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return ok();
+    }
 
     if (m == "file.watch") {
         std::string fp = sArg(p, "path");

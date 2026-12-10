@@ -1,6 +1,7 @@
 import type * as pdfjsLib from 'pdfjs-dist';
 import { bridge } from '../../bridge/nativeBridge';
 import { openAuthenticPdfTask, renderPdfPageToCanvas } from '../../pdf/pdfViewer';
+import { PdfLinkHoverPopover, mountPdfLinkLayer } from '../../pdf/pdfLinkPreview';
 import { monoIcon } from '../../ui/icons';
 import { escHtml, mountModal, qs } from '../../ui/dom';
 import {
@@ -33,6 +34,9 @@ export class BeamerModeController {
   private customLayouts: BeamerLayoutCard[] = [];
   private pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
   private currentPreviewPage = 1;
+  private lastSlideScale = 1.0;
+  private slideRenderToken = 0;
+  private linkPopover: PdfLinkHoverPopover | null = null;
   private framePageMap = new Map<number, number[]>();
 
   constructor(private sidebarEl: HTMLElement, private previewEl: HTMLElement, private hooks: BeamerHostHooks) {
@@ -63,6 +67,7 @@ export class BeamerModeController {
     this.active = false; this.expandedPreview = false;
     this.sidebarEl.classList.remove('beamer-active'); this.previewEl.classList.remove('visible', 'expanded');
     this.hooks.setScopeLines(null);
+    this.linkPopover?.destroy(); this.linkPopover = null;
     this.pdfDoc?.destroy(); this.pdfDoc = null;
   }
 
@@ -276,12 +281,38 @@ export class BeamerModeController {
   private async renderActiveSlideCanvas(): Promise<void> {
     const box = this.previewEl.querySelector('#bm-pv-canvas-box'), info = this.previewEl.querySelector('#bm-step-info');
     if (!box || !this.pdfDoc) return;
-    const pNum = Math.max(1, Math.min(this.currentPreviewPage, this.pdfDoc.numPages));
-    if (info) info.textContent = this.hooks.getLang?.() === 'en' ? `Page ${pNum} / ${this.pdfDoc.numPages}` : `页 ${pNum} / ${this.pdfDoc.numPages}`;
-    const page = await this.pdfDoc.getPage(pNum);
-    const cv = await renderPdfPageToCanvas(page, Math.min(2.0, Math.max(200, box.clientWidth - 36) / page.getViewport({ scale: 1 }).width));
+    const token = ++this.slideRenderToken;
+    this.linkPopover?.hideNow();
+    const doc = this.pdfDoc;
+    const pNum = Math.max(1, Math.min(this.currentPreviewPage, doc.numPages));
+    if (info) info.textContent = this.hooks.getLang?.() === 'en' ? `Page ${pNum} / ${doc.numPages}` : `页 ${pNum} / ${doc.numPages}`;
+    const page = await doc.getPage(pNum);
+    if (token !== this.slideRenderToken || doc !== this.pdfDoc) return;
+    const scale = Math.min(2.0, Math.max(200, box.clientWidth - 36) / page.getViewport({ scale: 1 }).width);
+    this.lastSlideScale = scale;
+    const cv = await renderPdfPageToCanvas(page, scale);
+    if (token !== this.slideRenderToken || doc !== this.pdfDoc) return;
+    const stage = document.createElement('div');
+    stage.className = 'bm-slide-stage';
+    stage.style.width = cv.style.width;
+    stage.style.height = cv.style.height;
     cv.style.boxShadow = '0 2px 10px rgba(0,0,0,0.08)';
-    box.innerHTML = ''; box.appendChild(cv);
+    stage.appendChild(cv);
+    box.innerHTML = ''; box.appendChild(stage);
+    if (!this.linkPopover) {
+      this.linkPopover = new PdfLinkHoverPopover(document.body, {
+        getLang: () => this.hooks.getLang?.() || 'zh',
+        getDoc: () => this.pdfDoc,
+        getPage: (p) => this.pdfDoc!.getPage(p),
+        getScale: () => this.lastSlideScale,
+        onJumpDest: (d) => { this.currentPreviewPage = d.pageNum; void this.renderActiveSlideCanvas(); },
+      });
+    }
+    await mountPdfLinkLayer({
+      doc, page, wrap: stage, scale, popover: this.linkPopover,
+      onJumpDest: (d) => { this.currentPreviewPage = d.pageNum; void this.renderActiveSlideCanvas(); },
+      onOpenExternal: (u) => bridge.invoke('shell.openExternal', { url: u }).catch(() => {}),
+    });
   }
 
   private openNewSlideModal(): void {

@@ -1,7 +1,8 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const LIQUID_LENS_SELECTOR = [
-  '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.focus-capsule', '.ambient-chip-btn',
+  '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
+  '.focus-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
   '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast',
 ].join(',');
@@ -137,9 +138,9 @@ function syncElementLens(el: HTMLElement): void {
   const rad = parseFloat(cs.borderTopLeftRadius || '16') || 16;
   const isModal = el.classList.contains('settings-box') || el.classList.contains('workbench-box') || el.classList.contains('side-drawer');
   const isPalette = el.classList.contains('palette-box');
-  const isMenu = el.classList.contains('popover') || el.classList.contains('submenu-panel') || el.classList.contains('completion-popup') || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip');
+  const isMenu = el.classList.contains('popover') || el.classList.contains('submenu-panel') || el.classList.contains('completion-popup') || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip') || el.classList.contains('pdf-link-preview');
   const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
-  const isDock = el.classList.contains('pdf-float-dock');
+  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill');
   const isToast = el.classList.contains('toast');
   const isDark = isToast || Boolean(el.closest('.shell.pdf-night-mode'));
   const [bezel, blurPx, spec] = isModal ? [24, 3.0, 0.92] : isPalette ? [24, 2.0, 1.0]

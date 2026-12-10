@@ -11,6 +11,8 @@ import { getDynamicKatexMacros } from './editor/mathPreview';
 import { cycleLatexDelimiterSize } from './editor/delimiterCycle';
 import { computeLineDiffHunks, buildMergedFromHunks, HunkChoice } from './features/collaboration/hunkDiff';
 import { analyzeManuscriptPreflight } from './features/article/preflightAnalyzer';
+import { resolveLabelInText } from './editor/hoverPeek';
+import { renderMathToElement, loadKatex } from './editor/mathPreview';
 import type { TeXlineAppInstance } from './main';
 
 const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
@@ -116,29 +118,99 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   app.settings.pdfPaperColor = 'night'; app.saveSettings(); await sleep(450); await capture('v2_pdf_night.png', 'pdf', 200);
   app.settings.pdfPaperColor = 'white'; app.saveSettings(); await sleep(300);
 
-  // 2b. Real one-click smart compile with \cite + \eqref + .bib (first click resolves all; prose edit stays 1 pass)
+  // 2b. Real one-click smart compile with \cite + \eqref + hyperref + PDF Link Hover Preview + TextLayer Selection
   const scDir = joinWinPath(verifyDir, 'smart_cite_proj');
   const scBib = joinWinPath(scDir, 'smart_refs.bib'), scTex = joinWinPath(scDir, 'smart_cite.tex');
   await bridge.invoke('debug.writeText', { path: scBib, text: '@article{ihara1966,\n  author = {Yasutaka Ihara},\n  title = {On discrete subgroups of the projective linear group},\n  journal = {J. Math. Soc. Japan},\n  year = {1966}\n}\n' });
-  const scBody = '% !TEX program = pdflatex\n\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nSee \\cite{ihara1966} and Equation~\\eqref{eq:smart}.\n\\begin{equation}\\label{eq:smart}\na^2 + b^2 = c^2.\n\\end{equation}\n\\bibliographystyle{plain}\n\\bibliography{smart_refs}\n\\end{document}\n';
+  const scBody = '% !TEX program = pdflatex\n\\documentclass[11pt]{article}\n\\usepackage{amsmath,amssymb,amsthm}\n\\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}\n\\newtheorem{theorem}{Theorem}\n\\begin{document}\n\\section{Core Spectral Identity}\nFor a sparse random graph with adjacency matrix $A$, the Ihara--Bass identity holds:\n\\begin{align}\\label{eq:smart}\n  \\det(I - u B) = (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n\\end{align}\nMoreover, the normalized resolvent expands across paths of length $k$:\n\\begin{align}\\label{eq:multi}\n  R(z) &= \\frac{1}{z} \\sum_{k=0}^{\\infty} \\left(\\frac{B}{z}\\right)^k \\\\\n       &= (z I - B)^{-1}, \\qquad |z| > \\rho(B).\n\\end{align}\n\\begin{theorem}[Spectral Radius]\\label{thm:smart}\nThe nonbacktracking eigenvalues satisfy $|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_P(1)$, and the leading eigenvector correlates positively with the latent community labels.\n\\end{theorem}\n\\newpage\n\\section{Applications and Citations}\nAs established in \\cite{ihara1966}, combining Equation~\\eqref{eq:smart} and the resolvent expansion~\\eqref{eq:multi} with Theorem~\\ref{thm:smart} yields sharp spectral gap bounds for community detection in sparse networks.\n\\bibliographystyle{plain}\n\\bibliography{smart_refs}\n\\end{document}\n';
   await bridge.invoke('debug.writeText', { path: scTex, text: scBody });
   const mainBufId = app.activeBufferId;
   await app.openFileByPath(scTex); await sleep(120);
   const scBufId = app.activeBufferId;
-  const scRes1 = await app.compileCurrentFile(false);
+  const scRes1 = await app.compileCurrentFile(true);
   const scUnresolved1 = (scRes1?.diagnostics || []).filter((d) => /undefined/i.test(d.message)).length;
-  app.editor.setText(scBody.replace('See \\cite', 'Updated prose: see \\cite'), false, false);
+  await sleep(1300);
+
+  // Verify real PDF hyperlink hover preview (equation + multiline align + theorem + cite + night), click-jump+back, and TextLayer selection pill
+  const pdfHoverByHint: Record<string, any> = {};
+  let pdfTextSelStat: any = null, pdfJumpStat: any = null, pdfBackStat: any = null;
+  const unsubPdfVerify = bridge.on('pdf.stateChanged', (ev: any) => {
+    if (ev?.verifyKind === 'linkHover') pdfHoverByHint[String(ev.hint || '')] = ev;
+    else if (ev?.verifyKind === 'textSelect') pdfTextSelStat = ev;
+    else if (ev?.verifyKind === 'linkJump') pdfJumpStat = ev;
+    else if (ev?.verifyKind === 'linkBack') pdfBackStat = ev;
+  });
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoGoPage: 2 });
+  await sleep(340);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'equation.1.1' });
+  await sleep(750);
+  await capture('v2_pdf_link_hover.png', 'pdf', 200);
+  app.settings.pdfPaperColor = 'night'; app.saveSettings(); await sleep(420);
+  await capture('v2_pdf_link_hover_night.png', 'pdf', 200);
+  app.settings.pdfPaperColor = 'white'; app.saveSettings(); await sleep(320);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'equation.1.2' });
+  await sleep(650);
+  await capture('v2_pdf_multi_eq_hover.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'theorem' });
+  await sleep(650);
+  await capture('v2_pdf_thm_hover.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'cite' });
+  await sleep(650);
+  await capture('v2_pdf_cite_hover.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: false });
+  await sleep(160);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoTextSelect: true });
+  await sleep(340);
+  await capture('v2_pdf_text_sel_pill.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoTextSelect: false });
+  await sleep(160);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoClickLink: 'equation.1.1' });
+  await sleep(620);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoGoBack: true });
+  await sleep(620);
+  unsubPdfVerify();
+
+  // Verify prose edit stays 1 pass
+  app.editor.setText(scBody.replace('As established in', 'Updated prose: as established in'), false, false);
   const scRes2 = await app.compileCurrentFile(false);
   await app.closeBuffer(scBufId);
   if (app.activeBufferId !== mainBufId) {
     const idx = app.openBuffers.findIndex((b) => b.id === mainBufId);
     if (idx >= 0) app.switchToBuffer(mainBufId);
   }
+  if (compileEv?.pdfPath) await app.openSeparatePdfWindow(false);
+  await sleep(700);
+
+  // Verify Editor \eqref KaTeX hover resolution + cross-file label resolution
+  await loadKatex();
+  const eqRes = resolveLabelInText(app.editor.getText(), 'eq:ihara');
+  const eqTestEl = document.createElement('div');
+  if (eqRes?.mathTex) renderMathToElement(eqTestEl, { tex: eqRes.mathTex, displayMode: true, from: 0, to: 0 });
+  const editorEqrefKatexOk = Boolean(eqRes?.kind === 'equation' && eqRes.mathTex && eqTestEl.querySelector('.katex'));
+  const subLabelPath = joinWinPath(verifyDir, 'paper_sub_eq.tex');
+  await bridge.invoke('debug.writeText', { path: subLabelPath, text: '\\begin{equation}\\label{eq:cross_file_demo}\n  E = m c^2\n\\end{equation}\n' });
+  (app as any).projectEntries.push({ name: 'paper_sub_eq.tex', relPath: 'paper_sub_eq.tex', fullPath: subLabelPath, isDir: false, depth: 0 });
+  const crossRes = await app.resolveLabelAcrossProject('eq:cross_file_demo');
+  const crossFileLabelOk = Boolean(crossRes?.kind === 'equation' && crossRes.mathTex?.includes('E = m c^2'));
+
   report.tests.smartCompile = {
     firstClickOk: Boolean(scRes1?.ok), firstClickPasses: scRes1?.passes || 0, firstClickBibTool: scRes1?.bibTool || '',
     zeroUnresolvedOnFirstClick: scUnresolved1 === 0,
     proseEditSinglePassOk: Boolean(scRes2?.ok && scRes2?.passes === 1 && !scRes2?.bibTool),
     proseEditPasses: scRes2?.passes || 0, proseEditBibTool: scRes2?.bibTool || '',
+  };
+  const eq1 = pdfHoverByHint['equation.1.1'], eq2 = pdfHoverByHint['equation.1.2'], thmH = pdfHoverByHint['theorem'], citeH = pdfHoverByHint['cite'];
+  report.tests.pdfLinksAndTextLayer = {
+    pdfLinkCount: eq1?.linkCount || 0,
+    pdfEqHoverShown: Boolean(eq1?.shown),
+    pdfMultiEqHoverShown: Boolean(eq2?.shown),
+    pdfThmHoverShown: Boolean(thmH?.shown),
+    pdfCiteHoverShown: Boolean(citeH?.shown),
+    pdfLinkJumpAndBackOk: Boolean(pdfJumpStat?.clicked && pdfJumpStat?.beforePage === 2 && pdfJumpStat?.afterPage === 1 && pdfBackStat?.ok && pdfBackStat?.afterPage === 2),
+    pdfTextLayerSpans: pdfTextSelStat?.textLayerSpans || 0,
+    pdfSelPillVisible: Boolean(pdfTextSelStat?.selPillVisible),
+    pdfSelectedText: pdfTextSelStat?.selectedText || '',
+    editorEqrefKatexOk, crossFileLabelOk,
   };
 
   // 3. Pinned Reference PDF Crop
