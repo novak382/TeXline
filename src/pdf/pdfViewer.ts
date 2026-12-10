@@ -29,6 +29,7 @@ export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: 
 export interface PdfViewerCallbacks {
   onInverseSync: (page: number, xPt: number, yPt: number) => void;
   onStatusChange: (currentPage: number, numPages: number, zoomPercent: number) => void;
+  onHistoryChange?: (canBack: boolean) => void;
   onOpenExternalUrl?: (url: string) => void;
   getLang?: () => Lang;
   isOverlaySuppressed?: () => boolean;
@@ -51,6 +52,7 @@ export class PdfViewerController {
   private loadToken = 0;
   private resizeTimer: number | null = null;
   private historyStack: number[] = [];
+  private findCache: { query: string; pages: number[]; idx: number } = { query: '', pages: [], idx: -1 };
   private grabMode = false;
   private destroyed = false;
   private loupeTask: pdfjsLib.RenderTask | null = null;
@@ -173,16 +175,23 @@ export class PdfViewerController {
   zoomIn(): void { void this.setZoom(this.activeScale * 1.15); }
   zoomOut(): void { void this.setZoom(this.activeScale / 1.15); }
 
+  canGoBack(): boolean { return this.historyStack.length > 0; }
   pushHistory(): void {
     const top = this.scrollEl.scrollTop;
     if (!this.historyStack.length || Math.abs(this.historyStack[this.historyStack.length - 1] - top) > 30) {
       this.historyStack.push(top); if (this.historyStack.length > 30) this.historyStack.shift();
+      this.callbacks.onHistoryChange?.(true);
     }
   }
   private scrollBehavior(): ScrollBehavior {
     return (document.documentElement.classList.contains('reduce-motion') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth';
   }
-  goBack(): boolean { if (!this.historyStack.length) return false; this.scrollEl.scrollTo({ top: this.historyStack.pop()!, behavior: this.scrollBehavior() }); return true; }
+  goBack(): boolean {
+    if (!this.historyStack.length) return false;
+    this.scrollEl.scrollTo({ top: this.historyStack.pop()!, behavior: this.scrollBehavior() });
+    this.callbacks.onHistoryChange?.(this.historyStack.length > 0);
+    return true;
+  }
   goToPage(pageNum: number, instant = false): void {
     if (!this.pages.length) return;
     this.pushHistory();
@@ -236,19 +245,53 @@ export class PdfViewerController {
     finally { if (this.loupeTask === task) this.loupeTask = null; }
   }
 
-  async findText(query: string): Promise<{ matches: number; firstPage: number }> {
-    if (!this.doc || !query.trim()) return { matches: 0, firstPage: 0 };
-    const needle = query.trim().toLowerCase(); let matches = 0, firstPage = 0;
-    for (let p = 1; p <= this.doc.numPages; p++) {
-      const tc = await (await this.getCachedPage(this.doc, p)).getTextContent();
-      if (tc.items.map((it: any) => it.str || '').join('').toLowerCase().includes(needle)) { matches++; if (!firstPage) firstPage = p; }
+  clearFindHighlights(): void {
+    this.findCache = { query: '', pages: [], idx: -1 };
+    this.scrollEl.querySelectorAll('.pdf-find-hit').forEach((n) => n.classList.remove('pdf-find-hit', 'is-current'));
+  }
+
+  private applyFindSpanHighlights(needle: string, activePage: number): void {
+    this.scrollEl.querySelectorAll('.pdf-find-hit').forEach((n) => n.classList.remove('pdf-find-hit', 'is-current'));
+    if (!needle) return;
+    for (const meta of this.pages) {
+      const spans = meta.wrap.querySelectorAll<HTMLElement>('.pdf-text-layer span');
+      let markedActive = false;
+      for (const sp of spans) {
+        if ((sp.textContent || '').toLowerCase().includes(needle)) {
+          sp.classList.add('pdf-find-hit');
+          if (meta.pageNum === activePage && !markedActive) { sp.classList.add('is-current'); markedActive = true; }
+        }
+      }
     }
-    if (firstPage) this.goToPage(firstPage);
-    return { matches, firstPage };
+  }
+
+  async findText(query: string, direction: 1 | -1 = 1): Promise<{ matches: number; currentIdx: number; currentPage: number; firstPage: number }> {
+    const needle = query.trim().toLowerCase();
+    if (!this.doc || !needle) { this.clearFindHighlights(); return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 }; }
+    let pages = this.findCache.pages;
+    if (this.findCache.query !== needle) {
+      pages = [];
+      for (let p = 1; p <= this.doc.numPages; p++) {
+        const tc = await (await this.getCachedPage(this.doc, p)).getTextContent();
+        if (tc.items.map((it: any) => it.str || '').join('').toLowerCase().includes(needle)) pages.push(p);
+      }
+      this.findCache = { query: needle, pages, idx: -1 };
+    }
+    if (!pages.length) { this.applyFindSpanHighlights('', 0); return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 }; }
+    const nextIdx = this.findCache.idx < 0
+      ? (direction > 0 ? 0 : pages.length - 1)
+      : (this.findCache.idx + direction + pages.length) % pages.length;
+    this.findCache.idx = nextIdx;
+    const targetPage = pages[nextIdx];
+    this.applyFindSpanHighlights(needle, targetPage);
+    this.goToPage(targetPage);
+    return { matches: pages.length, currentIdx: nextIdx + 1, currentPage: targetPage, firstPage: pages[0] };
   }
 
   clear(emptyMessage = ''): void {
     this.renderToken++; this.loadToken++; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
+    this.historyStack = []; this.callbacks.onHistoryChange?.(false);
+    this.findCache = { query: '', pages: [], idx: -1 };
     this.currentPath = ''; this.pageCache.clear();
     this.doc?.destroy(); this.doc = null; this.pages = [];
     this.scrollEl.innerHTML = `<div class="pdf-empty"><span>${emptyMessage}</span></div>`;
@@ -260,6 +303,7 @@ export class PdfViewerController {
     const loadId = ++this.loadToken, prevScrollTop = this.scrollEl.scrollTop;
     const isReload = filePath.toLowerCase() === this.currentPath.toLowerCase() && this.pages.length > 0;
     this.currentPath = filePath;
+    if (!isReload) { this.historyStack = []; this.callbacks.onHistoryChange?.(false); this.findCache = { query: '', pages: [], idx: -1 }; }
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
       loadingTask = pdfjsLib.getDocument({
@@ -301,7 +345,12 @@ export class PdfViewerController {
     const meta: PageMeta = { pageNum, wrap, canvas, widthPt, heightPt, scale };
     const inv = (ev: MouseEvent) => { const r = wrap.getBoundingClientRect(); this.callbacks.onInverseSync(pageNum, (ev.clientX - r.left) / meta.scale, (ev.clientY - r.top) / meta.scale); };
     wrap.addEventListener('click', (ev) => { if (ev.ctrlKey || ev.metaKey) { ev.preventDefault(); inv(ev); } });
-    wrap.addEventListener('dblclick', (ev) => { ev.preventDefault(); inv(ev); });
+    wrap.addEventListener('dblclick', (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (!ev.ctrlKey && !ev.metaKey && target?.closest('.pdf-text-layer span')) return;
+      ev.preventDefault();
+      inv(ev);
+    });
     return meta;
   }
 

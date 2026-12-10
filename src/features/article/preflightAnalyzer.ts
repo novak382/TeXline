@@ -3,7 +3,7 @@ export type PreflightCategory = 'ref' | 'cite' | 'env' | 'math' | 'typography' |
 export interface PreflightFix { label: string; from: number; to: number; replacement: string; expectedOriginal: string; }
 export interface PreflightIssue { id: string; severity: PreflightSeverity; category: PreflightCategory; line: number; title: string; detail: string; fix?: PreflightFix; }
 export interface PreflightTodo { tag: 'TODO' | 'FIXME' | 'NOTE' | 'XXX' | 'HACK'; line: number; text: string; }
-export interface PreflightStats { cjkChars: number; englishWords: number; totalWords: number; equations: number; theorems: number; figures: number; tables: number; labels: number; citations: number; }
+export interface PreflightStats { cjkChars: number; englishWords: number; totalWords: number; equations: number; theorems: number; figures: number; tables: number; labels: number; refs: number; citations: number; }
 export interface PreflightReport { stats: PreflightStats; issues: PreflightIssue[]; todos: PreflightTodo[]; elapsedMs: number; }
 export interface PreflightInput { texSource: string; extraTexSources?: string[]; bibKeys?: Set<string>; hasBibFile?: boolean; projectFigures?: string[]; }
 
@@ -212,7 +212,7 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
   const rank: Record<PreflightSeverity, number> = { error: 0, warning: 1, info: 2 };
   issues.sort((a, b) => rank[a.severity] - rank[b.severity] || a.line - b.line);
   return {
-    stats: { cjkChars, englishWords, totalWords: cjkChars + englishWords, equations, theorems, figures, tables, labels: definedLabels.size, citations: uniqueCited.size },
+    stats: { cjkChars, englishWords, totalWords: cjkChars + englishWords, equations, theorems, figures, tables, labels: definedLabels.size, refs: refUsages.length, citations: uniqueCited.size },
     issues, todos, elapsedMs: typeof performance !== 'undefined' ? Math.round((performance.now() - t0) * 10) / 10 : 0,
   };
 }

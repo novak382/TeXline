@@ -131,14 +131,17 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   const scUnresolved1 = (scRes1?.diagnostics || []).filter((d) => /undefined/i.test(d.message)).length;
   await sleep(1300);
 
-  // Verify real PDF hyperlink hover preview (equation + multiline align + theorem + cite + night), click-jump+back, and TextLayer selection pill
+  // Verify real PDF hyperlink hover preview (equation + multiline align + theorem + cite + night), click-jump+back, multi-page Find cycle, and TextLayer selection pill
   const pdfHoverByHint: Record<string, any> = {};
-  let pdfTextSelStat: any = null, pdfJumpStat: any = null, pdfBackStat: any = null;
+  const pdfFindSteps: any[] = [];
+  let pdfTextSelStat: any = null, pdfJumpStat: any = null, pdfBackStat: any = null, pdfFindClearStat: any = null;
   const unsubPdfVerify = bridge.on('pdf.stateChanged', (ev: any) => {
     if (ev?.verifyKind === 'linkHover') pdfHoverByHint[String(ev.hint || '')] = ev;
     else if (ev?.verifyKind === 'textSelect') pdfTextSelStat = ev;
     else if (ev?.verifyKind === 'linkJump') pdfJumpStat = ev;
     else if (ev?.verifyKind === 'linkBack') pdfBackStat = ev;
+    else if (ev?.verifyKind === 'pdfFind') pdfFindSteps.push(ev);
+    else if (ev?.verifyKind === 'pdfFindClear') pdfFindClearStat = ev;
   });
   await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoGoPage: 2 });
   await sleep(340);
@@ -168,6 +171,14 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   await sleep(620);
   await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoGoBack: true });
   await sleep(620);
+  // Verify multi-page PDF Find cycling + TextLayer highlights + clean clear
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoFind: 'spectral' });
+  await sleep(360);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoFind: 'spectral' });
+  await sleep(360);
+  await capture('v2_pdf_find_hit.png', 'pdf', 180);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoFind: false });
+  await sleep(160);
   unsubPdfVerify();
 
   // Verify prose edit stays 1 pass
@@ -200,24 +211,39 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     proseEditPasses: scRes2?.passes || 0, proseEditBibTool: scRes2?.bibTool || '',
   };
   const eq1 = pdfHoverByHint['equation.1.1'], eq2 = pdfHoverByHint['equation.1.2'], thmH = pdfHoverByHint['theorem'], citeH = pdfHoverByHint['cite'];
+  const pdfFindCycleOk = Boolean(
+    pdfFindSteps.length >= 2 && pdfFindSteps[0]?.matches === 2 && pdfFindSteps[0]?.currentIdx === 1 && pdfFindSteps[0]?.currentPage === 1
+    && pdfFindSteps[1]?.currentIdx === 2 && pdfFindSteps[1]?.currentPage === 2
+    && (pdfFindSteps[1]?.hitsCount || 0) >= 2 && pdfFindClearStat?.hitsLeft === 0
+  );
   report.tests.pdfLinksAndTextLayer = {
     pdfLinkCount: eq1?.linkCount || 0,
     pdfEqHoverShown: Boolean(eq1?.shown),
     pdfMultiEqHoverShown: Boolean(eq2?.shown),
     pdfThmHoverShown: Boolean(thmH?.shown),
     pdfCiteHoverShown: Boolean(citeH?.shown),
-    pdfLinkJumpAndBackOk: Boolean(pdfJumpStat?.clicked && pdfJumpStat?.beforePage === 2 && pdfJumpStat?.afterPage === 1 && pdfBackStat?.ok && pdfBackStat?.afterPage === 2),
+    pdfLinkJumpAndBackOk: Boolean(pdfJumpStat?.clicked && pdfJumpStat?.beforePage === 2 && pdfJumpStat?.afterPage === 1 && pdfJumpStat?.navBackDisabled === false && pdfBackStat?.ok && pdfBackStat?.afterPage === 2),
+    pdfFindCycleOk,
     pdfTextLayerSpans: pdfTextSelStat?.textLayerSpans || 0,
     pdfSelPillVisible: Boolean(pdfTextSelStat?.selPillVisible),
     pdfSelectedText: pdfTextSelStat?.selectedText || '',
     editorEqrefKatexOk, crossFileLabelOk,
   };
 
-  // 3. Pinned Reference PDF Crop
+  // 3. Pinned Reference PDF Crop (exact target theorem bounding check + zero DPI offset)
   if (thmIdx0 >= 0) {
     app.editor.view.dispatch({ selection: EditorSelection.cursor(thmIdx0 + 10) });
     await app.pinAtCursor(); await sleep(650); await capture('v2_pinned_reference.png', 'editor', 200);
-    report.tests.pinnedReference = { open: Boolean(app.pinnedRef?.isOpen()), badge: document.getElementById('pinned-ref-badge')?.textContent || '' };
+    const pinCard = document.querySelector<HTMLElement>('.pinned-ref-card');
+    const cropPage = Number(pinCard?.dataset.cropPage || '0');
+    const cropYtop = Number(pinCard?.dataset.cropYtop || '0');
+    const cropYbot = Number(pinCard?.dataset.cropYbot || '0');
+    report.tests.pinnedReference = {
+      open: Boolean(app.pinnedRef?.isOpen()),
+      badge: document.getElementById('pinned-ref-badge')?.textContent || '',
+      cropPage, cropYtop, cropYbot,
+      cropTargetedTheoremOk: cropPage === 1 && cropYtop >= 375 && cropYbot > cropYtop + 40 && cropYbot <= 475,
+    };
     app.pinnedRef?.close();
   }
 
@@ -591,6 +617,50 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     lspAvailable: lspStat.available, lspRunning: lspStat.running,
     envDiagHasFormatAndLsp: diagNames.includes('latexindent') && diagNames.includes('texlab'),
     defaultHttpModelVal, updated2026ModelsOk: defaultHttpModelVal === 'gpt-6.2-sol' && presetOpts.includes('gpt-6.2-sol') && presetOpts.includes('gpt-6.2-astra'),
+  };
+
+  // 18. v2.7.5 Maturity & Ultra-Modern Polish Checks
+  const pfMain = analyzeManuscriptPreflight({ texSource: buf1Orig });
+  const preflightRefCountOk = pfMain.stats.refs >= 1 && pfMain.stats.labels >= 2;
+  // Verify Settings capsule switch radius, indent searchability, empty search state & v2.7 version
+  await app.openSettings('general'); await sleep(120);
+  const swEl = document.querySelector<HTMLInputElement>('.toggle-row input[type="checkbox"]');
+  const capsuleSwitchRadiusOk = Boolean(swEl && parseFloat(getComputedStyle(swEl).borderTopLeftRadius || '0') >= 9);
+  const setSearch = document.getElementById('settings-search') as HTMLInputElement | null;
+  let settingsIndentSearchOk = false, settingsEmptySearchOk = false, settingsVersion27Ok = false;
+  if (setSearch) {
+    setSearch.value = '缩进'; setSearch.dispatchEvent(new Event('input')); await sleep(60);
+    settingsIndentSearchOk = (document.getElementById('settings-page')?.textContent || '').includes('缩进');
+    setSearch.value = 'zzzz_no_setting_match'; setSearch.dispatchEvent(new Event('input')); await sleep(60);
+    settingsEmptySearchOk = Boolean(document.querySelector('#settings-page .settings-empty'));
+    setSearch.value = ''; setSearch.dispatchEvent(new Event('input'));
+  }
+  app.settingsModal?.setTab('advanced'); await sleep(60);
+  settingsVersion27Ok = (document.getElementById('settings-page')?.textContent || '').includes('TeXline 2.7');
+  app.closeSettings();
+  // Verify modal Escape layering (Esc closes top modal ONLY, leaving underlying drawer open)
+  const { mountModal } = await import('./ui/dom');
+  const cdLayer = await app.ensureCollabDrawer();
+  cdLayer.open('comments'); await sleep(80);
+  const topM = mountModal({ boxStyle: 'width:320px;height:120px', html: '<div style="padding:14px">Layer Test</div>' });
+  await sleep(60);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await sleep(60);
+  const modalClosedOnlyOk = !topM.backdrop.isConnected && cdLayer.isVisible();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await sleep(60);
+  const secondEscClosedDrawerOk = !cdLayer.isVisible();
+  // Verify unified AI composer & dirty dot marker
+  const agLayer = await app.ensureAgentDrawer();
+  agLayer.open('assist'); await sleep(100);
+  const agentUnifiedComposerOk = Boolean(document.querySelector('.ag-composer-shell #ag-prompt-in') && document.querySelector('.ag-composer-shell #ag-send'));
+  agLayer.close();
+  const dirtyDotUiOk = Boolean(document.getElementById('file-dirty')?.classList.contains('dirty-dot') && (document.getElementById('file-dirty')?.textContent || '') === '');
+
+  report.tests.v275MaturityPolish = {
+    preflightRefCountOk, capsuleSwitchRadiusOk, settingsIndentSearchOk, settingsEmptySearchOk, settingsVersion27Ok,
+    modalEscapeLayeringOk: modalClosedOnlyOk && secondEscClosedDrawerOk,
+    agentUnifiedComposerOk, dirtyDotUiOk,
   };
 
   await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'verify_report.json'), text: JSON.stringify(report, null, 2) });

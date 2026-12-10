@@ -459,7 +459,7 @@ class TeXEditorApp {
         <div class="top-resize-strip" id="top-resize-strip"></div>
         <header class="chrome-top" id="chrome-top">
           <button class="tb-btn" id="btn-sidebar" aria-controls="sidebar" aria-pressed="true">${ICONS.sidebar}</button>
-          <button class="title-file-btn" id="btn-file-tree">${ICONS.doc}<span class="title-file-name" id="file-name">未命名.tex</span><span class="title-dirty" id="file-dirty" style="display:none">*</span>${ICONS.chevron}</button>
+          <button class="title-file-btn" id="btn-file-tree">${ICONS.doc}<span class="title-file-name" id="file-name">未命名.tex</span><span class="title-dirty dirty-dot" id="file-dirty" style="display:none" aria-label="未保存"></span>${ICONS.chevron}</button>
           <span class="chrome-rule" id="scope-rule" aria-hidden="true"></span>
           <button class="tb-btn primary-text" id="btn-scope"><span id="scope-label">全文</span>${ICONS.chevron}</button>
           <button class="tb-btn" id="btn-find">${ICONS.search}</button>
@@ -510,7 +510,7 @@ class TeXEditorApp {
           </div>
           <div class="focus-capsule focus-island-pill" id="focus-island-pill">
             ${ICONS.doc}<span class="focus-file-slot" id="focus-file-slot" data-name="未命名.tex"><span id="focus-island-title">未命名.tex</span></span>
-            <span class="focus-island-dirty" id="focus-island-dirty" style="display:none">*</span>
+            <span class="focus-island-dirty dirty-dot" id="focus-island-dirty" style="display:none" aria-label="未保存"></span>
             <span class="focus-island-sep" id="focus-island-sep" style="display:none">›</span><span class="focus-island-sec" id="focus-island-sec" style="display:none"></span>
           </div>
           <div class="focus-capsule focus-cap-right"><button class="win-btn" id="focus-win-min">${ICONS.min}</button><button class="win-btn" id="focus-win-max">${ICONS.max}</button><button class="win-btn close" id="focus-win-close">${ICONS.close}</button></div>
@@ -722,6 +722,7 @@ class TeXEditorApp {
     };
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        if (document.querySelector('body > .modal-backdrop.visible')) return;
         if (this.paletteBackdrop.classList.contains('visible')) return this.closeCommandPalette();
         if (this.settingsModal?.isOpen()) return this.settingsModal.close();
         if (this.findBar?.isOpen()) return this.findBar.close();
@@ -989,12 +990,12 @@ class TeXEditorApp {
     let activeEl: HTMLElement | null = null;
     const closeTitle = tr(this.lang, 'tabCloseTitle');
     for (const buf of this.openBuffers) {
-      const isAct = buf.id === this.activeBufferId, { base, dirPrefix } = this.getBufferDisplayName(buf, dups);
+      const isAct = buf.id === this.activeBufferId, isDirty = this.isBufferDirty(buf), { base, dirPrefix } = this.getBufferDisplayName(buf, dups);
       const tab = document.createElement('div');
-      tab.className = `buffer-tab${isAct ? ' active' : ''}`;
+      tab.className = `buffer-tab${isAct ? ' active' : ''}${isDirty ? ' is-dirty' : ''}`;
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(isAct));
       tab.dataset.bufferId = buf.id; tab.title = buf.filePath || base;
-      tab.innerHTML = `<span class="buffer-tab-name">${dirPrefix ? `<span class="buffer-tab-dir">${escHtml(dirPrefix)}</span>` : ''}${escHtml(base)}</span>${this.isBufferDirty(buf) ? '<span class="buffer-tab-dirty">*</span>' : ''}<button type="button" class="buffer-tab-close" title="${closeTitle}" aria-label="${closeTitle}">${ICONS.close}</button>`;
+      tab.innerHTML = `<span class="buffer-tab-name">${dirPrefix ? `<span class="buffer-tab-dir">${escHtml(dirPrefix)}</span>` : ''}${escHtml(base)}</span><span class="buffer-tab-tail">${isDirty ? '<span class="buffer-tab-dirty dirty-dot" aria-label="未保存"></span>' : ''}<button type="button" class="buffer-tab-close" title="${closeTitle}" aria-label="${closeTitle}">${ICONS.close}</button></span>`;
       tab.querySelector('.buffer-tab-close')!.addEventListener('click', (ev) => { ev.stopPropagation(); void this.closeBuffer(buf.id); });
       tab.addEventListener('click', () => { if (!isAct) void this.switchToBuffer(buf.id); });
       tab.addEventListener('auxclick', (ev) => { if (ev.button === 1) { ev.preventDefault(); void this.closeBuffer(buf.id); } });
@@ -1985,6 +1986,7 @@ class TeXEditorApp {
   public async openPreflightCheck(): Promise<void> {
     const { openPreflightModal } = await import('./features/article/preflightModal');
     openPreflightModal({
+      lang: this.lang,
       fileName: this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex' : tr(this.lang, 'untitled'),
       getDocVersion: () => this.editor.getDocVersion(),
       getInput: async () => {

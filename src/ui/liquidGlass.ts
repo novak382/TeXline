@@ -143,10 +143,10 @@ function syncElementLens(el: HTMLElement): void {
   const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill');
   const isToast = el.classList.contains('toast');
   const isDark = isToast || Boolean(el.closest('.shell.pdf-night-mode'));
-  const [bezel, blurPx, spec] = isModal ? [24, 3.0, 0.92] : isPalette ? [24, 2.0, 1.0]
-    : isMenu ? [Math.min(20, h * 0.30), 1.7, 1.0] : isFindBar ? [Math.min(18, h * 0.36), 1.2, 1.0]
-    : isDock ? [Math.min(18, h * 0.46), 1.4, 1.0]
-    : isToast ? [Math.min(14, h * 0.45), 1.2, 0.78] : [Math.min(15, h * 0.48), 0.9, 1.0];
+  const [bezel, blurPx, spec] = isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]
+    : isMenu ? [Math.min(20, h * 0.30), 2.4, 0.96] : isFindBar ? [Math.min(18, h * 0.36), 1.8, 0.98]
+    : isDock ? [Math.min(18, h * 0.46), 1.8, 0.98]
+    : isToast ? [Math.min(14, h * 0.45), 1.5, 0.78] : [Math.min(15, h * 0.48), 1.2, 1.0];
   const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isDark);
   if (elAppliedKey.get(el) !== bundle.key) { el.style.setProperty('--lg-lens-url', `url(#${bundle.filterId})`); elAppliedKey.set(el, bundle.key); }
 }

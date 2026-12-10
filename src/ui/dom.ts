@@ -40,12 +40,17 @@ export function mountModal(opts: {
 
   let closed = false;
   const onKey = (ev: KeyboardEvent) => {
-    if (opts.closeOnEsc !== false && ev.key === 'Escape') { ev.preventDefault(); close(); }
+    if (opts.closeOnEsc === false || ev.key !== 'Escape') return;
+    const visibleModals = Array.from(document.querySelectorAll('body > .modal-backdrop.visible'));
+    if (visibleModals.length && visibleModals[visibleModals.length - 1] !== backdrop) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    close();
   };
   const close = () => {
     if (closed) return;
     closed = true;
-    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('keydown', onKey, true);
     backdrop.remove();
     opts.onClose?.();
     if (prevFocus?.isConnected) prevFocus.focus();
@@ -53,6 +58,6 @@ export function mountModal(opts: {
   if (opts.closeOnBackdrop !== false) {
     backdrop.addEventListener('mousedown', (ev) => { if (ev.target === backdrop) close(); });
   }
-  window.addEventListener('keydown', onKey);
+  window.addEventListener('keydown', onKey, true);
   return { backdrop, box, close };
 }

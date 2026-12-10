@@ -73,8 +73,11 @@ export async function renderCroppedDestPreview(
   getPage: (p: number) => Promise<pdfjsLib.PDFPageProxy>,
   dest: PdfResolvedDest,
   baseScale: number,
+  onTask?: (task: pdfjsLib.RenderTask | null) => void,
 ): Promise<CroppedDestPreview | null> {
-  const page = await getPage(dest.pageNum);
+  if ((doc as any).destroyed) return null;
+  let page: pdfjsLib.PDFPageProxy;
+  try { page = await getPage(dest.pageNum); } catch { return null; }
   const vp1 = page.getViewport({ scale: 1.0 });
   const dpr = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
   const cssScale = Math.min(1.65, Math.max(1.22, baseScale * 1.06));
@@ -107,12 +110,14 @@ export async function renderCroppedDestPreview(
   ctx.fillRect(0, 0, sliceW, sliceH);
 
   const vpRender = page.getViewport({ scale: renderScale });
-  await page.render({
+  const renderTask = page.render({
     canvasContext: ctx,
     viewport: vpRender,
     transform: [1, 0, 0, 1, 0, -sliceTopCss * dpr],
     canvas: off,
-  } as any).promise;
+  } as any);
+  onTask?.(renderTask);
+  try { await renderTask.promise; } catch { return null; } finally { onTask?.(null); }
 
   // Content-aware pixel ink scan to frame equations / theorems / citations tightly
   const data = ctx.getImageData(0, 0, sliceW, sliceH).data;
@@ -279,6 +284,7 @@ export class PdfLinkHoverPopover {
   private hoverTimer: number | null = null;
   private hideTimer: number | null = null;
   private reqToken = 0;
+  private activeRenderTask: pdfjsLib.RenderTask | null = null;
   private activeDest: PdfResolvedDest | null = null;
   private activeAnchor: HTMLElement | null = null;
   private pointerOnCard = false;
@@ -320,6 +326,7 @@ export class PdfLinkHoverPopover {
   public hideNow(): void {
     this.clearTimers();
     this.reqToken++;
+    if (this.activeRenderTask) { try { this.activeRenderTask.cancel(); } catch { /* ignore */ } this.activeRenderTask = null; }
     this.activeDest = null;
     if (this.activeAnchor) { this.activeAnchor.classList.remove('is-previewing'); this.activeAnchor = null; }
     this.pointerOnCard = false;
@@ -347,12 +354,16 @@ export class PdfLinkHoverPopover {
   public async showForDest(anchor: HTMLElement, rawDest: string | unknown[]): Promise<boolean> {
     if (this.hooks.isSuppressed?.()) return false;
     const doc = this.hooks.getDoc();
-    if (!doc || !anchor.isConnected) return false;
+    if (!doc || (doc as any).destroyed || !anchor.isConnected) return false;
     const token = ++this.reqToken;
+    if (this.activeRenderTask) { try { this.activeRenderTask.cancel(); } catch { /* ignore */ } this.activeRenderTask = null; }
     const dest = await resolvePdfDestination(doc, rawDest);
     if (!dest || token !== this.reqToken || !anchor.isConnected || this.hooks.isSuppressed?.()) return false;
 
-    const preview = await renderCroppedDestPreview(doc, this.hooks.getPage, dest, this.hooks.getScale());
+    const preview = await renderCroppedDestPreview(doc, this.hooks.getPage, dest, this.hooks.getScale(), (t) => {
+      if (token === this.reqToken) this.activeRenderTask = t;
+      else if (t) { try { t.cancel(); } catch { /* ignore */ } }
+    });
     if (!preview || token !== this.reqToken || !anchor.isConnected || this.hooks.isSuppressed?.()) return false;
 
     const lang = this.hooks.getLang();
@@ -440,6 +451,7 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
       el.addEventListener('dblclick', (ev) => { if (!ev.ctrlKey && !ev.metaKey) ev.stopPropagation(); });
     } else if (typeof a.url === 'string' && /^(https?:\/\/|mailto:)/i.test(a.url)) {
       el.dataset.externalUrl = a.url;
+      el.rel = 'noopener noreferrer';
       el.title = a.url;
       el.addEventListener('click', (ev) => {
         if (ev.ctrlKey || ev.metaKey || isSuppressed?.()) return;

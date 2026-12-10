@@ -53,6 +53,10 @@ export class SettingsModalController {
     this.backdrop.querySelector('#settings-save')!.addEventListener('click', () => { this.onSave({ ...this.draft }); this.close(); });
     this.backdrop.querySelector('#settings-reset')!.addEventListener('click', () => this.resetActiveTab());
     this.searchInput.addEventListener('input', () => this.renderPage());
+    this.backdrop.querySelector('.settings-box')!.addEventListener('keydown', (ev: Event) => {
+      const ke = ev as KeyboardEvent;
+      if ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's') { ke.preventDefault(); this.onSave({ ...this.draft }); this.close(); }
+    });
   }
 
   open(current: AppSettings, initialTab: SettingsTabId = 'general'): void {
@@ -168,6 +172,12 @@ export class SettingsModalController {
           r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) this.draft.indentWidth = Math.max(2, Math.min(8, v)); });
         });
         def.card.appendChild(det);
+      } else {
+        toggle(def.card, tr(l, 'setAutoIndent'), this.draft.autoIndent, (v) => (this.draft.autoIndent = v));
+        row(def.card, '缩进宽度 indent', (r) => {
+          r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'setIndentWidth')}</span><input class="settings-num" type="number" min="2" max="8" step="1" value="${this.draft.indentWidth}" /></div>`;
+          r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) this.draft.indentWidth = Math.max(2, Math.min(8, v)); });
+        });
       }
       def.commit();
 
@@ -248,12 +258,18 @@ export class SettingsModalController {
     if (showTab('advanced')) {
       const adv = section(tr(l, 'setSecAdvanced'));
       const rows: [string, string][] = l === 'en'
-        ? [['Version', 'TeXline 2.6'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
-        : [['版本', 'TeXline 2.6'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
+        ? [['Version', 'TeXline 2.7'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
+        : [['版本', 'TeXline 2.7'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
       for (const [k, v] of rows) row(adv.card, `${k} ${v}`, (r) => {
         r.innerHTML = `<div class="settings-field-row" style="align-items:baseline"><span class="settings-field-label" style="flex:0 0 88px;color:var(--ink-secondary)">${k}</span><span style="font-size:12.4px;color:var(--ink-primary);text-align:right;font-family:var(--editor-font)">${v}</span></div>`;
       });
       adv.commit();
+    }
+    if (q && this.pageEl.childElementCount === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'settings-empty';
+      empty.textContent = l === 'en' ? 'No matching settings' : '未找到匹配的设置项';
+      this.pageEl.appendChild(empty);
     }
   }
 

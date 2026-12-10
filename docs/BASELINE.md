@@ -1,5 +1,17 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.7.5 全界面超现代视觉精修、固定查阅 DPI 裁切修复与边界可靠性加固（已安装）
+
+- **全界面超现代视觉与微交互升级（[theme.css](../src/styles/theme.css)、[liquidGlass.ts](../src/ui/liquidGlass.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[main.ts](../src/main.ts)、[settingsModal.ts](../src/ui/settingsModal.ts)）：**
+  - **液态玻璃光学对比度校准：** 保持周边物理 Snell 折射与色散边缘不变，微调菜单/命令面板/弹窗/抽屉的内部雾度与高斯模糊，彻底消除右键菜单和命令面板叠在密集源码上时的背景透字干扰；
+  - **统一几何圆角、胶囊开关与多标签精修：** 将设置页开关由旧式方角升级为 `999px` 钴蓝弹簧胶囊开关，移除设置左栏冗余外框并升级无匹配搜索空态、`缩进` 搜索可见性与 `TeXline 2.7` 版本号及 `Ctrl+S` 保存；全应用顶栏按键、按钮、输入框与分段控件统一至 7–11px 同心圆角并升级胶囊滚动条；多文件标签与顶栏脏标记由原始 `*` 升级为 6px 钴蓝圆点（标签悬停原地切换为 `×`），活动标签改以 2px 钴蓝顶边平滑融入纯白画布，侧栏与 Beamer 活动项改用内缩钴蓝细条；
+  - **一体化 AI 输入壳与分段协作抽屉：** AI 助手底部重构为单壳圆角输入区（`.ag-composer-shell`），把多行输入框、内联模型/强度/Fast 控制条与发送键收进同一现代容器；协作审阅顶栏切换为分段轨道样式；
+- **高频边界缺陷与底层可靠性修复：**
+  - **根治固定查阅（[pinnedRefPanel.ts](../src/features/article/pinnedRefPanel.ts)）150% DPI 错位与裁切腰斩：** 定位并修复旧版把 `scale * dpr` 重复传入 `renderPdfPageToCanvas` 导致 150% DPI 下裁切坐标上偏 1.5 倍误落到上方公式的缺陷，改用多行正文优先 SyncTeX 采样（过滤 `\begin{theorem}` 宏行向上回退）与像素行间空白对齐扫描，精准框住目标定理且零字符腰斩；
+  - **PDF 查找循环、双击选词解耦与精确坐标（[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[pdfLinkPreview.ts](../src/pdf/pdfLinkPreview.ts)）：** PDF 查找升级为多页循环翻找（`Enter` / `Shift+Enter`）加透明文字层命中高亮及关闭清空；双击文字层词汇放行原生选词与悬浮胶囊（`Ctrl+点击` 及空白/公式区双击继续触发反向 SyncTeX）；批注框选与徽标定位改用真实 `pageMeta.scale`（彻底消除非 A4 页面偏移）；返回键 `<` 同步历史栈禁用态并支持 `Alt+←`、切换不同 PDF 自动清空历史栈；快速划过超链接时主动取消过期离屏渲染任务；
+  - **弹窗 `Escape` 分层防穿透与稿件检查双语/计数（[dom.ts](../src/ui/dom.ts)、[preflightAnalyzer.ts](../src/features/article/preflightAnalyzer.ts)、[preflightModal.ts](../src/features/article/preflightModal.ts)）：** 模态弹窗在捕获阶段仅关闭最顶层遮罩并阻断穿透，不再误关下层抽屉或查找栏；稿件检查补齐 `\ref`/`\eqref` 引用计数与中英双语界面；
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,577,390 字节，SHA-256 `FDF870FF1D2F67ADDE2EF2264F72465A5DE711F87C9443D8A8260C5F72C5F5CA`，308 份 `dist/` 资源全一致，前后端编译零警告）在 150% DPI 隔离隐藏桌面通过全部自动化断言，含新增的 `cropTargetedTheoremOk = true`（`cropPage = 1`、`cropYtop = 389`、`cropYbot = 459`）、`pdfFindCycleOk = true` 与 `v275MaturityPolish` 全部 8 项断言，并经 14 张核心界面截屏目检确认（隐藏桌面未替代物理鼠标悬停/拖选、真实系统剪贴板与输入法、前台 DWM 合成及双屏实机体验）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v275-20261211-055034\installed-before`，未新增快捷方式）；项目目录实测 **0.180 GB**。
+
 ## 2026-12-11 2.7.0 PDF 超链接精准裁剪悬停预览、透明文字层选区与源码 `\eqref` 跨文件 KaTeX 预读（已安装）
 
 - **PDF 与 Beamer 超链接悬停预览及点击跳转/返回：** 新增共享模块 [pdfLinkPreview.ts](../src/pdf/pdfLinkPreview.ts) 并集成至 [pdfViewer.ts](../src/pdf/pdfViewer.ts) 与 [beamerMode.ts](../src/features/beamer/beamerMode.ts)，为每页按需挂载基于 PDF.js `getAnnotations({ intent: 'display' })` 的热区层（`.pdf-link-layer`），并保持 100% 原样 TeX 字体保真：

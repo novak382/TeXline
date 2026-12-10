@@ -284,13 +284,13 @@ export class AgentDrawerController {
       ${hasFast ? `<button type="button" class="ag-mini-toggle${ctl.tier === 'fast' ? ' active' : ''}" id="ag-inline-tier" title="${en ? 'Speed tier' : '速度档位'}">${ctl.tier === 'fast' ? 'Fast' : (en ? 'Normal' : '标准')}</button>` : ''}
     </div>` : '';
 
-    body.innerHTML = `<div class="ag-status-strip"><button type="button" class="ag-engine-chip" id="ag-switch-acct"><span>${escHtml(BACKEND_LABELS[cfg.backend])}</span><span class="ag-state-lbl">${ready ? (en ? 'Connected' : '已连接') : (en ? 'Sign in' : '登录')}</span></button><span class="sd-meta">${escHtml(en ? ctx.scopeLabelEn : ctx.scopeLabelZh)}${escHtml(diagChip)}</span></div>
+    body.innerHTML = `<div class="ag-status-strip"><button type="button" class="ag-engine-chip" id="ag-switch-acct"><span>${escHtml(BACKEND_LABELS[cfg.backend])}</span><span class="ag-state-lbl">${ready ? (en ? 'Connected' : '已连接') : (en ? 'Sign in' : '登录')}</span></button><div class="ag-strip-right"><span class="sd-meta">${escHtml(en ? ctx.scopeLabelEn : ctx.scopeLabelZh)}${escHtml(diagChip)}</span>${this.entries.length ? `<button type="button" class="sd-link-btn" id="ag-clear">${en ? 'Clear' : '清空'}</button>` : ''}</div></div>
       <div class="ag-quick-grid"><button type="button" class="ag-quick-btn" data-q="fix">${en ? 'Fix error' : '修复报错'}</button><button type="button" class="ag-quick-btn" data-q="polish">${en ? 'Polish prose' : '润色文字'}</button><button type="button" class="ag-quick-btn" data-q="audit">${en ? 'Check proof' : '核查推导'}</button><button type="button" class="ag-quick-btn" data-q="draft">${en ? 'Table / equation' : '表格 / 公式'}</button></div>
       <div class="ag-feed" id="ag-feed">${this.entries.map((e) => {
         const streaming = e.id === this.activeEntryId && Boolean(this.activeJobId), pc = e.patches?.length || 0;
         return `<div class="ag-msg role-${e.role}">${e.backendLabel ? `<div class="sd-meta" style="margin-bottom:4px">${escHtml(e.backendLabel)}${streaming ? (en ? ' · Working…' : ' · 工作中…') : ''}</div>` : ''}<div class="ag-msg-text" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || (streaming ? '…' : ''))}</div>${pc ? `<div class="ag-patch-card"><div class="ag-patch-head"><span>${en ? `${pc} edit(s)` : `${pc} 处修订`}</span><button type="button" class="btn-primary sd-btn-sm" data-apply-entry="${escHtml(e.id)}" ${e.sentToReview ? 'disabled' : ''}>${e.sentToReview ? (en ? 'Added' : '已添加') : (en ? 'Review' : '审阅')}</button></div></div>` : ''}</div>`;
       }).join('')}</div>
-      <div class="ag-composer"><textarea id="ag-prompt-in" class="sd-textarea" rows="3" placeholder="${en ? 'Ask AI…' : '输入指令…'}"></textarea>${ctrlBarHtml}<div class="sd-composer-foot"><button type="button" class="sd-link-btn" id="ag-clear">${en ? 'Clear' : '清空'}</button>${this.activeJobId ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${en ? 'Stop' : '停止'}</button>` : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${en ? 'Send' : '发送'}</button>`}</div></div>`;
+      <div class="ag-composer"><div class="ag-composer-shell"><textarea id="ag-prompt-in" class="ag-prompt-ta" rows="2" placeholder="${en ? 'Ask AI…' : '输入指令…'}"></textarea><div class="ag-composer-bar">${ctrlBarHtml}<div class="ag-composer-acts">${this.activeJobId ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${en ? 'Stop' : '停止'}</button>` : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${en ? 'Send' : '发送'}</button>`}</div></div></div></div>`;
 
     const ta = body.querySelector<HTMLTextAreaElement>('#ag-prompt-in')!;
     ta.value = this.draftPrompt; ta.oninput = () => { this.draftPrompt = ta.value; };
@@ -315,7 +315,7 @@ export class AgentDrawerController {
     });
 
     body.querySelector<HTMLElement>('#ag-switch-acct')!.onclick = () => { this.view = 'accounts'; this.render(); void this.refreshConnections(); };
-    body.querySelector<HTMLElement>('#ag-clear')!.onclick = () => { if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId }); this.activeJobId = this.activeEntryId = null; this.entries = []; this.draftPrompt = ''; this.render(); };
+    body.querySelector<HTMLElement>('#ag-clear')?.addEventListener('click', () => { if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId }); this.activeJobId = this.activeEntryId = null; this.entries = []; this.draftPrompt = ''; this.render(); });
     body.querySelector<HTMLElement>('#ag-stop')?.addEventListener('click', () => { if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId }); });
     const sendNow = () => { const v = ta.value.trim(); if (v && !this.activeJobId) void this.runPrompt(v); };
     body.querySelector<HTMLElement>('#ag-send')?.addEventListener('click', sendNow);

@@ -40,6 +40,7 @@ export class PdfWindowApp {
   private shellEl!: HTMLElement;
   private bodyEl!: HTMLElement;
   private titleNameEl!: HTMLElement;
+  private navBackBtn!: HTMLButtonElement;
   private maxBtn!: HTMLButtonElement;
   private loupeBtn!: HTMLButtonElement;
   private recompileBtn!: HTMLButtonElement;
@@ -93,6 +94,7 @@ export class PdfWindowApp {
         this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
       },
+      onHistoryChange: (canBack) => { this.navBackBtn.disabled = !canBack; },
       onOpenExternalUrl: (url) => { bridge.invoke('shell.openExternal', { url }).catch(() => {}); },
       getLang: () => this.lang,
       isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
@@ -118,20 +120,38 @@ export class PdfWindowApp {
       await this.applySavedReadingState(st);
     });
     bridge.on('pdf.stale', (ev: { stale?: boolean }) => this.setStale(Boolean(ev?.stale)));
-    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean }) => {
+    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false }) => {
+      if (ev?.demoFind !== undefined) {
+        if (ev.demoFind === false) {
+          this.toggleFindBar(false);
+          bridge.invoke('window.pdfReportState', { verifyKind: 'pdfFindClear', hitsLeft: document.querySelectorAll('.pdf-find-hit').length }).catch(() => {});
+          return;
+        }
+        this.toggleFindBar(true);
+        this.findInputEl.value = ev.demoFind;
+        void this.viewer.findText(ev.demoFind, 1).then((r) => {
+          this.findStatusEl.textContent = r.matches > 0
+            ? (this.lang === 'en' ? `${r.currentIdx}/${r.matches} · p.${r.currentPage}` : `${r.currentIdx}/${r.matches} · 第 ${r.currentPage} 页`)
+            : tr(this.lang, 'findNoMatch');
+          bridge.invoke('window.pdfReportState', {
+            verifyKind: 'pdfFind', ...r, hitsCount: document.querySelectorAll('.pdf-find-hit').length,
+          }).catch(() => {});
+        });
+        return;
+      }
       if (ev?.demoGoPage) { this.viewer.goToPage(ev.demoGoPage, true); return; }
       if (ev?.demoClickLink) {
         const beforePage = this.viewer.getCurrentPageNumber();
         const clicked = this.viewer.demoClickLink(ev.demoClickLink);
         window.setTimeout(() => {
-          bridge.invoke('window.pdfReportState', { verifyKind: 'linkJump', clicked, beforePage, afterPage: this.viewer.getCurrentPageNumber() }).catch(() => {});
+          bridge.invoke('window.pdfReportState', { verifyKind: 'linkJump', clicked, beforePage, afterPage: this.viewer.getCurrentPageNumber(), navBackDisabled: this.navBackBtn.disabled }).catch(() => {});
         }, 420);
         return;
       }
       if (ev?.demoGoBack) {
         const ok = this.viewer.goBack();
         window.setTimeout(() => {
-          bridge.invoke('window.pdfReportState', { verifyKind: 'linkBack', ok, afterPage: this.viewer.getCurrentPageNumber() }).catch(() => {});
+          bridge.invoke('window.pdfReportState', { verifyKind: 'linkBack', ok, afterPage: this.viewer.getCurrentPageNumber(), navBackDisabled: this.navBackBtn.disabled }).catch(() => {});
         }, 420);
         return;
       }
@@ -303,6 +323,7 @@ export class PdfWindowApp {
     </div>`;
     const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
     this.shellEl = $('shell'); this.bodyEl = $('pdf-window-body'); this.titleNameEl = $('pdf-title-name');
+    this.navBackBtn = $('btn-nav-back') as HTMLButtonElement; this.navBackBtn.disabled = true;
     this.maxBtn = $('win-max'); this.loupeBtn = $('btn-pdf-loupe'); this.recompileBtn = $('btn-pdf-recompile');
     this.moreBtn = $('btn-more-menu'); this.stalePillBtn = $('pdf-stale-pill'); this.annSegEl = $('pdf-ann-seg');
     this.annOrigBtn = $('btn-ann-orig'); this.annViewBtn = $('btn-ann-view'); this.findBarEl = $('pdf-find-bar');
@@ -445,6 +466,10 @@ export class PdfWindowApp {
       if (this.marqueeArmed || this.mouseTool === 'grab' || this.loupeActive) return;
       window.requestAnimationFrame(() => this.inspectTextSelection());
     });
+    scrollEl.addEventListener('dblclick', () => {
+      if (this.marqueeArmed || this.mouseTool === 'grab' || this.loupeActive) return;
+      window.requestAnimationFrame(() => this.inspectTextSelection());
+    });
     this.selPillEl.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
     this.selCopyBtn.onclick = async () => {
       const p = this.pendingSelection; if (!p) return;
@@ -493,17 +518,22 @@ export class PdfWindowApp {
       if (!marquee) return;
       const m = marquee; marquee = null; this.marqueeArmed = false; scrollEl.classList.remove('marquee-active');
       const r = m.wrap.getBoundingClientRect(), cx = Math.max(0, Math.min(r.width, ev.clientX - r.left)), cy = Math.max(0, Math.min(r.height, ev.clientY - r.top));
-      m.rectEl.remove(); const scale = r.width / 595.28;
+      m.rectEl.remove(); const scale = this.viewer.getPageMeta(m.page)?.scale || (r.width / 595.28);
       this.annManager.openComposerPopover({ anchorX: ev.clientX, anchorY: ev.clientY, page: m.page, xPt: Math.min(m.sx, cx) / scale, yPt: Math.min(m.sy, cy) / scale, wPt: Math.max(12, Math.abs(cx - m.sx)) / scale, hPt: Math.max(12, Math.abs(cy - m.sy)) / scale, excerpt: `[第 ${m.page} 页框选区域]` });
     });
 
-    const runFind = async () => {
-      const q = this.findInputEl.value; if (!q.trim()) { this.findStatusEl.textContent = ''; return; }
-      const r = await this.viewer.findText(q);
-      this.findStatusEl.textContent = r.matches > 0 ? (this.lang === 'en' ? `${r.matches} page(s) · p.${r.firstPage}` : `${r.matches} 页匹配 · 第 ${r.firstPage} 页`) : tr(this.lang, 'findNoMatch');
+    const runFind = async (dir: 1 | -1 = 1) => {
+      const q = this.findInputEl.value; if (!q.trim()) { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; return; }
+      const r = await this.viewer.findText(q, dir);
+      this.findStatusEl.textContent = r.matches > 0
+        ? (this.lang === 'en' ? `${r.currentIdx}/${r.matches} · p.${r.currentPage}` : `${r.currentIdx}/${r.matches} · 第 ${r.currentPage} 页`)
+        : tr(this.lang, 'findNoMatch');
     };
-    on('pdf-find-go', 'click', runFind);
-    this.findInputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') void runFind(); if (e.key === 'Escape') this.toggleFindBar(false); });
+    on('pdf-find-go', 'click', () => void runFind(1));
+    this.findInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); void runFind(e.shiftKey ? -1 : 1); }
+      if (e.key === 'Escape') this.toggleFindBar(false);
+    });
     on('pdf-find-close', 'click', () => this.toggleFindBar(false));
     this.pageInputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const n = parseInt(this.pageInputEl.value, 10); if (!Number.isNaN(n)) this.viewer.goToPage(n); this.pageInputEl.blur(); } });
     window.addEventListener('mousedown', (e) => {
@@ -516,6 +546,11 @@ export class PdfWindowApp {
       if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && !ev.repeat) { this.altHeld = true; this.viewer.hideLinkPreview(); this.hideSelectionPill(); if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY); }
       if (ev.key === 'Escape') { this.closePopovers(); this.toggleFindBar(false); this.viewer.hideLinkPreview(); this.hideSelectionPill(); window.getSelection()?.removeAllRanges(); if (this.loupePinned) this.setLoupePinned(false); this.marqueeArmed = false; scrollEl.classList.remove('marquee-active'); }
       if (ev.key === 'F11') { ev.preventDefault(); bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}); }
+      if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); this.viewer.goBack(); }
+      if (mod && k === 'c' && this.pendingSelection && !this.isCompiling && !this.isStale) {
+        this.statusLeftEl.textContent = this.lang === 'en' ? 'Copied' : '已复制';
+        window.setTimeout(() => this.syncDockStatus(), 1200);
+      }
       if (mod && k === 'f') { ev.preventDefault(); this.toggleFindBar(true); }
       if (mod && k === 't') { ev.preventDefault(); bridge.invoke('window.requestCompile').catch(() => {}); }
       if (mod && (ev.key === '=' || ev.key === '+')) { ev.preventDefault(); this.viewer.zoomIn(); }
@@ -553,7 +588,8 @@ export class PdfWindowApp {
     for (const ann of this.annManager.getAnnotations()) {
       const wrap = scrollEl.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${ann.page}"]`); if (!wrap) continue;
       const badge = document.createElement('button');
-      badge.className = 'pdf-ann-badge'; badge.style.top = `${Math.max(8, Math.min(wrap.clientHeight - 28, ann.yPt * (wrap.clientWidth / 595.28)))}px`;
+      const sc = this.viewer.getPageMeta(ann.page)?.scale || (wrap.clientWidth / 595.28);
+      badge.className = 'pdf-ann-badge'; badge.style.top = `${Math.max(8, Math.min(wrap.clientHeight - 28, ann.yPt * sc))}px`;
       badge.textContent = `#${ann.id}`; badge.title = ann.comment;
       badge.onclick = (ev) => { ev.stopPropagation(); const r = badge.getBoundingClientRect(); this.annManager.openComposerPopover({ anchorX: r.left - 320, anchorY: r.top, page: ann.page, xPt: ann.xPt, yPt: ann.yPt, wPt: ann.wPt, hPt: ann.hPt, excerpt: ann.excerpt, editing: ann }); };
       wrap.appendChild(badge);
@@ -564,7 +600,11 @@ export class PdfWindowApp {
     this.maxBtn.innerHTML = max ? PDF_ICONS.restore : PDF_ICONS.max;
     this.maxBtn.title = max ? (this.lang === 'en' ? 'Restore' : '还原') : (this.lang === 'en' ? 'Maximize' : '最大化');
   }
-  private toggleFindBar(show: boolean): void { this.findBarEl.classList.toggle('visible', show); if (show) { this.findInputEl.focus(); this.findInputEl.select(); } }
+  private toggleFindBar(show: boolean): void {
+    this.findBarEl.classList.toggle('visible', show);
+    if (show) { this.findInputEl.focus(); this.findInputEl.select(); }
+    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; }
+  }
   private closePopovers(): void { [this.viewPopover, this.morePopover].forEach((p) => p.classList.remove('visible')); this.activePopover = null; }
   private placePopover(pop: HTMLElement, anchor: HTMLElement, alignRight = false): void {
     this.closePopovers(); const r = anchor.getBoundingClientRect(); pop.classList.add('visible');
