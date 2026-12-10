@@ -36,6 +36,8 @@ TexToolchain discoverTexToolchain() {
     tc.lualatex = findExeOnPath(L"lualatex.exe", dirs);
     tc.latexmk = findExeOnPath(L"latexmk.exe", dirs);
     tc.synctex = findExeOnPath(L"synctex.exe", dirs);
+    tc.bibtex = findExeOnPath(L"bibtex.exe", dirs);
+    tc.biber = findExeOnPath(L"biber.exe", dirs);
     const std::wstring& ref = !tc.xelatex.empty() ? tc.xelatex : tc.pdflatex;
     if (!ref.empty()) tc.binDir = fs::path(ref).parent_path().wstring();
     return tc;
@@ -263,6 +265,221 @@ Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int 
     return res;
 }
 
+static uint64_t fnv1aUpdate(uint64_t h, const void* data, size_t len) {
+    const auto* p = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < len; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+static std::string fnv1aHex(uint64_t h) {
+    char buf[24]; std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)h); return buf;
+}
+
+static std::string readTextFileLimited(const fs::path& p, size_t maxBytes = 2 * 1024 * 1024) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return {};
+    auto sz = fs::file_size(p, ec);
+    if (ec || sz == 0 || sz > maxBytes) return {};
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) return {};
+    std::ostringstream oss; oss << ifs.rdbuf(); return oss.str();
+}
+
+static void writeTextFileSimple(const fs::path& p, const std::string& content) {
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    if (ofs) ofs.write(content.data(), (std::streamsize)content.size());
+}
+
+static void hashFileStat(uint64_t& h, const fs::path& p) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) { const char miss = 0; h = fnv1aUpdate(h, &miss, 1); return; }
+    auto sz = fs::file_size(p, ec);
+    auto mt = fs::last_write_time(p, ec).time_since_epoch().count();
+    h = fnv1aUpdate(h, &sz, sizeof(sz));
+    h = fnv1aUpdate(h, &mt, sizeof(mt));
+}
+
+static std::string computeAuxGroupSig(const fs::path& cacheDir, const std::wstring& stem) {
+    uint64_t h = 14695981039346656037ULL;
+    bool any = false;
+    static const wchar_t* kExts[] = {L".aux", L".toc", L".lof", L".lot", L".out", L".nav", L".snm", L".idx"};
+    std::vector<fs::path> subAux;
+    for (const wchar_t* ext : kExts) {
+        fs::path fp = cacheDir / (stem + ext);
+        std::string txt = readTextFileLimited(fp);
+        if (!txt.empty()) {
+            any = true;
+            std::string tag = wideToUtf8(ext);
+            h = fnv1aUpdate(h, tag.data(), tag.size());
+            h = fnv1aUpdate(h, txt.data(), txt.size());
+            if (std::wstring(ext) == L".aux") {
+                std::istringstream iss(txt); std::string line;
+                while (std::getline(iss, line)) {
+                    auto pos = line.find("\\@input{");
+                    if (pos != std::string::npos) {
+                        auto end = line.find('}', pos + 8);
+                        if (end != std::string::npos && end > pos + 8) subAux.push_back(cacheDir / utf8ToWide(line.substr(pos + 8, end - pos - 8)));
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& sp : subAux) {
+        std::string txt = readTextFileLimited(sp);
+        if (!txt.empty()) { any = true; h = fnv1aUpdate(h, txt.data(), txt.size()); }
+    }
+    return any ? fnv1aHex(h) : std::string();
+}
+
+enum class BibKind { None, Bibtex, Biber };
+struct BibNeedInfo { BibKind kind = BibKind::None; std::string sig; bool bblExists = false; };
+
+static BibNeedInfo inspectBibNeed(const fs::path& workDir, const fs::path& cacheDir, const std::wstring& stem,
+                                  const std::string& passLog, fs::file_time_type minBcfTime) {
+    BibNeedInfo info;
+    std::error_code ec;
+    fs::path bblPath = cacheDir / (stem + L".bbl");
+    info.bblExists = fs::is_regular_file(bblPath, ec) && fs::file_size(bblPath, ec) > 0;
+
+    fs::path bcfPath = cacheDir / (stem + L".bcf");
+    if (fs::is_regular_file(bcfPath, ec) && fs::file_size(bcfPath, ec) > 0) {
+        auto bcfMt = fs::last_write_time(bcfPath, ec);
+        bool freshBcf = (!ec && bcfMt >= minBcfTime) || passLog.find("biblatex") != std::string::npos || passLog.find("Biber") != std::string::npos;
+        if (freshBcf) {
+            std::string bcf = readTextFileLimited(bcfPath);
+            if (bcf.find("<bcf:controlfile") != std::string::npos &&
+                (bcf.find("<bcf:citekey") != std::string::npos || bcf.find("<bcf:datasource") != std::string::npos)) {
+                info.kind = BibKind::Biber;
+                uint64_t h = 14695981039346656037ULL;
+                h = fnv1aUpdate(h, "biber:", 6);
+                h = fnv1aUpdate(h, bcf.data(), bcf.size());
+                static const std::regex dsRe(R"(<bcf:datasource[^>]*>([^<]+)</bcf:datasource>)");
+                for (std::sregex_iterator it(bcf.begin(), bcf.end(), dsRe), end; it != end; ++it) {
+                    std::string raw = trimStr((*it)[1].str());
+                    if (raw.empty()) continue;
+                    fs::path bp = workDir / utf8ToWide(raw);
+                    if (!fs::is_regular_file(bp, ec)) bp = workDir / utf8ToWide(raw + ".bib");
+                    hashFileStat(h, bp);
+                }
+                info.sig = fnv1aHex(h);
+                return info;
+            }
+        }
+    }
+
+    fs::path auxPath = cacheDir / (stem + L".aux");
+    std::string auxTxt = readTextFileLimited(auxPath);
+    if (!auxTxt.empty()) {
+        std::vector<std::string> allAux = {auxTxt};
+        {
+            std::istringstream iss(auxTxt); std::string line;
+            while (std::getline(iss, line)) {
+                auto pos = line.find("\\@input{");
+                if (pos != std::string::npos) {
+                    auto end = line.find('}', pos + 8);
+                    if (end != std::string::npos && end > pos + 8) {
+                        std::string sub = readTextFileLimited(cacheDir / utf8ToWide(line.substr(pos + 8, end - pos - 8)));
+                        if (!sub.empty()) allAux.push_back(std::move(sub));
+                    }
+                }
+            }
+        }
+        bool hasBibData = false, hasCitationOrStyle = false;
+        uint64_t h = 14695981039346656037ULL;
+        h = fnv1aUpdate(h, "bibtex:", 7);
+        std::vector<std::string> bibNames;
+        for (const auto& txt : allAux) {
+            std::istringstream iss(txt); std::string line;
+            while (std::getline(iss, line)) {
+                std::string t = trimStr(line);
+                if (t.rfind("\\bibdata{", 0) == 0) {
+                    hasBibData = true;
+                    h = fnv1aUpdate(h, t.data(), t.size());
+                    auto end = t.find('}', 9);
+                    if (end != std::string::npos && end > 9) {
+                        std::istringstream bss(t.substr(9, end - 9)); std::string nm;
+                        while (std::getline(bss, nm, ',')) { nm = trimStr(nm); if (!nm.empty()) bibNames.push_back(nm); }
+                    }
+                } else if (t.rfind("\\citation{", 0) == 0 || t.rfind("\\bibstyle{", 0) == 0) {
+                    hasCitationOrStyle = true;
+                    h = fnv1aUpdate(h, t.data(), t.size());
+                }
+            }
+        }
+        if (hasBibData && hasCitationOrStyle) {
+            for (const auto& nm : bibNames) {
+                fs::path bp = workDir / utf8ToWide(nm);
+                if (!fs::is_regular_file(bp, ec)) bp = workDir / utf8ToWide(nm + ".bib");
+                hashFileStat(h, bp);
+            }
+            info.kind = BibKind::Bibtex;
+            info.sig = fnv1aHex(h);
+        }
+    }
+    return info;
+}
+
+static bool hasExplicitRerunWarning(const std::string& log) {
+    static const char* kTriggers[] = {
+        "Rerun to get cross-references right",
+        "Rerun to get citations correct",
+        "Rerun to get outlines right",
+        "Rerun to get the",
+        "Label(s) may have changed",
+        "Please rerun LaTeX",
+        "Please rerun XeLaTeX",
+        "Please rerun LuaLaTeX",
+        "Rerun LaTeX",
+        "Table widths have changed",
+    };
+    for (const char* s : kTriggers) if (log.find(s) != std::string::npos) return true;
+    return false;
+}
+
+static bool hasFatalTexError(const std::string& log, DWORD exitCode, const fs::path& builtPdf) {
+    std::error_code ec;
+    if (exitCode == 0) return false;
+    if (!fs::is_regular_file(builtPdf, ec)) return true;
+    return log.find("! Emergency stop") != std::string::npos || log.find("Fatal error occurred") != std::string::npos;
+}
+
+static std::vector<wchar_t> buildEnvBlockPrepend(const std::vector<std::pair<std::wstring, std::wstring>>& prepends) {
+    struct Entry { std::wstring key, upper, val; };
+    std::vector<Entry> entries;
+    auto toUp = [](std::wstring s) { for (auto& c : s) c = (wchar_t)towupper(c); return s; };
+    if (LPWCH raw = GetEnvironmentStringsW()) {
+        for (const wchar_t* p = raw; *p; p += wcslen(p) + 1) {
+            std::wstring s(p);
+            size_t eq = s.find(L'=', s.size() > 1 && s[0] == L'=' ? 1 : 0);
+            if (eq == std::wstring::npos) continue;
+            std::wstring k = s.substr(0, eq);
+            entries.push_back({k, toUp(k), s.substr(eq + 1)});
+        }
+        FreeEnvironmentStringsW(raw);
+    }
+    for (const auto& kv : prepends) {
+        std::wstring up = toUp(kv.first);
+        bool found = false;
+        for (auto& e : entries) {
+            if (e.upper == up) {
+                e.val = kv.second + L";" + e.val;
+                if (e.val.empty() || e.val.back() != L';') e.val += L";";
+                found = true; break;
+            }
+        }
+        if (!found) entries.push_back({kv.first, up, kv.second + L";;"});
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.upper < b.upper; });
+    std::vector<wchar_t> block;
+    for (const auto& e : entries) {
+        std::wstring line = e.key + L"=" + e.val;
+        block.insert(block.end(), line.begin(), line.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
 CompileManager::~CompileManager() { stopCompile(); if (m_worker.joinable()) m_worker.join(); }
 
 void CompileManager::stopCompile() {
@@ -271,14 +488,81 @@ void CompileManager::stopCompile() {
     if (m_activeJob) TerminateJobObject(m_activeJob, 1);
 }
 
+bool CompileManager::runStep(const std::wstring& cmdLine, const std::wstring& workDir, const std::vector<wchar_t>* envBlock,
+                             std::string& outLog, DWORD& outExitCode, const std::function<void(const std::string&)>& onLogChunk) {
+    outExitCode = 1;
+    if (m_cancelRequested.load()) return false;
+    HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+    if (!hJob) { outLog = "Failed creating compiler job object\n"; return false; }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{}; jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE hRead = nullptr, hWrite = nullptr;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) { CloseHandle(hJob); outLog = "Failed creating compiler output pipe\n"; return false; }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+    HANDLE hInNul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE inheritList[2] = {hWrite, hInNul != INVALID_HANDLE_VALUE ? hInNul : hWrite};
+    DWORD inheritCnt = (hInNul != INVALID_HANDLE_VALUE) ? 2 : 1;
+    STARTUPINFOEXW siex{}; siex.StartupInfo.cb = sizeof(siex);
+    siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW; siex.StartupInfo.wShowWindow = SW_HIDE;
+    siex.StartupInfo.hStdOutput = hWrite; siex.StartupInfo.hStdError = hWrite;
+    siex.StartupInfo.hStdInput = (hInNul != INVALID_HANDLE_VALUE) ? hInNul : nullptr;
+    SIZE_T attrSize = 0; InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    std::vector<char> attrBuf(attrSize);
+    siex.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+    bool attrOk = InitializeProcThreadAttributeList(siex.lpAttributeList, 1, 0, &attrSize) &&
+                  UpdateProcThreadAttribute(siex.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritList, inheritCnt * sizeof(HANDLE), nullptr, nullptr);
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = cmdLine;
+    DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | (envBlock ? CREATE_UNICODE_ENVIRONMENT : 0);
+    LPVOID envPtr = envBlock ? const_cast<wchar_t*>(envBlock->data()) : nullptr;
+    BOOL started = attrOk && CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, flags, envPtr,
+        workDir.empty() ? nullptr : workDir.c_str(), &siex.StartupInfo, &pi);
+    if (attrOk) DeleteProcThreadAttributeList(siex.lpAttributeList);
+    CloseHandle(hWrite);
+    if (hInNul != INVALID_HANDLE_VALUE) CloseHandle(hInNul);
+    if (!started) {
+        CloseHandle(hRead); CloseHandle(hJob);
+        outLog = "Failed to launch process: " + wideToUtf8(cmdLine) + "\n";
+        return false;
+    }
+    bool assigned = AssignProcessToJobObject(hJob, pi.hProcess) != FALSE;
+    bool preCancelled = false;
+    {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        preCancelled = m_cancelRequested.load();
+        if (assigned && !preCancelled) m_activeJob = hJob;
+    }
+    if (!assigned || preCancelled) {
+        TerminateProcess(pi.hProcess, 1);
+        if (assigned) TerminateJobObject(hJob, 1);
+        CloseHandle(hRead); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(hJob);
+        if (!assigned) outLog = "Failed assigning compiler to job object\n";
+        return false;
+    }
+    ResumeThread(pi.hThread);
+
+    char buf[4096]; DWORD nRead = 0;
+    while (ReadFile(hRead, buf, sizeof(buf), &nRead, nullptr) && nRead > 0) {
+        std::string chunk(buf, nRead); outLog.append(chunk); if (onLogChunk) onLogChunk(chunk);
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &outExitCode);
+    CloseHandle(hRead); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    { std::lock_guard<std::mutex> lk(m_mutex); if (m_activeJob == hJob) m_activeJob = nullptr; }
+    if (hJob) CloseHandle(hJob);
+    return !m_cancelRequested.load();
+}
+
 bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& activeFile, const std::string& requestedEngine,
                                   bool writeBackToDocDir, std::function<void(const std::string&)> onLogChunk,
-                                  std::function<void(const CompileResult&)> onDone) {
+                                  std::function<void(const CompileResult&)> onDone, std::function<void(const std::string&)> onPhase) {
     if (m_running.exchange(true)) return false;
     m_cancelRequested.store(false);
     if (m_worker.joinable()) m_worker.join();
 
-    m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, onLogChunk = std::move(onLogChunk), onDone = std::move(onDone)]() {
+    m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, onLogChunk = std::move(onLogChunk),
+                            onDone = std::move(onDone), onPhase = std::move(onPhase)]() {
         auto t0 = std::chrono::steady_clock::now();
         CompileResult res;
         std::wstring rootFile; std::string engine;
@@ -291,73 +575,93 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             m_running.store(false); if (onDone) onDone(res); return;
         }
         fs::path rootP(rootFile), workDir = rootP.parent_path(), cacheDir = workDir / L".texline-cache";
+        std::wstring stem = rootP.stem().wstring();
         std::error_code ec; fs::create_directories(cacheDir, ec);
-        std::wstring cmdLine = quoteArg(exe) + (engine == "latexmk" ? L" -pdf" : L"") +
+        fs::path builtPdf = cacheDir / (stem + L".pdf"), builtSync = cacheDir / (stem + L".synctex.gz");
+        fs::path targetPdf = workDir / (stem + L".pdf"), targetSync = workDir / (stem + L".synctex.gz");
+        std::wstring texCmd = quoteArg(exe) + (engine == "latexmk" ? L" -pdf" : L"") +
             L" -synctex=1 -interaction=nonstopmode -file-line-error " +
             (engine == "latexmk" ? L"-outdir=" : L"-output-directory=") + quoteArg(cacheDir.wstring()) + L" " + quoteArg(rootP.filename().wstring());
 
-        HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
-        if (!hJob) { res.log = "Failed creating compiler job object\n"; m_running.store(false); if (onDone) onDone(res); return; }
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{}; jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE hRead = nullptr, hWrite = nullptr;
-        if (!CreatePipe(&hRead, &hWrite, &sa, 0)) { CloseHandle(hJob); res.log = "Failed creating compiler output pipe\n"; m_running.store(false); if (onDone) onDone(res); return; }
-        SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
-        HANDLE hInNul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        HANDLE inheritList[2] = {hWrite, hInNul != INVALID_HANDLE_VALUE ? hInNul : hWrite};
-        DWORD inheritCnt = (hInNul != INVALID_HANDLE_VALUE) ? 2 : 1;
-        STARTUPINFOEXW siex{}; siex.StartupInfo.cb = sizeof(siex);
-        siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW; siex.StartupInfo.wShowWindow = SW_HIDE;
-        siex.StartupInfo.hStdOutput = hWrite; siex.StartupInfo.hStdError = hWrite;
-        siex.StartupInfo.hStdInput = (hInNul != INVALID_HANDLE_VALUE) ? hInNul : nullptr;
-        SIZE_T attrSize = 0; InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
-        std::vector<char> attrBuf(attrSize);
-        siex.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
-        bool attrOk = InitializeProcThreadAttributeList(siex.lpAttributeList, 1, 0, &attrSize) &&
-                      UpdateProcThreadAttribute(siex.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritList, inheritCnt * sizeof(HANDLE), nullptr, nullptr);
-        PROCESS_INFORMATION pi{};
-        BOOL started = attrOk && CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, workDir.wstring().c_str(), &siex.StartupInfo, &pi);
-        if (attrOk) DeleteProcThreadAttributeList(siex.lpAttributeList);
-        CloseHandle(hWrite);
-        if (hInNul != INVALID_HANDLE_VALUE) CloseHandle(hInNul);
-        if (!started) {
-            CloseHandle(hRead); CloseHandle(hJob);
-            res.log = "Failed to launch TeX compiler: " + wideToUtf8(cmdLine) + "\n";
-            m_running.store(false); if (onDone) onDone(res); return;
-        }
-        bool assigned = AssignProcessToJobObject(hJob, pi.hProcess) != FALSE;
-        bool preCancelled = false;
-        {
-            std::lock_guard<std::mutex> lk(m_mutex);
-            preCancelled = m_cancelRequested.load();
-            if (assigned && !preCancelled) m_activeJob = hJob;
-        }
-        if (!assigned || preCancelled) {
-            TerminateProcess(pi.hProcess, 1);
-            if (assigned) TerminateJobObject(hJob, 1);
-            CloseHandle(hRead); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(hJob);
-            res.cancelled = preCancelled;
-            if (!assigned) res.log = "Failed assigning compiler to job object\n";
-            m_running.store(false); if (onDone) onDone(res); return;
-        }
-        ResumeThread(pi.hThread);
+        auto emitHeader = [&](const std::string& hdr) {
+            std::string line = "\n=== " + hdr + " ===\n";
+            res.log.append(line); if (onLogChunk) onLogChunk(line);
+        };
 
-        char buf[4096]; DWORD nRead = 0;
-        while (ReadFile(hRead, buf, sizeof(buf), &nRead, nullptr) && nRead > 0) {
-            std::string chunk(buf, nRead); res.log.append(chunk); if (onLogChunk) onLogChunk(chunk);
-        }
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        DWORD exitCode = 1; GetExitCodeProcess(pi.hProcess, &exitCode);
-        CloseHandle(hRead); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-        { std::lock_guard<std::mutex> lk(m_mutex); if (m_activeJob == hJob) m_activeJob = nullptr; }
-        if (hJob) CloseHandle(hJob);
+        fs::file_time_type minBcfTime = fs::file_time_type::clock::now() - std::chrono::seconds(2);
+        std::string prevAuxSig = computeAuxGroupSig(cacheDir, stem);
+        std::string lastTexLog;
+        DWORD exitCode = 1;
+        int texPasses = 0;
 
+        if (onPhase) onPhase("tex1");
+        std::string pass1Log;
+        bool stepOk = runStep(texCmd, workDir.wstring(), nullptr, pass1Log, exitCode, onLogChunk);
+        res.log.append(pass1Log);
+        lastTexLog = pass1Log;
+        texPasses = 1;
+
+        if (stepOk && engine != "latexmk" && !hasFatalTexError(pass1Log, exitCode, builtPdf)) {
+            bool bibRan = false;
+            BibNeedInfo bib = inspectBibNeed(workDir, cacheDir, stem, pass1Log, minBcfTime);
+            fs::path bibSigPath = cacheDir / (stem + L".texline-bib.sig");
+            std::string savedBibSig = trimStr(readTextFileLimited(bibSigPath, 1024));
+            bool explicitBibReq = (pass1Log.find("Please (re)run Biber") != std::string::npos ||
+                                   pass1Log.find("Please (re)run BibTeX") != std::string::npos);
+            if (bib.kind != BibKind::None && (!bib.bblExists || bib.sig != savedBibSig || explicitBibReq)) {
+                std::wstring binDir = fs::path(exe).parent_path().wstring();
+                auto resolveTool = [&](const std::wstring& primary, const wchar_t* name) -> std::wstring {
+                    if (!primary.empty()) return primary;
+                    fs::path cand = fs::path(binDir) / name;
+                    return fs::is_regular_file(cand, ec) ? cand.wstring() : std::wstring();
+                };
+                std::wstring bibExe = (bib.kind == BibKind::Biber) ? resolveTool(tc.biber, L"biber.exe") : resolveTool(tc.bibtex, L"bibtex.exe");
+                if (!bibExe.empty()) {
+                    std::string toolTag = (bib.kind == BibKind::Biber) ? "biber" : "bibtex";
+                    res.bibTool = toolTag;
+                    if (onPhase) onPhase(toolTag);
+                    emitHeader("TeXline Smart Compile · " + toolTag);
+                    std::string bibLog; DWORD bibExit = 1;
+                    bool bibOk = false;
+                    if (bib.kind == BibKind::Biber) {
+                        std::wstring bCmd = quoteArg(bibExe) + L" --input-directory " + quoteArg(workDir.wstring()) +
+                            L" --output-directory " + quoteArg(cacheDir.wstring()) + L" " + quoteArg(stem);
+                        bibOk = runStep(bCmd, workDir.wstring(), nullptr, bibLog, bibExit, onLogChunk);
+                    } else {
+                        auto envBlock = buildEnvBlockPrepend({{L"BIBINPUTS", workDir.wstring()}, {L"BSTINPUTS", workDir.wstring()}});
+                        std::wstring bCmd = quoteArg(bibExe) + L" " + quoteArg(stem);
+                        bibOk = runStep(bCmd, cacheDir.wstring(), &envBlock, bibLog, bibExit, onLogChunk);
+                    }
+                    res.log.append(bibLog);
+                    if (!bibOk && m_cancelRequested.load()) stepOk = false;
+                    else {
+                        if (bibExit == 0) writeTextFileSimple(bibSigPath, bib.sig);
+                        bibRan = true;
+                    }
+                }
+            }
+
+            std::string curAuxSig = computeAuxGroupSig(cacheDir, stem);
+            constexpr int kMaxPasses = 4;
+            bool needNext = stepOk && (bibRan || curAuxSig != prevAuxSig || hasExplicitRerunWarning(lastTexLog));
+            while (needNext && texPasses < kMaxPasses && !m_cancelRequested.load()) {
+                prevAuxSig = curAuxSig;
+                ++texPasses;
+                if (onPhase) onPhase("tex" + std::to_string(texPasses));
+                emitHeader("TeXline Smart Compile · Pass " + std::to_string(texPasses));
+                std::string nextLog;
+                if (!runStep(texCmd, workDir.wstring(), nullptr, nextLog, exitCode, onLogChunk)) { res.log.append(nextLog); break; }
+                res.log.append(nextLog);
+                lastTexLog = std::move(nextLog);
+                if (hasFatalTexError(lastTexLog, exitCode, builtPdf)) break;
+                curAuxSig = computeAuxGroupSig(cacheDir, stem);
+                needNext = (curAuxSig != prevAuxSig || hasExplicitRerunWarning(lastTexLog));
+            }
+        }
+
+        res.passes = texPasses;
         res.exitCode = (int)exitCode; res.cancelled = m_cancelRequested.load();
         res.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        fs::path builtPdf = cacheDir / (rootP.stem().wstring() + L".pdf"), builtSync = cacheDir / (rootP.stem().wstring() + L".synctex.gz");
-        fs::path targetPdf = workDir / (rootP.stem().wstring() + L".pdf"), targetSync = workDir / (rootP.stem().wstring() + L".synctex.gz");
         if (!res.cancelled && fs::is_regular_file(builtPdf, ec)) {
             if (writeBackToDocDir) {
                 fs::copy_file(builtPdf, targetPdf, fs::copy_options::overwrite_existing, ec);
@@ -365,7 +669,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                 if (fs::is_regular_file(builtSync, ec)) fs::copy_file(builtSync, targetSync, fs::copy_options::overwrite_existing, ec);
             } else res.pdfPath = wideToUtf8(builtPdf.wstring());
         }
-        res.diagnostics = parseTexDiagnostics(res.log, res.rootPath);
+        res.diagnostics = parseTexDiagnostics(lastTexLog, res.rootPath);
         res.ok = (!res.cancelled && exitCode == 0 && !res.pdfPath.empty());
         m_running.store(false);
         if (onDone) onDone(res);

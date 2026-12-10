@@ -582,8 +582,13 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 Json ev = Json::object(), ds = Json::array();
                 ev["ok"] = r.ok; ev["cancelled"] = r.cancelled; ev["exitCode"] = r.exitCode; ev["durationMs"] = r.durationMs;
                 ev["engine"] = r.engine; ev["rootPath"] = r.rootPath; ev["pdfPath"] = r.pdfPath; ev["log"] = r.log;
+                ev["passes"] = r.passes; ev["bibTool"] = r.bibTool;
                 for (const auto& d : r.diagnostics) { Json it = Json::object(); it["file"] = d.file; it["line"] = d.line; it["severity"] = d.severity; it["message"] = d.message; ds.push(std::move(it)); }
                 ev["diagnostics"] = std::move(ds); emitEvent(g_app.editorWin, "compile.done", ev);
+            },
+            [](const std::string& phase) {
+                Json ps = Json::object(); ps["compiling"] = true; ps["phase"] = phase;
+                emitEventAll("compile.state", ps);
             });
         Json res = Json::object(); res["started"] = started; return reply(res);
     }
@@ -602,6 +607,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 TexToolchain next; next.binDir = d.wstring();
                 next.pdflatex = pick(L"pdflatex.exe"); next.xelatex = pick(L"xelatex.exe");
                 next.lualatex = pick(L"lualatex.exe"); next.latexmk = pick(L"latexmk.exe"); next.synctex = pick(L"synctex.exe");
+                next.bibtex = pick(L"bibtex.exe"); next.biber = pick(L"biber.exe");
                 { std::lock_guard<std::mutex> lk(g_app.toolsMutex); g_app.texTools = std::move(next); g_app.toolsReady = true; }
                 g_app.toolsCv.notify_all();
             }

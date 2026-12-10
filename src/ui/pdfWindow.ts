@@ -121,13 +121,13 @@ export class PdfWindowApp {
         }, 160);
       } else if (ev?.demoLoupe === false) { this.setLoupePinned(false); this.hideLoupe(); }
     });
-    bridge.on('compile.state', (ev: { compiling: boolean }) => {
+    bridge.on('compile.state', (ev: { compiling: boolean; phase?: string }) => {
       this.isCompiling = Boolean(ev?.compiling);
       this.recompileBtn.classList.toggle('is-compiling', this.isCompiling);
       this.recompileBtn.innerHTML = this.isCompiling ? PDF_ICONS.stop : PDF_ICONS.refresh;
       this.recompileBtn.title = tr(this.lang, this.isCompiling ? 'stopTitle' : 'pdfRecompileTitle');
       this.recompileBtn.setAttribute('aria-label', this.recompileBtn.title);
-      this.syncDockStatus();
+      this.syncDockStatus(ev?.phase);
     });
     bridge.on('settings.updated', (next: Partial<AppSettings>) => {
       const prevLang = this.settings.language;
@@ -158,12 +158,17 @@ export class PdfWindowApp {
     this.isStale = stale;
     this.syncDockStatus();
   }
-  private syncDockStatus(): void {
+  private syncDockStatus(phase?: string): void {
     const showStale = this.isStale && !this.isCompiling;
     this.stalePillBtn.classList.toggle('visible', showStale);
     this.statusLeftEl.classList.toggle('hidden', showStale);
-    if (this.isCompiling) this.statusLeftEl.textContent = tr(this.lang, 'pdfCompiling');
-    else if (!showStale) this.statusLeftEl.textContent = this.currentPdfPath ? tr(this.lang, 'pdfSynced') : '';
+    if (this.isCompiling) {
+      const en = this.lang === 'en';
+      this.statusLeftEl.textContent = phase === 'bibtex' ? (en ? 'BibTeX…' : '参考文献…')
+        : phase === 'biber' ? (en ? 'Biber…' : '参考文献…')
+        : phase && phase.startsWith('tex') && phase !== 'tex1' ? (en ? `Pass ${phase.slice(3)}…` : `同步引用 (${phase.slice(3)})…`)
+        : tr(this.lang, 'pdfCompiling');
+    } else if (!showStale) this.statusLeftEl.textContent = this.currentPdfPath ? tr(this.lang, 'pdfSynced') : '';
   }
   private scheduleReportReadingState(): void {
     if (!this.currentPdfPath) return;

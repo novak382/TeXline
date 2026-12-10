@@ -106,12 +106,40 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   };
   app.settings.language = 'zh'; app.applyLanguageUi();
 
-  // 2. Compile + Pure-White PDF + Soft Night
+  // 2. Compile + Pure-White PDF + Soft Night + Smart Multi-Pass BibTeX Compile
   const compileEv = await app.compileCurrentFile(true);
-  report.tests.compile = { ok: Boolean(compileEv?.ok), engine: compileEv?.engine || '', durationMs: compileEv?.durationMs || 0, exitCode: compileEv?.exitCode ?? -1 };
+  report.tests.compile = {
+    ok: Boolean(compileEv?.ok), engine: compileEv?.engine || '', durationMs: compileEv?.durationMs || 0,
+    exitCode: compileEv?.exitCode ?? -1, passes: compileEv?.passes || 1, bibTool: compileEv?.bibTool || '',
+  };
   await sleep(1400); await capture('v2_pdf_window.png', 'pdf', 200);
   app.settings.pdfPaperColor = 'night'; app.saveSettings(); await sleep(450); await capture('v2_pdf_night.png', 'pdf', 200);
   app.settings.pdfPaperColor = 'white'; app.saveSettings(); await sleep(300);
+
+  // 2b. Real one-click smart compile with \cite + \eqref + .bib (first click resolves all; prose edit stays 1 pass)
+  const scDir = joinWinPath(verifyDir, 'smart_cite_proj');
+  const scBib = joinWinPath(scDir, 'smart_refs.bib'), scTex = joinWinPath(scDir, 'smart_cite.tex');
+  await bridge.invoke('debug.writeText', { path: scBib, text: '@article{ihara1966,\n  author = {Yasutaka Ihara},\n  title = {On discrete subgroups of the projective linear group},\n  journal = {J. Math. Soc. Japan},\n  year = {1966}\n}\n' });
+  const scBody = '% !TEX program = pdflatex\n\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nSee \\cite{ihara1966} and Equation~\\eqref{eq:smart}.\n\\begin{equation}\\label{eq:smart}\na^2 + b^2 = c^2.\n\\end{equation}\n\\bibliographystyle{plain}\n\\bibliography{smart_refs}\n\\end{document}\n';
+  await bridge.invoke('debug.writeText', { path: scTex, text: scBody });
+  const mainBufId = app.activeBufferId;
+  await app.openFileByPath(scTex); await sleep(120);
+  const scBufId = app.activeBufferId;
+  const scRes1 = await app.compileCurrentFile(false);
+  const scUnresolved1 = (scRes1?.diagnostics || []).filter((d) => /undefined/i.test(d.message)).length;
+  app.editor.setText(scBody.replace('See \\cite', 'Updated prose: see \\cite'), false, false);
+  const scRes2 = await app.compileCurrentFile(false);
+  await app.closeBuffer(scBufId);
+  if (app.activeBufferId !== mainBufId) {
+    const idx = app.openBuffers.findIndex((b) => b.id === mainBufId);
+    if (idx >= 0) app.switchToBuffer(mainBufId);
+  }
+  report.tests.smartCompile = {
+    firstClickOk: Boolean(scRes1?.ok), firstClickPasses: scRes1?.passes || 0, firstClickBibTool: scRes1?.bibTool || '',
+    zeroUnresolvedOnFirstClick: scUnresolved1 === 0,
+    proseEditSinglePassOk: Boolean(scRes2?.ok && scRes2?.passes === 1 && !scRes2?.bibTool),
+    proseEditPasses: scRes2?.passes || 0, proseEditBibTool: scRes2?.bibTool || '',
+  };
 
   // 3. Pinned Reference PDF Crop
   if (thmIdx0 >= 0) {

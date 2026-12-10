@@ -5,6 +5,7 @@ export interface Diagnostic { file: string; line: number; severity: 'error' | 'w
 export interface CompileDoneEvent {
   ok: boolean; cancelled: boolean; exitCode: number; durationMs: number;
   engine: string; rootPath: string; pdfPath: string; log: string; diagnostics: Diagnostic[];
+  passes?: number; bibTool?: string;
 }
 export interface SynctexForwardResult { ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number; error?: string; }
 export interface SynctexInverseResult { ok: boolean; file?: string; line?: number; col?: number; error?: string; }

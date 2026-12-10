@@ -1,5 +1,13 @@
 # 最近版本与验证基线
 
+## 2026-12-10 2.6.5 原生一键智能多轮编译（BibTeX / Biber + 交叉引用自动收敛，已安装）
+
+- **按需原生多轮智能编排（零 Perl / `latexmk` 依赖）：** 在 [tex_engine.cpp](file:///c:/Users/胡洁洋/Desktop/projects/TeXline/native/src/tex_engine.cpp) 与 [tex_engine.h](file:///c:/Users/胡洁洋/Desktop/projects/TeXline/native/src/tex_engine.h) 自动探测 `bibtex.exe` / `biber.exe`（同步支持 `tex.setBinDir` 自定义路径），并把 `CompileManager::startCompile` 升级为智能多轮引擎：
+  - **自动衔接 `biber` 与 `bibtex`：** 首轮 TeX 排版结束后，自动识别 `.texline-cache` 中的 `.bcf`（`biblatex` + `biber --input-directory <docDir> --output-directory <cacheDir>`）或 `.aux` 中 `\bibdata` + `\citation`/`\bibstyle`（在 `.texline-cache` 下通过 `CREATE_UNICODE_ENVIRONMENT` 注入 `BIBINPUTS`/`BSTINPUTS` 运行 `bibtex`，彻底规避 `openout_any=p` 限制并保持论文目录零污染），对引用指令与 `.bib` 文件大小/修改时间做指纹缓存（`.texline-bib.sig`），仅在 `.bbl` 缺失、引用/书目变更或日志明确要求重跑时调用参考文献工具；
+  - **自动收敛交叉引用与零冗余重跑：** 对 `.aux`（含 `\@input` 子文件）、`.toc`、`.lof`、`.lot`、`.out`、`.nav`、`.snm`、`.idx` 计算联合 FNV-1a 指纹，结合 LaTeX 重跑告警与上限 4 轮安全闸，做到首次编译含 `\cite` / `\eqref` / 目录的文档一键收齐且清除首轮瞬态未定义告警（最终诊断解析自末轮日志），而后续普通正文改动仍只跑 1 轮（零额外开销）；所有阶段统一挂接 Job Object 支持随时点击停止中断；
+  - **静默阶段状态反馈：** 在 [main.cpp](file:///c:/Users/胡洁洋/Desktop/projects/TeXline/native/src/main.cpp)、[main.ts](file:///c:/Users/胡洁洋/Desktop/projects/TeXline/src/main.ts) 与 [pdfWindow.ts](file:///c:/Users/胡洁洋/Desktop/projects/TeXline/src/ui/pdfWindow.ts) 接入 `compile.state` `phase`，编辑窗状态栏与 PDF 悬浮底栏实时显示 `正在处理参考文献 (BibTeX/Biber)…` 与 `正在同步引用 (第 N 轮)…`，不增加常驻控件。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,575,630 字节，SHA-256 `3174BFBD851EBE902814BC8B48A08A2B35F93CE338A2E79B4AF0FC8663E23714`，308 份 `dist/` 资源全一致，前后端编译零警告）在 150% DPI 隔离隐藏桌面通过全部自动化断言，其中新增 `smartCompile` 实测新建含 `\cite{ihara1966}` + `\eqref{eq:smart}` + `.bib` 文档首次点击自动完成 `pdflatex → bibtex → pdflatex × 2`（`firstClickPasses = 3`、`firstClickBibTool = "bibtex"`、`zeroUnresolvedOnFirstClick = true`），后续正文修改重编自动单轮完成（`proseEditPasses = 1`、`proseEditBibTool = ""`）（隐藏桌面未替代 `biber` 大型真实论文、`Stop` 手动中途取消及物理交互验收）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v265-20261210-172253\installed-before`，未新增快捷方式）；项目目录实测 **0.167 GB**。
+
 ## 2026-12-10 2.6.4 编辑区左侧槽距收紧与冷银白钴蓝主色调图标统一（已安装）
 
 - **编辑区左侧冗余留白消除：** 在 [diagnostics.ts](../src/editor/diagnostics.ts) 移除 `initialSpacer`，并在 [theme.css](../src/styles/theme.css) 通过 `:has(.tl-diag-dot)` / `:has(.cm-rev-tick)` 让诊断槽与审阅槽在无报错、无审阅时自动收缩为 `0px`，同步收紧 `.cm-gutters`、`.cm-lineNumbers`、`.cm-foldGutter` 与 `--ms-inset` 间距，编辑区行号距左边界由约 `36px` 收紧至 `2px`（`tightGutterLeftOk = true`），出现编译报错或审阅修订时再自动展开对应指示槽。

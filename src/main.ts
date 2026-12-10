@@ -314,6 +314,13 @@ class TeXEditorApp {
       this.fullCompileLog += ev.chunk || '';
       if (this.diagDrawerEl.classList.contains('visible') && this.diagTabMode === 'log') this.renderDiagBody();
     });
+    bridge.on('compile.state', (ev: { compiling?: boolean; phase?: string }) => {
+      if (!ev?.compiling || !this.isCompiling) return;
+      const en = this.lang === 'en', ph = ev.phase || '';
+      if (ph === 'bibtex') this.statusMsgEl.textContent = en ? 'Bibliography (BibTeX)…' : '正在处理参考文献 (BibTeX)…';
+      else if (ph === 'biber') this.statusMsgEl.textContent = en ? 'Bibliography (Biber)…' : '正在处理参考文献 (Biber)…';
+      else if (ph.startsWith('tex') && ph !== 'tex1') this.statusMsgEl.textContent = en ? `Resolving references (pass ${ph.slice(3)})…` : `正在同步引用 (第 ${ph.slice(3)} 轮)…`;
+    });
     bridge.on('compile.done', (ev: CompileDoneEvent) => this.handleCompileDone(ev));
     bridge.on('editor.inverseSync', async (ev: { file?: string; line?: number }) => {
       if (ev?.file && ev.file.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(ev.file);
