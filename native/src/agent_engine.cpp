@@ -44,8 +44,14 @@ struct ResolvedCli { bool found = false, executable = false; std::wstring displa
 struct AgentJob {
     std::string jobId;
     std::atomic<bool> cancelled{false}, finished{false};
-    std::mutex handleMu; HANDLE hJob = nullptr;
-    void cancelNow() { cancelled.store(true); std::lock_guard<std::mutex> lk(handleMu); if (hJob) TerminateJobObject(hJob, 1); }
+    std::mutex handleMu; HANDLE hJob = nullptr; HINTERNET hReq = nullptr;
+    void cancelNow() {
+        cancelled.store(true);
+        HANDLE hj = nullptr; HINTERNET hr = nullptr;
+        { std::lock_guard<std::mutex> lk(handleMu); hj = hJob; hr = hReq; hReq = nullptr; }
+        if (hj) TerminateJobObject(hj, 1);
+        if (hr) WinHttpCloseHandle(hr);
+    }
 };
 
 std::atomic<bool> g_shuttingDown{false};
@@ -431,14 +437,24 @@ Json discoverGeminiCapabilities() {
     return cap;
 }
 
+bool isOllamaInstalled() {
+    auto dirs = getTrustedSearchDirs(); std::error_code ec;
+    wchar_t buf[2048]{};
+    if (DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, (DWORD)std::size(buf)); n > 0 && n < std::size(buf)) {
+        dirs.push_back(fs::path(std::wstring(buf, n)) / L"Programs" / L"Ollama");
+    }
+    for (const auto& d : dirs) if (fs::is_regular_file(d / L"ollama.exe", ec)) return true;
+    return false;
+}
+
 Json discoverOllamaTags() {
     Json arr = Json::array();
-    if (!resolveCliBinary("ollama").found) return arr;
-    HINTERNET hSess = WinHttpOpen(L"TeXline/2.6", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!isOllamaInstalled()) return arr;
+    HINTERNET hSess = WinHttpOpen(L"TeXline/2.7", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) return arr;
     DWORD retries = 0;
     WinHttpSetOption(hSess, WINHTTP_OPTION_CONNECT_RETRIES, &retries, sizeof(retries));
-    WinHttpSetTimeouts(hSess, 120, 120, 220, 220);
+    WinHttpSetTimeouts(hSess, 200, 200, 400, 500);
     HINTERNET hConn = WinHttpConnect(hSess, L"127.0.0.1", 11434, 0);
     HINTERNET hReq = hConn ? WinHttpOpenRequest(hConn, L"GET", L"/api/tags", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : nullptr;
     std::string body;
@@ -748,9 +764,9 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
         if (!apiKey.empty()) { SecureZeroMemory(apiKey.data(), apiKey.size()); apiKey.clear(); }
 
         std::string payload = body.dump();
-        HINTERNET hSess = WinHttpOpen(L"TeXline/2.6", url.isLoopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"TeXline/2.7", url.isLoopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!hSess) { emitTerminal(job, emit, "error", "WinHttpOpen failed"); unregisterJob(job->jobId, job.get()); return; }
-        WinHttpSetTimeouts(hSess, 5000, 5000, 5000, 1500);
+        WinHttpSetTimeouts(hSess, 10000, 10000, 15000, 120000);
         HINTERNET hConn = WinHttpConnect(hSess, url.host.c_str(), (INTERNET_PORT)url.port, 0);
         if (!hConn) { WinHttpCloseHandle(hSess); emitTerminal(job, emit, "error", "Failed connecting to provider host"); unregisterJob(job->jobId, job.get()); return; }
         HINTERNET hReq = WinHttpOpenRequest(hConn, L"POST", reqPath.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, url.https ? WINHTTP_FLAG_SECURE : 0);
@@ -759,16 +775,21 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
         WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
         WinHttpAddRequestHeaders(hReq, headers.c_str(), (DWORD)headers.size(), WINHTTP_ADDREQ_FLAG_ADD);
         SecureZeroMemory(headers.data(), headers.size() * sizeof(wchar_t)); headers.clear();
-        if (job->cancelled.load()) { WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); emitTerminal(job, emit, "cancelled"); unregisterJob(job->jobId, job.get()); return; }
+        {
+            std::lock_guard<std::mutex> lk(job->handleMu);
+            if (job->cancelled.load()) { WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); emitTerminal(job, emit, "cancelled"); unregisterJob(job->jobId, job.get()); return; }
+            job->hReq = hReq;
+        }
         if (!g_shuttingDown.load()) { Json ev = Json::object(); ev["jobId"] = job->jobId; ev["kind"] = "started"; emit(ev); }
 
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
-        BOOL sent = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, (LPVOID)payload.data(), (DWORD)payload.size(), (DWORD)payload.size(), 0), recvd = FALSE;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(180);
         bool timedOut = false, sawDone = false, sawAbnormal = false, readErr = false, bodyTrunc = false;
-        while (sent && !job->cancelled.load()) {
-            if (std::chrono::steady_clock::now() >= deadline) { timedOut = true; break; }
-            if (WinHttpReceiveResponse(hReq, nullptr)) { recvd = TRUE; break; }
-            if (GetLastError() != ERROR_WINHTTP_TIMEOUT) break;
+        BOOL sent = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, (LPVOID)payload.data(), (DWORD)payload.size(), (DWORD)payload.size(), 0);
+        if (!sent && !job->cancelled.load() && GetLastError() == ERROR_WINHTTP_TIMEOUT) timedOut = true;
+        BOOL recvd = FALSE;
+        if (sent && !job->cancelled.load()) {
+            recvd = WinHttpReceiveResponse(hReq, nullptr);
+            if (!recvd && !job->cancelled.load() && GetLastError() == ERROR_WINHTTP_TIMEOUT) timedOut = true;
         }
         DWORD sc = 0, scSz = sizeof(sc);
         if (recvd) WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &sc, &scSz, WINHTTP_NO_HEADER_INDEX);
@@ -810,7 +831,7 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
                 if (const Json* cs = j.get("candidates"); cs && cs->type == Json::Array && !cs->arr.empty()) {
                     if (const Json* ct = cs->arr[0].get("content"); ct && ct->get("parts") && ct->get("parts")->type == Json::Array)
                         for (const auto& pt : ct->get("parts")->arr) if (pt.get("text") && pt.get("text")->type == Json::String) delta(pt.get("text")->asString());
-                    if (const Json* fr = cs->arr[0].get("finishReason"); fr && fr->type == Json::String) {
+                    if (const Json* fr = cs->arr[0].get("finishReason"); fr && fr->type == Json::String && !fr->asString().empty() && fr->asString() != "FINISH_REASON_UNSPECIFIED") {
                         if (fr->asString() == "STOP") sawDone = true; else { sawAbnormal = true; abnormalReason = "Response incomplete (finishReason=" + fr->asString() + ")"; }
                     }
                 }
@@ -821,7 +842,7 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
             char chunk[4096]; DWORD rd = 0; size_t tot = 0;
             while (!job->cancelled.load()) {
                 if (std::chrono::steady_clock::now() >= deadline) { timedOut = true; break; }
-                if (!WinHttpReadData(hReq, chunk, sizeof(chunk), &rd)) { if (GetLastError() == ERROR_WINHTTP_TIMEOUT) continue; readErr = true; break; }
+                if (!WinHttpReadData(hReq, chunk, sizeof(chunk), &rd)) { if (GetLastError() == ERROR_WINHTTP_TIMEOUT) timedOut = true; else readErr = true; break; }
                 if (rd == 0) break;
                 if ((tot += rd) > 4 * 1024 * 1024) { bodyTrunc = true; break; }
                 if (sc < 200 || sc >= 300) { if (rawErr.size() < 4096) rawErr.append(chunk, rd); }
@@ -832,7 +853,12 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
             }
             if (!lineBuf.empty() && !readErr && !bodyTrunc && !timedOut && sc >= 200 && sc < 300) processLine(lineBuf);
         }
-        WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
+        {
+            HINTERNET closeReq = nullptr;
+            { std::lock_guard<std::mutex> lk(job->handleMu); closeReq = job->hReq; job->hReq = nullptr; }
+            if (closeReq) WinHttpCloseHandle(closeReq);
+        }
+        WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
 
         if (job->cancelled.load()) emitTerminal(job, emit, "cancelled");
         else if (timedOut) emitTerminal(job, emit, "error", "Network request timed out");

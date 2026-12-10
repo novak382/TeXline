@@ -359,14 +359,14 @@ export class AgentDrawerController {
         <label class="sd-field-lbl">${en ? 'Provider' : '服务商'}</label>
         <select id="ag-http-prov" class="sd-input">${httpMeta.map(([id, name, nk]) => `<option value="${id}" ${activeHttp === id ? 'selected' : ''}>${name}${nk && this.credStatuses[id] ? (en ? ' · Saved' : ' · 已保存') : ''}</option>`).join('')}</select>
         <label class="sd-field-lbl">${en ? 'Model' : '模型'}</label>
-        <input id="ag-http-model" list="ag-model-presets" class="sd-input" value="${escHtml(isHttp ? resolveActiveModel(activeHttp, cfg.model) : DEFAULT_MODELS[activeHttp])}" />
-        <datalist id="ag-model-presets">${(MODEL_PRESETS[activeHttp] || []).map((m) => `<option value="${escHtml(m)}"></option>`).join('')}</datalist>
+        <input id="ag-http-model" list="ag-model-presets" class="sd-input" value="${escHtml(isHttp ? resolveActiveModel(activeHttp, cfg.model) : (activeHttp === 'ollama' && this.ollamaModels[0] ? this.ollamaModels[0] : DEFAULT_MODELS[activeHttp]))}" />
+        <datalist id="ag-model-presets">${(activeHttp === 'ollama' && this.ollamaModels.length ? Array.from(new Set([...this.ollamaModels, ...(MODEL_PRESETS.ollama || [])])) : (MODEL_PRESETS[activeHttp] || [])).map((m) => `<option value="${escHtml(m)}"></option>`).join('')}</datalist>
         ${activeHttp === 'openai_compat' || activeHttp === 'ollama' ? `<label class="sd-field-lbl">${en ? 'Base URL' : '接口地址'}</label><input id="ag-http-url" class="sd-input" value="${escHtml(activeHttp === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : (cfg.compatUrl || 'https://api.openai.com/v1'))}" />` : ''}
         ${activeHttp !== 'ollama' ? `<label class="sd-field-lbl">${en ? 'API Key' : 'API 密钥'}</label><input id="ag-http-key" type="password" class="sd-input" placeholder="${hasKey ? '••••••••' : 'sk-...'}" />` : ''}
         <div class="sd-bulk-row" style="margin-top:6px">${activeHttp !== 'ollama' && hasKey ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-del-key">${en ? 'Remove' : '清除'}</button>` : ''}<button type="button" class="btn-primary sd-btn-sm" id="ag-save-http">${en ? 'Save' : '保存'}</button></div>
       </div></section>`;
 
-    body.querySelector<HTMLElement>('#ag-refresh-cli')!.onclick = () => void this.refreshConnections();
+    body.querySelector<HTMLElement>('#ag-refresh-cli')!.onclick = () => void this.refreshConnections(true);
     body.querySelectorAll<HTMLButtonElement>('[data-cli-install]').forEach((b) => {
       b.onclick = () => { const id = b.dataset.cliInstall!; this.expandedInstallCli = this.expandedInstallCli === id ? null : id; this.render(); };
     });

@@ -1364,6 +1364,8 @@ class TeXEditorApp {
         if (!this.editor.isDirty()) {
           this.lastKnownMtime = rd.stat?.mtimeMs || Date.now(); this.applyDiskMeta(rd);
           this.editor.applyExternalSync(rd.content, true);
+          this.syncActiveBufferMeta(false);
+          this.texlab?.didChange(p, rd.content);
           this.lastExternalSyncSnapshot = { filePath: p, syncVersion: this.editor.getDocVersion(), prevText: curText, nextText: rd.content, added: diff.addedLines, removed: diff.removedLines };
           this.externalBannerEl.classList.remove('visible'); this.dirtySinceCompile = true;
           if (this.currentPdfPath) { this.pdfBtn.classList.add('is-stale'); bridge.invoke('window.notifyPdfStale', { stale: true }).catch(() => {}); }
@@ -1440,7 +1442,9 @@ class TeXEditorApp {
     if (this.isCompiling) return null;
     if (this.externalBannerEl.classList.contains('visible')) { this.showToast(this.lang === 'en' ? 'Resolve external file changes before typesetting' : '请先处理顶部提示的外部文件改动后再编译'); return null; }
     this.isCompiling = true;
-    const saveRes = await this.saveCurrentFileDetailed(true);
+    const saveRes = (this.currentFilePath && !this.editor.isDirty() && this.lastKnownSha256)
+      ? { ok: true, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }
+      : await this.saveCurrentFileDetailed(true);
     if (!saveRes.ok || !saveRes.filePath) { this.isCompiling = false; this.setCompileUi(false); return null; }
     this.activeCompileGen = saveRes.docGen; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
     this.setCompileUi(true); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);

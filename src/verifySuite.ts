@@ -11,7 +11,7 @@ import { getDynamicKatexMacros } from './editor/mathPreview';
 import { cycleLatexDelimiterSize } from './editor/delimiterCycle';
 import { computeLineDiffHunks, buildMergedFromHunks, HunkChoice } from './features/collaboration/hunkDiff';
 import { analyzeManuscriptPreflight } from './features/article/preflightAnalyzer';
-import { resolveLabelInText } from './editor/hoverPeek';
+import { resolveLabelInText, pickRefLabelAtColumn } from './editor/hoverPeek';
 import { renderMathToElement, loadKatex } from './editor/mathPreview';
 import type { TeXlineAppInstance } from './main';
 
@@ -661,6 +661,79 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     preflightRefCountOk, capsuleSwitchRadiusOk, settingsIndentSearchOk, settingsEmptySearchOk, settingsVersion27Ok,
     modalEscapeLayeringOk: modalClosedOnlyOk && secondEscClosedDrawerOk,
     agentUnifiedComposerOk, dirtyDotUiOk,
+  };
+
+  // 19. v2.7.6 Deep Debug Regression Checks
+  const vhostTexResp = app.currentFilePath
+    ? await fetch(`https://texline.pdf/file?path=${encodeURIComponent(app.currentFilePath)}&t=${Date.now()}`).catch(() => null)
+    : null;
+  const vhostPdfResp = app.currentPdfPath
+    ? await fetch(`https://texline.pdf/file?path=${encodeURIComponent(app.currentPdfPath)}&t=${Date.now()}`).catch(() => null)
+    : null;
+  const virtualHostExtBlockedOk = Boolean(vhostTexResp && vhostTexResp.status === 403 && vhostPdfResp && vhostPdfResp.status === 200);
+
+  const crefLine = 'See \\cref{eq:first, eq:second} here.';
+  const hitFirst = pickRefLabelAtColumn(crefLine, crefLine.indexOf('eq:first') + 3);
+  const hitSecond = pickRefLabelAtColumn(crefLine, crefLine.indexOf('eq:second') + 4);
+  const multiLabelHoverOk = Boolean(hitFirst?.label === 'eq:first' && hitSecond?.label === 'eq:second');
+
+  // Verify clean-buffer compile does NOT rewrite .tex to disk (preserves mtime)
+  let cleanCompileNoRewriteOk = false;
+  if (app.currentFilePath && !app.editor.isDirty()) {
+    const stBefore = await bridge.invoke<{ exists: boolean; mtimeMs?: number }>('file.stat', { path: app.currentFilePath }).catch(() => ({ exists: false, mtimeMs: 0 }));
+    await sleep(60);
+    const cleanComp = await app.compileCurrentFile(false);
+    const stAfter = await bridge.invoke<{ exists: boolean; mtimeMs?: number }>('file.stat', { path: app.currentFilePath }).catch(() => ({ exists: false, mtimeMs: -1 }));
+    cleanCompileNoRewriteOk = Boolean(cleanComp?.ok && stBefore.exists && stAfter.exists && stBefore.mtimeMs === stAfter.mtimeMs);
+  }
+
+  // Verify PdfAnnotationManager deletedStack isolation + English pdflatex annotated PDF build
+  const { PdfAnnotationManager } = await import('./features/annotations/annotationManager');
+  const annMgr = new PdfAnnotationManager(() => {});
+  const enTexPath = joinWinPath(verifyDir, 'en_ann_test.tex');
+  const enPdfPath = joinWinPath(verifyDir, 'en_ann_test.pdf');
+  const otherPdfPath = joinWinPath(verifyDir, 'other_ann_test.pdf');
+  await bridge.invoke('debug.writeText', {
+    path: enTexPath,
+    text: '\\documentclass[11pt]{article}\n\\begin{document}\nHello English paper with $x^2 + y^2 = 1$.\n\\end{document}\n',
+  });
+  await annMgr.loadForPdf(enPdfPath);
+  const addedEn = await annMgr.addAnnotation({ page: 1, xPt: 72, yPt: 72, wPt: 80, hPt: 14, excerpt: 'Hello English', comment: 'Verify $x^2 + y^2 = 1$' });
+  const enBuildRes = addedEn ? await annMgr.buildAnnotatedPdf('pdflatex') : { ok: false };
+  const annEnglishPdflatexOk = Boolean(enBuildRes.ok && enBuildRes.pdfPath);
+  if (addedEn) await annMgr.deleteAnnotation(addedEn.id);
+  const hadUndoBeforeSwitch = annMgr.canUndoDelete();
+  await annMgr.loadForPdf(otherPdfPath);
+  const annDeletedStackIsolatedOk = hadUndoBeforeSwitch && !annMgr.canUndoDelete();
+
+  // Verify clean external sync updates buffer meta across tab switch (no stale re-prompt)
+  const extTabPath = joinWinPath(verifyDir, 'ext_meta_sync.tex');
+  await bridge.invoke('debug.writeText', { path: extTabPath, text: '\\documentclass{article}\n\\begin{document}V1\\end{document}\n' });
+  await app.openFileByPath(extTabPath);
+  const extBufId = app.activeBufferId;
+  await bridge.invoke('debug.writeText', { path: extTabPath, text: '\\documentclass{article}\n\\begin{document}V2-Synced\\end{document}\n' });
+  await (app as any).handleExternalChange();
+  const extSyncedV2 = app.editor.getText().includes('V2-Synced');
+  const prevMainId = app.openBuffers.find((b) => b.id !== extBufId)?.id;
+  if (prevMainId) {
+    app.switchToBuffer(prevMainId);
+    app.switchToBuffer(extBufId);
+  }
+  await (app as any).handleExternalChange();
+  const cleanExtSyncPreservesMetaOk = extSyncedV2 && !document.getElementById('external-banner')?.classList.contains('visible');
+  await app.closeBuffer(extBufId);
+
+  const cliDiscoverRes = await bridge.invoke<{ clis?: unknown[]; ollamaModels?: unknown[] }>('agent.discoverClis').catch(() => null);
+  const ollamaDiscoverRpcOk = Boolean(cliDiscoverRes && Array.isArray(cliDiscoverRes.clis) && Array.isArray(cliDiscoverRes.ollamaModels));
+
+  report.tests.v276DeepDebug = {
+    virtualHostExtBlockedOk,
+    multiLabelHoverOk,
+    cleanCompileNoRewriteOk,
+    annEnglishPdflatexOk,
+    annDeletedStackIsolatedOk,
+    cleanExtSyncPreservesMetaOk,
+    ollamaDiscoverRpcOk,
   };
 
   await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'verify_report.json'), text: JSON.stringify(report, null, 2) });

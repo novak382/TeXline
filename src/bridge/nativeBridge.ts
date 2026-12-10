@@ -96,6 +96,7 @@ export interface AppInitPayload {
   initialFile: string;
   initialDoc?: PreloadedDoc;
   pendingPdfRestore?: Record<string, unknown>;
+  pendingForwardSync?: { page: number; x: number; y: number; w: number; h: number };
   bootElapsedMs?: number;
   activePdfPath: string;
   activePdfTitle: string;

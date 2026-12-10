@@ -163,15 +163,33 @@ function formatLabelHeader(label: string, target: ResolvedLabelTarget | null, th
   return `\\label{${label}}`;
 }
 
+export function pickRefLabelAtColumn(lineText: string, col: number): { label: string; start: number; end: number } | null {
+  REF_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = REF_RE.exec(lineText)) !== null) {
+    if (col < m.index || col > m.index + m[0].length) continue;
+    const bodyStart = m.index + m[0].lastIndexOf('{') + 1;
+    let label = '';
+    let tokStart = bodyStart;
+    for (const part of m[2].split(',')) {
+      const tokEnd = tokStart + part.length;
+      if (col >= tokStart && col <= tokEnd) { label = part.trim(); break; }
+      tokStart = tokEnd + 1;
+    }
+    if (!label) label = m[2].split(',')[0].trim();
+    return { label, start: m.index, end: m.index + m[0].length };
+  }
+  return null;
+}
+
 export function createHoverPeekExtension(provider: HoverPeekProvider): Extension {
   return hoverTooltip(async (view: EditorView, pos: number): Promise<Tooltip | null> => {
     const line = view.state.doc.lineAt(pos), rel = pos - line.from, text = line.text, lang = provider.getLang();
     let m: RegExpExecArray | null;
 
-    REF_RE.lastIndex = 0;
-    while ((m = REF_RE.exec(text)) !== null) {
-      if (rel < m.index || rel > m.index + m[0].length) continue;
-      const label = m[2].split(',')[0].trim();
+    const refHit = pickRefLabelAtColumn(text, rel);
+    if (refHit) {
+      const { label } = refHit;
       const thm = provider.getArticleStruct()?.theorems.find((t) => t.label === label) || null;
       let target: ResolvedLabelTarget | null = null;
       if (!thm) {
@@ -181,7 +199,7 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
         }
       }
       return {
-        pos: line.from + m.index, end: line.from + m.index + m[0].length, above: true,
+        pos: line.from + refHit.start, end: line.from + refHit.end, above: true,
         create() {
           const dom = document.createElement('div'); dom.className = 'tl-peek-card';
           const head = document.createElement('div'); head.className = 'tl-peek-head';

@@ -46,8 +46,11 @@ export class PdfAnnotationManager {
   public setViewMode(mode: 'original' | 'annotated'): void { this.viewMode = mode; this.onChange(); }
 
   public async loadForPdf(pdfPath: string): Promise<void> {
+    const samePdf = Boolean(this.pdfPath && pdfPath && this.pdfPath.toLowerCase() === pdfPath.toLowerCase());
     this.pdfPath = pdfPath; this.annotatedPdfPath = ''; this.viewMode = 'original';
-    if (!pdfPath || !bridge.isNative) { this.annotations = []; this.nextId = 1; this.onChange(); return; }
+    if (!samePdf) this.deletedStack = [];
+    this.closeComposerPopover(false);
+    if (!pdfPath || !bridge.isNative) { this.annotations = []; this.nextId = 1; this.draftText = ''; this.onChange(); return; }
     const res = await bridge.invoke<{ exists: boolean; data: AnnotationStoreFile }>('store.readJson', { relPath: `research-annotations/${hashPath(pdfPath)}.json` }).catch(() => null);
     if (res?.exists && Array.isArray(res.data?.annotations)) {
       this.annotations = res.data.annotations;
@@ -120,12 +123,14 @@ export class PdfAnnotationManager {
       byLine.set(ln, [...(byLine.get(ln) || []), ann]);
     }
 
+    const hasCjk = /\\documentclass[^\n]*\{ctex|\\usepackage(?:\[[^\]]*\])?\{(?:ctex|xeCJK|CJKutf8|CJK)\}|\\setCJKmainfont\b/.test(rd.content);
+    const badgePrefix = hasCjk ? '[批注 \\##1]' : '[Note \\##1]';
     const out: string[] = [];
     let injected = false;
     lines.forEach((raw, i) => {
       if (!injected && raw.includes('\\begin{document}')) {
         out.push('\\PassOptionsToPackage{nosetpagesize}{xcolor}', '\\IfFileExists{xcolor.sty}{\\RequirePackage{xcolor}}{}',
-          '\\newcommand{\\texlineannbox}[2]{\\par\\medskip\\noindent\\fcolorbox{black!30}{black!3}{\\parbox{\\dimexpr\\linewidth-2\\fboxsep-2\\fboxrule\\relax}{\\small\\textbf{[批注 \\##1]} #2}}\\par\\medskip}');
+          `\\newcommand{\\texlineannbox}[2]{\\par\\medskip\\noindent\\fcolorbox{black!30}{black!3}{\\parbox{\\dimexpr\\linewidth-2\\fboxsep-2\\fboxrule\\relax}{\\small\\textbf{${badgePrefix}} #2}}\\par\\medskip}`);
         injected = true;
       }
       out.push(raw);
@@ -149,20 +154,33 @@ export class PdfAnnotationManager {
     return parts.join('\n');
   }
 
+  public closeComposerPopover(saveDraft = true): void {
+    document.querySelectorAll<HTMLElement>('.ann-composer').forEach((el) => {
+      if (saveDraft && el.dataset.editing !== '1') {
+        const ta = el.querySelector<HTMLTextAreaElement>('#ann-ta');
+        if (ta) this.setDraftText(ta.value);
+      }
+      el.remove();
+    });
+  }
+
   public openComposerPopover(opts: { anchorX: number; anchorY: number; page: number; xPt: number; yPt: number; wPt: number; hPt: number; excerpt: string; editing?: PdfAnnotation }): void {
-    document.querySelectorAll('.ann-composer').forEach((el) => el.remove());
+    this.closeComposerPopover(false);
     const box = document.createElement('div');
     box.className = 'popover visible ann-composer';
-    box.style.cssText = `width:320px;padding:10px;left:${Math.max(12, Math.min(opts.anchorX, window.innerWidth - 336))}px;top:${Math.max(48, Math.min(opts.anchorY + 8, window.innerHeight - 230))}px`;
+    box.dataset.editing = opts.editing ? '1' : '0';
+    box.style.left = `${Math.max(12, Math.min(opts.anchorX, window.innerWidth - 336))}px`;
+    box.style.top = `${Math.max(48, Math.min(opts.anchorY + 8, window.innerHeight - 230))}px`;
     box.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><strong style="font-size:12.5px">${opts.editing ? `批注 #${opts.editing.id}` : '添加批注'}</strong></div>
-      <div style="font-size:11.5px;color:var(--ink-muted);margin-bottom:6px;max-height:34px;overflow:hidden;text-overflow:ellipsis">${escHtml(opts.excerpt)}</div>
-      <textarea id="ann-ta" style="width:100%;height:84px;border:1px solid var(--border-strong);border-radius:6px;padding:7px;font-family:var(--editor-font);font-size:12.5px;resize:vertical;outline:none">${escHtml(opts.editing ? opts.editing.comment : this.draftText)}</textarea>
-      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px">
-        ${opts.editing ? `<button class="btn-subtle" id="ann-del" style="color:var(--accent-danger);margin-right:auto">删除</button>` : ''}
-        <button class="btn-subtle" id="ann-cancel">关闭</button><button class="btn-save" id="ann-save">保存</button>
+      <div class="ann-comp-head"><strong>${opts.editing ? `批注 #${opts.editing.id}` : '添加批注'}</strong></div>
+      <div class="ann-comp-excerpt">${escHtml(opts.excerpt)}</div>
+      <textarea id="ann-ta" class="ann-comp-ta">${escHtml(opts.editing ? opts.editing.comment : this.draftText)}</textarea>
+      <div class="ann-comp-foot">
+        ${opts.editing ? `<button type="button" class="btn-subtle ann-comp-del" id="ann-del">删除</button>` : ''}
+        <button type="button" class="btn-subtle" id="ann-cancel">关闭</button><button type="button" class="btn-save" id="ann-save">保存</button>
       </div>`;
-    document.body.appendChild(box);
+    box.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    (document.getElementById('shell') || document.body).appendChild(box);
     const ta = box.querySelector('#ann-ta') as HTMLTextAreaElement;
     ta.focus();
     const save = async () => {

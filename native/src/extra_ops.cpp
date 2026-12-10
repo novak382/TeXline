@@ -557,14 +557,14 @@ Json runLatexDiffBuild(const TexToolchain& tc, const std::wstring& workDir, cons
     fs::path resolvedOld;
     if (!gitRef.empty()) {
         if (!isSafeGitRef(gitRef)) return errJson("非法的 Git 引用名称");
-        Json rootP = runProcessArgs(L"git.exe", {L"rev-parse", L"--show-toplevel"}, wDir.wstring(), "", 8000);
+        Json rootP = runProcessArgs(L"git.exe", {L"-c", L"core.hooksPath=NUL", L"-c", L"core.fsmonitor=false", L"rev-parse", L"--show-toplevel"}, wDir.wstring(), "", 8000);
         if (!rootP.get("ok") || !rootP.get("ok")->asBool()) return errJson("当前目录不是 Git 仓库");
         std::string gStr = rootP.get("stdout")->asString();
         while (!gStr.empty() && (gStr.back() == '\r' || gStr.back() == '\n' || gStr.back() == ' ')) gStr.pop_back();
         fs::path gitRoot = fs::weakly_canonical(utf8ToWide(gStr), ec), rel = fs::relative(fs::weakly_canonical(fs::path(newPath), ec), gitRoot, ec);
         if (ec || rel.empty()) return errJson("无法定位文档在 Git 仓库中的相对路径");
         std::wstring relW = rel.wstring(); std::replace(relW.begin(), relW.end(), L'\\', L'/');
-        Json showP = runProcessArgs(L"git.exe", {L"show", utf8ToWide(gitRef) + L":" + relW}, gitRoot.wstring(), "", 15000);
+        Json showP = runProcessArgs(L"git.exe", {L"-c", L"core.hooksPath=NUL", L"-c", L"core.fsmonitor=false", L"show", utf8ToWide(gitRef) + L":" + relW}, gitRoot.wstring(), "", 15000);
         if (!showP.get("ok") || !showP.get("ok")->asBool()) return errJson("读取 Git 历史版本失败：" + (showP.get("stderr") ? showP.get("stderr")->asString() : ""));
         resolvedOld = diffDir / L"old_snapshot.tex";
         const std::string& bytes = showP.get("stdout")->asString();
@@ -691,7 +691,7 @@ bool isDropboxPath(const std::wstring& path) {
 Json httpRequestJson(const std::wstring& host, int port, bool useHttps, const std::wstring& method,
                      const std::wstring& path, const std::string& body, const std::wstring& extraHeaders) {
     Json res = Json::object(); res["ok"] = false; res["status"] = 0; res["body"] = "";
-    HINTERNET hSess = WinHttpOpen(L"TeXline/2.6", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSess = WinHttpOpen(L"TeXline/2.7", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) { res["error"] = "WinHttpOpen failed"; return res; }
     WinHttpSetTimeouts(hSess, 6000, 6000, 10000, 10000);
     HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), (INTERNET_PORT)port, 0);
@@ -953,7 +953,7 @@ Json gitSafeClone(const std::string& url, const std::wstring& targetDir) {
     if (badCh || (!isHttps && !isSsh) || trimmed.empty() || trimmed[0] == '-' || targetDir.empty()) return errJson("Invalid repository URL (use https:// or git@host:repo)");
     fs::path tPath(targetDir), parent = tPath.parent_path(); std::error_code ec;
     if (parent.empty() || !fs::is_directory(parent, ec) || !hasNoReparseInAncestors(parent) || (fs::exists(tPath, ec) && isReparsePoint(tPath))) return errJson("Invalid clone destination directory");
-    Json p = runProcessArgs(L"git.exe", {L"-c", L"core.hooksPath=NUL", L"-c", L"protocol.file.allow=never", L"-c", L"protocol.ext.allow=never", L"clone", L"--", utf8ToWide(trimmed), targetDir}, parent.wstring(), "", 120000);
+    Json p = runProcessArgs(L"git.exe", {L"-c", L"core.hooksPath=NUL", L"-c", L"core.fsmonitor=false", L"-c", L"protocol.file.allow=never", L"-c", L"protocol.ext.allow=never", L"clone", L"--", utf8ToWide(trimmed), targetDir}, parent.wstring(), "", 120000);
     Json res = Json::object();
     res["ok"] = p.get("ok") && p.get("ok")->asBool();
     res["stdout"] = p.get("stdout") ? p.get("stdout")->asString() : "";

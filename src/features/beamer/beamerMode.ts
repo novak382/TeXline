@@ -36,6 +36,7 @@ export class BeamerModeController {
   private currentPreviewPage = 1;
   private lastSlideScale = 1.0;
   private slideRenderToken = 0;
+  private pdfLoadToken = 0;
   private linkPopover: PdfLinkHoverPopover | null = null;
   private framePageMap = new Map<number, number[]>();
 
@@ -67,6 +68,7 @@ export class BeamerModeController {
     this.active = false; this.expandedPreview = false;
     this.sidebarEl.classList.remove('beamer-active'); this.previewEl.classList.remove('visible', 'expanded');
     this.hooks.setScopeLines(null);
+    this.pdfLoadToken++;
     this.linkPopover?.destroy(); this.linkPopover = null;
     this.pdfDoc?.destroy(); this.pdfDoc = null;
   }
@@ -80,9 +82,12 @@ export class BeamerModeController {
 
   public async loadVerifiedPdf(pdfPath: string): Promise<void> {
     if (!this.active || !pdfPath) { this.renderPreviewChrome(); return; }
+    const tok = ++this.pdfLoadToken;
     try {
+      const nextDoc = await openAuthenticPdfTask(pdfPath).promise;
+      if (!this.active || tok !== this.pdfLoadToken) { nextDoc.destroy(); return; }
       this.pdfDoc?.destroy();
-      this.pdfDoc = await openAuthenticPdfTask(pdfPath).promise;
+      this.pdfDoc = nextDoc;
       this.framePageMap.clear();
       let p = 1;
       for (let i = 0; i < this.frames.length; i++) {
@@ -91,7 +96,9 @@ export class BeamerModeController {
         this.framePageMap.set(i, pages.length ? pages : [Math.min(this.pdfDoc.numPages, i + 1)]);
       }
       await this.renderActiveSlideCanvas();
-    } catch { this.pdfDoc = null; this.renderPreviewChrome(); }
+    } catch {
+      if (tok === this.pdfLoadToken) { this.pdfDoc?.destroy(); this.pdfDoc = null; this.renderPreviewChrome(); }
+    }
   }
 
   public openOverlayForActiveFrame(): void {
@@ -195,7 +202,10 @@ export class BeamerModeController {
     if (!f || f.isAgainFrame || !row) return;
     const input = document.createElement('input'); input.className = 'sidebar-filter-input'; input.value = f.title;
     row.querySelector('.bm-title')!.replaceWith(input); input.focus(); input.select();
+    let finished = false;
     const finish = (commit: boolean) => {
+      if (finished) return;
+      finished = true;
       const val = input.value.trim();
       if (commit && val && val !== f.title) {
         if (!hasBalancedBraces(val)) this.hooks.showToast('标题花括号不配对，已取消修改');
@@ -242,7 +252,9 @@ export class BeamerModeController {
   private openFrameContextMenu(x: number, y: number, idx: number): void {
     const pop = document.createElement('div'); pop.className = 'popover visible';
     pop.style.left = `${Math.min(x, window.innerWidth - 210)}px`; pop.style.top = `${Math.min(y, window.innerHeight - 260)}px`;
-    const close = () => pop.remove();
+    const onDown = (ev: MouseEvent) => { if (!pop.contains(ev.target as Node)) close(); };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') close(); };
+    const close = () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); pop.remove(); };
     const add = (label: string, fn: () => void) => { const b = document.createElement('button'); b.className = 'menu-item'; b.textContent = label; b.onclick = () => { close(); fn(); }; pop.appendChild(b); };
     add('新建幻灯片…', () => this.openNewSlideModal()); add('重命名 (F2)', () => this.startInlineRename(idx));
     add('复制 (Ctrl+D)', () => this.duplicateSelectedFrames()); add('向上移动 (Alt+↑)', () => this.moveFrame(idx, -1));
@@ -254,7 +266,7 @@ export class BeamerModeController {
     });
     add('删除 (Delete)', () => this.deleteSelectedFrames());
     document.body.appendChild(pop);
-    window.setTimeout(() => window.addEventListener('mousedown', (ev) => { if (!pop.contains(ev.target as Node)) close(); }, { once: true }), 10);
+    window.setTimeout(() => { window.addEventListener('mousedown', onDown); window.addEventListener('keydown', onKey); }, 10);
   }
 
   private renderPreviewChrome(): void {

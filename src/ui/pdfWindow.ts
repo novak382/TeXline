@@ -36,6 +36,7 @@ export class PdfWindowApp {
   private lastPointerOverPdf = false;
   private stateReportTimer: number | null = null;
   private pendingRestoreState: PdfSavedReadingState | null = null;
+  private pendingForwardSync: { page: number; x: number; y: number; w: number; h: number } | null = null;
 
   private shellEl!: HTMLElement;
   private bodyEl!: HTMLElement;
@@ -215,6 +216,7 @@ export class PdfWindowApp {
     });
 
     if (init.pendingPdfRestore) this.pendingRestoreState = init.pendingPdfRestore as PdfSavedReadingState;
+    if (init.pendingForwardSync?.page) this.pendingForwardSync = init.pendingForwardSync;
     if (init.activePdfPath) await this.loadPdf(init.activePdfPath, init.activePdfTitle);
     else this.viewer.clear();
   }
@@ -540,11 +542,13 @@ export class PdfWindowApp {
       const t = e.target as Node;
       if (this.activePopover && !this.activePopover.contains(t)) this.closePopovers();
       if (this.selPillEl.classList.contains('visible') && !this.selPillEl.contains(t)) this.hideSelectionPill();
+      const annPop = document.querySelector('.ann-composer');
+      if (annPop && !annPop.contains(t)) this.annManager.closeComposerPopover(true);
     });
     window.addEventListener('keydown', (ev) => {
       const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
       if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && !ev.repeat) { this.altHeld = true; this.viewer.hideLinkPreview(); this.hideSelectionPill(); if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY); }
-      if (ev.key === 'Escape') { this.closePopovers(); this.toggleFindBar(false); this.viewer.hideLinkPreview(); this.hideSelectionPill(); window.getSelection()?.removeAllRanges(); if (this.loupePinned) this.setLoupePinned(false); this.marqueeArmed = false; scrollEl.classList.remove('marquee-active'); }
+      if (ev.key === 'Escape') { this.closePopovers(); this.annManager.closeComposerPopover(true); this.toggleFindBar(false); this.viewer.hideLinkPreview(); this.hideSelectionPill(); window.getSelection()?.removeAllRanges(); if (this.loupePinned) this.setLoupePinned(false); this.marqueeArmed = false; scrollEl.classList.remove('marquee-active'); }
       if (ev.key === 'F11') { ev.preventDefault(); bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}); }
       if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); this.viewer.goBack(); }
       if (mod && k === 'c' && this.pendingSelection && !this.isCompiling && !this.isStale) {
@@ -571,6 +575,10 @@ export class PdfWindowApp {
     const ok = await this.viewer.loadPdf(path);
     await this.annManager.loadForPdf(path); this.renderAnnotationBadges();
     if (this.pendingRestoreState) { const st = this.pendingRestoreState; this.pendingRestoreState = null; await this.applySavedReadingState(st); }
+    if (ok && this.pendingForwardSync?.page) {
+      const fs = this.pendingForwardSync; this.pendingForwardSync = null;
+      this.viewer.highlightSyncBox(fs.page, fs.x, fs.y, fs.w, fs.h);
+    }
     this.statusLeftEl.textContent = ok ? tr(this.lang, 'pdfSynced') : tr(this.lang, 'pdfLoadErr');
   }
 

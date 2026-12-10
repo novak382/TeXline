@@ -589,6 +589,9 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         };
 
         fs::file_time_type minBcfTime = fs::file_time_type::clock::now() - std::chrono::seconds(2);
+        bool hadPriorBuiltPdf = fs::is_regular_file(builtPdf, ec);
+        fs::file_time_type priorPdfTime{};
+        if (hadPriorBuiltPdf) priorPdfTime = fs::last_write_time(builtPdf, ec);
         std::string prevAuxSig = computeAuxGroupSig(cacheDir, stem);
         std::string lastTexLog;
         DWORD exitCode = 1;
@@ -662,12 +665,28 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         res.passes = texPasses;
         res.exitCode = (int)exitCode; res.cancelled = m_cancelRequested.load();
         res.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        auto copyFileAtomic = [](const fs::path& src, const fs::path& dst) -> bool {
+            std::error_code lec;
+            static std::atomic<uint64_t> cpSeq{0};
+            fs::path tmp = dst;
+            tmp += L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++cpSeq) + L".tmp";
+            if (!fs::copy_file(src, tmp, fs::copy_options::overwrite_existing, lec) || lec) { fs::remove(tmp, lec); return false; }
+            if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+            fs::remove(tmp, lec);
+            lec.clear();
+            return fs::copy_file(src, dst, fs::copy_options::overwrite_existing, lec) && !lec;
+        };
         if (!res.cancelled && fs::is_regular_file(builtPdf, ec)) {
-            if (writeBackToDocDir) {
-                fs::copy_file(builtPdf, targetPdf, fs::copy_options::overwrite_existing, ec);
-                res.pdfPath = wideToUtf8((!ec ? targetPdf : builtPdf).wstring());
-                if (fs::is_regular_file(builtSync, ec)) fs::copy_file(builtSync, targetSync, fs::copy_options::overwrite_existing, ec);
-            } else res.pdfPath = wideToUtf8(builtPdf.wstring());
+            std::error_code tec;
+            fs::file_time_type curPdfTime = fs::last_write_time(builtPdf, tec);
+            bool freshPdf = (exitCode == 0) || !hadPriorBuiltPdf || (!tec && curPdfTime != priorPdfTime);
+            if (freshPdf) {
+                if (writeBackToDocDir) {
+                    bool copied = copyFileAtomic(builtPdf, targetPdf);
+                    res.pdfPath = wideToUtf8((copied ? targetPdf : builtPdf).wstring());
+                    if (fs::is_regular_file(builtSync, ec)) copyFileAtomic(builtSync, targetSync);
+                } else res.pdfPath = wideToUtf8(builtPdf.wstring());
+            }
         }
         res.diagnostics = parseTexDiagnostics(lastTexLog, res.rootPath);
         res.ok = (!res.cancelled && exitCode == 0 && !res.pdfPath.empty());

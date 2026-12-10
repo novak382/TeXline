@@ -1486,6 +1486,17 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   font-size: 10.8px; font-weight: 600; cursor: pointer; z-index: 25; box-shadow: none;
 }
 .pdf-ann-badge:hover { background: var(--ink-primary); color: #ffffff; border-color: var(--ink-primary); }
+.ann-composer { width: 320px; padding: 12px; }
+.ann-comp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 12.5px; color: var(--ink-primary); }
+.ann-comp-excerpt { font-size: 11.5px; color: var(--ink-muted); margin-bottom: 8px; max-height: 34px; overflow: hidden; text-overflow: ellipsis; line-height: 1.45; }
+.ann-comp-ta {
+  width: 100%; height: 84px; border: 1px solid var(--border-strong); border-radius: 7px; padding: 7px 9px;
+  background: rgba(255, 255, 255, 0.88); color: var(--ink-primary); font-family: var(--editor-font);
+  font-size: 12.5px; line-height: 1.5; resize: vertical; outline: none;
+}
+.ann-comp-ta:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14); }
+.ann-comp-foot { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; }
+.ann-comp-del { color: var(--accent-danger) !important; margin-right: auto; }
 .pdf-marquee-rect {
   position: absolute; border: 1.5px dashed var(--tex-delimiter); background: var(--tex-delimiter-tint);
   pointer-events: none; z-index: 30;
@@ -1846,6 +1857,15 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .shell.pdf-night-mode ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); }
 .shell.pdf-night-mode ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.30); }
 .shell.pdf-night-mode .popover .popover-section-label, .shell.pdf-night-mode .popover .kbd-hint { color: #94a3b8; }
+.shell.pdf-night-mode .ann-comp-head { color: #f1f5f9; }
+.shell.pdf-night-mode .ann-comp-excerpt { color: #94a3b8; }
+.shell.pdf-night-mode .ann-comp-ta {
+  background: rgba(15, 23, 42, 0.65); color: #f8fafc; border-color: rgba(255, 255, 255, 0.18);
+}
+.shell.pdf-night-mode .ann-comp-ta:focus { border-color: #60a5fa; box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.24); }
+.shell.pdf-night-mode .ann-composer .btn-subtle { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.14); color: #e2e8f0; }
+.shell.pdf-night-mode .ann-composer .btn-subtle:hover { background: rgba(255, 255, 255, 0.14); }
+.shell.pdf-night-mode .ann-comp-del { color: #f87171 !important; }
 :root.reduce-motion .focus-capsule::after, :root.reduce-motion .tl-find-bar::after, :root.reduce-motion .pdf-find-bar::after, :root.reduce-motion .pdf-float-dock::after, :root.reduce-motion .palette-box::after, :root.reduce-motion .settings-box::after, :root.reduce-motion .workbench-box::after {
   display: none !important;
 }

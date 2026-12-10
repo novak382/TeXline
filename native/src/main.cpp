@@ -143,9 +143,9 @@ struct AppState {
     WindowSlot editorWin{"editor"}, pdfWin{"pdf"};
     FileWatcher fileWatcher;
     std::wstring exeDir, distDir, userDataDir, settingsPath, initialFile, verifyDir, ipcName;
-    bool allowCapture = false, hasPendingPdfRestore = false, toolsReady = false, preloadConsumed = false;
+    bool allowCapture = false, hasPendingPdfRestore = false, hasPendingForwardSync = false, toolsReady = false, preloadConsumed = false;
     std::string activePdfPath, activePdfTitle;
-    Json pendingPdfRestore;
+    Json pendingPdfRestore, pendingForwardSync;
     std::vector<std::pair<std::string, double>> pendingOpenFiles;
     std::mutex toolsMutex; std::condition_variable toolsCv;
     std::thread toolsThread;
@@ -264,9 +264,14 @@ static std::string urlDecode(const std::string& s) {
 }
 
 static bool readFileUtf8(const std::wstring& path, std::string& out, std::string& err, bool* hasBomOut = nullptr, std::string* rawHashOut = nullptr) {
+    constexpr uint64_t kMaxTextBytes = 32ULL * 1024ULL * 1024ULL;
+    std::error_code ec;
+    auto fsz = fs::file_size(fs::path(path), ec);
+    if (!ec && fsz > kMaxTextBytes) { err = "File exceeds 32 MiB text read limit"; return false; }
     std::ifstream ifs(fs::path(path), std::ios::binary);
     if (!ifs) { err = "Cannot open file for reading"; return false; }
     std::ostringstream oss; oss << ifs.rdbuf(); out = oss.str();
+    if (out.size() > kMaxTextBytes) { out.clear(); err = "File exceeds 32 MiB text read limit"; return false; }
     if (rawHashOut) *rawHashOut = sha256Hex(out);
     bool bom = out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF;
     if (hasBomOut) *hasBomOut = bom;
@@ -321,9 +326,30 @@ static bool buildFileReadJson(const std::wstring& wp, Json& res, std::string& er
 static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& defName = L"") {
     IFileDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg))) || !dlg) return {};
-    COMDLG_FILTERSPEC flt[] = {{save ? L"TeX Document (*.tex)" : L"TeX Documents (*.tex;*.bib;*.cls;*.sty)", save ? L"*.tex" : L"*.tex;*.bib;*.cls;*.sty"}, {L"All Files (*.*)", L"*.*"}};
-    dlg->SetFileTypes(2, flt); dlg->SetTitle(save ? L"保存 LaTeX 文档" : L"打开 LaTeX 文档");
-    if (save) { dlg->SetDefaultExtension(L"tex"); if (!defName.empty()) dlg->SetFileName(defName.c_str()); }
+    if (save) {
+        std::wstring ext = defName.empty() ? L"" : fs::path(defName).extension().wstring();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+        if (ext == L".pdf") {
+            COMDLG_FILTERSPEC flt[] = {{L"PDF Document (*.pdf)", L"*.pdf"}, {L"All Files (*.*)", L"*.*"}};
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"导出 PDF 文档"); dlg->SetDefaultExtension(L"pdf");
+        } else if (ext == L".md") {
+            COMDLG_FILTERSPEC flt[] = {{L"Markdown (*.md)", L"*.md"}, {L"All Files (*.*)", L"*.*"}};
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"导出 Markdown"); dlg->SetDefaultExtension(L"md");
+        } else if (ext == L".json") {
+            COMDLG_FILTERSPEC flt[] = {{L"JSON (*.json)", L"*.json"}, {L"All Files (*.*)", L"*.*"}};
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"导出 JSON"); dlg->SetDefaultExtension(L"json");
+        } else if (ext == L".bib") {
+            COMDLG_FILTERSPEC flt[] = {{L"BibTeX (*.bib)", L"*.bib"}, {L"All Files (*.*)", L"*.*"}};
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"保存 BibTeX 文献库"); dlg->SetDefaultExtension(L"bib");
+        } else {
+            COMDLG_FILTERSPEC flt[] = {{L"TeX Document (*.tex)", L"*.tex"}, {L"All Files (*.*)", L"*.*"}};
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"保存 LaTeX 文档"); dlg->SetDefaultExtension(L"tex");
+        }
+        if (!defName.empty()) dlg->SetFileName(defName.c_str());
+    } else {
+        COMDLG_FILTERSPEC flt[] = {{L"TeX Documents (*.tex;*.bib;*.cls;*.sty)", L"*.tex;*.bib;*.cls;*.sty"}, {L"All Files (*.*)", L"*.*"}};
+        dlg->SetFileTypes(2, flt); dlg->SetTitle(L"打开 LaTeX 文档");
+    }
     std::wstring res;
     if (SUCCEEDED(dlg->Show(owner))) {
         IShellItem* it = nullptr;
@@ -398,6 +424,8 @@ static void toggleFullscreen(WindowSlot& slot, bool enable) {
 static void tileSideBySide() {
     if (!g_app.editorWin.hwnd) return;
     ensurePdfWindowCreated(false);
+    if (g_app.editorWin.isFullscreen) toggleFullscreen(g_app.editorWin, false);
+    if (g_app.pdfWin.hwnd && g_app.pdfWin.isFullscreen) toggleFullscreen(g_app.pdfWin, false);
     MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromWindow(g_app.editorWin.hwnd, MONITOR_DEFAULTTONEAREST), &mi);
     int l = mi.rcWork.left, t = mi.rcWork.top, w = mi.rcWork.right - l, h = mi.rcWork.bottom - t, hw = w / 2;
     if (IsZoomed(g_app.editorWin.hwnd)) ShowWindow(g_app.editorWin.hwnd, SW_RESTORE);
@@ -421,7 +449,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
         Json res = Json::object();
-        res["version"] = "2.6.0"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
+        res["version"] = "2.7.6"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
             res["initialDoc"] = g_app.preloadCached.initialDoc;
             g_app.preloadCached.hasInitialDoc = false;
@@ -429,6 +457,10 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         if (slot.role == "pdf" && g_app.hasPendingPdfRestore) {
             res["pendingPdfRestore"] = g_app.pendingPdfRestore;
             g_app.hasPendingPdfRestore = false;
+        }
+        if (slot.role == "pdf" && g_app.hasPendingForwardSync) {
+            res["pendingForwardSync"] = g_app.pendingForwardSync;
+            g_app.hasPendingForwardSync = false;
         }
         res["bootElapsedMs"] = (double)(GetTickCount64() - g_app.startTickMs);
         res["activePdfPath"] = g_app.activePdfPath; res["activePdfTitle"] = g_app.activePdfTitle;
@@ -465,7 +497,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.pdfRestoreState") { if (p) { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.restoreState", *p); g_app.hasPendingPdfRestore = false; } else { g_app.pendingPdfRestore = *p; g_app.hasPendingPdfRestore = true; } } return ok(); }
     if (m == "window.openSettingsOnEditor") { focusEditorHwnd(); emitEvent(g_app.editorWin, "editor.openSettings", p ? *p : Json::object()); return ok(); }
     if (m == "window.editorInverseSync") { focusEditorHwnd(); if (p) emitEvent(g_app.editorWin, "editor.inverseSync", *p); return ok(); }
-    if (m == "window.pdfForwardSync") { ensurePdfWindowCreated(true); if (p && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.highlightSync", *p); return ok(); }
+    if (m == "window.pdfForwardSync") {
+        ensurePdfWindowCreated(true);
+        if (p) {
+            if (g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.highlightSync", *p); g_app.hasPendingForwardSync = false; }
+            else { g_app.pendingForwardSync = *p; g_app.hasPendingForwardSync = true; }
+        }
+        return ok();
+    }
     if (m == "window.openPdf") {
         if (std::string pp = sArg(p, "pdfPath"); !pp.empty()) g_app.activePdfPath = pp;
         if (std::string tt = sArg(p, "title"); !tt.empty()) g_app.activePdfTitle = tt;
@@ -489,6 +528,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.setBounds") {
         WindowSlot& tgt = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
         if (!tgt.hwnd || !IsWindow(tgt.hwnd) || !p) return reply(Json(false));
+        if (tgt.isFullscreen) toggleFullscreen(tgt, false);
         int x = iArg(p, "x", 40), y = iArg(p, "y", 40), w = iArg(p, "width", 980), h = iArg(p, "height", 740);
         RECT des{x, y, x + w, y + h}; MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromRect(&des, MONITOR_DEFAULTTONEAREST), &mi);
         UINT dpi = GetDpiForWindow(tgt.hwnd); int ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
@@ -556,7 +596,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
 
     if (m == "settings.save") {
         if (p) {
-            std::string err; fs::create_directories(fs::path(g_app.settingsPath).parent_path());
+            std::string err; std::error_code ec; fs::create_directories(fs::path(g_app.settingsPath).parent_path(), ec);
             writeFileUtf8Atomic(g_app.settingsPath, p->dump(), err);
             g_app.preloadCached.settings = *p;
             WindowSlot& other = (slot.role == "editor") ? g_app.pdfWin : g_app.editorWin;
@@ -582,7 +622,6 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "tex.compile") {
         std::string fp = sArg(p, "filePath"); if (fp.empty()) return sendError(slot, id, "Please save the file before compiling");
         TexToolchain tc = snapshotTexTools();
-        Json st = Json::object(); st["compiling"] = true; emitEventAll("compile.state", st);
         bool started = g_app.compiler.startCompile(tc, utf8ToWide(fp), sArg(p, "engine", "auto"), bArg(p, "writeBack", true),
             [](const std::string& ch) { Json ev = Json::object(); ev["chunk"] = ch; emitEvent(g_app.editorWin, "compile.log", ev); },
             [](const CompileResult& r) {
@@ -598,6 +637,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 Json ps = Json::object(); ps["compiling"] = true; ps["phase"] = phase;
                 emitEventAll("compile.state", ps);
             });
+        if (started) { Json st = Json::object(); st["compiling"] = true; emitEventAll("compile.state", st); }
         Json res = Json::object(); res["started"] = started; return reply(res);
     }
     if (m == "tex.stop") { g_app.compiler.stopCompile(); return ok(); }
@@ -731,9 +771,20 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                     std::string uri = wideToUtf8(uriW), fp; CoTaskMemFree(uriW);
                     if (auto pos = uri.find("path="); pos != std::string::npos) { size_t s = pos + 5, e = uri.find('&', s); fp = urlDecode(uri.substr(s, e == std::string::npos ? e : e - s)); }
                     std::wstring wf = utf8ToWide(fp), ext = fs::path(wf).extension().wstring(); std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-                    std::wstring mime = ext == L".png" ? L"image/png" : (ext == L".jpg" || ext == L".jpeg") ? L"image/jpeg" : ext == L".svg" ? L"image/svg+xml" : ext == L".webp" ? L"image/webp" : L"application/pdf";
+                    bool isPdfHost = uri.rfind("https://texline.pdf/", 0) == 0;
+                    std::wstring mime;
+                    if (ext == L".pdf") mime = L"application/pdf";
+                    else if (!isPdfHost && ext == L".png") mime = L"image/png";
+                    else if (!isPdfHost && (ext == L".jpg" || ext == L".jpeg")) mime = L"image/jpeg";
+                    else if (!isPdfHost && ext == L".svg") mime = L"image/svg+xml";
+                    else if (!isPdfHost && ext == L".webp") mime = L"image/webp";
+                    else if (!isPdfHost && ext == L".gif") mime = L"image/gif";
+                    else if (!isPdfHost && ext == L".bmp") mime = L"image/bmp";
                     IStream* strm = nullptr; ICoreWebView2WebResourceResponse* resp = nullptr;
-                    if (!wf.empty() && SUCCEEDED(SHCreateStreamOnFileEx(wf.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &strm)) && strm) {
+                    if (mime.empty()) {
+                        g_app.env->CreateWebResourceResponse(nullptr, 403, L"Forbidden", L"Access-Control-Allow-Origin: https://texline.app", &resp);
+                        if (resp) { args->put_Response(resp); resp->Release(); }
+                    } else if (!wf.empty() && SUCCEEDED(SHCreateStreamOnFileEx(wf.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &strm)) && strm) {
                         std::wstring h = L"Content-Type: " + mime + L"\r\nAccess-Control-Allow-Origin: https://texline.app\r\nCache-Control: no-store";
                         g_app.env->CreateWebResourceResponse(strm, 200, L"OK", h.c_str(), &resp); if (resp) { args->put_Response(resp); resp->Release(); } strm->Release();
                     } else { g_app.env->CreateWebResourceResponse(nullptr, 404, L"Not Found", L"Access-Control-Allow-Origin: https://texline.app", &resp); if (resp) { args->put_Response(resp); resp->Release(); } }

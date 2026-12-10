@@ -1,5 +1,21 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.7.6 全栈深度 Debug 与底层可靠性加固（已安装）
+
+围绕原生 C++20 引擎与前端核心状态机完成一轮逐文件排查，共修复 18 项实锤缺陷并补齐 7 项专项回归断言：
+
+- **原生 AI / WinHTTP / 安全与文件 I/O 根治（[agent_engine.cpp](../native/src/agent_engine.cpp)、[tex_engine.cpp](../native/src/tex_engine.cpp)、[main.cpp](../native/src/main.cpp)、[extra_ops.cpp](../native/src/extra_ops.cpp)、[lsp_client.cpp](../native/src/lsp_client.cpp)）：**
+  - **修复 WinHTTP 1.5s 首包超时中断所有慢响应/推理模型 API（P0）：** 移除非法复用同步句柄的 `ERROR_WINHTTP_TIMEOUT` 重试循环，将接收超时调整为 `120s`（全流上限 `180s`），并在 `AgentJob` 登记受锁保护的 `hReq` 句柄，点击停止或退出时通过跨线程 `WinHttpCloseHandle` 立即中断阻塞调用且防双重关闭；
+  - **修复本机 Ollama 模型自动发现恒失效（P0）：** `discoverOllamaTags()` 此前调用仅白名单 `codex`/`claude`/`gemini` 的 `resolveCliBinary("ollama")` 导致永不运行，现改为直接按可信路径与 `%LOCALAPPDATA%\Programs\Ollama` 检测 `ollama.exe`；同步修复 Gemini API SSE 中空/未指定 `finishReason` 误判异常中止的问题；
+  - **原子 PDF/SyncTeX 回写与失败保护：** 编译完成回写 `.pdf` / `.synctex.gz` 改为同卷唯一临时文件 + `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`（被外部查看器锁定时优雅回退），并比对编译前后时间戳，避免编译报错未生成新 PDF 时把缓存里的陈旧 PDF 覆写回论文目录；
+  - **虚拟主机扩展名白名单与 Git 钩子全路径隔离：** `https://texline.pdf/` 与 `https://texline.asset/` 补齐严格扩展名白名单（非 `.pdf`/允许图片格式一律返回 `403 Forbidden`）；`runLatexDiffBuild` 与 `gitSafeClone` 补全 `-c core.hooksPath=NUL -c core.fsmonitor=false`；
+  - **保存对话框后缀、冷启动正向同步与全屏边界：** `showFileDialog` 按导出目标扩展名动态匹配 `.pdf`/`.md`/`.json`/`.bib`/`.tex` 过滤器与默认后缀；`window.pdfForwardSync` 在 PDF 窗冷启动未就绪时暂存 `pendingForwardSync` 随 `app.init` 下发重放；`tileSideBySide` 与 `window.setBounds` 自动退出无边框全屏；`readFileUtf8` 增加 32 MiB 防 OOM 上限；`tex.compile` 仅在启动成功后广播 `compiling: true`；版本与 User-Agent 升级至 `2.7.6` / `TeXline/2.7`。
+- **前端 PDF 批注、缓冲同步、悬浮预读与工作台边界修复（[annotationManager.ts](../src/features/annotations/annotationManager.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[main.ts](../src/main.ts)、[hoverPeek.ts](../src/editor/hoverPeek.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[beamerMode.ts](../src/features/beamer/beamerMode.ts)、[theme.css](../src/styles/theme.css)）：**
+  - **纯英文 `pdflatex` 批注稿崩溃与跨文档撤销串台：** `buildAnnotatedPdf` 按导言是否启用 `ctex`/`xeCJK`/`CJK` 自动选用 `[批注 \#N]` 或 ASCII `[Note \#N]`，彻底解决纯英文论文生成批注稿时被中文字符炸毁编译的问题；切换不同 PDF 时清空 `deletedStack` 防止把 A 论文已删批注撤销恢复到 B 论文；批注浮窗挂载入 `#shell` 并补全夜间模式样式、外点自动保存草稿收起与 `Escape` 关闭；
+  - **零冗余写盘编译与干净外部同步元数据一致：** 未修改且已落盘的干净文档点击 `▶` 编译时跳过无意义磁盘覆写（保住 `.tex` 修改时间，避免 Dropbox 重复上传）；干净缓冲静默接收外部同步后立即同步 `syncActiveBufferMeta(false)` 与 `texlab.didChange`，切标签来回不再弹出过期外部变更提示；
+  - **多标签 `\cref{a,b}` 精准悬停、AI 刷新与 Beamer 并发稳健化：** `pickRefLabelAtColumn` 按光标所在逗号分段解析 `\cref{eq:a,eq:b}` 具体目标；AI 模型页点击 `刷新` 强制刷新且在 Ollama 下拉列表合并本机已发现模型；Beamer 补齐并发 PDF 加载令牌防覆盖、原位重命名 `Enter`/`blur` 防双触发及右键菜单完整监听清理。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,589,242 字节，SHA-256 `C2A3AF4D2A10E9A9958741BA010AB178B62F899172BB552E91A64169FFB87880`，309 份 `dist/` 资源全一致，前后端编译零警告）在 150% DPI 隔离隐藏桌面通过全部自动化断言，含新增的 `v276DeepDebug` 全部 7 项回归断言（`virtualHostExtBlockedOk`、`multiLabelHoverOk`、`cleanCompileNoRewriteOk`、`annEnglishPdflatexOk`、`annDeletedStackIsolatedOk`、`cleanExtSyncPreservesMetaOk`、`ollamaDiscoverRpcOk`），并经主编辑窗与 PDF 窗截屏目检确认（隐藏桌面未替代真实外网慢响应推理 API、本机 Ollama 实机连接、真实保存系统对话框交互、物理鼠标/输入法与双屏体验）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v276-20261211-060507\installed-before`，未新增快捷方式）；项目目录实测 **0.181 GB**。
+
 ## 2026-12-11 2.7.5 全界面超现代视觉精修、固定查阅 DPI 裁切修复与边界可靠性加固（已安装）
 
 - **全界面超现代视觉与微交互升级（[theme.css](../src/styles/theme.css)、[liquidGlass.ts](../src/ui/liquidGlass.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[main.ts](../src/main.ts)、[settingsModal.ts](../src/ui/settingsModal.ts)）：**
