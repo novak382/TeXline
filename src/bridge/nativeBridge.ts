@@ -10,9 +10,18 @@ export interface SynctexForwardResult { ok: boolean; page?: number; x?: number; 
 export interface SynctexInverseResult { ok: boolean; file?: string; line?: number; col?: number; error?: string; }
 export interface WindowBounds { x: number; y: number; width: number; height: number; maximized: boolean; open?: boolean; }
 export interface CollabFileEntry { relPath: string; size: number; sha256: string; }
+export interface CliModelOption {
+  id: string; name: string; defaultEffort?: string;
+  efforts: string[]; serviceTiers: { id: string; name: string }[];
+}
+export interface CliCapabilities {
+  fromPlanCache: boolean; defaultModel: string; defaultEffort: string; defaultServiceTier: string;
+  models: CliModelOption[];
+}
 export interface CliAgentInfo {
   id: 'codex' | 'claude' | 'gemini'; installed: boolean; executable: boolean;
   executablePath: string; version: string; authState: 'ready' | 'signed_out' | 'unknown' | 'missing'; detail: string;
+  capabilities?: CliCapabilities;
 }
 export interface AgentStreamEvent { jobId: string; kind: 'started' | 'delta' | 'done' | 'error' | 'cancelled'; text?: string; error?: string; }
 export interface PreloadedDoc { path: string; content: string; sha256?: string; hasBom?: boolean; stat?: FileStat; existingPdf?: string; }
@@ -28,6 +37,8 @@ export interface AppSettings {
   authorName?: string;
   agentBackend?: 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama';
   agentModel?: string;
+  agentEffort?: string;
+  agentServiceTier?: 'standard' | 'fast' | 'flex';
   agentCompatUrl?: string;
   agentOllamaUrl?: string;
   language: 'zh' | 'en';

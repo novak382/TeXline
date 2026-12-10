@@ -266,9 +266,22 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   document.querySelectorAll('.modal-backdrop').forEach((n) => { if (n.id !== 'palette-backdrop' && n.id !== 'settings-backdrop') n.remove(); });
   document.getElementById('external-banner')?.classList.add('visible'); await capture('v2_external_banner.png', 'editor', 200); document.getElementById('external-banner')?.classList.remove('visible');
 
-  // 13. Submenu Portal Liquid Glass
+  // 13. Submenu Portal Liquid Glass + Checked Menu Alignment
   document.getElementById('btn-main-menu')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); await sleep(180);
   const subTriggers = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-menu .submenu-wrap > .menu-item'));
+  subTriggers[3]?.dispatchEvent(new MouseEvent('click', { bubbles: true })); await sleep(220);
+  const viewSubPortal = document.getElementById('submenu-portal');
+  const checkedItem = viewSubPortal?.querySelector<HTMLElement>('.menu-item.active-check') || null;
+  const uncheckedItem = viewSubPortal?.querySelector<HTMLElement>('.menu-item:not(.active-check)') || null;
+  const checkedSpan = checkedItem?.querySelector<HTMLElement>('span:first-child') || null;
+  const uncheckedSpan = uncheckedItem?.querySelector<HTMLElement>('span:first-child') || null;
+  const menuCheckRightAlignedOk = Boolean(
+    checkedItem && checkedSpan &&
+    getComputedStyle(checkedItem, '::before').content === 'none' &&
+    getComputedStyle(checkedItem, '::after').content !== 'none' &&
+    (!uncheckedSpan || Math.abs(checkedSpan.getBoundingClientRect().left - uncheckedSpan.getBoundingClientRect().left) <= 1.5),
+  );
+  await capture('v2_view_submenu.png', 'editor', 160);
   subTriggers[subTriggers.length - 1]?.dispatchEvent(new MouseEvent('click', { bubbles: true })); await sleep(280);
   const subPortal = document.getElementById('submenu-portal');
   const subItems = subPortal ? Array.from(subPortal.querySelectorAll<HTMLElement>('.menu-item')) : [];
@@ -280,7 +293,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); await sleep(100);
   report.tests.submenuPortalGlass = {
     mountedOnBody: portalOnBody && portalVisible, portalOnBody, portalVisible,
-    snellLensAttached: subSnellLensAttached,
+    snellLensAttached: subSnellLensAttached, menuCheckRightAlignedOk,
     itemCount: subItems.length, maxItemHeight, singleLineOk: maxItemHeight > 0 && maxItemHeight <= 36,
   };
 
@@ -347,8 +360,15 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   app.setFocusMode(true); await sleep(160); const focusClosedDrawers = !collab.isVisible() && !app.agentDrawer?.isVisible(); app.setFocusMode(false); await sleep(120);
   app.editor.rejectAllSuggestions(); collab.store.suggestions = []; await collab.store.saveSuggestions(); collab.syncDecorations();
 
-  const cliDisc = await bridge.invoke<{ clis?: { id: string; installed: boolean; authState: string }[] }>('agent.discoverClis').catch(() => ({ clis: [] }));
-  await app.openAgentDrawer('assist'); await sleep(260); await capture('v2_agent_assist.png', 'editor', 220);
+  const cliDisc = await bridge.invoke<{ clis?: { id: string; installed: boolean; authState: string; capabilities?: { models?: unknown[]; fromPlanCache?: boolean } }[] }>('agent.discoverClis').catch(() => ({ clis: [] }));
+  await app.openAgentDrawer('assist');
+  await app.agentDrawer?.refreshConnections(true);
+  await capture('v2_agent_assist.png', 'editor', 220);
+  const inlineModelCount = document.querySelectorAll('#ag-inline-model option').length;
+  const inlineEffortCount = document.querySelectorAll('#ag-inline-effort option').length;
+  const inlineTierPresent = Boolean(document.getElementById('ag-inline-tier'));
+  const codexInfo = (cliDisc?.clis || []).find((c) => c.id === 'codex');
+  const cliPlanCatalogOk = Boolean((codexInfo?.capabilities?.models?.length || 0) > 0 && inlineModelCount > 0 && inlineEffortCount > 0);
   const agAny = app.agentDrawer as any;
   let agentStartedStreamOk = false;
   if (agAny) {
@@ -396,6 +416,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     credRoundTripOk: Boolean(credSetOk && credSt1?.statuses?.verify_ephemeral === true && credSt2?.statuses?.verify_ephemeral === false),
     badGitOverrideBlocked: badGitBlocked, anchorMovedDupOk, emptyDocAnchorOk,
     agentPatchParsedCount: parsedAgent.patches.length, agentStartedStreamOk, cnProvidersOk, geminiInstallGuideOk,
+    cliPlanCatalogOk, inlineModelCount, inlineEffortCount, inlineTierPresent,
     winCloseRoundedOk, welcomeEmblemMatchesIconOk, noFalseExtOnSameShaOk, projItemNoShrinkOk,
     trackChangeAcceptOk: Boolean(accRes.ok),
     trackChangeOneStepUndoOk: textAfterUndo === beforeRevText && textAfterAccept !== beforeRevText && inEdAfterUndo && diskAfterUndo === 'pending',

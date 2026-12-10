@@ -1,5 +1,15 @@
 # 最近版本与验证基线
 
+## 2026-12-10 2.6.3 零配置套餐联动模型/强度/档位、极简菜单几何勾、PDF 全屏保持与液态玻璃阅读舱重构（已安装）
+
+围绕全用户开箱即用的 AI 套餐能力感知与现代 PDF 阅读体验完成五项核心升级：
+
+- **全用户零配置 CLI 套餐能力自动发现与内联控制条：** 在 [agent_engine.cpp](../native/src/agent_engine.cpp) 为 `agent.discoverClis` 补齐按真实账号套餐动态探测能力：`codex` 自动读取 `%CODEX_HOME%` / `%USERPROFILE%\.codex` / `C:\CodexHome` 下的 `models_cache.json`（按 `visibility != "hide"` 与 `priority` 排序，识别各模型支持的 `supported_reasoning_levels` 及 `service_tiers` / `additional_speed_tiers` 的 `Fast` 权限）与 `config.toml` 默认偏好，缓存尚未生成时安全回退并在首次运行后自动刷新；`claude` 读取 `settings.json` 并提供官方通用别名（`Auto / Sonnet / Opus / Fable / Haiku`）与思考强度；`gemini` 读取 `~/.gemini/settings.json` 并提供 `Auto / Pro / Flash / Flash Lite`；`ollama` 仅在本机已安装时以零重试短超时探针拉取本机 `/api/tags` 列表（未安装即时 0 ms 跳过）。在 [agentDrawer.ts](../src/features/agent/agentDrawer.ts) 首开自动切入已就绪的本地 CLI 或 Ollama，并在对话输入框下方渲染单行紧凑控制条（`#ag-inline-model`、`#ag-inline-effort`、`#ag-inline-tier` 标准/Fast 开关，仅当所选模型与当前套餐支持时展示），执行时通过 `--ignore-user-config -m <model> -c model_reasoning_effort="<effort>"` 与条件 `-c service_tier="fast"` 精确透传。
+- **菜单打勾重做为左对齐极简几何细勾：** 在 [theme.css](../src/styles/theme.css) 移除导致文字被推向右端的 `.menu-item.active-check::before` 弯钩字符，改为所有菜单项标签严格左对齐（`span:first-child { flex: 1 1 auto }`），选中态由 `.menu-item.active-check::after` 在最右侧渲染 12×12 直线几何 SVG 蒙版钴蓝细勾（夜间 PDF 菜单自动切换浅钴蓝）。
+- **修复编译后 PDF 窗体退出全屏/最大化：** 定位 [main.cpp](../native/src/main.cpp) `ensurePdfWindowCreated()` 对已可见的 PDF 窗体误调 `ShowWindow(hwnd, SW_SHOWNOACTIVATE)`（等价于非激活 `SW_SHOWNORMAL`）导致每次编译后强制还原为普通窗口。现仅在最小化时 `SW_RESTORE`、隐藏时 `SW_SHOW`/`SW_SHOWNA`，已可见的全屏或最大化窗口零干预；并在 [pdfWindow.ts](../src/ui/pdfWindow.ts) 补齐 `F11` 全屏切换与 `查看` 菜单 `全屏显示` 项。
+- **超现代后 AI 时代 PDF 预览窗重构：** 彻底移除旧式底部灰色状态栏，使 PDF 画布纵贯 100% 视口；新增居中悬浮的真实 Snell 物理折射液态玻璃底栏（`.pdf-float-dock`，集成上一页/页码直输/下一页、缩放 `− / %（点击在适合页宽与 100% 间切换） / +` 及同步/编译中/可点击钴蓝 `重编` 状态槽）；将 `#pdf-find-bar` 由挤压页面的全宽灰条重构为右上角悬浮液态玻璃查找胶囊；精修 44px 半透明玻璃顶栏（`← 源码` 药丸、圆角 `28×28` 纯图标按钮与 `30×28` 窗口控制键）及 4px 圆角多层工作室纸张阴影；在 [liquidGlass.ts](../src/ui/liquidGlass.ts) 纳入 `.pdf-float-dock` / `.pdf-find-bar` 并感知 `.shell.pdf-night-mode` 自动生成暗色玻璃折射镜片，全程保持 100% 原样 TeX 字体保真（`useSystemFonts: false`、离线 `cmaps` 与 `standard_fonts`、纯白默认纸色）。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,535,102 字节，SHA-256 `9FC3CDE69B9D661A1B7E64BC5405A39F10CEE424DB6F507A2D93B8F77F0C3D1D`，308 份 `dist/` 资源全一致，前后端编译零警告）在 150% DPI 隔离隐藏桌面通过全部 18 组自动化断言（新增 `cliPlanCatalogOk = true` 自动识别 8 模型 / 6 档强度 / `Fast` 档位、`menuCheckRightAlignedOk = true`、`nativeBootMs = 500`、`firstEditorPaintMs = 320`、`lastWarmOpenMs = 39`）及新版 PDF 日/夜间窗、查看子菜单、AI 对话区与欢迎页截屏目视验收（隐藏桌面未替代物理鼠标、真实输入法候选窗、前台 DWM 合成、真实联网 CLI 生成与双屏全屏复测）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v263-20261210-151325\installed-before`，未新增快捷方式）；项目目录 `TeXline` 实测 **0.167 GB**。
+
 ## 2026-12-10 2.6.2 外部修改 SHA-256 防误报、项目菜单排版、国产旗舰模型接口与 CLI 安装指引（已安装）
 
 在已彻底清理旧版 v1（Qt / TeXworks）并扶正为单一独立仓库 `c:\Users\胡洁洋\Desktop\projects\TeXline`（同时清理 `D:\TeXworks-Research` 中 29.91 GB 旧版备份与 Qt 缓存）的基础上，修复实机高频使用中的五项问题：

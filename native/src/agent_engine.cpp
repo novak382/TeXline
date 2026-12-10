@@ -261,6 +261,208 @@ bool isSafeModelName(const std::string& m) {
     });
 }
 
+bool isSafeEffortName(const std::string& e) {
+    return !e.empty() && e.size() <= 24 && std::all_of(e.begin(), e.end(), [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    });
+}
+
+std::string readSmallUtf8File(const fs::path& p, size_t maxBytes = 4 * 1024 * 1024) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return {};
+    auto sz = fs::file_size(p, ec);
+    if (ec || sz == 0 || sz > maxBytes) return {};
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) return {};
+    std::ostringstream oss; oss << ifs.rdbuf(); return oss.str();
+}
+
+Json makeModelCap(const std::string& id, const std::string& name, const std::string& defEff,
+                  const std::vector<std::string>& efforts, const std::vector<std::pair<std::string, std::string>>& tiers) {
+    Json o = Json::object(), ea = Json::array(), ta = Json::array();
+    o["id"] = id; o["name"] = name.empty() ? id : name; o["defaultEffort"] = defEff;
+    for (const auto& e : efforts) ea.arr.push_back(Json(e));
+    for (const auto& t : tiers) { Json ti = Json::object(); ti["id"] = t.first; ti["name"] = t.second; ta.arr.push_back(std::move(ti)); }
+    o["efforts"] = std::move(ea); o["serviceTiers"] = std::move(ta);
+    return o;
+}
+
+std::string extractTomlTopString(const std::string& toml, const std::string& key) {
+    std::istringstream iss(toml); std::string line;
+    while (std::getline(iss, line)) {
+        std::string t = trimLine(line);
+        if (t.empty() || t[0] == '#') continue;
+        if (t[0] == '[') break;
+        if (t.rfind(key, 0) != 0) continue;
+        size_t pos = key.size();
+        while (pos < t.size() && (t[pos] == ' ' || t[pos] == '\t')) ++pos;
+        if (pos >= t.size() || t[pos] != '=') continue;
+        std::string val = trimLine(t.substr(pos + 1));
+        if (auto hash = val.find('#'); hash != std::string::npos) val = trimLine(val.substr(0, hash));
+        if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') || (val.front() == '\'' && val.back() == '\''))) {
+            return val.substr(1, val.size() - 2);
+        }
+    }
+    return {};
+}
+
+std::wstring getEnvW(const wchar_t* key) {
+    wchar_t buf[2048]{};
+    DWORD n = GetEnvironmentVariableW(key, buf, static_cast<DWORD>(std::size(buf)));
+    return (n > 0 && n < std::size(buf)) ? std::wstring(buf, n) : std::wstring();
+}
+
+Json discoverCodexCapabilities() {
+    Json cap = Json::object(), models = Json::array();
+    cap["fromPlanCache"] = false; cap["defaultModel"] = ""; cap["defaultEffort"] = ""; cap["defaultServiceTier"] = "standard";
+    std::vector<fs::path> homes;
+    auto pushHome = [&](const fs::path& h) { if (!h.empty()) homes.push_back(h); };
+    if (std::wstring ch = getEnvW(L"CODEX_HOME"); !ch.empty()) pushHome(fs::path(ch));
+    if (std::wstring up = getEnvW(L"USERPROFILE"); !up.empty()) pushHome(fs::path(up) / L".codex");
+    pushHome(fs::path(L"C:\\CodexHome"));
+
+    std::error_code ec;
+    fs::path chosen;
+    for (const auto& h : homes) {
+        if (fs::is_regular_file(h / L"models_cache.json", ec)) { chosen = h; break; }
+    }
+    if (chosen.empty()) {
+        for (const auto& h : homes) {
+            if (fs::is_regular_file(h / L"config.toml", ec)) { chosen = h; break; }
+        }
+    }
+    if (!chosen.empty()) {
+        std::string cfgTxt = readSmallUtf8File(chosen / L"config.toml", 512 * 1024);
+        if (!cfgTxt.empty()) {
+            std::string dm = extractTomlTopString(cfgTxt, "model");
+            std::string de = extractTomlTopString(cfgTxt, "model_reasoning_effort");
+            std::string dt = extractTomlTopString(cfgTxt, "service_tier");
+            if (isSafeModelName(dm)) cap["defaultModel"] = dm;
+            if (isSafeEffortName(de)) cap["defaultEffort"] = de;
+            if (dt == "priority" || dt == "fast") cap["defaultServiceTier"] = "fast";
+        }
+        std::string cacheTxt = readSmallUtf8File(chosen / L"models_cache.json");
+        Json parsed;
+        if (!cacheTxt.empty() && Json::parse(cacheTxt, parsed) && parsed.type == Json::Object &&
+            parsed.get("models") && parsed.get("models")->type == Json::Array) {
+            struct RawMod { int prio; Json item; };
+            std::vector<RawMod> list;
+            for (const auto& m : parsed.get("models")->arr) {
+                if (m.type != Json::Object) continue;
+                std::string slug = m.get("slug") ? m.get("slug")->asString() : "";
+                std::string vis = m.get("visibility") ? m.get("visibility")->asString() : "list";
+                if (!isSafeModelName(slug) || vis == "hide") continue;
+                std::string dname = (m.get("display_name") && !m.get("display_name")->asString().empty()) ? m.get("display_name")->asString() : slug;
+                std::string defE = m.get("default_reasoning_level") ? m.get("default_reasoning_level")->asString() : "";
+                std::vector<std::string> effs;
+                if (const Json* srl = m.get("supported_reasoning_levels"); srl && srl->type == Json::Array) {
+                    for (const auto& lv : srl->arr) {
+                        std::string e = (lv.type == Json::Object && lv.get("effort")) ? lv.get("effort")->asString() : lv.asString();
+                        if (isSafeEffortName(e)) effs.push_back(e);
+                    }
+                }
+                std::vector<std::pair<std::string, std::string>> tiers;
+                if (const Json* st = m.get("service_tiers"); st && st->type == Json::Array) {
+                    for (const auto& t : st->arr) {
+                        if (t.type != Json::Object) continue;
+                        std::string tid = t.get("id") ? t.get("id")->asString() : "";
+                        std::string tn = t.get("name") ? t.get("name")->asString() : tid;
+                        if (tid == "priority" || tid == "fast") tiers.emplace_back("fast", tn.empty() ? "Fast" : tn);
+                    }
+                }
+                if (tiers.empty()) {
+                    if (const Json* ast = m.get("additional_speed_tiers"); ast && ast->type == Json::Array) {
+                        for (const auto& t : ast->arr) {
+                            if (t.asString() == "fast" || t.asString() == "priority") { tiers.emplace_back("fast", "Fast"); break; }
+                        }
+                    }
+                }
+                int prio = m.get("priority") ? m.get("priority")->asInt(999) : 999;
+                list.push_back({prio, makeModelCap(slug, dname, defE, effs, tiers)});
+            }
+            std::stable_sort(list.begin(), list.end(), [](const RawMod& a, const RawMod& b) { return a.prio < b.prio; });
+            for (auto& rm : list) models.arr.push_back(std::move(rm.item));
+            if (!models.arr.empty()) cap["fromPlanCache"] = true;
+        }
+    }
+    if (models.arr.empty()) {
+        models.arr.push_back(makeModelCap("", "Auto", "medium", {"low", "medium", "high", "xhigh"}, {}));
+    }
+    cap["models"] = std::move(models);
+    return cap;
+}
+
+Json discoverClaudeCapabilities() {
+    Json cap = Json::object(), models = Json::array();
+    cap["fromPlanCache"] = false; cap["defaultModel"] = "default"; cap["defaultEffort"] = "medium"; cap["defaultServiceTier"] = "standard";
+    std::wstring cd = getEnvW(L"CLAUDE_CONFIG_DIR");
+    if (cd.empty()) { if (std::wstring up = getEnvW(L"USERPROFILE"); !up.empty()) cd = (fs::path(up) / L".claude").wstring(); }
+    if (!cd.empty()) {
+        Json parsed; std::string txt = readSmallUtf8File(fs::path(cd) / L"settings.json", 256 * 1024);
+        if (!txt.empty() && Json::parse(txt, parsed) && parsed.type == Json::Object) {
+            if (parsed.get("model") && !parsed.get("model")->asString().empty()) cap["defaultModel"] = parsed.get("model")->asString();
+            if (parsed.get("effort") && isSafeEffortName(parsed.get("effort")->asString())) cap["defaultEffort"] = parsed.get("effort")->asString();
+        }
+    }
+    models.arr.push_back(makeModelCap("default", "Auto", "medium", {"low", "medium", "high", "max"}, {}));
+    models.arr.push_back(makeModelCap("sonnet", "Sonnet", "medium", {"low", "medium", "high", "max"}, {}));
+    models.arr.push_back(makeModelCap("opus", "Opus", "high", {"low", "medium", "high", "max"}, {}));
+    models.arr.push_back(makeModelCap("fable", "Fable", "high", {"low", "medium", "high", "max"}, {}));
+    models.arr.push_back(makeModelCap("haiku", "Haiku", "", {}, {}));
+    cap["models"] = std::move(models);
+    return cap;
+}
+
+Json discoverGeminiCapabilities() {
+    Json cap = Json::object(), models = Json::array();
+    cap["fromPlanCache"] = false; cap["defaultModel"] = "auto"; cap["defaultEffort"] = ""; cap["defaultServiceTier"] = "standard";
+    if (std::wstring up = getEnvW(L"USERPROFILE"); !up.empty()) {
+        Json parsed; std::string txt = readSmallUtf8File(fs::path(up) / L".gemini" / L"settings.json", 256 * 1024);
+        if (!txt.empty() && Json::parse(txt, parsed) && parsed.type == Json::Object) {
+            if (parsed.get("model") && parsed.get("model")->type == Json::Object && parsed.get("model")->get("name"))
+                cap["defaultModel"] = parsed.get("model")->get("name")->asString();
+        }
+    }
+    models.arr.push_back(makeModelCap("auto", "Auto", "", {}, {}));
+    models.arr.push_back(makeModelCap("pro", "Pro", "", {}, {}));
+    models.arr.push_back(makeModelCap("flash", "Flash", "", {}, {}));
+    models.arr.push_back(makeModelCap("flash-lite", "Flash Lite", "", {}, {}));
+    cap["models"] = std::move(models);
+    return cap;
+}
+
+Json discoverOllamaTags() {
+    Json arr = Json::array();
+    if (!resolveCliBinary("ollama").found) return arr;
+    HINTERNET hSess = WinHttpOpen(L"TeXline/2.6", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSess) return arr;
+    DWORD retries = 0;
+    WinHttpSetOption(hSess, WINHTTP_OPTION_CONNECT_RETRIES, &retries, sizeof(retries));
+    WinHttpSetTimeouts(hSess, 120, 120, 220, 220);
+    HINTERNET hConn = WinHttpConnect(hSess, L"127.0.0.1", 11434, 0);
+    HINTERNET hReq = hConn ? WinHttpOpenRequest(hConn, L"GET", L"/api/tags", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : nullptr;
+    std::string body;
+    if (hReq && WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(hReq, nullptr)) {
+        DWORD sc = 0, scSz = sizeof(sc);
+        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &sc, &scSz, WINHTTP_NO_HEADER_INDEX);
+        if (sc >= 200 && sc < 300) {
+            char buf[4096]; DWORD n = 0;
+            while (WinHttpReadData(hReq, buf, sizeof(buf), &n) && n > 0 && body.size() < 262144) body.append(buf, n);
+        }
+    }
+    if (hReq) WinHttpCloseHandle(hReq);
+    if (hConn) WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSess);
+    Json parsed;
+    if (!body.empty() && Json::parse(body, parsed) && parsed.get("models") && parsed.get("models")->type == Json::Array) {
+        for (const auto& m : parsed.get("models")->arr) {
+            std::string nm = m.get("name") ? m.get("name")->asString() : "";
+            if (isSafeModelName(nm)) arr.arr.push_back(Json(nm));
+        }
+    }
+    return arr;
+}
+
 Json buildChatMessages(const std::string& sysPrompt, const std::string& userPrompt) {
     Json msgs = Json::array();
     if (!sysPrompt.empty()) { Json sm = Json::object(); sm["role"] = "system"; sm["content"] = sysPrompt; msgs.arr.push_back(std::move(sm)); }
@@ -292,6 +494,7 @@ Json agentDiscoverClis() {
                 std::string c = trimLine((ap.get("stdout") ? ap.get("stdout")->asString() : "") + " " + (ap.get("stderr") ? ap.get("stderr")->asString() : ""));
                 item["authState"] = (ap.get("ok") && ap.get("ok")->asBool()) ? "ready" : "signed_out";
                 item["detail"] = c.substr(0, 120);
+                item["capabilities"] = discoverCodexCapabilities();
             } else if (id == "claude") {
                 auto aa = r.prefixArgs; aa.push_back(L"auth"); aa.push_back(L"status");
                 Json ap = runProcessArgs(r.exePath, aa, scratch, "", 6000);
@@ -300,12 +503,18 @@ Json agentDiscoverClis() {
                     item["authState"] = "ready"; item["detail"] = parsed.get("authMethod") ? parsed.get("authMethod")->asString() : "logged in";
                 } else if (ap.get("ok") && ap.get("ok")->asBool() && out.find("true") != std::string::npos) item["authState"] = "ready";
                 else item["authState"] = "signed_out";
-            } else item["detail"] = "Sign in or run once to verify account eligibility";
+                item["capabilities"] = discoverClaudeCapabilities();
+            } else {
+                item["detail"] = "Sign in or run once to verify account eligibility";
+                item["capabilities"] = discoverGeminiCapabilities();
+            }
         } else if (r.found) item["detail"] = "Unsupported wrapper shim";
         arr.arr.push_back(std::move(item));
     }
     removeExclusiveScratchDir(scratch);
-    res["clis"] = std::move(arr); return res;
+    res["clis"] = std::move(arr);
+    res["ollamaModels"] = discoverOllamaTags();
+    return res;
 }
 
 void agentDiscoverClisAsync(std::function<void(const Json&)> onDone) {
@@ -333,7 +542,9 @@ Json agentOpenCliLogin(const std::string& cliId) {
     res["ok"] = true; res["message"] = "Launched official " + cliId + " login window"; return res;
 }
 
-Json agentStartCliJob(const std::string& jobId, const std::string& cliId, const std::string& prompt, const std::string& model, AgentEventEmitter emit) {
+Json agentStartCliJob(const std::string& jobId, const std::string& cliId, const std::string& prompt,
+                      const std::string& model, const std::string& reasoningEffort, const std::string& serviceTier,
+                      AgentEventEmitter emit) {
     Json res = Json::object(); res["ok"] = false;
     if (g_shuttingDown.load()) { res["error"] = "Application is shutting down"; return res; }
     ResolvedCli r = resolveCliBinary(cliId);
@@ -342,15 +553,19 @@ Json agentStartCliJob(const std::string& jobId, const std::string& cliId, const 
     auto job = std::make_shared<AgentJob>(); job->jobId = jobId; registerJob(job);
     std::vector<std::wstring> args = r.prefixArgs;
     if (cliId == "codex") {
-        args.insert(args.end(), {L"exec", L"--json", L"--ephemeral", L"--sandbox", L"read-only", L"--skip-git-repo-check"});
-        if (!model.empty()) { args.push_back(L"--model"); args.push_back(utf8ToWide(model)); }
+        args.insert(args.end(), {L"exec", L"--ignore-user-config", L"--json", L"--ephemeral", L"--sandbox", L"read-only", L"--skip-git-repo-check"});
+        if (isSafeModelName(model)) { args.push_back(L"-m"); args.push_back(utf8ToWide(model)); }
+        if (isSafeEffortName(reasoningEffort)) { args.push_back(L"-c"); args.push_back(L"model_reasoning_effort=\"" + utf8ToWide(reasoningEffort) + L"\""); }
+        if (serviceTier == "fast" || serviceTier == "priority") { args.push_back(L"-c"); args.push_back(L"service_tier=\"fast\""); }
+        else if (serviceTier == "flex") { args.push_back(L"-c"); args.push_back(L"service_tier=\"flex\""); }
         args.push_back(L"-");
     } else if (cliId == "claude") {
         args.insert(args.end(), {L"-p", L"--output-format", L"stream-json", L"--verbose", L"--include-partial-messages", L"--tools", L"", L"--strict-mcp-config", L"--no-session-persistence"});
-        if (!model.empty()) { args.push_back(L"--model"); args.push_back(utf8ToWide(model)); }
+        if (isSafeModelName(model) && model != "default") { args.push_back(L"--model"); args.push_back(utf8ToWide(model)); }
+        if (isSafeEffortName(reasoningEffort)) { args.push_back(L"--effort"); args.push_back(utf8ToWide(reasoningEffort)); }
     } else if (cliId == "gemini") {
         args.insert(args.end(), {L"--approval-mode", L"plan", L"-p", L"Respond strictly using the TeXline response instructions supplied on stdin. Do not invoke any tools.", L"--output-format", L"stream-json"});
-        if (!model.empty()) { args.push_back(L"--model"); args.push_back(utf8ToWide(model)); }
+        if (isSafeModelName(model) && model != "auto") { args.push_back(L"--model"); args.push_back(utf8ToWide(model)); }
     }
 
     bool launched = launchManagedWorker([job, r, args, cliId, prompt, emit = std::move(emit)]() {
@@ -457,7 +672,8 @@ Json agentStartCliJob(const std::string& jobId, const std::string& cliId, const 
 
 Json agentStartHttpJob(const std::string& jobId, const std::string& provider, const std::string&,
                        const std::string& baseUrl, const std::string& model, const std::string& systemPrompt,
-                       const std::string& userPrompt, double temperature, int maxTokens, AgentEventEmitter emit) {
+                       const std::string& userPrompt, double temperature, int maxTokens,
+                       const std::string& reasoningEffort, AgentEventEmitter emit) {
     Json res = Json::object(); res["ok"] = false;
     if (g_shuttingDown.load()) { res["error"] = "Application is shutting down"; return res; }
     if (!isSafeModelName(model)) { res["error"] = "Invalid model identifier"; return res; }
@@ -488,7 +704,7 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
     }
 
     auto job = std::make_shared<AgentJob>(); job->jobId = jobId; registerJob(job);
-    bool launched = launchManagedWorker([job, provider, url, model, systemPrompt, userPrompt, temperature, maxTokens, apiKey = std::move(apiKey), emit = std::move(emit)]() mutable {
+    bool launched = launchManagedWorker([job, provider, url, model, systemPrompt, userPrompt, temperature, maxTokens, reasoningEffort, apiKey = std::move(apiKey), emit = std::move(emit)]() mutable {
         ScopedZero<std::string> wipeKey(apiKey);
         std::wstring reqPath, headers = L"Content-Type: application/json\r\nAccept: text/event-stream, application/json\r\n", keyW = apiKey.empty() ? L"" : utf8ToWide(apiKey);
         ScopedZero<std::wstring> wipeHeaders(headers), wipeKeyW(keyW);
@@ -503,7 +719,10 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
             std::string lm = model; std::transform(lm.begin(), lm.end(), lm.begin(), [](unsigned char c) { return (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c); });
             bool modernOpenAi = (provider == "openai") && (lm.rfind("gpt-5", 0) == 0 || lm.rfind("gpt-6", 0) == 0 || lm.rfind("o1", 0) == 0 || lm.rfind("o3", 0) == 0 || lm.rfind("o4", 0) == 0);
             bool noTempReasoner = (provider == "deepseek" && lm.find("reasoner") != std::string::npos);
-            if (modernOpenAi) body["max_completion_tokens"] = clampedMax;
+            if (modernOpenAi) {
+                body["max_completion_tokens"] = clampedMax;
+                if (isSafeEffortName(reasoningEffort)) body["reasoning_effort"] = reasoningEffort;
+            }
             else if (noTempReasoner) body["max_tokens"] = clampedMax;
             else { body["temperature"] = temperature; body["max_tokens"] = clampedMax; }
             body["messages"] = buildChatMessages(systemPrompt, userPrompt);

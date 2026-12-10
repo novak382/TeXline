@@ -5,7 +5,8 @@ import { PdfAnnotationManager } from '../features/annotations/annotationManager'
 import { Lang, tr } from './i18n';
 
 const PDF_ICONS = {
-  doc: monoIcon('doc', 'doc-icon'), back: monoIcon('back'), search: monoIcon('search'),
+  doc: monoIcon('doc', 'doc-icon'), back: monoIcon('back'), next: monoIcon('chevronRight'),
+  arrowLeft: monoIcon('arrowLeft', 'pdf-src-ico'), search: monoIcon('search'),
   chevron: monoIcon('chevron', 'tiny-chev'), refresh: monoIcon('refresh'), loupe: monoIcon('loupe'),
   more: monoIcon('more'), play: playIcon, stop: stopIcon,
   min: `<svg viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6"/></svg>`,
@@ -23,6 +24,7 @@ export class PdfWindowApp {
   private currentPdfPath = '';
   private isCompiling = false;
   private isStale = false;
+  private isFullscreen = false;
   private mouseTool: 'select' | 'grab' = 'select';
   private marqueeArmed = false;
   private loupePinned = false;
@@ -50,7 +52,9 @@ export class PdfWindowApp {
   private findInputEl!: HTMLInputElement;
   private findStatusEl!: HTMLElement;
   private statusLeftEl!: HTMLElement;
-  private zoomLabelEl!: HTMLElement;
+  private zoomLabelEl!: HTMLButtonElement;
+  private prevPageBtn!: HTMLButtonElement;
+  private nextPageBtn!: HTMLButtonElement;
   private pageInputEl!: HTMLInputElement;
   private pageTotalEl!: HTMLElement;
   private loupeEl!: HTMLElement;
@@ -66,6 +70,9 @@ export class PdfWindowApp {
     this.settings = { ...DEFAULT_SETTINGS, ...(init.settings || {}) };
     this.mountDom();
     this.bindEvents();
+    this.isFullscreen = Boolean((init as { fullscreen?: boolean }).fullscreen);
+    this.shellEl.classList.toggle('maximized', Boolean(init.maximized));
+    this.shellEl.classList.toggle('fullscreen', this.isFullscreen);
     this.updateMaxIcon(init.maximized);
     this.applyLanguageUi();
     this.shellEl.classList.toggle('reduce-motion', this.settings.reduceMotion);
@@ -77,6 +84,8 @@ export class PdfWindowApp {
         this.zoomLabelEl.textContent = `${zoom}%`;
         this.pageInputEl.value = total > 0 ? String(cur) : '0';
         this.pageTotalEl.textContent = `/ ${total}`;
+        this.prevPageBtn.disabled = total <= 0 || cur <= 1;
+        this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
       },
     });
@@ -84,7 +93,16 @@ export class PdfWindowApp {
     this.applyPaperColor(this.settings.pdfPaperColor || 'white');
     this.viewer.setFitMode(this.settings.pdfFitMode || 'fitWidth');
 
-    bridge.on('window.state', (st: { maximized: boolean }) => { this.updateMaxIcon(st.maximized); this.shellEl.classList.toggle('maximized', st.maximized); });
+    bridge.on('window.state', (st: { maximized?: boolean; fullscreen?: boolean }) => {
+      if (typeof st.maximized === 'boolean') {
+        this.updateMaxIcon(st.maximized);
+        this.shellEl.classList.toggle('maximized', st.maximized);
+      }
+      if (typeof st.fullscreen === 'boolean') {
+        this.isFullscreen = st.fullscreen;
+        this.shellEl.classList.toggle('fullscreen', st.fullscreen);
+      }
+    });
     bridge.on('pdf.load', async (ev: { pdfPath: string; title?: string }) => { if (ev?.pdfPath) { this.setStale(false); await this.loadPdf(ev.pdfPath, ev.title); } });
     bridge.on('pdf.restoreState', async (st: PdfSavedReadingState) => {
       if (!st) return;
@@ -109,8 +127,7 @@ export class PdfWindowApp {
       this.recompileBtn.innerHTML = this.isCompiling ? PDF_ICONS.stop : PDF_ICONS.refresh;
       this.recompileBtn.title = tr(this.lang, this.isCompiling ? 'stopTitle' : 'pdfRecompileTitle');
       this.recompileBtn.setAttribute('aria-label', this.recompileBtn.title);
-      if (this.isCompiling) this.statusLeftEl.textContent = tr(this.lang, 'pdfCompiling');
-      else if (!this.isStale) this.statusLeftEl.textContent = tr(this.lang, 'pdfSynced');
+      this.syncDockStatus();
     });
     bridge.on('settings.updated', (next: Partial<AppSettings>) => {
       const prevLang = this.settings.language;
@@ -139,8 +156,14 @@ export class PdfWindowApp {
   }
   private setStale(stale: boolean): void {
     this.isStale = stale;
-    this.stalePillBtn.classList.toggle('visible', stale && !this.isCompiling);
-    if (!this.isCompiling) this.statusLeftEl.textContent = stale ? (this.lang === 'en' ? 'Source edited' : '源码已改动') : tr(this.lang, 'pdfSynced');
+    this.syncDockStatus();
+  }
+  private syncDockStatus(): void {
+    const showStale = this.isStale && !this.isCompiling;
+    this.stalePillBtn.classList.toggle('visible', showStale);
+    this.statusLeftEl.classList.toggle('hidden', showStale);
+    if (this.isCompiling) this.statusLeftEl.textContent = tr(this.lang, 'pdfCompiling');
+    else if (!showStale) this.statusLeftEl.textContent = this.currentPdfPath ? tr(this.lang, 'pdfSynced') : '';
   }
   private scheduleReportReadingState(): void {
     if (!this.currentPdfPath) return;
@@ -161,16 +184,15 @@ export class PdfWindowApp {
   }
 
   private mountDom(): void {
-    document.getElementById('app')!.innerHTML = `<div class="shell" id="shell">
+    document.getElementById('app')!.innerHTML = `<div class="shell pdf-shell" id="shell">
       <div class="top-resize-strip" id="top-resize-strip"></div>
       <header class="chrome-top pdf-header">
-        <button class="tb-btn primary-text" id="btn-to-source">源码</button>
-        <button class="tb-btn" id="btn-nav-back">${PDF_ICONS.back}</button>
+        <button class="tb-btn pdf-src-btn" id="btn-to-source">${PDF_ICONS.arrowLeft}<span id="pdf-src-lbl">源码</span></button>
+        <button class="tb-btn icon-only" id="btn-nav-back">${PDF_ICONS.back}</button>
         <button class="tb-btn primary-text" id="btn-view-menu"><span id="pdf-view-lbl">查看</span> ${PDF_ICONS.chevron}</button>
-        <button class="tb-btn" id="btn-pdf-find">${PDF_ICONS.search}</button>
+        <button class="tb-btn icon-only" id="btn-pdf-find">${PDF_ICONS.search}</button>
         <div class="pdf-ann-seg" id="pdf-ann-seg"><button class="active" id="btn-ann-orig">原稿</button><button id="btn-ann-view">批注稿</button></div>
         <div class="titlebar-drag" id="titlebar-drag"><span id="pdf-title-name">PDF</span></div>
-        <button class="pdf-stale-pill" id="pdf-stale-pill">重编</button>
         <button class="tb-btn icon-only" id="btn-pdf-loupe" aria-pressed="false">${PDF_ICONS.loupe}</button>
         <button class="tb-btn icon-only pdf-recompile-btn" id="btn-pdf-recompile">${PDF_ICONS.refresh}</button>
         <button class="tb-btn icon-only" id="btn-more-menu">${PDF_ICONS.more}</button>
@@ -183,22 +205,32 @@ export class PdfWindowApp {
       </header>
       <div class="pdf-find-bar" id="pdf-find-bar">
         <input class="pdf-find-input" id="pdf-find-input" placeholder="在 PDF 中查找…" />
-        <button class="btn-subtle" id="pdf-find-go" style="height:26px;padding:0 10px">查找</button>
-        <span id="pdf-find-status" style="color:var(--ink-muted)"></span>
-        <button class="tb-btn" id="pdf-find-close" style="margin-left:auto">${PDF_ICONS.close}</button>
+        <span class="pdf-find-status" id="pdf-find-status"></span>
+        <button class="pdf-find-go" id="pdf-find-go">查找</button>
+        <button class="pdf-dock-btn" id="pdf-find-close">${PDF_ICONS.close}</button>
       </div>
       <main class="pdf-window-body tint-white" id="pdf-window-body">
         <div class="pdf-pane-primary" id="pdf-pane-primary"><div class="pdf-scroll" id="pdf-scroll"></div></div>
         <div class="pdf-loupe" id="pdf-loupe" aria-hidden="true"><canvas class="pdf-loupe-canvas" id="pdf-loupe-canvas"></canvas><div class="pdf-loupe-crosshair"></div><span class="pdf-loupe-badge">2.5×</span></div>
       </main>
-      <footer class="statusbar">
-        <div class="status-group"><span id="pdf-status-left"></span></div>
-        <div class="status-group">
-          <div class="status-zoom-group" role="group"><button class="status-zoom-btn" id="btn-pdf-zoom-out">−</button><span id="pdf-zoom-label" style="min-width:4ch;text-align:center">100%</span><button class="status-zoom-btn" id="btn-pdf-zoom-in">+</button></div>
-          <span class="status-sep" aria-hidden="true"></span>
-          <div style="display:inline-flex;align-items:center;gap:3px"><input class="pdf-page-input" id="pdf-page-input" value="0" /><span id="pdf-page-total">/ 0</span></div>
+      <div class="pdf-float-dock" id="pdf-float-dock" role="toolbar" aria-label="PDF 控制栏">
+        <div class="pdf-dock-group">
+          <button class="pdf-dock-btn" id="btn-pdf-prev">${PDF_ICONS.back}</button>
+          <div class="pdf-dock-page"><input class="pdf-page-input" id="pdf-page-input" value="0" /><span class="pdf-page-total" id="pdf-page-total">/ 0</span></div>
+          <button class="pdf-dock-btn" id="btn-pdf-next">${PDF_ICONS.next}</button>
         </div>
-      </footer>
+        <span class="pdf-dock-sep" aria-hidden="true"></span>
+        <div class="pdf-dock-group">
+          <button class="pdf-dock-btn" id="btn-pdf-zoom-out">−</button>
+          <button class="pdf-dock-zoom" id="pdf-zoom-label">100%</button>
+          <button class="pdf-dock-btn" id="btn-pdf-zoom-in">+</button>
+        </div>
+        <span class="pdf-dock-sep" aria-hidden="true"></span>
+        <div class="pdf-dock-status-wrap">
+          <span class="pdf-dock-status" id="pdf-status-left"></span>
+          <button class="pdf-stale-pill" id="pdf-stale-pill">重编</button>
+        </div>
+      </div>
       <div class="popover" id="popover-view"></div><div class="popover" id="popover-more"></div>
     </div>`;
     const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -207,13 +239,16 @@ export class PdfWindowApp {
     this.moreBtn = $('btn-more-menu'); this.stalePillBtn = $('pdf-stale-pill'); this.annSegEl = $('pdf-ann-seg');
     this.annOrigBtn = $('btn-ann-orig'); this.annViewBtn = $('btn-ann-view'); this.findBarEl = $('pdf-find-bar');
     this.findInputEl = $('pdf-find-input'); this.findStatusEl = $('pdf-find-status'); this.statusLeftEl = $('pdf-status-left');
-    this.zoomLabelEl = $('pdf-zoom-label'); this.pageInputEl = $('pdf-page-input'); this.pageTotalEl = $('pdf-page-total');
+    this.zoomLabelEl = $('pdf-zoom-label'); this.prevPageBtn = $('btn-pdf-prev'); this.nextPageBtn = $('btn-pdf-next');
+    this.pageInputEl = $('pdf-page-input'); this.pageTotalEl = $('pdf-page-total');
     this.loupeEl = $('pdf-loupe'); this.loupeCanvasEl = $('pdf-loupe-canvas'); this.viewPopover = $('popover-view'); this.morePopover = $('popover-more');
   }
 
   private applyLanguageUi(): void {
     const l = this.lang;
-    const src = document.getElementById('btn-to-source')!; src.textContent = tr(l, 'pdfSourceBtn'); src.title = tr(l, 'pdfSourceTitle');
+    const src = document.getElementById('btn-to-source')!;
+    document.getElementById('pdf-src-lbl')!.textContent = tr(l, 'pdfSourceBtn');
+    src.title = tr(l, 'pdfSourceTitle');
     document.getElementById('btn-nav-back')!.title = tr(l, 'pdfBackTitle');
     document.getElementById('pdf-view-lbl')!.textContent = tr(l, 'pdfViewBtn');
     document.getElementById('btn-pdf-find')!.title = tr(l, 'pdfFindTitle');
@@ -223,9 +258,12 @@ export class PdfWindowApp {
     this.recompileBtn.title = tr(l, this.isCompiling ? 'stopTitle' : 'pdfRecompileTitle'); this.recompileBtn.setAttribute('aria-label', this.recompileBtn.title);
     this.moreBtn.title = tr(l, 'menuMoreTitle'); this.moreBtn.setAttribute('aria-label', this.moreBtn.title);
     this.findInputEl.placeholder = tr(l, 'pdfFindPlaceholder'); document.getElementById('pdf-find-go')!.textContent = tr(l, 'pdfFindGo');
+    this.prevPageBtn.title = l === 'en' ? 'Previous Page' : '上一页';
+    this.nextPageBtn.title = l === 'en' ? 'Next Page' : '下一页';
+    this.zoomLabelEl.title = l === 'en' ? 'Toggle Fit Width / 100%' : '切换适合页宽 / 100%';
     document.getElementById('btn-pdf-zoom-out')!.title = tr(l, 'pdfZoomOut'); document.getElementById('btn-pdf-zoom-in')!.title = tr(l, 'pdfZoomIn');
     this.pageInputEl.title = tr(l, 'pdfPageInputTitle');
-    if (!this.isCompiling && !this.isStale) this.statusLeftEl.textContent = this.currentPdfPath ? tr(l, 'pdfSynced') : '';
+    this.syncDockStatus();
   }
 
   private hideLoupe(): void {
@@ -260,9 +298,17 @@ export class PdfWindowApp {
     on('btn-to-source', 'click', () => bridge.invoke('window.focusEditor').catch(() => {}));
     on('btn-nav-back', 'click', () => this.viewer.goBack());
     on('btn-view-menu', 'click', (e: Event) => { e.stopPropagation(); this.openViewMenu(e.currentTarget as HTMLElement); });
-    on('btn-pdf-find', 'click', () => this.toggleFindBar(true));
+    on('btn-pdf-find', 'click', () => this.toggleFindBar(!this.findBarEl.classList.contains('visible')));
+    on('btn-pdf-prev', 'click', () => { const cur = this.viewer.getCurrentPageNumber(); if (cur > 1) this.viewer.goToPage(cur - 1); });
+    on('btn-pdf-next', 'click', () => { const cur = this.viewer.getCurrentPageNumber(); if (cur < this.viewer.getNumPages()) this.viewer.goToPage(cur + 1); });
     on('btn-pdf-zoom-out', 'click', () => this.viewer.zoomOut());
     on('btn-pdf-zoom-in', 'click', () => this.viewer.zoomIn());
+    this.zoomLabelEl.onclick = () => {
+      const next: PdfFitMode = this.viewer.getFitMode() === 'fitWidth' ? 'actual' : 'fitWidth';
+      this.settings.pdfFitMode = next;
+      void this.viewer.setFitMode(next);
+      bridge.invoke('settings.save', this.settings as unknown as Record<string, unknown>).catch(() => {});
+    };
     this.loupeBtn.onclick = () => this.setLoupePinned(!this.loupePinned);
     this.bodyEl.addEventListener('mousemove', (e) => { this.lastPointerX = e.clientX; this.lastPointerY = e.clientY; this.lastPointerOverPdf = true; if (this.loupeActive) this.updateLoupeAt(e.clientX, e.clientY); });
     this.bodyEl.addEventListener('mouseleave', () => { this.lastPointerOverPdf = false; this.hideLoupe(); });
@@ -315,6 +361,7 @@ export class PdfWindowApp {
       const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
       if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && !ev.repeat) { this.altHeld = true; if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY); }
       if (ev.key === 'Escape') { this.closePopovers(); this.toggleFindBar(false); if (this.loupePinned) this.setLoupePinned(false); this.marqueeArmed = false; scrollEl.classList.remove('marquee-active'); }
+      if (ev.key === 'F11') { ev.preventDefault(); bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}); }
       if (mod && k === 'f') { ev.preventDefault(); this.toggleFindBar(true); }
       if (mod && k === 't') { ev.preventDefault(); bridge.invoke('window.requestCompile').catch(() => {}); }
       if (mod && (ev.key === '=' || ev.key === '+')) { ev.preventDefault(); this.viewer.zoomIn(); }
@@ -394,6 +441,7 @@ export class PdfWindowApp {
     add(tr(l, 'setFitActual'), 'Ctrl+0', () => setMode('actual'), mode === 'actual');
     sep();
     add(l === 'en' ? 'Vector Loupe' : '放大镜', 'Alt', () => this.setLoupePinned(!this.loupePinned), this.loupePinned);
+    add(l === 'en' ? 'Full Screen' : '全屏显示', 'F11', () => bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}), this.isFullscreen);
     sep();
     add(l === 'en' ? 'Zoom In' : '放大', 'Ctrl++', () => this.viewer.zoomIn());
     add(l === 'en' ? 'Zoom Out' : '缩小', 'Ctrl+-', () => this.viewer.zoomOut());

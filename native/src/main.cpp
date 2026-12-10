@@ -647,8 +647,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "agent.dpapiSelfTest") return reply(credStoreDpapiSelfTest());
     if (m == "agent.discoverClis") { WindowSlot* sp = &slot; agentDiscoverClisAsync([sp, id](const Json& r) { sendResponse(*sp, id, r); }); return; }
     if (m == "agent.openCliLogin") return reply(agentOpenCliLogin(sArg(p, "cliId")));
-    if (m == "agent.runCli") { WindowSlot* sp = &slot; return reply(agentStartCliJob(sArg(p, "jobId"), sArg(p, "cliId"), sArg(p, "prompt"), sArg(p, "model"), [sp](const Json& ev) { emitEvent(*sp, "agent.event", ev); })); }
-    if (m == "agent.runHttp") { WindowSlot* sp = &slot; return reply(agentStartHttpJob(sArg(p, "jobId"), sArg(p, "provider"), sArg(p, "profileId"), sArg(p, "baseUrl"), sArg(p, "model"), sArg(p, "systemPrompt"), sArg(p, "userPrompt"), nArg(p, "temperature", 0.2), iArg(p, "maxTokens", 4096), [sp](const Json& ev) { emitEvent(*sp, "agent.event", ev); })); }
+    if (m == "agent.runCli") { WindowSlot* sp = &slot; return reply(agentStartCliJob(sArg(p, "jobId"), sArg(p, "cliId"), sArg(p, "prompt"), sArg(p, "model"), sArg(p, "reasoningEffort"), sArg(p, "serviceTier"), [sp](const Json& ev) { emitEvent(*sp, "agent.event", ev); })); }
+    if (m == "agent.runHttp") { WindowSlot* sp = &slot; return reply(agentStartHttpJob(sArg(p, "jobId"), sArg(p, "provider"), sArg(p, "profileId"), sArg(p, "baseUrl"), sArg(p, "model"), sArg(p, "systemPrompt"), sArg(p, "userPrompt"), nArg(p, "temperature", 0.2), iArg(p, "maxTokens", 4096), sArg(p, "reasoningEffort"), [sp](const Json& ev) { emitEvent(*sp, "agent.event", ev); })); }
     if (m == "agent.cancel") return reply(agentCancelJob(sArg(p, "jobId")));
 
     if (m == "lsp.status") return runAsyncRpc(slot, id, []() { return lspStatus(snapshotTexTools()); });
@@ -764,7 +764,7 @@ static HWND createNativeWindow(WindowSlot& slot, const wchar_t* title, int x, in
 static void ensurePdfWindowCreated(bool focusWindow) {
     if (g_app.pdfWin.hwnd) {
         if (IsIconic(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, SW_RESTORE);
-        ShowWindow(g_app.pdfWin.hwnd, focusWindow ? SW_SHOW : SW_SHOWNOACTIVATE);
+        else if (!IsWindowVisible(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, focusWindow ? SW_SHOW : SW_SHOWNA);
         if (focusWindow && g_app.verifyDir.empty()) SetForegroundWindow(g_app.pdfWin.hwnd);
         return;
     }

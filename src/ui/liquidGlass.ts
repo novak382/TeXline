@@ -1,7 +1,7 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const LIQUID_LENS_SELECTOR = [
-  '.tl-find-bar', '.focus-capsule', '.ambient-chip-btn', '.pdf-stale-pill',
+  '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.focus-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
   '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast',
 ].join(',');
@@ -138,11 +138,15 @@ function syncElementLens(el: HTMLElement): void {
   const isModal = el.classList.contains('settings-box') || el.classList.contains('workbench-box') || el.classList.contains('side-drawer');
   const isPalette = el.classList.contains('palette-box');
   const isMenu = el.classList.contains('popover') || el.classList.contains('submenu-panel') || el.classList.contains('completion-popup') || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip');
-  const isFindBar = el.classList.contains('tl-find-bar'), isToast = el.classList.contains('toast');
+  const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
+  const isDock = el.classList.contains('pdf-float-dock');
+  const isToast = el.classList.contains('toast');
+  const isDark = isToast || Boolean(el.closest('.shell.pdf-night-mode'));
   const [bezel, blurPx, spec] = isModal ? [24, 3.0, 0.92] : isPalette ? [24, 2.0, 1.0]
-    : isMenu ? [Math.min(20, h * 0.30), 1.7, 1.0] : isFindBar ? [Math.min(20, h * 0.32), 1.1, 1.0]
+    : isMenu ? [Math.min(20, h * 0.30), 1.7, 1.0] : isFindBar ? [Math.min(18, h * 0.36), 1.2, 1.0]
+    : isDock ? [Math.min(18, h * 0.46), 1.4, 1.0]
     : isToast ? [Math.min(14, h * 0.45), 1.2, 0.78] : [Math.min(15, h * 0.48), 0.9, 1.0];
-  const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isToast);
+  const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isDark);
   if (elAppliedKey.get(el) !== bundle.key) { el.style.setProperty('--lg-lens-url', `url(#${bundle.filterId})`); elAppliedKey.set(el, bundle.key); }
 }
 

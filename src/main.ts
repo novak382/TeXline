@@ -422,7 +422,14 @@ class TeXEditorApp {
         getDocGen: () => this.docGeneration, getDocVersion: () => this.editor.getDocVersion(), getText: () => this.editor.getText(),
         getSelection: () => { const s = this.editor.view.state.selection.main; return { from: s.from, to: s.to }; },
         getDiagnostics: () => this.diagnostics,
-        getBackendConfig: () => ({ backend: (this.settings.agentBackend || 'codex') as AgentBackendId, model: this.settings.agentModel || '', compatUrl: this.settings.agentCompatUrl || '', ollamaUrl: this.settings.agentOllamaUrl || 'http://127.0.0.1:11434' }),
+        getBackendConfig: () => ({
+          backend: (this.settings.agentBackend || 'codex') as AgentBackendId,
+          model: this.settings.agentModel || '',
+          effort: this.settings.agentEffort || '',
+          serviceTier: (this.settings.agentServiceTier || '') as '' | 'standard' | 'fast' | 'flex',
+          compatUrl: this.settings.agentCompatUrl || '',
+          ollamaUrl: this.settings.agentOllamaUrl || 'http://127.0.0.1:11434',
+        }),
         saveBackendConfig: (patch) => { Object.assign(this.settings, patch); this.saveSettings(); },
         routePatchesToReview: async (patches, agentName) => {
           const res = await (await this.ensureCollabDrawer()).addBatchSuggestions(patches, 'agent', { id: 'agent', display: agentName });
