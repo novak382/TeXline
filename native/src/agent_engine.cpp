@@ -466,6 +466,10 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
     if (provider == "openai") { endpointBase = "https://api.openai.com/v1"; derivedProfile = "openai"; }
     else if (provider == "anthropic") { endpointBase = "https://api.anthropic.com"; derivedProfile = "anthropic"; }
     else if (provider == "gemini_api") { endpointBase = "https://generativelanguage.googleapis.com"; derivedProfile = "gemini_api"; }
+    else if (provider == "deepseek") { endpointBase = "https://api.deepseek.com/v1"; derivedProfile = "deepseek"; }
+    else if (provider == "qwen") { endpointBase = "https://dashscope.aliyuncs.com/compatible-mode/v1"; derivedProfile = "qwen"; }
+    else if (provider == "kimi") { endpointBase = "https://api.moonshot.cn/v1"; derivedProfile = "kimi"; }
+    else if (provider == "glm") { endpointBase = "https://open.bigmodel.cn/api/paas/v4"; derivedProfile = "glm"; }
     else if (provider == "ollama") { endpointBase = baseUrl.empty() ? "http://127.0.0.1:11434" : baseUrl; }
     else if (provider == "openai_compat") { endpointBase = baseUrl; derivedProfile = "openai_compat"; }
     else { res["error"] = "Unsupported provider: " + provider; return res; }
@@ -491,13 +495,17 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
         Json body = Json::object();
         int clampedMax = std::max(256, std::min(maxTokens > 0 ? maxTokens : 4096, 16384));
 
-        if (provider == "openai" || provider == "openai_compat") {
+        bool isOpenAiStyle = (provider == "openai" || provider == "openai_compat" || provider == "deepseek" || provider == "qwen" || provider == "kimi" || provider == "glm");
+        if (isOpenAiStyle) {
             reqPath = url.basePath + L"/chat/completions";
             if (!keyW.empty()) { headers += L"Authorization: Bearer "; headers += keyW; headers += L"\r\n"; }
             body["model"] = model; body["stream"] = true;
             std::string lm = model; std::transform(lm.begin(), lm.end(), lm.begin(), [](unsigned char c) { return (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c); });
-            bool modern = (provider == "openai") && (lm.rfind("gpt-5", 0) == 0 || lm.rfind("gpt-6", 0) == 0 || lm.rfind("o1", 0) == 0 || lm.rfind("o3", 0) == 0 || lm.rfind("o4", 0) == 0);
-            if (modern) body["max_completion_tokens"] = clampedMax; else { body["temperature"] = temperature; body["max_tokens"] = clampedMax; }
+            bool modernOpenAi = (provider == "openai") && (lm.rfind("gpt-5", 0) == 0 || lm.rfind("gpt-6", 0) == 0 || lm.rfind("o1", 0) == 0 || lm.rfind("o3", 0) == 0 || lm.rfind("o4", 0) == 0);
+            bool noTempReasoner = (provider == "deepseek" && lm.find("reasoner") != std::string::npos);
+            if (modernOpenAi) body["max_completion_tokens"] = clampedMax;
+            else if (noTempReasoner) body["max_tokens"] = clampedMax;
+            else { body["temperature"] = temperature; body["max_tokens"] = clampedMax; }
             body["messages"] = buildChatMessages(systemPrompt, userPrompt);
         } else if (provider == "anthropic") {
             reqPath = url.basePath + L"/v1/messages";
@@ -565,7 +573,7 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
             if (t.rfind("data:", 0) != 0) return;
             std::string ds = trimLine(t.substr(5)); if (ds == "[DONE]") { sawDone = true; return; }
             Json j; if (!Json::parse(ds, j) || j.type != Json::Object) return;
-            if (provider == "openai" || provider == "openai_compat") {
+            if (isOpenAiStyle) {
                 if (const Json* ch = j.get("choices"); ch && ch->type == Json::Array && !ch->arr.empty()) {
                     if (const Json* d = ch->arr[0].get("delta"); d && d->get("content") && d->get("content")->type == Json::String) delta(d->get("content")->asString());
                     if (const Json* f = ch->arr[0].get("finish_reason"); f && f->type == Json::String && !f->asString().empty()) {

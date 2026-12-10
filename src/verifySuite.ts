@@ -363,6 +363,10 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     agAny.entries = prevEntries; agAny.render();
   }
   await app.openAgentDrawer('accounts'); await sleep(550);
+  const provVals = Array.from(document.querySelectorAll<HTMLOptionElement>('#ag-http-prov option')).map((o) => o.value);
+  const cnProvidersOk = ['deepseek', 'qwen', 'kimi', 'glm'].every((p) => provVals.includes(p));
+  document.querySelector<HTMLButtonElement>('[data-cli-install="gemini"]')?.click(); await sleep(100);
+  const geminiInstallGuideOk = (document.querySelector('.ag-cli-cmd')?.textContent || '').includes('@google/gemini-cli');
   const defaultHttpModelVal = (document.getElementById('ag-http-model') as HTMLInputElement | null)?.value || '';
   const presetOpts = Array.from(document.querySelectorAll<HTMLOptionElement>('#ag-model-presets option')).map((o) => o.value);
   await capture('v2_agent_accounts.png', 'editor', 220); app.agentDrawer?.close();
@@ -372,11 +376,27 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   const winCloseRoundedOk = Boolean(winCloseBtn && winCloseSt && parseFloat(winCloseSt.borderRadius) >= 6 && Math.round(winCloseBtn.getBoundingClientRect().height) <= 30);
   const welcomeEmblemMatchesIconOk = Boolean(document.querySelector('.welcome-emblem #tl-w-paper'));
 
+  // Regression: dirty editor + unchanged disk SHA must NOT trigger false external-change banner
+  const preExtText = app.editor.getText();
+  app.editor.replaceRangeAtomic(0, 0, '% local-accepted-edit\n');
+  document.getElementById('external-banner')?.classList.remove('visible');
+  await (app as any).handleExternalChange();
+  const noFalseExtOnSameShaOk = !document.getElementById('external-banner')?.classList.contains('visible');
+  app.editor.undo();
+  if (app.editor.getText() !== preExtText) app.editor.setText(preExtText, true, false);
+
+  // Regression: project file popover items must NOT shrink vertically when many files exist
+  const pfTmp = document.createElement('button'); pfTmp.className = 'project-file-item';
+  document.getElementById('popover-project')?.appendChild(pfTmp);
+  const projItemNoShrinkOk = getComputedStyle(pfTmp).flexShrink === '0';
+  pfTmp.remove();
+
   report.tests.v24CollabAndAgent = {
     dpapiSelfTestOk: Boolean(dpapiTest?.ok && dpapiTest?.ciphertextDiffers),
     credRoundTripOk: Boolean(credSetOk && credSt1?.statuses?.verify_ephemeral === true && credSt2?.statuses?.verify_ephemeral === false),
     badGitOverrideBlocked: badGitBlocked, anchorMovedDupOk, emptyDocAnchorOk,
-    agentPatchParsedCount: parsedAgent.patches.length, agentStartedStreamOk, winCloseRoundedOk, welcomeEmblemMatchesIconOk,
+    agentPatchParsedCount: parsedAgent.patches.length, agentStartedStreamOk, cnProvidersOk, geminiInstallGuideOk,
+    winCloseRoundedOk, welcomeEmblemMatchesIconOk, noFalseExtOnSameShaOk, projItemNoShrinkOk,
     trackChangeAcceptOk: Boolean(accRes.ok),
     trackChangeOneStepUndoOk: textAfterUndo === beforeRevText && textAfterAccept !== beforeRevText && inEdAfterUndo && diskAfterUndo === 'pending',
     trackChangeRedoAcceptedDiskOk: textAfterRedo === textAfterAccept && diskAfterRedo === 'accepted',

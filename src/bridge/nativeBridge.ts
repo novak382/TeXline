@@ -26,7 +26,7 @@ export interface AppSettings {
   settingsSchemaVersion?: number;
   onboardingCompleted?: boolean;
   authorName?: string;
-  agentBackend?: 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'openai_compat' | 'ollama';
+  agentBackend?: 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama';
   agentModel?: string;
   agentCompatUrl?: string;
   agentOllamaUrl?: string;

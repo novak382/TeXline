@@ -1,5 +1,14 @@
 # 最近版本与验证基线
 
+## 2026-12-10 2.6.2 外部修改 SHA-256 防误报、项目菜单排版、国产旗舰模型接口与 CLI 安装指引（已安装）
+
+在已彻底清理旧版 v1（Qt / TeXworks）并扶正为单一独立仓库 `c:\Users\胡洁洋\Desktop\projects\TeXline`（同时清理 `D:\TeXworks-Research` 中 29.91 GB 旧版备份与 Qt 缓存）的基础上，修复实机高频使用中的五项问题：
+
+- **外部变更 SHA-256 防误报与保留本地同步：** 在 [main.ts](../src/main.ts) 的 `handleExternalChange` 增加 `rd.sha256 === this.lastKnownSha256` 校验并加 `saveInFlight` 写盘防回声锁；同时在点击 `保留本地` / `应用合并` 后调用 `syncActiveBufferMeta(false)` 刷新当前缓冲元数据，根治接受内置 CLI / Track Changes 审阅修订或点击“保留本地”后因磁盘元数据触碰导致的反复误报与注释被回滚。
+- **项目文件下拉列表防挤压滚动：** 在 [theme.css](../src/styles/theme.css) 为 `.popover-section-label`、`.popover-sep`、`.menu-item` 与 `.project-file-item` 补齐 `flex-shrink: 0`（及 `min-height: 27px`），修复同目录文件较多时下拉项被纵向压扁重叠的问题。
+- **AI 助手体验与国产大模型原生接入：** 将流式状态文案由 `生成中… / Thinking…` 调整为 `工作中… / Working…`；在未安装的本地 CLI（Codex / Claude Code / Gemini CLI）卡片新增按需展开的 `安装指引` 与一键复制命令（`npm i -g @google/gemini-cli` 等）；在 [agentDrawer.ts](../src/features/agent/agentDrawer.ts) 与 [agent_engine.cpp](../native/src/agent_engine.cpp) 原生接入 **DeepSeek**（`https://api.deepseek.com/v1`，`deepseek-chat` / `deepseek-reasoner`）、**通义千问 Qwen**（`https://dashscope.aliyuncs.com/compatible-mode/v1`，`qwen-max` / `qwen4-max` / `qwen3.8-max` / `qwen-plus` / `qwen3.8-flash`）、**Kimi**（`https://api.moonshot.cn/v1`，`kimi-k3.1-pro` / `kimi-k3.1-pro-highspeed` / `kimi-k3`）与 **智谱 GLM**（`https://open.bigmodel.cn/api/paas/v4`，`glm-5.4` / `glm-5.3` / `glm-5.3-flash` / `glm-4.7`），全部经 DPAPI 域名绑定加密存储密钥。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,476,238 字节，SHA-256 `BD6D52ED4A7ADB25B26D51391CFB341FB315B2341B733058C1AF194D60F209F4`，308 份 `dist/` 资源全一致）在 150% DPI 隔离隐藏桌面通过全部 18 组自动化断言（含新增的 `cnProvidersOk`、`geminiInstallGuideOk`、`noFalseExtOnSameShaOk`、`projItemNoShrinkOk`）及目视截屏验收（隐藏桌面未替代物理鼠标、真实输入法候选窗、前台 DWM 与真实联网 API 调用）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v262-20261210-144408\installed-before`，未新增快捷方式）；项目目录 `TeXline` 实测 **0.179 GB**（安装目录仅 **77 MB**）。
+
 ## 2026-12-10 2.6.0 双击无感秒开、首屏零瀑布流与全栈 51.4% 深度瘦身（已安装）
 
 在不删减任何已有用户功能、保持冷白极简视觉与 PDF 原样字体保真的前提下，完成双击 `.tex` 单实例秒开、冷启动并行预加载、前端零瀑布流懒加载以及全仓代码减半重构，并经 GPT (`gpt-6.2-astra` `xhigh`) 独立只读对抗式审计后逐项修复全部实锤阻塞缺陷：

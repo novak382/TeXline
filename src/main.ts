@@ -111,6 +111,7 @@ class TeXEditorApp {
   private workspaceSaveTimer: number | null = null;
   private externalSyncLock = false;
   private pendingExternalRecheck = false;
+  private saveInFlight = false;
   private lastExternalSyncSnapshot: ExternalSyncSnapshot | null = null;
   private lspDiagnostics: Diagnostic[] = [];
   private cachedBibEntries: BibPeekEntry[] = [];
@@ -631,8 +632,8 @@ class TeXEditorApp {
         onApplyMerged: (merged) => {
           if (targetPath !== this.currentFilePath) return;
           if (this.editor.getDocVersion() !== openVer) { this.showToast(this.lang === 'en' ? 'Document edited while modal was open; reopen merge' : '合并期间文档已变化，请重新打开审核'); return; }
-          this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged);
-          this.applyDiskMeta(rd); this.externalBannerEl.classList.remove('visible');
+          if (merged !== this.editor.getText()) this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged);
+          this.applyDiskMeta(rd); this.syncActiveBufferMeta(false); this.externalBannerEl.classList.remove('visible');
         },
       });
     });
@@ -640,7 +641,7 @@ class TeXEditorApp {
       this.externalBannerEl.classList.remove('visible');
       if (!this.currentFilePath || !bridge.isNative) return;
       const p = this.currentFilePath, rd = await bridge.invoke<PreloadedDoc>('file.read', { path: p }).catch(() => null);
-      if (rd && p === this.currentFilePath) this.applyDiskMeta(rd);
+      if (rd && p === this.currentFilePath) { this.applyDiskMeta(rd); this.syncActiveBufferMeta(false); }
     });
     on('btn-ext-reload', 'click', async () => {
       this.externalBannerEl.classList.remove('visible');
@@ -1246,6 +1247,7 @@ class TeXEditorApp {
   private async saveCurrentFileDetailed(silent = false): Promise<{ ok: boolean; docGen: number; savedVersion: number; filePath: string }> {
     if (!this.currentFilePath) { const ok = await this.saveFileAs(); return { ok, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }; }
     if (!bridge.isNative) return { ok: false, docGen: this.docGeneration, savedVersion: -1, filePath: '' };
+    this.saveInFlight = true;
     try {
       const saveGen = this.docGeneration, saveVer = this.editor.getDocVersion(), targetPath = this.currentFilePath;
       const res = await bridge.invoke<{ ok: boolean; conflict?: boolean; sha256?: string; stat?: { mtimeMs?: number } }>('file.write', {
@@ -1267,6 +1269,9 @@ class TeXEditorApp {
     } catch (e: any) {
       this.showToast(tr(this.lang, 'toastSaveErr', { err: e.message || e }));
       return { ok: false, docGen: this.docGeneration, savedVersion: -1, filePath: '' };
+    } finally {
+      this.saveInFlight = false;
+      if (this.pendingExternalRecheck) void this.handleExternalChange();
     }
   }
   async saveCurrentFile(silent = false): Promise<boolean> { return (await this.saveCurrentFileDetailed(silent)).ok; }
@@ -1320,7 +1325,7 @@ class TeXEditorApp {
 
   private async handleExternalChange(_notifiedMtime?: number): Promise<void> {
     if (!bridge.isNative || !this.currentFilePath) return;
-    if (this.externalSyncLock) { this.pendingExternalRecheck = true; return; }
+    if (this.saveInFlight || this.externalSyncLock) { this.pendingExternalRecheck = true; return; }
     this.externalSyncLock = true;
     try {
       do {
@@ -1328,8 +1333,12 @@ class TeXEditorApp {
         const p = this.currentFilePath, snapBufId = this.activeBufferId, snapGen = this.docGeneration; if (!p) break;
         const rd = await bridge.invoke<PreloadedDoc>('file.read', { path: p });
         if (this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || p !== this.currentFilePath) break;
+        if (rd.sha256 && this.lastKnownSha256 && rd.sha256 === this.lastKnownSha256) {
+          if (rd.stat?.mtimeMs) this.lastKnownMtime = rd.stat.mtimeMs;
+          continue;
+        }
         const curText = this.editor.getText(), snapVer = this.editor.getDocVersion();
-        if (rd.content === curText) { this.applyDiskMeta(rd); continue; }
+        if (rd.content === curText) { this.applyDiskMeta(rd); this.syncActiveBufferMeta(false); continue; }
         const { computeLineDiffHunks } = await import('./features/collaboration/hunkDiff');
         if (this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || p !== this.currentFilePath || this.editor.getDocVersion() !== snapVer) {
           if (this.activeBufferId === snapBufId && this.docGeneration === snapGen) this.pendingExternalRecheck = true;

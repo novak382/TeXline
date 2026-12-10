@@ -889,10 +889,10 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
   flex-direction: column; gap: 1px;
 }
 .popover.visible { display: flex; animation: popReveal 0.14s var(--spring); }
-.popover-section-label { padding: 5px 9px 3px; font-size: 11px; font-weight: 550; letter-spacing: 0.01em; color: var(--ink-muted); }
-.popover-sep { height: 1px; margin: 4px 6px; }
+.popover-section-label { flex-shrink: 0; padding: 5px 9px 3px; font-size: 11px; font-weight: 550; letter-spacing: 0.01em; color: var(--ink-muted); }
+.popover-sep { flex-shrink: 0; height: 1px; margin: 4px 6px; }
 .menu-item {
-  width: 100%; border: none; background: transparent; border-radius: 4px; padding: 5.5px 9px; display: flex;
+  flex-shrink: 0; width: 100%; border: none; background: transparent; border-radius: 4px; padding: 5.5px 9px; display: flex;
   align-items: center; justify-content: space-between; gap: 18px; font-size: 12.4px; color: var(--ink-primary);
   cursor: pointer; text-align: left; position: relative; transition: background-color 0.1s ease;
 }
@@ -910,10 +910,15 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
 .submenu-panel .menu-item > span:first-child { white-space: nowrap; }
 .project-popover { width: 290px; max-height: 420px; overflow-y: auto; }
 .project-file-item {
-  width: 100%; border: none; background: transparent; border-radius: 4px; padding: 5px 9px; font-size: 12.2px;
-  color: var(--ink-secondary); cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap;
+  flex-shrink: 0; width: 100%; min-height: 27px; border: none; background: transparent; border-radius: 4px;
+  padding: 5px 9px; font-size: 12.2px; line-height: 1.35; color: var(--ink-secondary); cursor: pointer;
+  text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.ag-cli-guide {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px;
+  padding: 6px 8px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border);
+}
+.ag-cli-cmd { font-family: var(--font-mono); font-size: 11.4px; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
 .project-file-item:hover { background: var(--bg-hover); color: var(--ink-primary); }
 .project-file-item.current { background: var(--bg-subtle); color: var(--ink-primary); font-weight: 500; }
 .modal-backdrop {

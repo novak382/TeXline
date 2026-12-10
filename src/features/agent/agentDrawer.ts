@@ -6,7 +6,7 @@ import { makeReviewId } from '../collaboration/reviewModel';
 import { buildLatexAgentContext } from './agentContext';
 import { VerifiedAgentPatch, buildAgentSystemPrompt, buildAgentUserPrompt, extractVerifiedAgentEdits } from './agentProtocol';
 
-export type AgentBackendId = 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'openai_compat' | 'ollama';
+export type AgentBackendId = 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama';
 interface AgentChatEntry {
   id: string; role: 'user' | 'assistant' | 'error'; text: string; rawOutput?: string; backendLabel?: string;
   docPath?: string; docGen?: number; docVersion?: number; scopeFrom?: number; scopeTo?: number;
@@ -21,19 +21,46 @@ export interface AgentDrawerHost {
   showToast: (msg: string) => void;
 }
 
-const DEFAULT_MODELS: Record<AgentBackendId, string> = { codex: '', claude: '', gemini: '', openai: 'gpt-6.2-sol', anthropic: 'claude-sonnet-5-5', gemini_api: 'gemini-4-carbon', openai_compat: 'gpt-6.2-sol', ollama: 'qwen3:14b' };
+const DEFAULT_MODELS: Record<AgentBackendId, string> = {
+  codex: '', claude: '', gemini: '',
+  openai: 'gpt-6.2-sol', anthropic: 'claude-sonnet-5-5', gemini_api: 'gemini-4-carbon',
+  deepseek: 'deepseek-chat', qwen: 'qwen-max', kimi: 'kimi-k3.1-pro', glm: 'glm-5.4',
+  openai_compat: 'gpt-6.2-sol', ollama: 'qwen3:14b',
+};
 const MODEL_PRESETS: Record<AgentBackendId, string[]> = {
   codex: [], claude: [], gemini: [],
   openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna'],
   anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
   gemini_api: ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-neon', 'gemini-3.8-flash'],
-  openai_compat: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'gemini-4-carbon', 'deepseek-r1'],
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  qwen: ['qwen-max', 'qwen4-max', 'qwen3.8-max', 'qwen-plus', 'qwen3.8-flash'],
+  kimi: ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3'],
+  glm: ['glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-4.7'],
+  openai_compat: ['gpt-6.2-sol', 'deepseek-chat', 'qwen-max', 'claude-sonnet-5-5'],
   ollama: ['qwen3:14b', 'qwen3:32b', 'deepseek-r1:14b', 'llama4:scout'],
 };
+const CLI_INSTALL_CMDS: Record<'codex' | 'claude' | 'gemini', string> = {
+  codex: 'npm i -g @openai/codex',
+  claude: 'npm i -g @anthropic-ai/claude-code',
+  gemini: 'npm i -g @google/gemini-cli',
+};
 const LEGACY_STALE_MODELS = new Set(['gpt-4.1', 'gpt-4o-mini', 'claude-sonnet-4-20250514', 'gemini-2.5-pro', 'qwen2.5:14b']);
-const BACKEND_LABELS: Record<AgentBackendId, string> = { codex: 'Codex CLI', claude: 'Claude Code', gemini: 'Gemini CLI', openai: 'OpenAI', anthropic: 'Anthropic', gemini_api: 'Google Gemini', openai_compat: 'OpenAI Compatible', ollama: 'Ollama (Local)' };
+const BACKEND_LABELS: Record<AgentBackendId, string> = {
+  codex: 'Codex CLI', claude: 'Claude Code', gemini: 'Gemini CLI',
+  openai: 'OpenAI', anthropic: 'Anthropic', gemini_api: 'Google Gemini',
+  deepseek: 'DeepSeek', qwen: '通义千问 Qwen', kimi: 'Kimi', glm: '智谱 GLM',
+  openai_compat: 'OpenAI Compatible', ollama: 'Ollama (Local)',
+};
 const resolveActiveModel = (b: AgentBackendId, m: string) => { const t = (m || '').trim(); return !t || LEGACY_STALE_MODELS.has(t) ? DEFAULT_MODELS[b] : t; };
-const canonicalOrigin = (p: AgentBackendId, compat: string) => p === 'openai' ? 'https://api.openai.com/v1' : p === 'anthropic' ? 'https://api.anthropic.com' : p === 'gemini_api' ? 'https://generativelanguage.googleapis.com' : p === 'openai_compat' ? compat.trim() : '';
+const canonicalOrigin = (p: AgentBackendId, compat: string) =>
+  p === 'openai' ? 'https://api.openai.com/v1'
+  : p === 'anthropic' ? 'https://api.anthropic.com'
+  : p === 'gemini_api' ? 'https://generativelanguage.googleapis.com'
+  : p === 'deepseek' ? 'https://api.deepseek.com/v1'
+  : p === 'qwen' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+  : p === 'kimi' ? 'https://api.moonshot.cn/v1'
+  : p === 'glm' ? 'https://open.bigmodel.cn/api/paas/v4'
+  : p === 'openai_compat' ? compat.trim() : '';
 
 export class AgentDrawerController {
   private drawerEl: HTMLElement;
@@ -47,6 +74,7 @@ export class AgentDrawerController {
   private activeEntryId: string | null = null;
   private streamRaf = 0;
   private discovering = false;
+  private expandedInstallCli: string | null = null;
   private unsubEvent: (() => void) | null = null;
 
   constructor(container: HTMLElement, private host: AgentDrawerHost) {
@@ -69,7 +97,7 @@ export class AgentDrawerController {
     try {
       const [cliRes, credRes] = await Promise.all([
         bridge.invoke<{ clis: CliAgentInfo[] }>('agent.discoverClis').catch(() => ({ clis: [] })),
-        bridge.invoke<{ statuses: Record<string, boolean> }>('agent.credStatus', { profileIds: ['openai', 'anthropic', 'gemini_api', 'openai_compat'] }).catch(() => ({ statuses: {} })),
+        bridge.invoke<{ statuses: Record<string, boolean> }>('agent.credStatus', { profileIds: ['openai', 'anthropic', 'gemini_api', 'deepseek', 'qwen', 'kimi', 'glm', 'openai_compat'] }).catch(() => ({ statuses: {} })),
       ]);
       this.clis = cliRes?.clis || []; this.credStatuses = credRes?.statuses || {};
     } finally { this.discovering = false; if (this.visible) this.render(); }
@@ -174,7 +202,7 @@ export class AgentDrawerController {
       <div class="ag-quick-grid"><button type="button" class="ag-quick-btn" data-q="fix">${en ? 'Fix error' : '修复报错'}</button><button type="button" class="ag-quick-btn" data-q="polish">${en ? 'Polish prose' : '润色文字'}</button><button type="button" class="ag-quick-btn" data-q="audit">${en ? 'Check proof' : '核查推导'}</button><button type="button" class="ag-quick-btn" data-q="draft">${en ? 'Table / equation' : '表格 / 公式'}</button></div>
       <div class="ag-feed" id="ag-feed">${this.entries.map((e) => {
         const streaming = e.id === this.activeEntryId && Boolean(this.activeJobId), pc = e.patches?.length || 0;
-        return `<div class="ag-msg role-${e.role}">${e.backendLabel ? `<div class="sd-meta" style="margin-bottom:4px">${escHtml(e.backendLabel)}${streaming ? (en ? ' · Thinking…' : ' · 生成中…') : ''}</div>` : ''}<div class="ag-msg-text" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || (streaming ? '…' : ''))}</div>${pc ? `<div class="ag-patch-card"><div class="ag-patch-head"><span>${en ? `${pc} edit(s)` : `${pc} 处修订`}</span><button type="button" class="btn-primary sd-btn-sm" data-apply-entry="${escHtml(e.id)}" ${e.sentToReview ? 'disabled' : ''}>${e.sentToReview ? (en ? 'Added' : '已添加') : (en ? 'Review' : '审阅')}</button></div></div>` : ''}</div>`;
+        return `<div class="ag-msg role-${e.role}">${e.backendLabel ? `<div class="sd-meta" style="margin-bottom:4px">${escHtml(e.backendLabel)}${streaming ? (en ? ' · Working…' : ' · 工作中…') : ''}</div>` : ''}<div class="ag-msg-text" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || (streaming ? '…' : ''))}</div>${pc ? `<div class="ag-patch-card"><div class="ag-patch-head"><span>${en ? `${pc} edit(s)` : `${pc} 处修订`}</span><button type="button" class="btn-primary sd-btn-sm" data-apply-entry="${escHtml(e.id)}" ${e.sentToReview ? 'disabled' : ''}>${e.sentToReview ? (en ? 'Added' : '已添加') : (en ? 'Review' : '审阅')}</button></div></div>` : ''}</div>`;
       }).join('')}</div>
       <div class="ag-composer"><textarea id="ag-prompt-in" class="sd-textarea" rows="3" placeholder="${en ? 'Ask AI…' : '输入指令…'}"></textarea><div class="sd-composer-foot"><button type="button" class="sd-link-btn" id="ag-clear">${en ? 'Clear' : '清空'}</button>${this.activeJobId ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${en ? 'Stop' : '停止'}</button>` : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${en ? 'Send' : '发送'}</button>`}</div></div>`;
 
@@ -209,16 +237,20 @@ export class AgentDrawerController {
 
   private renderAccountsView(body: HTMLElement, en: boolean, cfg: ReturnType<AgentDrawerHost['getBackendConfig']>): void {
     const cliMeta: ['codex' | 'claude' | 'gemini', string][] = [['codex', 'OpenAI Codex CLI'], ['claude', 'Claude Code CLI'], ['gemini', 'Gemini CLI']];
-    const httpMeta: ['openai' | 'anthropic' | 'gemini_api' | 'openai_compat' | 'ollama', string, boolean][] = [
+    const httpMeta: ['openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama', string, boolean][] = [
       ['openai', 'OpenAI', true], ['anthropic', 'Anthropic', true], ['gemini_api', 'Google Gemini', true],
+      ['deepseek', 'DeepSeek', true], ['qwen', en ? 'Qwen (DashScope)' : '通义千问 Qwen', true],
+      ['kimi', 'Kimi (Moonshot)', true], ['glm', en ? 'Zhipu GLM' : '智谱 GLM', true],
       ['openai_compat', en ? 'OpenAI Compatible' : 'OpenAI 兼容接口', true], ['ollama', 'Ollama', false],
     ];
     const stateText = (info?: CliAgentInfo) => !info?.installed ? (en ? 'Not installed' : '未安装') : info.authState === 'ready' ? (en ? 'Signed in' : '已登录') : info.authState === 'signed_out' ? (en ? 'Signed out' : '未登录') : (en ? 'Installed' : '已安装');
     const isHttp = !['codex', 'claude', 'gemini'].includes(cfg.backend), activeHttp = isHttp ? cfg.backend : 'openai', hasKey = Boolean(this.credStatuses[activeHttp]);
 
     body.innerHTML = `<section class="sd-section"><div class="sd-section-head"><div class="sd-section-title">${en ? 'Local CLI' : '本地 CLI'}</div><button type="button" class="sd-link-btn" id="ag-refresh-cli">${this.discovering ? (en ? 'Checking…' : '检测中…') : (en ? 'Refresh' : '刷新')}</button></div><div class="sd-list">${cliMeta.map(([id, name]) => {
-      const info = this.clis.find((x) => x.id === id), sel = cfg.backend === id;
-      return `<div class="sd-card${sel ? ' active' : ''}"><div class="sd-card-top"><span class="sd-author">${name}</span><span class="sd-meta">${escHtml(stateText(info))}${info?.version ? ` · ${escHtml(info.version.slice(0, 24))}` : ''}</span></div>${info?.installed ? `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-login="${id}">${en ? 'Sign in' : '登录'}</button>${info.executable ? `<button type="button" class="sd-link-btn is-accept" data-use-backend="${id}">${sel ? (en ? 'Active' : '已启用') : (en ? 'Use' : '使用')}</button>` : ''}</div>` : ''}</div>`;
+      const info = this.clis.find((x) => x.id === id), sel = cfg.backend === id, showGuide = !info?.installed && this.expandedInstallCli === id;
+      return `<div class="sd-card${sel ? ' active' : ''}"><div class="sd-card-top"><span class="sd-author">${name}</span><span class="sd-meta">${escHtml(stateText(info))}${info?.version ? ` · ${escHtml(info.version.slice(0, 24))}` : ''}</span></div>${info?.installed
+        ? `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-login="${id}">${en ? 'Sign in' : '登录'}</button>${info.executable ? `<button type="button" class="sd-link-btn is-accept" data-use-backend="${id}">${sel ? (en ? 'Active' : '已启用') : (en ? 'Use' : '使用')}</button>` : ''}</div>`
+        : `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-install="${id}">${showGuide ? (en ? 'Hide' : '收起') : (en ? 'Install' : '安装指引')}</button></div>${showGuide ? `<div class="ag-cli-guide"><code class="ag-cli-cmd">${escHtml(CLI_INSTALL_CMDS[id])}</code><button type="button" class="sd-link-btn is-accept" data-cli-copy="${id}">${en ? 'Copy' : '复制'}</button></div>` : ''}`}</div>`;
     }).join('')}</div></section>
       <section class="sd-section"><div class="sd-section-title">API</div><div class="sd-field-col">
         <label class="sd-field-lbl">${en ? 'Provider' : '服务商'}</label>
@@ -232,6 +264,15 @@ export class AgentDrawerController {
       </div></section>`;
 
     body.querySelector<HTMLElement>('#ag-refresh-cli')!.onclick = () => void this.refreshConnections();
+    body.querySelectorAll<HTMLButtonElement>('[data-cli-install]').forEach((b) => {
+      b.onclick = () => { const id = b.dataset.cliInstall!; this.expandedInstallCli = this.expandedInstallCli === id ? null : id; this.render(); };
+    });
+    body.querySelectorAll<HTMLButtonElement>('[data-cli-copy]').forEach((b) => {
+      b.onclick = () => {
+        const cmd = CLI_INSTALL_CMDS[b.dataset.cliCopy as 'codex' | 'claude' | 'gemini'];
+        if (cmd) void navigator.clipboard.writeText(cmd).then(() => this.host.showToast(en ? 'Install command copied' : '已复制安装命令')).catch(() => {});
+      };
+    });
     body.querySelectorAll<HTMLButtonElement>('[data-cli-login]').forEach((b) => {
       b.onclick = async () => {
         const r = await bridge.invoke<{ ok: boolean; error?: string }>('agent.openCliLogin', { cliId: b.dataset.cliLogin! }).catch((e) => ({ ok: false, error: String(e) }));
