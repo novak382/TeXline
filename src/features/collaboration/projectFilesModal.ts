@@ -91,16 +91,36 @@ export function openProjectFilesModal(opts: {
       const mv = await bridge.invoke<{ ok: boolean; error?: string }>('file.renameMove', { oldPath: sel.fullPath, newPath: newFull });
       if (!mv.ok) { statusEl.textContent = `移动失败：${mv.error || ''}`; return; }
       const oldNoExt = selRel.replace(/\.(tex|bib)$/i, ''), newNoExt = nextRel.replace(/\.(tex|bib)$/i, '');
-      let updated = 0;
+      const refCmdRe = /\\(input|include|subfile|bibliography|addbibresource|includegraphics)(\[[^\]]*\])?\{([^}]+)\}/g;
+      let updated = 0, skippedConflict = 0;
       for (const f of entries) {
         if (!f.fullPath.toLowerCase().endsWith('.tex')) continue;
         const tp = f.fullPath === sel.fullPath ? newFull : f.fullPath;
-        const rd = await bridge.invoke<{ content: string }>('file.read', { path: tp }).catch(() => null);
+        const rd = await bridge.invoke<{ content: string; sha256?: string; hasBom?: boolean }>('file.read', { path: tp }).catch(() => null);
         if (!rd?.content) continue;
-        const next = rd.content.split(`{${selRel}}`).join(`{${nextRel}}`).split(`{${oldNoExt}}`).join(`{${newNoExt}}`);
-        if (next !== rd.content) { await bridge.invoke('file.write', { path: tp, content: next }); updated++; }
+        const next = rd.content.replace(refCmdRe, (full, cmd: string, opt: string | undefined, arg: string) => {
+          const parts = arg.split(',');
+          let changed = false;
+          const mapped = parts.map((raw) => {
+            const trimmed = raw.trim();
+            const lead = raw.slice(0, raw.indexOf(trimmed));
+            const trail = raw.slice(raw.indexOf(trimmed) + trimmed.length);
+            if (trimmed === selRel) { changed = true; return `${lead}${nextRel}${trail}`; }
+            if (trimmed === oldNoExt) { changed = true; return `${lead}${newNoExt}${trail}`; }
+            return raw;
+          });
+          return changed ? `\\${cmd}${opt || ''}{${mapped.join(',')}}` : full;
+        });
+        if (next !== rd.content) {
+          const wr = await bridge.invoke<{ ok?: boolean; conflict?: boolean }>('file.write', {
+            path: tp, content: next, expectedSha256: rd.sha256 || '', preserveBom: Boolean(rd.hasBom),
+          }).catch(() => ({ ok: false, conflict: false }));
+          if (wr?.ok) updated++; else skippedConflict++;
+        }
       }
-      statusEl.textContent = `已移动至 ${nextRel}，并自动更新 ${updated} 个 .tex 文件中的引用`;
+      statusEl.textContent = skippedConflict
+        ? `已移动至 ${nextRel}，更新 ${updated} 个文件（${skippedConflict} 个因外部冲突跳过）`
+        : `已移动至 ${nextRel}，并自动更新 ${updated} 个 .tex 文件中的引用`;
       selectedPath = newFull;
       void renderFilesTab();
     });
@@ -120,9 +140,9 @@ export function openProjectFilesModal(opts: {
       const needle = qs<HTMLInputElement>(bodyEl, '#ps-find').value, repl = qs<HTMLInputElement>(bodyEl, '#ps-repl').value;
       if (!needle) return;
       resEl.innerHTML = '';
-      let hits = 0, changed = 0;
+      let hits = 0, changed = 0, conflicts = 0;
       for (const e of entries) {
-        const rd = await bridge.invoke<{ content: string }>('file.read', { path: e.fullPath }).catch(() => null);
+        const rd = await bridge.invoke<{ content: string; sha256?: string; hasBom?: boolean }>('file.read', { path: e.fullPath }).catch(() => null);
         if (!rd?.content || !rd.content.includes(needle)) continue;
         let fileHits = 0;
         rd.content.split('\n').forEach((l, i) => {
@@ -134,9 +154,16 @@ export function openProjectFilesModal(opts: {
           row.addEventListener('click', () => { modal.close(); opts.onOpenFile(e.fullPath); });
           resEl.appendChild(row);
         });
-        if (apply && fileHits) { await bridge.invoke('file.write', { path: e.fullPath, content: rd.content.split(needle).join(repl) }); changed++; }
+        if (apply && fileHits) {
+          const wr = await bridge.invoke<{ ok?: boolean }>('file.write', {
+            path: e.fullPath, content: rd.content.split(needle).join(repl), expectedSha256: rd.sha256 || '', preserveBom: Boolean(rd.hasBom),
+          }).catch(() => ({ ok: false }));
+          if (wr?.ok) changed++; else conflicts++;
+        }
       }
-      statusEl.textContent = apply ? `已替换 ${hits} 处（${changed} 个文件）` : `找到 ${hits} 处匹配`;
+      statusEl.textContent = apply
+        ? (conflicts ? `已替换 ${hits} 处（${changed} 个文件，${conflicts} 个因冲突跳过）` : `已替换 ${hits} 处（${changed} 个文件）`)
+        : `找到 ${hits} 处匹配`;
     };
     qs(bodyEl, '#ps-preview').addEventListener('click', () => void runScan(false));
     qs(bodyEl, '#ps-apply').addEventListener('click', () => void runScan(true));

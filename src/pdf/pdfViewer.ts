@@ -267,12 +267,15 @@ export class PdfViewerController {
 
   async findText(query: string, direction: 1 | -1 = 1): Promise<{ matches: number; currentIdx: number; currentPage: number; firstPage: number }> {
     const needle = query.trim().toLowerCase();
-    if (!this.doc || !needle) { this.clearFindHighlights(); return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 }; }
+    const doc = this.doc;
+    if (!doc || !needle) { this.clearFindHighlights(); return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 }; }
     let pages = this.findCache.pages;
     if (this.findCache.query !== needle) {
       pages = [];
-      for (let p = 1; p <= this.doc.numPages; p++) {
-        const tc = await (await this.getCachedPage(this.doc, p)).getTextContent();
+      for (let p = 1; p <= doc.numPages; p++) {
+        if (this.doc !== doc || this.destroyed) return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 };
+        const tc = await (await this.getCachedPage(doc, p)).getTextContent();
+        if (this.doc !== doc || this.destroyed) return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 };
         if (tc.items.map((it: any) => it.str || '').join('').toLowerCase().includes(needle)) pages.push(p);
       }
       this.findCache = { query: needle, pages, idx: -1 };
@@ -303,7 +306,8 @@ export class PdfViewerController {
     const loadId = ++this.loadToken, prevScrollTop = this.scrollEl.scrollTop;
     const isReload = filePath.toLowerCase() === this.currentPath.toLowerCase() && this.pages.length > 0;
     this.currentPath = filePath;
-    if (!isReload) { this.historyStack = []; this.callbacks.onHistoryChange?.(false); this.findCache = { query: '', pages: [], idx: -1 }; }
+    this.findCache = { query: '', pages: [], idx: -1 };
+    if (!isReload) { this.historyStack = []; this.callbacks.onHistoryChange?.(false); }
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
       loadingTask = pdfjsLib.getDocument({

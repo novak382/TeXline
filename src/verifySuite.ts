@@ -736,6 +736,53 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     ollamaDiscoverRpcOk,
   };
 
+  // 20. v2.7.7 Vetted GPT Audit Regression Checks
+  const vhostNulResp = app.currentFilePath
+    ? await fetch(`https://texline.pdf/file?path=${encodeURIComponent(app.currentFilePath)}%00.pdf&t=${Date.now()}`).catch(() => null)
+    : null;
+  const vhostNulBypassBlockedOk = Boolean(vhostNulResp && vhostNulResp.status === 403);
+  const multiLabelTokenRangeOk = Boolean(hitFirst && hitSecond && hitFirst.end < hitSecond.start);
+
+  const { parseExistingTabular } = await import('./features/visual/tableEditor');
+  const txParsed = parseExistingTabular('\\begin{tabularx}{\\linewidth}{lX}\n\\toprule\nMethod & Note \\\\\n\\midrule\nOurs & Fast \\\\\n\\bottomrule\n\\end{tabularx}');
+  const tabularxParsedOk = Boolean(txParsed && txParsed.rows.length === 2 && txParsed.rows[1][0] === 'Ours');
+
+  // Verify active snippet session on longer Tab A does NOT corrupt dirty tracking on shorter Tab B
+  const shortTabPath = joinWinPath(verifyDir, 'short_snip_tab.tex');
+  await bridge.invoke('debug.writeText', { path: shortTabPath, text: 'Short' });
+  const lenA = app.editor.getText().length;
+  app.editor.completion.insertSnippetAt(lenA, lenA, '\\textbf{$1}$0');
+  const prevTabAId = app.activeBufferId;
+  await app.openFileByPath(shortTabPath);
+  const shortBufId = app.activeBufferId;
+  app.editor.view.dispatch({ changes: { from: 0, to: 0, insert: 'X' } });
+  const snippetSwitchDirtySafeOk = app.editor.isDirty() && !app.editor.completion.hasActiveSnippet();
+  await app.closeBuffer(shortBufId);
+  if (app.activeBufferId !== prevTabAId) await app.switchToBuffer(prevTabAId);
+  // Restore clean undo on Tab A
+  undo(app.editor.view);
+
+  // Verify English pdflatex annotated build with commented % \usepackage{ctex} and note on final line before \end{document}
+  const enCmtTex = joinWinPath(verifyDir, 'en_cmt_ann.tex');
+  const enCmtPdf = joinWinPath(verifyDir, 'en_cmt_ann.pdf');
+  await bridge.invoke('debug.writeText', {
+    path: enCmtTex,
+    text: '\\documentclass[11pt]{article}\n% \\usepackage{ctex}\n\\begin{document}\nFinal paragraph line.\n\\end{document}\n',
+  });
+  const annMgr2 = new PdfAnnotationManager(() => {});
+  await annMgr2.loadForPdf(enCmtPdf);
+  await annMgr2.addAnnotation({ page: 1, xPt: 72, yPt: 72, wPt: 80, hPt: 14, excerpt: 'Final', comment: 'End note $a+b$' });
+  const enCmtRes = await annMgr2.buildAnnotatedPdf('pdflatex');
+  const annCommentedCtexAndEndDocOk = Boolean(enCmtRes.ok && enCmtRes.pdfPath);
+
+  report.tests.v277VettedGptAudit = {
+    vhostNulBypassBlockedOk,
+    multiLabelTokenRangeOk,
+    tabularxParsedOk,
+    snippetSwitchDirtySafeOk,
+    annCommentedCtexAndEndDocOk,
+  };
+
   await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'verify_report.json'), text: JSON.stringify(report, null, 2) });
   await sleep(120);
   await bridge.invoke('window.close');

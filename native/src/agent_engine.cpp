@@ -47,9 +47,12 @@ struct AgentJob {
     std::mutex handleMu; HANDLE hJob = nullptr; HINTERNET hReq = nullptr;
     void cancelNow() {
         cancelled.store(true);
-        HANDLE hj = nullptr; HINTERNET hr = nullptr;
-        { std::lock_guard<std::mutex> lk(handleMu); hj = hJob; hr = hReq; hReq = nullptr; }
-        if (hj) TerminateJobObject(hj, 1);
+        HINTERNET hr = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(handleMu);
+            if (hJob) TerminateJobObject(hJob, 1);
+            hr = hReq; hReq = nullptr;
+        }
         if (hr) WinHttpCloseHandle(hr);
     }
 };

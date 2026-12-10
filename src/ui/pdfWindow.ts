@@ -22,6 +22,7 @@ export class PdfWindowApp {
   private viewer!: PdfViewerController;
   private annManager!: PdfAnnotationManager;
   private currentPdfPath = '';
+  private displayedPdfPath = '';
   private isCompiling = false;
   private isStale = false;
   private isFullscreen = false;
@@ -453,12 +454,12 @@ export class PdfWindowApp {
     this.recompileBtn.onclick = triggerCompile; this.stalePillBtn.onclick = triggerCompile;
     this.moreBtn.onclick = (e) => { e.stopPropagation(); this.openMoreMenu(e.currentTarget as HTMLElement); };
 
-    this.annOrigBtn.onclick = async () => { this.annManager.setViewMode('original'); if (this.currentPdfPath) { await this.viewer.loadPdf(this.currentPdfPath); this.renderAnnotationBadges(); } };
+    this.annOrigBtn.onclick = async () => { this.annManager.setViewMode('original'); if (this.currentPdfPath) { this.displayedPdfPath = this.currentPdfPath; await this.viewer.loadPdf(this.currentPdfPath); this.renderAnnotationBadges(); } };
     this.annViewBtn.onclick = async () => {
       this.statusLeftEl.textContent = this.lang === 'en' ? 'Building annotated PDF…' : '正在生成批注稿…';
       const built = await this.annManager.buildAnnotatedPdf(this.settings.preferredEngine);
       if (!built.ok || !built.pdfPath) { this.statusLeftEl.textContent = built.error || (this.lang === 'en' ? 'Failed' : '批注稿生成失败'); return; }
-      this.annManager.setViewMode('annotated'); await this.viewer.loadPdf(built.pdfPath);
+      this.annManager.setViewMode('annotated'); this.displayedPdfPath = built.pdfPath; await this.viewer.loadPdf(built.pdfPath);
       this.statusLeftEl.textContent = this.lang === 'en' ? `Annotated (${this.annManager.getAnnotations().length})` : `批注稿（${this.annManager.getAnnotations().length}）`;
     };
 
@@ -569,6 +570,7 @@ export class PdfWindowApp {
 
   private async loadPdf(path: string, title?: string): Promise<void> {
     this.currentPdfPath = path;
+    this.displayedPdfPath = path;
     const base = title || path.split(/[\\/]/).pop() || 'PDF';
     this.titleNameEl.textContent = base;
     bridge.invoke('window.setTitle', { title: `${base} — TeXline` }).catch(() => {});
@@ -660,7 +662,7 @@ export class PdfWindowApp {
     add(tr(l, 'menuCompile'), 'Ctrl+T', () => bridge.invoke('window.requestCompile').catch(() => {}));
     add(l === 'en' ? 'Find' : '查找', 'Ctrl+F', () => this.toggleFindBar(true));
     add(tr(l, 'menuSideBySide'), '', () => bridge.invoke('window.sideBySide').catch(() => {}));
-    add(l === 'en' ? 'Print / Open Externally…' : '打印 / 系统打开…', '', () => bridge.invoke('pdf.print').catch(() => {}));
+    add(l === 'en' ? 'Print / Open Externally…' : '打印 / 系统打开…', '', () => bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {}));
     sep();
     add(l === 'en' ? 'Box Annotation…' : '框选批注…', '', () => {
       this.marqueeArmed = true; document.getElementById('pdf-scroll')?.classList.add('marquee-active');

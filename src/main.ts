@@ -1029,6 +1029,10 @@ class TeXEditorApp {
     this.problemBtn.style.display = errN ? '' : 'none'; this.focusErrBtn.style.display = errN ? '' : 'none';
     if (errN) { this.problemBtn.textContent = tr(this.lang, 'errorPill', { n: errN > 99 ? '99+' : errN }); this.problemBtn.title = tr(this.lang, 'errorPillTitle', { n: errN }); }
     this.welcomeView?.hide();
+    if (this.beamerCtrl?.isActive()) {
+      this.beamerCtrl.exit(false);
+      this.sidebarEl.innerHTML = this.buildNormalSidebarHtml(); this.bindNormalSidebarRefs();
+    }
     if (target.stateSnap) { this.editor.restoreBufferState(target.stateSnap); target.stateSnap = null; } else this.editor.resetDocument('', false);
     this.setSectionScope(target.scopedHeading); this.applyCombinedDiagnostics();
     if (bridge.isNative) {
@@ -1055,6 +1059,7 @@ class TeXEditorApp {
   public async switchToBuffer(bufferId: string): Promise<void> {
     if (bufferId === this.activeBufferId) { this.welcomeView?.hide(); this.editor.focus(); return; }
     const target = this.openBuffers.find((b) => b.id === bufferId); if (!target) return;
+    this.beamerCtrl?.commitNotesDraftIfNeeded();
     if (this.currentFilePath) void this.captureWorkspaceStateNow(false);
     this.syncActiveBufferMeta(true);
     await this.activateBufferWithoutStash(target);
@@ -1068,6 +1073,7 @@ class TeXEditorApp {
 
   public async closeBuffer(bufferId = this.activeBufferId): Promise<boolean> {
     const idx = this.openBuffers.findIndex((b) => b.id === bufferId); if (idx < 0) return false;
+    if (bufferId === this.activeBufferId) this.beamerCtrl?.commitNotesDraftIfNeeded();
     const target = this.openBuffers[idx];
     if (this.isBufferDirty(target) && !this.verifyMode) {
       if (target.id !== this.activeBufferId) await this.switchToBuffer(target.id);
@@ -1085,6 +1091,7 @@ class TeXEditorApp {
   }
 
   private async requestWindowClose(): Promise<void> {
+    this.beamerCtrl?.commitNotesDraftIfNeeded();
     if (!this.verifyMode) {
       for (const buf of [...this.openBuffers]) {
         if (!this.openBuffers.some((b) => b.id === buf.id) || !this.isBufferDirty(buf)) continue;
@@ -1261,6 +1268,7 @@ class TeXEditorApp {
   }
 
   private async saveCurrentFileDetailed(silent = false): Promise<{ ok: boolean; docGen: number; savedVersion: number; filePath: string }> {
+    this.beamerCtrl?.commitNotesDraftIfNeeded();
     if (!this.currentFilePath) { const ok = await this.saveFileAs(); return { ok, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }; }
     if (!bridge.isNative) return { ok: false, docGen: this.docGeneration, savedVersion: -1, filePath: '' };
     this.saveInFlight = true;
@@ -1481,7 +1489,11 @@ class TeXEditorApp {
     const sameDoc = (!cPath || this.currentFilePath === cPath) && (cGen < 0 || this.docGeneration === cGen);
     if (!sameDoc) {
       const bg = cPath ? this.openBuffers.find((b) => b.filePath.toLowerCase() === cPath.toLowerCase()) : null;
-      if (bg) { bg.diagnostics = ev.diagnostics || []; if (ev.ok && ev.pdfPath) { bg.currentPdfPath = ev.pdfPath; bg.dirtySinceCompile = false; } }
+      if (bg) {
+        const bgUnchanged = cVer < 0 || !bg.stateSnap || bg.stateSnap.currentVersion === cVer;
+        if (bgUnchanged) bg.diagnostics = ev.diagnostics || [];
+        if (ev.ok && ev.pdfPath) { bg.currentPdfPath = ev.pdfPath; bg.dirtySinceCompile = !bgUnchanged; }
+      }
       for (const r of this.compileDoneResolvers.splice(0)) r(ev);
       return;
     }
@@ -1526,7 +1538,16 @@ class TeXEditorApp {
       const row = document.createElement('button'), hint = explainTexDiagnostic(d.message, l);
       row.className = 'diag-item';
       row.innerHTML = `<span class="${d.severity === 'error' ? 'diag-badge-err' : 'diag-badge-warn'}">${tr(l, d.severity === 'error' ? 'diagErr' : 'diagWarn')}</span><span class="diag-line">${d.line > 0 ? tr(l, 'diagLine', { n: d.line }) : '—'}</span><span class="diag-msg-col"><span>${escHtml(d.message)}</span>${hint ? `<span class="diag-hint-sub">${hint}</span>` : ''}</span>`;
-      row.addEventListener('click', () => { if (d.line > 0) this.editor.jumpToLine(d.line, true); });
+      row.addEventListener('click', () => {
+        if (d.line <= 0) return;
+        const norm = (p: string) => p.replace(/\//g, '\\').toLowerCase();
+        if (d.file && this.currentFilePath && norm(d.file) !== norm(this.currentFilePath)) {
+          const full = /^[a-zA-Z]:/.test(d.file) ? d.file : `${this.getDocDir()}\\${d.file.replace(/^\.[\\/]/, '').replace(/\//g, '\\')}`;
+          void this.openFileByPath(full).then((ok) => { if (ok) this.editor.jumpToLine(d.line, true); });
+        } else {
+          this.editor.jumpToLine(d.line, true);
+        }
+      });
       this.diagBodyEl.appendChild(row);
     }
   }
@@ -2074,9 +2095,20 @@ class TeXEditorApp {
     this.showToast(tr(this.lang, 'toastNoObj'));
   }
 
-  private applyOrInsert(ex?: { from: number; to: number }): (latex: string) => void {
+  private applyOrInsert(ex?: { from: number; to: number; raw?: string }): (latex: string) => void {
     const s = this.editor.view.state.selection.main;
-    return (l) => this.editor.replaceRangeAtomic(ex ? ex.from : s.from, ex ? ex.to : s.to, l);
+    const origBufId = this.activeBufferId, origGen = this.docGeneration, origVer = this.editor.getDocVersion();
+    return (l) => {
+      const liveText = this.editor.getText();
+      const sameTarget = this.activeBufferId === origBufId && this.docGeneration === origGen
+        && (ex ? (origVer === this.editor.getDocVersion() || (ex.raw !== undefined && liveText.slice(ex.from, ex.to) === ex.raw)) : true);
+      if (!sameTarget) {
+        navigator.clipboard?.writeText(l).catch(() => {});
+        this.showToast(this.lang === 'en' ? 'Active document changed — generated LaTeX copied to clipboard' : '原文档已切换或变动，生成的 LaTeX 已复制至剪贴板');
+        return;
+      }
+      this.editor.replaceRangeAtomic(ex ? ex.from : s.from, ex ? ex.to : s.to, l);
+    };
   }
   public async openTableEditor(ex?: { from: number; to: number; raw: string }): Promise<void> { (await import('./features/visual/tableEditor')).openTableWorkbench({ existingSource: ex?.raw, onApply: this.applyOrInsert(ex) }); }
   public async openFormulaEditor(ex?: { from: number; to: number; raw: string }): Promise<void> { (await import('./features/visual/formulaEditor')).openFormulaWorkbench({ existingSource: ex?.raw, onApply: this.applyOrInsert(ex) }); }

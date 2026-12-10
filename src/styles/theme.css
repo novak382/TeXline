@@ -235,12 +235,13 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
   content: ''; position: absolute; left: 7px; right: 7px; bottom: 3px; height: 1.5px; border-radius: 1px;
   background: var(--accent-cool); pointer-events: none;
 }
-.pdf-src-btn {
-  width: auto; padding: 0 10px 0 8px; gap: 5px; border-radius: 7px;
-  color: var(--ink-primary); font-weight: 500; background: rgba(15, 23, 42, 0.04);
+.chrome-top > .tb-btn.pdf-src-btn {
+  width: auto; padding: 0 9px 0 7px; gap: 5px; border-radius: 7px;
+  color: var(--ink-secondary); font-weight: 500; background: transparent;
 }
-.pdf-src-btn:hover { background: rgba(15, 23, 42, 0.08); }
-svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: var(--ink-secondary); }
+.chrome-top > .tb-btn.pdf-src-btn:hover { background: var(--bg-hover); color: var(--ink-primary); }
+svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: var(--ink-muted); transition: transform 0.14s ease, color 0.14s ease; }
+.chrome-top > .tb-btn.pdf-src-btn:hover svg.tl-mono.pdf-src-ico { transform: translateX(-1.5px); color: var(--ink-primary); }
 #btn-nav-back, #btn-pdf-find, #btn-pdf-recompile, #btn-pdf-loupe, #btn-main-menu, #btn-more-menu { width: 28px; padding: 0; }
 #btn-view-menu { width: auto; padding-inline: 9px; gap: 3px; }
 #btn-pdf-loupe.active { background: rgba(37, 99, 235, 0.10); color: #2563eb; }
@@ -1809,9 +1810,10 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .shell.pdf-night-mode .pdf-header .tb-btn, .shell.pdf-night-mode .pdf-header .win-btn, .shell.pdf-night-mode #pdf-title-name {
   color: #cbd5e1;
 }
-.shell.pdf-night-mode .pdf-src-btn { background: rgba(255, 255, 255, 0.08); color: #f1f5f9; }
-.shell.pdf-night-mode .pdf-src-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.shell.pdf-night-mode .chrome-top > .tb-btn.pdf-src-btn { background: transparent; color: #cbd5e1; }
+.shell.pdf-night-mode .chrome-top > .tb-btn.pdf-src-btn:hover { background: rgba(255, 255, 255, 0.10); color: #f8fafc; }
 .shell.pdf-night-mode .pdf-src-ico { color: #94a3b8; }
+.shell.pdf-night-mode .chrome-top > .tb-btn.pdf-src-btn:hover .pdf-src-ico { color: #f8fafc; }
 .shell.pdf-night-mode .pdf-header .tb-btn:hover, .shell.pdf-night-mode .pdf-header .win-btn:hover {
   background: rgba(255, 255, 255, 0.10); color: #f8fafc;
 }

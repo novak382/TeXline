@@ -169,15 +169,17 @@ export function pickRefLabelAtColumn(lineText: string, col: number): { label: st
   while ((m = REF_RE.exec(lineText)) !== null) {
     if (col < m.index || col > m.index + m[0].length) continue;
     const bodyStart = m.index + m[0].lastIndexOf('{') + 1;
-    let label = '';
     let tokStart = bodyStart;
     for (const part of m[2].split(',')) {
       const tokEnd = tokStart + part.length;
-      if (col >= tokStart && col <= tokEnd) { label = part.trim(); break; }
+      if (col >= tokStart && col <= tokEnd) {
+        const trimmed = part.trim();
+        const lead = part.indexOf(trimmed);
+        return { label: trimmed, start: tokStart + Math.max(0, lead), end: tokStart + Math.max(0, lead) + trimmed.length };
+      }
       tokStart = tokEnd + 1;
     }
-    if (!label) label = m[2].split(',')[0].trim();
-    return { label, start: m.index, end: m.index + m[0].length };
+    return { label: m[2].split(',')[0].trim(), start: m.index, end: m.index + m[0].length };
   }
   return null;
 }

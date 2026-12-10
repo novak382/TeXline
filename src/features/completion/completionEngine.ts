@@ -135,6 +135,7 @@ export class CompletionController {
   private sessions: ActiveSnippetSession[] = [];
   private externalProvider: ExtProvider | null = null;
   private externalReqSeq = 0;
+  private switchGen = 0;
 
   constructor(private view: EditorView) {
     this.popupEl = document.createElement('div');
@@ -358,11 +359,22 @@ export class CompletionController {
     if (grp.index === 0) { this.sessions.pop(); this.refreshSessionHighlight(); }
   }
 
+  public resetForDocumentSwitch(): void {
+    this.switchGen++;
+    this.externalReqSeq++;
+    if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; }
+    this.closePopup();
+    this.sessions = [];
+  }
+
   private mapAndMirrorSession(sess: ActiveSnippetSession, tr: Transaction): void {
     const active = sess.groups[sess.currentPos]; let editedIdx = -1;
+    const maxA = tr.startState.doc.length;
     for (const grp of sess.groups) {
       for (let i = 0; i < grp.ranges.length; i++) {
-        const old = grp.ranges[i], nf = tr.changes.mapPos(old.from, -1), nt = tr.changes.mapPos(old.to, 1);
+        const old = grp.ranges[i];
+        if (old.from < 0 || old.to < old.from || old.to > maxA) { this.clearAllSessions(); return; }
+        const nf = tr.changes.mapPos(old.from, -1), nt = tr.changes.mapPos(old.to, 1);
         if (grp === active) tr.changes.iterChangedRanges((fa, ta) => { if (fa <= old.to && ta >= old.from && editedIdx === -1) editedIdx = i; });
         grp.ranges[i] = { from: nf, to: Math.max(nf, nt) };
       }
@@ -372,8 +384,12 @@ export class CompletionController {
     const sel = tr.state.selection.main, relA = sel.anchor - src.from, relH = sel.head - src.from;
     const changes = active.ranges.flatMap((r, i) => i !== editedIdx && tr.state.sliceDoc(r.from, r.to) !== content ? [{ from: r.from, to: r.to, insert: content }] : []);
     if (!changes.length) return;
+    const gen = this.switchGen;
     sess.suppressMirror = true;
     window.queueMicrotask(() => {
+      if (gen !== this.switchGen || !this.sessions.includes(sess)) { sess.suppressMirror = false; return; }
+      const docLen = this.view.state.doc.length;
+      if (changes.some((c) => c.from < 0 || c.to > docLen)) { this.clearAllSessions(); sess.suppressMirror = false; return; }
       const mtr = this.view.state.update({ changes, annotations: Transaction.userEvent.of('input.snippet.mirror') });
       for (const grp of sess.groups) grp.ranges = grp.ranges.map((r) => { const f = mtr.changes.mapPos(r.from, -1); return { from: f, to: Math.max(f, mtr.changes.mapPos(r.to, 1)) }; });
       const u = active.ranges[editedIdx];

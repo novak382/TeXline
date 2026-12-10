@@ -229,11 +229,20 @@ export function openGitCollaborationModal(opts: {
     const conflicts = files.filter((f) => f.conflict);
     if (!conflicts.length) { bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-muted)">无合并冲突</div>`; return; }
     const target = conflicts[0].path;
+    const isBinaryExt = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|tar|exe|dll|woff2?|ttf|otf|eps)$/i.test(target);
+    if (isBinaryExt) {
+      bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-secondary)">二进制文件冲突（<code>${escHtml(target)}</code>）不支持在文本合并窗编辑，请使用命令行 <code>git checkout --ours/--theirs</code> 处理以免损坏文件</div>`;
+      return;
+    }
     const fullPath = `${repoRoot}\\${target.replace(/\//g, '\\')}`;
     const [baseR, oursR, theirsR, workFileR] = await Promise.all([
       git(['show', `:1:${target}`]), git(['show', `:2:${target}`]), git(['show', `:3:${target}`]),
       bridge.invoke<{ content: string; sha256?: string }>('file.read', { path: fullPath }).catch(() => null),
     ]);
+    if ([baseR.stdout, oursR.stdout, theirsR.stdout, workFileR?.content || ''].some((s) => s.includes('\0'))) {
+      bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-secondary)">检测到非文本内容（<code>${escHtml(target)}</code>），已禁用文本合并以防损坏原始字节</div>`;
+      return;
+    }
     const workingSha = workFileR?.sha256 || '__ABSENT__';
     const isDeleteModify = !oursR.ok || !theirsR.ok;
     const taStyle = 'border:1px solid var(--border);border-radius:6px;padding:6px;font-family:var(--editor-font);font-size:11.5px;background:var(--bg-sidebar)';

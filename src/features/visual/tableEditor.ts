@@ -20,10 +20,11 @@ export function parseSpreadsheetClipboard(plainText: string, htmlText = ''): str
 }
 
 export function parseExistingTabular(src: string): { rows: string[][]; aligns: ('l' | 'c' | 'r')[]; booktabs: boolean; caption: string; label: string } | null {
-  const m = /\\begin\{tabular\}\{([^}]+)\}([\s\S]*?)\\end\{tabular\}/.exec(src);
+  const m = /\\begin\{(tabular(?:\*|x)?)\}(?:\{[^}]*\})?\{([^}]+)\}([\s\S]*?)\\end\{\1\}/.exec(src);
   if (!m) return null;
-  const spec = m[1].replace(/[^lcr]/gi, '').toLowerCase(), booktabs = /\\(?:toprule|midrule|bottomrule)/.test(m[2]);
-  const rows = m[2].replace(/\\(?:toprule|midrule|bottomrule|hline|cline\{[^}]*\})/g, '').trim().split(/\\\\(?:\[[^\]]*\])?/).map((r) => r.trim()).filter(Boolean)
+  const rawSpec = m[2], body = m[3];
+  const spec = rawSpec.replace(/[XxPpMmBb](?:\{[^}]*\})?/g, 'l').replace(/[^lcr]/gi, '').toLowerCase(), booktabs = /\\(?:toprule|midrule|bottomrule)/.test(body);
+  const rows = body.replace(/\\(?:toprule|midrule|bottomrule|hline|cline\{[^}]*\})/g, '').trim().split(/\\\\(?:\[[^\]]*\])?/).map((r) => r.trim()).filter(Boolean)
     .map((r) => r.split(/(?<!\\)&/).map((c) => c.trim()));
   if (!rows.length) return null;
   const cols = Math.max(spec.length, ...rows.map((r) => r.length));
@@ -50,6 +51,7 @@ export function generateLatexTable(o: { rows: string[][]; aligns: ('l' | 'c' | '
 
 export function openTableWorkbench(opts: { existingSource?: string; initialRows?: string[][]; onApply: (latex: string) => void }): void {
   const parsed = opts.existingSource ? parseExistingTabular(opts.existingSource) : null;
+  const parseFailed = Boolean(opts.existingSource && !parsed);
   let rows = parsed?.rows || opts.initialRows || [['方法', '精度 (%)', '耗时 (s)'], ['基线', '91.4', '2.1'], ['本文方法', '95.8', '1.4']];
   let aligns: ('l' | 'c' | 'r')[] = parsed?.aligns || rows[0].map((_, i) => (i === 0 ? 'l' : 'c'));
   let booktabs = parsed ? parsed.booktabs : true, wrapTableEnv = parsed ? /\\begin\{table\}/.test(opts.existingSource || '') : true;
@@ -66,7 +68,7 @@ export function openTableWorkbench(opts: { existingSource?: string; initialRows?
           <div class="wb-section"><div class="wb-section-title">列对齐</div><div id="tb-align-row" style="display:flex;flex-wrap:wrap;gap:5px"></div></div>
         </div>
       </div>
-      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tb-cancel">取消</button><button class="btn-save" id="tb-apply">应用</button></div></div>`,
+      <div class="workbench-foot"><span style="font-size:12px;color:var(--accent-danger)">${parseFailed ? '未能完整解析当前表格环境，已禁用直接覆写以保护原源码' : ''}</span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tb-cancel">取消</button><button class="btn-save" id="tb-apply" ${parseFailed ? 'disabled' : ''}>应用</button></div></div>`,
   });
 
   const gridWrap = qs(box, '#tb-grid-wrap'), codePrev = qs(box, '#tb-code-preview'), alignRow = qs(box, '#tb-align-row');

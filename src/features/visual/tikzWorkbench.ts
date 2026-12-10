@@ -1,7 +1,7 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { openAuthenticPdfTask, renderPdfPageToCanvas } from '../../pdf/pdfViewer';
 import { renderMonoSvg } from '../../ui/icons';
-import { mountModal, qs } from '../../ui/dom';
+import { escHtml, mountModal, qs } from '../../ui/dom';
 
 const TIKZ_ICONS = {
   point: renderMonoSvg('<circle cx="8" cy="8" r="2"/><path d="M8 2v2m0 8v2M2 8h2m8 0h2"/>'),
@@ -236,7 +236,7 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
     for (const pt of scene.points) {
       const pr = projectPoint(scene, pt), s = toSvg(pr.x, pr.y), sel = pt.id === selectedPtId;
       html += `<circle data-pt="${pt.id}" cx="${s.sx}" cy="${s.sy}" r="${sel ? 5.5 : 4}" fill="${sel ? '#c2410c' : '#18181b'}" style="cursor:move"/>`;
-      if (pt.label) html += `<text data-lbl="${pt.id}" x="${s.sx + pt.labelDx}" y="${s.sy - pt.labelDy}" font-size="13" font-family="KaTeX_Math, serif" font-style="italic" fill="${sel ? '#c2410c' : '#18181b'}" style="cursor:grab;user-select:none">${pt.label}</text>`;
+      if (pt.label) html += `<text data-lbl="${pt.id}" x="${s.sx + pt.labelDx}" y="${s.sy - pt.labelDy}" font-size="13" font-family="KaTeX_Math, serif" font-style="italic" fill="${sel ? '#c2410c' : '#18181b'}" style="cursor:grab;user-select:none">${escHtml(pt.label)}</text>`;
     }
     svgEl.innerHTML = html; srcEl.value = generateTikzSource(scene); statusEl.textContent = statusHint;
   };
@@ -250,10 +250,10 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
     if (pt) {
       const sec = document.createElement('div'); sec.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:10px';
       sec.innerHTML = `
-        <div class="settings-group-title">已选点：${pt.name}</div>
+        <div class="settings-group-title">已选点：${escHtml(pt.name)}</div>
         <div class="settings-field-row">
           <span class="settings-field-label" style="width:52px;flex-basis:52px">标注</span>
-          <input class="settings-search" id="pt-lbl" value="${pt.label}" />
+          <input class="settings-search" id="pt-lbl" value="${escHtml(pt.label)}" />
         </div>
         <div class="settings-field-row">
           <span class="settings-field-label" style="width:52px;flex-basis:52px">X / Y</span>

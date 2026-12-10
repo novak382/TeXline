@@ -426,11 +426,14 @@ export class LatexEditorController {
     });
 
     const updateListener = EditorView.updateListener.of((u) => {
-      if (this.completion) for (const tr of u.transactions) this.completion.handleDocUpdate(tr);
       if (u.docChanged) {
         this.currentVersion++;
         this.callbacks.onDocChange(this.currentVersion !== this.savedVersion);
         this.scheduleOutlineUpdate();
+      }
+      if (this.completion) {
+        try { for (const tr of u.transactions) this.completion.handleDocUpdate(tr); }
+        catch { this.completion.resetForDocumentSwitch(); }
       }
       if (u.docChanged || u.selectionSet || u.geometryChanged) {
         this.emitCursorStats();
@@ -513,7 +516,7 @@ export class LatexEditorController {
   }
 
   restoreBufferState(snap: EditorBufferSnapshot): void {
-    this.completion.closePopup();
+    this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
     this.currentVersion = snap.currentVersion; this.savedVersion = snap.savedVersion;
     this.currentScopeRange = snap.scopeRange ? { ...snap.scopeRange } : null;
@@ -524,7 +527,7 @@ export class LatexEditorController {
   }
 
   resetDocument(text: string, foldPreamble = false): void {
-    this.completion.closePopup();
+    this.completion.resetForDocumentSwitch();
     this.currentScopeRange = null; this.currentVersion = 0; this.savedVersion = 0;
     this.view.setState(EditorState.create({ doc: text, extensions: this.baseExtensions }));
     this.reapplyCompartments([setPreambleFoldedEffect.of(foldPreamble), setDiagnosticsEffect.of([])]);

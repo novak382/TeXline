@@ -1,5 +1,20 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.7.7 GPT 只读审计筛选修复与 PDF 顶栏 `← 源码` 按钮精修（已安装）
+
+经 GPT（`gpt-6.2-astra` `xhigh` 只读全栈审计）输出 29 项发现后，逐条对照源码核实并剔除 8 项过度设计/理论挑刺项，落地 18 项高价值实锤修复与 PDF 顶栏 `← 源码` 视觉修复：
+
+- **数据防误覆写与状态隔离加固：**
+  - **文献库读失败保护（[bibModal.ts](../src/features/collaboration/bibModal.ts)）：** 读取现有 `.bib` 失败（含文件被占或超 32 MiB 上限）时禁用写入以防单条覆写清空整库，写盘统一校验 `expectedSha256` 与 `preserveBom`；
+  - **多标签切换代码片段保护（[latexEditor.ts](../src/editor/latexEditor.ts)、[completionEngine.ts](../src/features/completion/completionEngine.ts)）：** 切文档/重置文档时重置片段会话、定时器与微任务代次，并把 `currentVersion++` 移至补全钩子之前且加越界保护，彻底消除跨标签输入抛出 `Position out of range` 导致脏状态漏记的问题；
+  - **项目文件重命名精准匹配（[projectFilesModal.ts](../src/features/collaboration/projectFilesModal.ts)）：** 仅改写 `\input` / `\include` / `\subfile` / `\bibliography` / `\addbibresource` / `\includegraphics` 内的文件名参数（不再误改 `\section{...}` / `\label{...}`），并全面附带 SHA-256 与 BOM 校验；
+  - **工作台与 Beamer 写盘防错位（[main.ts](../src/main.ts)、[beamerMode.ts](../src/features/beamer/beamerMode.ts)、[tableEditor.ts](../src/features/visual/tableEditor.ts)、[figureLayout.ts](../src/features/visual/figureLayout.ts)、[gitModal.ts](../src/features/collaboration/gitModal.ts)）：** 视觉工作台应用前校验原缓冲/版本/原片段文本，切换文档后改为复制 LaTeX 至剪贴板并提示；Beamer 保存/关窗/切标签前统一先提交讲者备注并在恢复非 Beamer 文档前退出 Beamer 模式，导出目录框取消时直接中止不再覆盖旧 PDF，原位改标题按 `Delete` 不再冒泡删除整页；表格工作台支持 `tabular*`/`tabularx` 且解析失败时禁用覆写；多图工作台按 `subfigure` 块精确还原每张子图标题与总标题；Git 合并冲突窗口拦截二进制文件防止被文本框破坏字节；
+- **原生安全、并发与 PDF/审阅边界修复：**
+  - **虚拟主机 `%00` 绕过封堵与原生并发收口（[main.cpp](../native/src/main.cpp)、[tex_engine.cpp](../native/src/tex_engine.cpp)、[agent_engine.cpp](../native/src/agent_engine.cpp)）：** 拒绝含 NUL 字节的虚拟主机请求路径（返回 `403`）；CLI 取消的 `TerminateJobObject` 放回 `handleMu` 锁内防止与 `CloseHandle` 竞态；移除 PDF 回写的非原子覆写回退（被外部占用时回退服务缓存中成对的 PDF 与 SyncTeX）；在启动编译线程前同步发出 `tex1` 阶段事件避免快速失败倒序；保留 Biber 非零与 BibTeX 错误退出诊断；`pdf.print` 支持打印当前显示的批注稿 PDF；
+  - **PDF 查找缓存、批注定位、专注审阅与多标签悬停（[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[annotationManager.ts](../src/features/annotations/annotationManager.ts)、[reviewExtension.ts](../src/editor/reviewExtension.ts)、[hoverPeek.ts](../src/editor/hoverPeek.ts)、[tikzWorkbench.ts](../src/features/visual/tikzWorkbench.ts)）：** 同路径重编清空 PDF 查找缓存；批注异步 `synctex.inverse` 与加载绑定代次防跨 PDF 写入，末段批注插在 `\end{document}` 之前且过滤导言注释与多包写法；专注模式隐藏装饰但保持建议修订拦截；TikZ 坐标名与标签转义防 SVG/HTML 注入；`\cref{a,b}` 返回单标签区间以便连续滑过即时切换卡片；点击 `\input` 子文件编译报错自动跳转并打开目标文件；
+- **PDF 顶栏 `← 源码` 按钮精修（[theme.css](../src/styles/theme.css)）：** 修复 `.chrome-top > .tb-btn` 的 `padding: 0` 覆盖 `.pdf-src-btn` 导致文字与箭头贴边拥挤的问题，同时去掉突兀的常驻灰底，改为与顶栏一致的透明悬停态、均衡内边距及轻滑箭头微动效（同步适配夜间护眼模式）。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,590,264 字节，SHA-256 `A2864E84ED985C0A0702727F364A348C543B378B65C0A21C188AC198E158A05B`，309 份 `dist/` 资源全一致，前后端编译零警告）在 150% DPI 隔离隐藏桌面通过全部自动化断言，含新增的 `v277VettedGptAudit` 全部 5 项回归断言（`vhostNulBypassBlockedOk`、`multiLabelTokenRangeOk`、`tabularxParsedOk`、`snippetSwitchDirtySafeOk`、`annCommentedCtexAndEndDocOk`），并经日/夜间 PDF 顶栏截屏目检确认（隐藏桌面未替代物理鼠标、真实输入法、前台 DWM 与双屏体验）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v277-20261211-063403\installed-before`，未新增快捷方式）；项目目录实测 **0.181 GB**。
+
 ## 2026-12-11 2.7.6 全栈深度 Debug 与底层可靠性加固（已安装）
 
 围绕原生 C++20 引擎与前端核心状态机完成一轮逐文件排查，共修复 18 项实锤缺陷并补齐 7 项专项回归断言：

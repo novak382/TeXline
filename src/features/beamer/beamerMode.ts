@@ -62,9 +62,9 @@ export class BeamerModeController {
     else void this.loadVerifiedPdf(this.hooks.getPdfPath());
   }
 
-  public exit(): void {
+  public exit(commitNotes = true): void {
     if (!this.active) return;
-    this.commitNotesDraftIfNeeded();
+    if (commitNotes) this.commitNotesDraftIfNeeded();
     this.active = false; this.expandedPreview = false;
     this.sidebarEl.classList.remove('beamer-active'); this.previewEl.classList.remove('visible', 'expanded');
     this.hooks.setScopeLines(null);
@@ -132,8 +132,8 @@ export class BeamerModeController {
     this.renderSidebar(); this.renderPreviewChrome(); void this.renderActiveSlideCanvas();
   }
 
-  private commitNotesDraftIfNeeded(): void {
-    if (!this.notesOpen) return;
+  public commitNotesDraftIfNeeded(): void {
+    if (!this.active || !this.notesOpen) return;
     const f = this.frames[this.activeFrameIdx];
     if (!f || this.notesDraft.trim() === f.notes.join('\n\n').trim()) return;
     if (!hasBalancedBraces(this.notesDraft)) { this.hooks.showToast('讲者备注花括号不配对，草稿已保留未写入'); return; }
@@ -158,6 +158,7 @@ export class BeamerModeController {
     qs<HTMLSelectElement>(this.sidebarEl, '#bm-filter').onchange = (e) => { this.filterKind = (e.target as HTMLSelectElement).value as any; this.renderFrameItems(); };
     qs(this.sidebarEl, '#bm-doc-settings').onclick = () => this.openDocSettingsModal();
     qs(this.sidebarEl, '#bm-frame-list').onkeydown = (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest('input, textarea, select')) return;
       if (ev.key === 'F2') { ev.preventDefault(); this.startInlineRename(this.activeFrameIdx); }
       else if (ev.key === 'Insert') { ev.preventDefault(); this.openNewSlideModal(); }
       else if (ev.key === 'Delete') { ev.preventDefault(); this.deleteSelectedFrames(); }
@@ -414,8 +415,9 @@ export class BeamerModeController {
     qs(box, '#bm-exp-run').onclick = async () => {
       const mode = qs<HTMLInputElement>(box, 'input[name="bmexp"]:checked').value;
       const prefix = qs<HTMLInputElement>(box, '#bm-exp-prefix').value.trim() || 'slides';
-      const outDir = (await bridge.invoke<{ path: string }>('file.pickFolder', { title: '选择导出目录' }).catch(() => ({ path: defaultDir })))?.path || defaultDir;
-      if (!outDir) { statusEl.textContent = '未选择导出目录'; return; }
+      const picked = await bridge.invoke<{ path: string }>('file.pickFolder', { title: '选择导出目录' }).catch(() => null);
+      const outDir = picked?.path || '';
+      if (!outDir) { statusEl.textContent = '已取消导出'; return; }
       const raw = this.hooks.getText(), jobs: [string, string][] = [];
       if (mode !== 'speaker') jobs.push(['-projection.pdf', '\\setbeameroption{hide notes}']);
       if (mode !== 'projection') jobs.push(['-speaker.pdf', '\\usepackage{pgfpages}\n\\setbeameroption{show notes on second screen=right}']);

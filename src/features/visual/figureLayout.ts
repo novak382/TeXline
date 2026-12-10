@@ -7,10 +7,23 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
   const entries: FigureEntry[] = [];
   let columns = 2, uniformWidth = 0.48, mainCaption = '', mainLabel = '', selectedIdx = 0;
   if (opts.existingSource) {
-    mainCaption = /\\caption\{([^}]*)\}/.exec(opts.existingSource)?.[1] || '';
-    mainLabel = /\\label\{([^}]*)\}/.exec(opts.existingSource)?.[1] || '';
-    for (const m of opts.existingSource.matchAll(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]+)\}/g)) {
-      entries.push({ srcPath: m[2], relPath: m[2], caption: '', trim: /trim\s*=\s*([^,\]]+)/.exec(m[1] || '')?.[1]?.trim() || '', needsImport: false });
+    const subRe = /\\begin\{subfigure\}(?:\[[^\]]*\])?\{[^}]*\}([\s\S]*?)\\end\{subfigure\}/g;
+    const subMatches = Array.from(opts.existingSource.matchAll(subRe));
+    const outerSrc = opts.existingSource.replace(subRe, '');
+    mainCaption = /\\caption\{([^}]*)\}/.exec(outerSrc)?.[1] || '';
+    mainLabel = /\\label\{([^}]*)\}/.exec(outerSrc)?.[1] || '';
+    if (subMatches.length) {
+      for (const sm of subMatches) {
+        const body = sm[1];
+        const inc = /\\includegraphics(?:\[([^\]]*)\])?\{([^}]+)\}/.exec(body);
+        if (!inc) continue;
+        const subCap = /\\caption\{([^}]*)\}/.exec(body)?.[1] || '';
+        entries.push({ srcPath: inc[2], relPath: inc[2], caption: subCap, trim: /trim\s*=\s*([^,\]]+)/.exec(inc[1] || '')?.[1]?.trim() || '', needsImport: false });
+      }
+    } else {
+      for (const m of opts.existingSource.matchAll(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]+)\}/g)) {
+        entries.push({ srcPath: m[2], relPath: m[2], caption: '', trim: /trim\s*=\s*([^,\]]+)/.exec(m[1] || '')?.[1]?.trim() || '', needsImport: false });
+      }
     }
   }
 

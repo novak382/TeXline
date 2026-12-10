@@ -28,6 +28,7 @@ const sanitizeAnnotationLatex = (raw: string): string =>
 
 export class PdfAnnotationManager {
   private pdfPath = '';
+  private loadGen = 0;
   private nextId = 1;
   private annotations: PdfAnnotation[] = [];
   private deletedStack: PdfAnnotation[] = [];
@@ -46,12 +47,14 @@ export class PdfAnnotationManager {
   public setViewMode(mode: 'original' | 'annotated'): void { this.viewMode = mode; this.onChange(); }
 
   public async loadForPdf(pdfPath: string): Promise<void> {
+    const gen = ++this.loadGen;
     const samePdf = Boolean(this.pdfPath && pdfPath && this.pdfPath.toLowerCase() === pdfPath.toLowerCase());
     this.pdfPath = pdfPath; this.annotatedPdfPath = ''; this.viewMode = 'original';
     if (!samePdf) this.deletedStack = [];
     this.closeComposerPopover(false);
     if (!pdfPath || !bridge.isNative) { this.annotations = []; this.nextId = 1; this.draftText = ''; this.onChange(); return; }
     const res = await bridge.invoke<{ exists: boolean; data: AnnotationStoreFile }>('store.readJson', { relPath: `research-annotations/${hashPath(pdfPath)}.json` }).catch(() => null);
+    if (gen !== this.loadGen) return;
     if (res?.exists && Array.isArray(res.data?.annotations)) {
       this.annotations = res.data.annotations;
       this.nextId = Math.max(res.data.nextId || 1, ...this.annotations.map((a) => a.id + 1), 1);
@@ -71,9 +74,11 @@ export class PdfAnnotationManager {
   public async addAnnotation(input: { page: number; xPt: number; yPt: number; wPt: number; hPt: number; excerpt: string; comment: string }): Promise<PdfAnnotation | null> {
     const clean = input.comment.trim();
     if (!clean) return null;
+    const startGen = this.loadGen, targetPdf = this.pdfPath;
     let sourceFile = '', sourceLine = 0;
-    if (this.pdfPath && bridge.isNative) {
-      const inv = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', { pdfPath: this.pdfPath, page: input.page, x: input.xPt, y: input.yPt }).catch(() => ({ ok: false as const }));
+    if (targetPdf && bridge.isNative) {
+      const inv = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', { pdfPath: targetPdf, page: input.page, x: input.xPt, y: input.yPt }).catch(() => ({ ok: false as const }));
+      if (this.loadGen !== startGen || this.pdfPath !== targetPdf) return null;
       if (inv.ok && inv.line) { sourceFile = inv.file || ''; sourceLine = inv.line; }
     }
     const ann: PdfAnnotation = { id: this.nextId++, ...input, excerpt: input.excerpt || '[框选区域]', comment: clean, sourceFile, sourceLine, createdAt: new Date().toISOString() };
@@ -114,16 +119,21 @@ export class PdfAnnotationManager {
     if (!rd?.content) return { ok: false, error: `无法读取原始源码：${primary}` };
 
     const lines = rd.content.split('\n'), byLine = new Map<number, PdfAnnotation[]>();
+    const endDocIdx = lines.findIndex((l) => l.includes('\\end{document}'));
     for (const ann of this.annotations) {
-      let ln = ann.sourceLine > 0 ? Math.min(lines.length, ann.sourceLine) : Math.max(1, lines.length - 1);
+      let ln = ann.sourceLine > 0 ? Math.min(lines.length, ann.sourceLine) : Math.max(1, endDocIdx > 0 ? endDocIdx : lines.length - 1);
       while (ln < lines.length && lines[ln - 1].trim() && !lines[ln - 1].includes('\\end{document}')) {
         if (/\\end\{(equation|align|theorem|lemma|proof|figure|table)/.test(lines[ln - 1])) break;
         ln++;
       }
+      if (lines[ln - 1]?.includes('\\end{document}')) ln = Math.max(1, ln - 1);
       byLine.set(ln, [...(byLine.get(ln) || []), ann]);
     }
 
-    const hasCjk = /\\documentclass[^\n]*\{ctex|\\usepackage(?:\[[^\]]*\])?\{(?:ctex|xeCJK|CJKutf8|CJK)\}|\\setCJKmainfont\b/.test(rd.content);
+    const preamble = (rd.content.split('\\begin{document}')[0] || '').replace(/(?<!\\)%[^\n]*/g, '');
+    const hasCjk = /\\documentclass(?:\[[^\]]*\])?\{ctex|\\setCJKmainfont\b/.test(preamble)
+      || Array.from(preamble.matchAll(/\\usepackage(?:\[[^\]]*\])?\{([^}]+)\}/g))
+        .some((m) => m[1].split(',').some((pk) => /^(?:ctex|xeCJK|CJKutf8|CJK)$/.test(pk.trim())));
     const badgePrefix = hasCjk ? '[批注 \\##1]' : '[Note \\##1]';
     const out: string[] = [];
     let injected = false;

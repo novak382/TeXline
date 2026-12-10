@@ -138,7 +138,7 @@ export class ReviewExtensionHost {
   public createExtension(): Extension {
     const cb = this.callbacks;
     const suggestFilter = EditorState.transactionFilter.of((tr) => {
-      if (!tr.docChanged || !this.visible) return tr;
+      if (!tr.docChanged) return tr;
       const rv = tr.startState.field(reviewStateField, false);
       if (!rv?.suggestingMode) return tr;
       const ev = tr.annotation(Transaction.userEvent);
@@ -155,7 +155,7 @@ export class ReviewExtensionHost {
     let imeStartDoc: string | null = null, imeStartSel: { from: number; to: number } | null = null;
     const imeSuggestHandlers = EditorView.domEventHandlers({
       compositionstart: (_ev, view) => {
-        if (this.visible && view.state.field(reviewStateField, false)?.suggestingMode) {
+        if (view.state.field(reviewStateField, false)?.suggestingMode) {
           imeStartDoc = view.state.doc.toString();
           const s = view.state.selection.main; imeStartSel = { from: s.from, to: s.to };
         } else { imeStartDoc = null; imeStartSel = null; }
@@ -164,9 +164,9 @@ export class ReviewExtensionHost {
       compositionend: (_ev, view) => {
         const baseDoc = imeStartDoc, baseSel = imeStartSel;
         imeStartDoc = null; imeStartSel = null;
-        if (baseDoc === null || !baseSel || !this.visible) return false;
+        if (baseDoc === null || !baseSel) return false;
         window.setTimeout(() => {
-          if (!this.visible || !view.state.field(reviewStateField, false)?.suggestingMode) return;
+          if (!view.state.field(reviewStateField, false)?.suggestingMode) return;
           const afterDoc = view.state.doc.toString();
           if (afterDoc === baseDoc) return;
           const oldText = baseDoc.slice(baseSel.from, baseSel.to);

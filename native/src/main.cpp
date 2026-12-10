@@ -449,7 +449,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
         Json res = Json::object();
-        res["version"] = "2.7.6"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
+        res["version"] = "2.7.7"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
             res["initialDoc"] = g_app.preloadCached.initialDoc;
             g_app.preloadCached.hasInitialDoc = false;
@@ -539,7 +539,15 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         if (bArg(p, "maximized")) ShowWindow(tgt.hwnd, SW_MAXIMIZE);
         return ok();
     }
-    if (m == "pdf.print") { if (!g_app.activePdfPath.empty()) ShellExecuteW(slot.hwnd, L"open", utf8ToWide(g_app.activePdfPath).c_str(), nullptr, nullptr, SW_SHOWNORMAL); return ok(); }
+    if (m == "pdf.print") {
+        std::string pp = sArg(p, "pdfPath", g_app.activePdfPath);
+        if (!pp.empty() && pp.find('\0') == std::string::npos) {
+            std::wstring wp = utf8ToWide(pp), ext = fs::path(wp).extension().wstring();
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+            if (ext == L".pdf") ShellExecuteW(slot.hwnd, L"open", wp.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return ok();
+    }
     if (m == "shell.openExternal") {
         std::string url = sArg(p, "url");
         bool safeScheme = url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0 || url.rfind("mailto:", 0) == 0;
@@ -637,7 +645,6 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 Json ps = Json::object(); ps["compiling"] = true; ps["phase"] = phase;
                 emitEventAll("compile.state", ps);
             });
-        if (started) { Json st = Json::object(); st["compiling"] = true; emitEventAll("compile.state", st); }
         Json res = Json::object(); res["started"] = started; return reply(res);
     }
     if (m == "tex.stop") { g_app.compiler.stopCompile(); return ok(); }
@@ -770,10 +777,12 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                     LPWSTR uriW = nullptr; req->get_Uri(&uriW); req->Release(); if (!uriW) return S_OK;
                     std::string uri = wideToUtf8(uriW), fp; CoTaskMemFree(uriW);
                     if (auto pos = uri.find("path="); pos != std::string::npos) { size_t s = pos + 5, e = uri.find('&', s); fp = urlDecode(uri.substr(s, e == std::string::npos ? e : e - s)); }
-                    std::wstring wf = utf8ToWide(fp), ext = fs::path(wf).extension().wstring(); std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+                    bool hasNul = (fp.find('\0') != std::string::npos);
+                    std::wstring wf = hasNul ? L"" : utf8ToWide(fp), ext = fs::path(wf).extension().wstring(); std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
                     bool isPdfHost = uri.rfind("https://texline.pdf/", 0) == 0;
                     std::wstring mime;
-                    if (ext == L".pdf") mime = L"application/pdf";
+                    if (hasNul || wf.find(L'\0') != std::wstring::npos) mime.clear();
+                    else if (ext == L".pdf") mime = L"application/pdf";
                     else if (!isPdfHost && ext == L".png") mime = L"image/png";
                     else if (!isPdfHost && (ext == L".jpg" || ext == L".jpeg")) mime = L"image/jpeg";
                     else if (!isPdfHost && ext == L".svg") mime = L"image/svg+xml";

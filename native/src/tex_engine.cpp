@@ -560,6 +560,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
     if (m_running.exchange(true)) return false;
     m_cancelRequested.store(false);
     if (m_worker.joinable()) m_worker.join();
+    if (onPhase) onPhase("tex1");
 
     m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, onLogChunk = std::move(onLogChunk),
                             onDone = std::move(onDone), onPhase = std::move(onPhase)]() {
@@ -594,10 +595,10 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         if (hadPriorBuiltPdf) priorPdfTime = fs::last_write_time(builtPdf, ec);
         std::string prevAuxSig = computeAuxGroupSig(cacheDir, stem);
         std::string lastTexLog;
+        std::string bibErrMsg;
         DWORD exitCode = 1;
         int texPasses = 0;
 
-        if (onPhase) onPhase("tex1");
         std::string pass1Log;
         bool stepOk = runStep(texCmd, workDir.wstring(), nullptr, pass1Log, exitCode, onLogChunk);
         res.log.append(pass1Log);
@@ -639,6 +640,9 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                     if (!bibOk && m_cancelRequested.load()) stepOk = false;
                     else {
                         if (bibExit == 0) writeTextFileSimple(bibSigPath, bib.sig);
+                        else if ((bib.kind == BibKind::Biber && bibExit != 0) || (bib.kind == BibKind::Bibtex && bibExit >= 2)) {
+                            bibErrMsg = toolTag + " exited with code " + std::to_string(bibExit) + " (check compile log)";
+                        }
                         bibRan = true;
                     }
                 }
@@ -673,8 +677,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             if (!fs::copy_file(src, tmp, fs::copy_options::overwrite_existing, lec) || lec) { fs::remove(tmp, lec); return false; }
             if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
             fs::remove(tmp, lec);
-            lec.clear();
-            return fs::copy_file(src, dst, fs::copy_options::overwrite_existing, lec) && !lec;
+            return false;
         };
         if (!res.cancelled && fs::is_regular_file(builtPdf, ec)) {
             std::error_code tec;
@@ -683,12 +686,17 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             if (freshPdf) {
                 if (writeBackToDocDir) {
                     bool copied = copyFileAtomic(builtPdf, targetPdf);
-                    res.pdfPath = wideToUtf8((copied ? targetPdf : builtPdf).wstring());
-                    if (fs::is_regular_file(builtSync, ec)) copyFileAtomic(builtSync, targetSync);
+                    if (copied) {
+                        res.pdfPath = wideToUtf8(targetPdf.wstring());
+                        if (fs::is_regular_file(builtSync, ec)) copyFileAtomic(builtSync, targetSync);
+                    } else {
+                        res.pdfPath = wideToUtf8(builtPdf.wstring());
+                    }
                 } else res.pdfPath = wideToUtf8(builtPdf.wstring());
             }
         }
         res.diagnostics = parseTexDiagnostics(lastTexLog, res.rootPath);
+        if (!bibErrMsg.empty()) res.diagnostics.push_back({res.rootPath, 1, "warning", bibErrMsg});
         res.ok = (!res.cancelled && exitCode == 0 && !res.pdfPath.empty());
         m_running.store(false);
         if (onDone) onDone(res);

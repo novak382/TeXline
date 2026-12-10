@@ -58,6 +58,9 @@ export function openBibliographyModal(opts: {
 }): void {
   let bibPath = '';
   let bibContent = '';
+  let bibSha256 = '';
+  let bibHasBom = false;
+  let bibReadOk = false;
   let entries: BibEntry[] = [];
   let selectedIdx = -1;
   let searchQ = '';
@@ -97,15 +100,31 @@ export function openBibliographyModal(opts: {
   modal.box.setAttribute('aria-labelledby', 'bib-dlg-title');
   const listEl = qs(modal.box, '#bib-list'), detailEl = qs(modal.box, '#bib-detail'), statusEl = qs(modal.box, '#bib-status'), pathLbl = qs(modal.box, '#bib-path-lbl');
 
-  const saveBib = async (next: string) => {
-    if (!bibPath) return;
-    await bridge.invoke('file.write', { path: bibPath, content: next });
+  const saveBib = async (next: string): Promise<boolean> => {
+    if (!bibPath || !bibReadOk) {
+      statusEl.textContent = '当前文献库读取失败或未就绪，已拒绝写入以防覆盖原文件';
+      return false;
+    }
+    const wr = await bridge.invoke<{ ok?: boolean; conflict?: boolean; sha256?: string }>('file.write', {
+      path: bibPath, content: next, expectedSha256: bibSha256 || '__ABSENT__', preserveBom: bibHasBom,
+    }).catch(() => ({ ok: false, conflict: false, sha256: '' }));
+    if (wr?.conflict) {
+      statusEl.textContent = '文献库已在外部修改，请重新关联或刷新后再保存';
+      return false;
+    }
+    if (!wr?.ok) {
+      statusEl.textContent = '保存文献库失败';
+      return false;
+    }
+    bibSha256 = wr.sha256 || bibSha256;
     bibContent = next;
     entries = parseBibEntries(bibContent);
     render();
+    return true;
   };
 
   const appendEntryChecked = async (rawBlock: string): Promise<boolean> => {
+    if (!bibReadOk) { statusEl.textContent = '文献库读取失败，已禁用导入以保护原文件'; return false; }
     const parsed = parseBibEntries(rawBlock);
     if (!parsed.length) { statusEl.textContent = '未识别到有效的 BibTeX 条目'; return false; }
     const keys = new Set(entries.map((e) => e.key.toLowerCase()));
@@ -114,7 +133,7 @@ export function openBibliographyModal(opts: {
       if (keys.has(pe.key.toLowerCase())) { statusEl.textContent = `引用键冲突：${pe.key} 已存在，拒绝覆盖`; return false; }
       if (pe.fields.doi && dois.has(pe.fields.doi.toLowerCase())) { statusEl.textContent = `DOI 重复：${pe.fields.doi} 已存在于文献库中`; return false; }
     }
-    await saveBib(`${bibContent.trimEnd() ? bibContent.trimEnd() + '\n\n' : ''}${rawBlock.trim()}\n`);
+    if (!(await saveBib(`${bibContent.trimEnd() ? bibContent.trimEnd() + '\n\n' : ''}${rawBlock.trim()}\n`))) return false;
     selectedIdx = entries.length - 1;
     render();
     statusEl.textContent = `已导入 ${parsed.length} 条文献至 ${bibPath.split(/[\\/]/).pop()}`;
@@ -147,20 +166,33 @@ export function openBibliographyModal(opts: {
       const next: Record<string, string> = {};
       detailEl.querySelectorAll<HTMLInputElement>('.bib-f').forEach((inp) => { if (inp.value !== (cur.fields[inp.dataset.field!] || '')) next[inp.dataset.field!] = inp.value; });
       if (!Object.keys(next).length) { statusEl.textContent = '字段未改动'; return; }
-      await saveBib(patchBibEntryInSource(bibContent, cur, next));
-      statusEl.textContent = `已更新 ${cur.key}`;
+      if (await saveBib(patchBibEntryInSource(bibContent, cur, next))) statusEl.textContent = `已更新 ${cur.key}`;
     });
   };
 
   const loadBib = async (p: string) => {
-    bibPath = p;
+    bibPath = p; bibSha256 = ''; bibHasBom = false; bibReadOk = false;
     pathLbl.textContent = p ? p.split(/[\\/]/).pop() || p : '未关联 .bib';
     if (!p || !bridge.isNative) { bibContent = ''; entries = []; render(); return; }
     try {
-      bibContent = (await bridge.invoke<{ content: string }>('file.read', { path: p })).content || '';
+      const rd = await bridge.invoke<{ content: string; sha256?: string; hasBom?: boolean }>('file.read', { path: p });
+      bibContent = rd.content || '';
+      bibSha256 = rd.sha256 || '';
+      bibHasBom = Boolean(rd.hasBom);
+      bibReadOk = true;
       entries = parseBibEntries(bibContent);
       if (entries.length && selectedIdx < 0) selectedIdx = 0;
-    } catch { bibContent = ''; entries = []; }
+    } catch {
+      bibContent = ''; entries = [];
+      const st = await bridge.invoke<{ exists?: boolean }>('file.stat', { path: p }).catch(() => ({ exists: true }));
+      if (st?.exists === false) {
+        bibReadOk = true;
+        bibSha256 = '';
+      } else {
+        bibReadOk = false;
+        statusEl.textContent = '读取现有 .bib 文件失败，已禁用写入以保护原文献库';
+      }
+    }
     render();
   };
 
