@@ -1,0 +1,393 @@
+import type * as pdfjsLib from 'pdfjs-dist';
+import { bridge } from '../../bridge/nativeBridge';
+import { openAuthenticPdfTask, renderPdfPageToCanvas } from '../../pdf/pdfViewer';
+import { monoIcon } from '../../ui/icons';
+import { escHtml, mountModal, qs } from '../../ui/dom';
+import {
+  BeamerFrame, BeamerLayoutCard, BUILTIN_BEAMER_LAYOUTS, parseBeamerFrames,
+  extractBeamerDocMeta, applyBeamerDocMeta, updateFrameTitleInSource, updateFrameNotesInSource, hasBalancedBraces,
+} from './beamerParser';
+import { openOverlayWorkbench } from './overlayWorkbench';
+
+export interface BeamerHostHooks {
+  getLang?: () => 'zh' | 'en';
+  getText: () => string; getFilePath: () => string; getPdfPath: () => string; getEngine: () => string;
+  isDirtySinceCompile: () => boolean;
+  replaceRangeAtomic: (from: number, to: number, insert: string, cursorPos?: number) => void;
+  setScopeLines: (range: { fromLine: number; toLine: number } | null) => void;
+  jumpToLine: (line: number) => void;
+  showToast: (msg: string) => void;
+}
+
+export class BeamerModeController {
+  private active = false;
+  private frames: BeamerFrame[] = [];
+  private selectedIndices = new Set<number>();
+  private activeFrameIdx = 0;
+  private viewMode: 'single' | 'full' | 'preamble' = 'single';
+  private filterKind: 'all' | 'main' | 'backup' | 'sections' = 'all';
+  private searchQuery = '';
+  private expandedPreview = false;
+  private notesOpen = false;
+  private notesDraft = '';
+  private customLayouts: BeamerLayoutCard[] = [];
+  private pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
+  private currentPreviewPage = 1;
+  private framePageMap = new Map<number, number[]>();
+
+  constructor(private sidebarEl: HTMLElement, private previewEl: HTMLElement, private hooks: BeamerHostHooks) {
+    if (bridge.isNative) {
+      bridge.invoke<{ exists: boolean; data: BeamerLayoutCard[] }>('store.readJson', { relPath: 'beamer-layouts.json' })
+        .then((r) => { if (r?.exists && Array.isArray(r.data)) this.customLayouts = r.data.slice(0, 30); }).catch(() => {});
+    }
+  }
+
+  public isActive(): boolean { return this.active; }
+  private saveCustomLayouts() {
+    if (bridge.isNative) return bridge.invoke('store.writeJson', { relPath: 'beamer-layouts.json', data: this.customLayouts.slice(0, 30) });
+    return Promise.resolve();
+  }
+
+  public enter(): void {
+    if (this.active) return;
+    this.active = true;
+    this.sidebarEl.classList.add('beamer-active'); this.previewEl.classList.add('visible');
+    this.refreshFrames(); this.selectFrame(0, false);
+    if (this.hooks.isDirtySinceCompile()) { this.pdfDoc = null; this.renderPreviewChrome(); }
+    else void this.loadVerifiedPdf(this.hooks.getPdfPath());
+  }
+
+  public exit(): void {
+    if (!this.active) return;
+    this.commitNotesDraftIfNeeded();
+    this.active = false; this.expandedPreview = false;
+    this.sidebarEl.classList.remove('beamer-active'); this.previewEl.classList.remove('visible', 'expanded');
+    this.hooks.setScopeLines(null);
+    this.pdfDoc?.destroy(); this.pdfDoc = null;
+  }
+
+  public refreshFrames(): void {
+    if (!this.active) return;
+    this.frames = parseBeamerFrames(this.hooks.getText());
+    if (this.activeFrameIdx >= this.frames.length) this.activeFrameIdx = Math.max(0, this.frames.length - 1);
+    this.renderSidebar(); this.renderPreviewChrome();
+  }
+
+  public async loadVerifiedPdf(pdfPath: string): Promise<void> {
+    if (!this.active || !pdfPath) { this.renderPreviewChrome(); return; }
+    try {
+      this.pdfDoc?.destroy();
+      this.pdfDoc = await openAuthenticPdfTask(pdfPath).promise;
+      this.framePageMap.clear();
+      let p = 1;
+      for (let i = 0; i < this.frames.length; i++) {
+        const pages: number[] = [];
+        for (let k = 0; k < Math.max(1, this.frames[i].estimatedSteps) && p <= this.pdfDoc.numPages; k++, p++) pages.push(p);
+        this.framePageMap.set(i, pages.length ? pages : [Math.min(this.pdfDoc.numPages, i + 1)]);
+      }
+      await this.renderActiveSlideCanvas();
+    } catch { this.pdfDoc = null; this.renderPreviewChrome(); }
+  }
+
+  public openOverlayForActiveFrame(): void {
+    const f = this.frames[this.activeFrameIdx];
+    if (!f) { this.hooks.showToast('请先选中一张幻灯片'); return; }
+    const fp = this.hooks.getFilePath();
+    openOverlayWorkbench({
+      fullDoc: this.hooks.getText(), frame: f, workDir: fp ? fp.replace(/[\\/][^\\/]+$/, '') : '', engine: this.hooks.getEngine(),
+      onApply: (src) => { this.hooks.replaceRangeAtomic(f.startOffset, f.endOffset, src); this.refreshFrames(); },
+    });
+  }
+
+  private getFilteredFrames(): BeamerFrame[] {
+    const q = this.searchQuery.trim().toLowerCase();
+    return this.frames.filter((f) => {
+      if ((this.filterKind === 'main' && f.isBackup) || (this.filterKind === 'backup' && !f.isBackup)) return false;
+      return !q || f.title.toLowerCase().includes(q) || f.sectionTitle.toLowerCase().includes(q) || String(f.index) === q;
+    });
+  }
+
+  private selectFrame(idx: number, focusEditor = true): void {
+    this.commitNotesDraftIfNeeded();
+    if (idx < 0 || idx >= this.frames.length) return;
+    this.activeFrameIdx = idx; this.selectedIndices = new Set([idx]);
+    const f = this.frames[idx]; this.notesDraft = f.notes.join('\n\n');
+    if (this.viewMode === 'single') this.hooks.setScopeLines({ fromLine: f.startLine, toLine: f.endLine });
+    else if (this.viewMode === 'full') this.hooks.jumpToLine(f.startLine);
+    if (focusEditor) this.hooks.jumpToLine(f.startLine);
+    const mapped = this.framePageMap.get(idx);
+    if (mapped?.length) this.currentPreviewPage = mapped[0];
+    this.renderSidebar(); this.renderPreviewChrome(); void this.renderActiveSlideCanvas();
+  }
+
+  private commitNotesDraftIfNeeded(): void {
+    if (!this.notesOpen) return;
+    const f = this.frames[this.activeFrameIdx];
+    if (!f || this.notesDraft.trim() === f.notes.join('\n\n').trim()) return;
+    if (!hasBalancedBraces(this.notesDraft)) { this.hooks.showToast('讲者备注花括号不配对，草稿已保留未写入'); return; }
+    this.hooks.replaceRangeAtomic(f.startOffset, f.endOffset, updateFrameNotesInSource(f.rawSource, this.notesDraft));
+    this.frames = parseBeamerFrames(this.hooks.getText());
+  }
+
+  private renderSidebar(): void {
+    const en = this.hooks.getLang?.() === 'en';
+    this.sidebarEl.innerHTML = `<div class="beamer-sb-top"><button class="beamer-sb-btn bm-primary" id="bm-new">${monoIcon('plus')}<span>${en ? 'New' : '新建'}</span></button><button class="beamer-sb-btn" id="bm-overview">${monoIcon('grid')}<span>${en ? 'Overview' : '总览'}</span></button><button class="beamer-sb-btn bm-icon-only" id="bm-exit" title="${en ? 'Exit Beamer Mode (Ctrl+Alt+B)' : '退出幻灯片模式 (Ctrl+Alt+B)'}">${monoIcon('exit')}</button></div>
+      <div class="beamer-sb-seg-row"><div class="seg-control" role="group"><button type="button" id="bm-single" class="${this.viewMode === 'single' ? 'active' : ''}">${en ? 'Slide' : '单页'}</button><button type="button" id="bm-preamble" class="${this.viewMode === 'preamble' ? 'active' : ''}">${en ? 'Preamble' : '导言'}</button><button type="button" id="bm-full" class="${this.viewMode === 'full' ? 'active' : ''}">${en ? 'Full' : '全文'}</button></div></div>
+      <div class="beamer-sb-row2"><input class="beamer-sb-search" id="bm-search" placeholder="${en ? 'Filter…' : '筛选…'}" value="${escHtml(this.searchQuery)}" /><select class="beamer-sb-filter" id="bm-filter"><option value="all" ${this.filterKind === 'all' ? 'selected' : ''}>${en ? 'All' : '全部'}</option><option value="main" ${this.filterKind === 'main' ? 'selected' : ''}>${en ? 'Main' : '正文'}</option><option value="backup" ${this.filterKind === 'backup' ? 'selected' : ''}>${en ? 'Backup' : '备用'}</option><option value="sections" ${this.filterKind === 'sections' ? 'selected' : ''}>${en ? 'Section' : '按节'}</option></select></div>
+      <div class="beamer-frame-list" id="bm-frame-list" tabindex="0"></div>
+      <div class="beamer-sb-foot"><button class="beamer-sb-btn" id="bm-doc-settings" style="width:100%">${en ? 'Deck Settings' : '文档设置'}</button></div>`;
+    qs(this.sidebarEl, '#bm-new').onclick = (e) => { e.stopPropagation(); this.openNewSlideModal(); };
+    qs(this.sidebarEl, '#bm-overview').onclick = () => this.openOverviewModal();
+    qs(this.sidebarEl, '#bm-exit').onclick = () => this.exit();
+    qs(this.sidebarEl, '#bm-single').onclick = () => { this.viewMode = 'single'; const f = this.frames[this.activeFrameIdx]; if (f) this.hooks.setScopeLines({ fromLine: f.startLine, toLine: f.endLine }); this.renderSidebar(); };
+    qs(this.sidebarEl, '#bm-preamble').onclick = () => { this.viewMode = 'preamble'; const t = this.hooks.getText(); this.hooks.setScopeLines({ fromLine: 1, toLine: Math.max(1, t.slice(0, Math.max(0, t.indexOf('\\begin{document}'))).split('\n').length) }); this.renderSidebar(); };
+    qs(this.sidebarEl, '#bm-full').onclick = () => { this.viewMode = 'full'; this.hooks.setScopeLines(null); this.renderSidebar(); };
+    qs<HTMLInputElement>(this.sidebarEl, '#bm-search').oninput = (e) => { this.searchQuery = (e.target as HTMLInputElement).value; this.renderFrameItems(); };
+    qs<HTMLSelectElement>(this.sidebarEl, '#bm-filter').onchange = (e) => { this.filterKind = (e.target as HTMLSelectElement).value as any; this.renderFrameItems(); };
+    qs(this.sidebarEl, '#bm-doc-settings').onclick = () => this.openDocSettingsModal();
+    qs(this.sidebarEl, '#bm-frame-list').onkeydown = (ev) => {
+      if (ev.key === 'F2') { ev.preventDefault(); this.startInlineRename(this.activeFrameIdx); }
+      else if (ev.key === 'Insert') { ev.preventDefault(); this.openNewSlideModal(); }
+      else if (ev.key === 'Delete') { ev.preventDefault(); this.deleteSelectedFrames(); }
+      else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'd') { ev.preventDefault(); this.duplicateSelectedFrames(); }
+      else if (ev.altKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) { ev.preventDefault(); this.moveFrame(this.activeFrameIdx, ev.key === 'ArrowUp' ? -1 : 1); }
+    };
+    this.renderFrameItems();
+  }
+
+  private renderFrameItems(): void {
+    const listEl = qs(this.sidebarEl, '#bm-frame-list'); listEl.innerHTML = '';
+    let lastSec = '__NONE__', dragFromIdx = -1;
+    for (const f of this.getFilteredFrames()) {
+      const idx = f.index - 1;
+      if (this.filterKind === 'sections' && f.sectionTitle !== lastSec) {
+        lastSec = f.sectionTitle;
+        const sh = document.createElement('div'); sh.className = 'popover-section-label'; sh.textContent = f.sectionTitle || '未分节'; listEl.appendChild(sh);
+      }
+      const row = document.createElement('div');
+      row.className = `beamer-frame-row${idx === this.activeFrameIdx ? ' active' : ''}${this.selectedIndices.has(idx) ? ' selected' : ''}`;
+      row.draggable = this.filterKind !== 'sections'; row.dataset.idx = String(idx);
+      row.title = `${f.index}. ${f.title}${f.estimatedSteps > 1 ? ` · ${f.estimatedSteps} 步` : ''}`;
+      row.innerHTML = `<span class="bm-num">${f.index}</span><span class="bm-title">${escHtml(f.title)}${f.isBackup ? ' [备]' : ''}</span>`;
+      row.onclick = (ev) => {
+        if (ev.ctrlKey || ev.metaKey) { if (this.selectedIndices.has(idx)) this.selectedIndices.delete(idx); else this.selectedIndices.add(idx); this.renderFrameItems(); }
+        else if (ev.shiftKey) { this.selectedIndices.clear(); for (let k = Math.min(this.activeFrameIdx, idx); k <= Math.max(this.activeFrameIdx, idx); k++) this.selectedIndices.add(k); this.renderFrameItems(); }
+        else this.selectFrame(idx, true);
+      };
+      row.ondblclick = () => this.startInlineRename(idx);
+      row.oncontextmenu = (ev) => { ev.preventDefault(); this.selectFrame(idx, false); this.openFrameContextMenu(ev.clientX, ev.clientY, idx); };
+      row.ondragstart = () => { dragFromIdx = idx; row.style.opacity = '0.45'; };
+      row.ondragend = () => { row.style.opacity = ''; listEl.querySelectorAll('.drop-before,.drop-after').forEach((n) => n.classList.remove('drop-before', 'drop-after')); };
+      row.ondragover = (ev) => { if (dragFromIdx < 0 || dragFromIdx === idx) return; ev.preventDefault(); const r = row.getBoundingClientRect(); row.classList.toggle('drop-before', ev.clientY < r.top + r.height / 2); row.classList.toggle('drop-after', ev.clientY >= r.top + r.height / 2); };
+      row.ondragleave = () => row.classList.remove('drop-before', 'drop-after');
+      row.ondrop = (ev) => { ev.preventDefault(); const before = row.classList.contains('drop-before'); row.classList.remove('drop-before', 'drop-after'); if (dragFromIdx >= 0 && dragFromIdx !== idx) this.reorderFrame(dragFromIdx, before ? idx : idx + 1); dragFromIdx = -1; };
+      listEl.appendChild(row);
+    }
+  }
+
+  private startInlineRename(idx: number): void {
+    const f = this.frames[idx], row = this.sidebarEl.querySelector(`.beamer-frame-row[data-idx="${idx}"]`);
+    if (!f || f.isAgainFrame || !row) return;
+    const input = document.createElement('input'); input.className = 'sidebar-filter-input'; input.value = f.title;
+    row.querySelector('.bm-title')!.replaceWith(input); input.focus(); input.select();
+    const finish = (commit: boolean) => {
+      const val = input.value.trim();
+      if (commit && val && val !== f.title) {
+        if (!hasBalancedBraces(val)) this.hooks.showToast('标题花括号不配对，已取消修改');
+        else this.hooks.replaceRangeAtomic(f.startOffset, f.endOffset, updateFrameTitleInSource(f.rawSource, val));
+      }
+      this.refreshFrames();
+    };
+    input.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); finish(true); } if (ev.key === 'Escape') { ev.preventDefault(); finish(false); } };
+    input.onblur = () => finish(false);
+  }
+
+  private insertNewFrameAfter(idx: number, template: string): void {
+    const txt = this.hooks.getText();
+    let pos = idx >= 0 && idx < this.frames.length ? this.frames[idx].endOffset : txt.lastIndexOf('\\end{document}');
+    if (pos < 0) pos = txt.length;
+    this.hooks.replaceRangeAtomic(pos, pos, (pos > 0 && txt[pos - 1] !== '\n' ? '\n\n' : '\n') + template);
+    this.refreshFrames(); this.selectFrame(Math.min(this.frames.length - 1, idx + 1), true);
+  }
+  private duplicateSelectedFrames(): void {
+    const f = this.frames[this.activeFrameIdx]; if (!f) return;
+    if (f.hasExplicitLabel) { this.hooks.showToast('该页包含显式标签（\\label 或 frame label），已停止复制以防重复引用'); return; }
+    this.insertNewFrameAfter(this.activeFrameIdx, f.rawSource + '\n');
+  }
+  private deleteSelectedFrames(): void {
+    const f = this.frames[this.activeFrameIdx]; if (!f) return;
+    if (f.frameLabel && this.frames.some((o) => o.againTarget === f.frameLabel)) { this.hooks.showToast('该页被 \\againframe 引用，已阻止删除'); return; }
+    this.hooks.replaceRangeAtomic(f.startOffset, f.endOffset, ''); this.refreshFrames();
+  }
+  private moveFrame(idx: number, delta: -1 | 1): void {
+    const t = idx + delta; if (t >= 0 && t < this.frames.length) this.reorderFrame(idx, delta > 0 ? t + 1 : t);
+  }
+  private reorderFrame(fromIdx: number, insertBeforeIdx: number): void {
+    const f = this.frames[fromIdx], target = this.frames[Math.min(this.frames.length - 1, insertBeforeIdx)];
+    if (!f || !target) return;
+    if (f.sectionTitle !== target.sectionTitle) { this.hooks.showToast('不允许跨 \\section 边界拖动，请在全文源码中调整章节顺序'); return; }
+    const txt = this.hooks.getText();
+    let nextTxt = txt.slice(0, f.startOffset) + txt.slice(f.endOffset);
+    let pos = insertBeforeIdx >= this.frames.length ? this.frames[this.frames.length - 1].endOffset : this.frames[insertBeforeIdx].startOffset;
+    if (pos > f.startOffset) pos -= f.endOffset - f.startOffset;
+    this.hooks.replaceRangeAtomic(0, txt.length, nextTxt.slice(0, pos) + f.rawSource + '\n' + nextTxt.slice(pos));
+    this.refreshFrames();
+  }
+
+  private openFrameContextMenu(x: number, y: number, idx: number): void {
+    const pop = document.createElement('div'); pop.className = 'popover visible';
+    pop.style.left = `${Math.min(x, window.innerWidth - 210)}px`; pop.style.top = `${Math.min(y, window.innerHeight - 260)}px`;
+    const close = () => pop.remove();
+    const add = (label: string, fn: () => void) => { const b = document.createElement('button'); b.className = 'menu-item'; b.textContent = label; b.onclick = () => { close(); fn(); }; pop.appendChild(b); };
+    add('新建幻灯片…', () => this.openNewSlideModal()); add('重命名 (F2)', () => this.startInlineRename(idx));
+    add('复制 (Ctrl+D)', () => this.duplicateSelectedFrames()); add('向上移动 (Alt+↑)', () => this.moveFrame(idx, -1));
+    add('向下移动 (Alt+↓)', () => this.moveFrame(idx, 1)); add('逐步显示…', () => this.openOverlayForActiveFrame());
+    add('保存为布局', async () => {
+      const f = this.frames[idx]; if (!f || f.hasExplicitLabel) { this.hooks.showToast('含显式标签的页不保存为复用布局'); return; }
+      this.customLayouts.push({ id: `custom_${Date.now()}`, name: f.title.slice(0, 18), schematic: '自定义', template: f.rawSource + '\n', isCustom: true });
+      await this.saveCustomLayouts(); this.hooks.showToast(`已保存布局 “${f.title}”`);
+    });
+    add('删除 (Delete)', () => this.deleteSelectedFrames());
+    document.body.appendChild(pop);
+    window.setTimeout(() => window.addEventListener('mousedown', (ev) => { if (!pop.contains(ev.target as Node)) close(); }, { once: true }), 10);
+  }
+
+  private renderPreviewChrome(): void {
+    const en = this.hooks.getLang?.() === 'en', f = this.frames[this.activeFrameIdx], stale = this.hooks.isDirtySinceCompile();
+    this.previewEl.innerHTML = `<div class="beamer-pv-head">
+        <div style="display:flex;align-items:center;gap:7px;min-width:0"><span style="font-size:12.4px;font-weight:500;color:var(--ink-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f ? (en ? `Slide ${f.index} · ${escHtml(f.title)}` : `第 ${f.index} 张 · ${escHtml(f.title)}`) : (en ? 'Slide Preview' : '幻灯片预览')}</span>${stale ? `<span class="bm-stale-pill">${en ? 'Stale' : '待编译'}</span>` : ''}</div>
+        <button class="tb-btn" id="bm-expand" style="height:24px;font-size:12px">${this.expandedPreview ? (en ? 'Back' : '返回编辑') : (en ? 'Expand' : '展开')}</button>
+      </div>
+      <div class="beamer-pv-canvas-box" id="bm-pv-canvas-box">${this.pdfDoc ? '' : `<div class="bm-empty-slide-card"><div class="bm-empty-slide-num">${f ? `${f.index} / ${this.frames.length}` : '16:9'}</div><div class="bm-empty-slide-title">${f ? escHtml(f.title) : 'Beamer'}</div><div class="bm-empty-slide-hint">${en ? 'Press Ctrl+T to preview' : '按 Ctrl+T 编译预览'}</div></div>`}</div>
+      <div class="beamer-pv-bar">
+        <div style="display:flex;align-items:center;gap:4px"><button class="tb-btn" id="bm-step-prev" style="height:24px;min-width:24px;padding:0 4px">${monoIcon('arrowLeft')}</button><span id="bm-step-info" style="font-size:12px;color:var(--ink-secondary);font-variant-numeric:tabular-nums">${en ? `Page ${this.currentPreviewPage}` : `页 ${this.currentPreviewPage}`}</span><button class="tb-btn" id="bm-step-next" style="height:24px;min-width:24px;padding:0 4px">${monoIcon('arrowRight')}</button></div>
+        <div style="display:flex;align-items:center;gap:3px"><button class="tb-btn" id="bm-overlay-btn" style="height:24px;font-size:12px">${en ? 'Overlays' : '逐步显示'}</button><button class="tb-btn${this.notesOpen ? ' active' : ''}" id="bm-notes-btn" style="height:24px;font-size:12px">${en ? 'Notes' : '备注'}</button><button class="tb-btn" id="bm-export-btn" style="height:24px;font-size:12px">${en ? 'Export' : '导出'}</button></div>
+      </div>
+      <div class="beamer-notes-box${this.notesOpen ? ' visible' : ''}" id="bm-notes-box"><textarea id="bm-notes-input" placeholder="${en ? 'Speaker notes…' : '讲者备注…'}">${escHtml(this.notesDraft)}</textarea></div>`;
+    qs(this.previewEl, '#bm-expand').onclick = () => { this.expandedPreview = !this.expandedPreview; this.previewEl.classList.toggle('expanded', this.expandedPreview); this.renderPreviewChrome(); void this.renderActiveSlideCanvas(); };
+    qs(this.previewEl, '#bm-step-prev').onclick = () => { if (this.currentPreviewPage > 1) { this.currentPreviewPage--; void this.renderActiveSlideCanvas(); } };
+    qs(this.previewEl, '#bm-step-next').onclick = () => { if (this.pdfDoc && this.currentPreviewPage < this.pdfDoc.numPages) { this.currentPreviewPage++; void this.renderActiveSlideCanvas(); } };
+    qs(this.previewEl, '#bm-overlay-btn').onclick = () => this.openOverlayForActiveFrame();
+    qs(this.previewEl, '#bm-notes-btn').onclick = () => { if (this.notesOpen) this.commitNotesDraftIfNeeded(); this.notesOpen = !this.notesOpen; this.renderPreviewChrome(); void this.renderActiveSlideCanvas(); };
+    qs(this.previewEl, '#bm-export-btn').onclick = () => this.openExportModal();
+    this.previewEl.querySelector<HTMLTextAreaElement>('#bm-notes-input')?.addEventListener('input', (e) => { this.notesDraft = (e.target as HTMLTextAreaElement).value; });
+  }
+
+  private async renderActiveSlideCanvas(): Promise<void> {
+    const box = this.previewEl.querySelector('#bm-pv-canvas-box'), info = this.previewEl.querySelector('#bm-step-info');
+    if (!box || !this.pdfDoc) return;
+    const pNum = Math.max(1, Math.min(this.currentPreviewPage, this.pdfDoc.numPages));
+    if (info) info.textContent = this.hooks.getLang?.() === 'en' ? `Page ${pNum} / ${this.pdfDoc.numPages}` : `页 ${pNum} / ${this.pdfDoc.numPages}`;
+    const page = await this.pdfDoc.getPage(pNum);
+    const cv = await renderPdfPageToCanvas(page, Math.min(2.0, Math.max(200, box.clientWidth - 36) / page.getViewport({ scale: 1 }).width));
+    cv.style.boxShadow = '0 2px 10px rgba(0,0,0,0.08)';
+    box.innerHTML = ''; box.appendChild(cv);
+  }
+
+  private openNewSlideModal(): void {
+    const { box, close } = mountModal({
+      boxClass: 'settings-box', boxStyle: 'width:620px;height:auto;max-height:80vh',
+      html: `<div style="display:flex;justify-content:space-between;align-items:center"><strong style="font-size:13.5px">新建幻灯片</strong><button class="btn-subtle" id="bm-insert-img">插入图片…</button></div><div class="beamer-layout-grid" id="bm-card-grid"></div><div class="settings-footer"><span></span><button class="btn-subtle" id="bm-new-cancel">取消</button></div>`,
+    });
+    const grid = qs(box, '#bm-card-grid');
+    for (const c of [...BUILTIN_BEAMER_LAYOUTS, ...this.customLayouts]) {
+      const b = document.createElement('button'); b.className = 'beamer-layout-card';
+      b.innerHTML = `<pre class="bm-card-art">${c.schematic}</pre><div class="bm-card-name">${c.name}</div>`;
+      b.onclick = () => { close(); this.insertNewFrameAfter(this.activeFrameIdx, c.template); };
+      grid.appendChild(b);
+    }
+    qs(box, '#bm-insert-img').onclick = async () => {
+      close();
+      const imgs = await bridge.invoke<string[]>('file.pickImages').catch(() => []); if (!imgs?.length) return;
+      const fp = this.hooks.getFilePath(), cp = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.copyAssetToFigures', { docDir: fp ? fp.replace(/[\\/][^\\/]+$/, '') : '', srcFile: imgs[0] });
+      if (cp?.ok && cp.relPath) this.insertNewFrameAfter(this.activeFrameIdx, `\\begin{frame}{图示}\n  \\centering\n  \\includegraphics[width=0.82\\linewidth]{${cp.relPath}}\n\\end{frame}\n`);
+    };
+    qs(box, '#bm-new-cancel').onclick = close;
+  }
+
+  private openOverviewModal(): void {
+    const { box, close } = mountModal({
+      boxClass: 'settings-box', boxStyle: 'width:860px;height:600px',
+      html: `<div style="display:flex;justify-content:space-between;align-items:center"><strong>幻灯片总览（共 ${this.frames.length} 张）</strong><button class="btn-subtle" id="bm-ov-close">关闭</button></div><div class="beamer-overview-grid" id="bm-ov-grid"></div>`,
+    });
+    const grid = qs(box, '#bm-ov-grid');
+    this.getFilteredFrames().slice(0, 24).forEach((f) => {
+      const card = document.createElement('div');
+      card.className = `beamer-ov-card${f.index - 1 === this.activeFrameIdx ? ' active' : ''}`;
+      card.innerHTML = `<div class="bm-ov-thumb" id="ov-th-${f.index}">${f.index}</div><div class="bm-ov-cap">${f.index}. ${escHtml(f.title)}</div>`;
+      card.onclick = () => this.selectFrame(f.index - 1, false);
+      card.ondblclick = () => { close(); this.selectFrame(f.index - 1, true); };
+      grid.appendChild(card);
+      if (this.pdfDoc) {
+        const pNo = this.framePageMap.get(f.index - 1)?.[0] || Math.min(this.pdfDoc.numPages, f.index);
+        this.pdfDoc.getPage(pNo).then(async (pg) => {
+          const cv = await renderPdfPageToCanvas(pg, 176 / pg.getViewport({ scale: 1 }).width);
+          cv.style.width = '100%'; cv.style.height = 'auto';
+          const h = card.querySelector(`#ov-th-${f.index}`); if (h) { h.innerHTML = ''; h.appendChild(cv); }
+        }).catch(() => {});
+      }
+    });
+    qs(box, '#bm-ov-close').onclick = close;
+  }
+
+  private openDocSettingsModal(): void {
+    const meta = extractBeamerDocMeta(this.hooks.getText());
+    const { box, close } = mountModal({
+      boxClass: 'settings-box', boxStyle: 'width:560px;height:auto',
+      html: `<strong style="font-size:13.5px">Beamer 文档设置</strong>
+        ${[['bm-m-title', '标题', meta.title], ['bm-m-sub', '副标题', meta.subtitle], ['bm-m-auth', '作者', meta.author], ['bm-m-inst', '单位', meta.institute], ['bm-m-date', '日期', meta.date]]
+          .map(([id, lbl, val]) => `<div class="settings-field-row"><span class="settings-field-label">${lbl}</span><input class="settings-search" id="${id}" value="${escHtml(val)}" /></div>`).join('')}
+        <div class="settings-field-row"><span class="settings-field-label">主题 / 配色</span><input class="settings-search" id="bm-m-theme" style="width:140px" value="${escHtml(meta.theme)}" placeholder="metropolis / Madrid" /><input class="settings-search" id="bm-m-color" style="width:140px" value="${escHtml(meta.colorTheme)}" placeholder="配色主题" /></div>
+        <div class="settings-field-row"><span class="settings-field-label">页面比例</span><select class="settings-select" id="bm-m-ar"><option value="169" ${meta.aspectRatio === '169' ? 'selected' : ''}>16:9 宽屏</option><option value="1610" ${meta.aspectRatio === '1610' ? 'selected' : ''}>16:10</option><option value="43" ${meta.aspectRatio === '43' ? 'selected' : ''}>4:3 标准</option></select></div>
+        <div class="settings-footer"><span></span><div class="settings-footer-right"><button class="btn-save" id="bm-m-apply">应用</button><button class="btn-subtle" id="bm-m-cancel">取消</button></div></div>`,
+    });
+    qs(box, '#bm-m-cancel').onclick = close;
+    qs(box, '#bm-m-apply').onclick = () => {
+      const v = (id: string) => qs<HTMLInputElement>(box, `#${id}`).value;
+      const orig = this.hooks.getText();
+      this.hooks.replaceRangeAtomic(0, orig.length, applyBeamerDocMeta(orig, {
+        title: v('bm-m-title'), subtitle: v('bm-m-sub'), author: v('bm-m-auth'), institute: v('bm-m-inst'), date: v('bm-m-date'),
+        theme: v('bm-m-theme').trim() || 'default', colorTheme: v('bm-m-color').trim() || 'default', fontTheme: meta.fontTheme, aspectRatio: qs<HTMLSelectElement>(box, '#bm-m-ar').value,
+      }));
+      this.refreshFrames(); close();
+    };
+  }
+
+  private openExportModal(): void {
+    this.commitNotesDraftIfNeeded();
+    const fp = this.hooks.getFilePath(), defaultDir = fp ? fp.replace(/[\\/][^\\/]+$/, '') : '', defaultPrefix = fp ? (fp.split(/[\\/]/).pop() || 'slides').replace(/\.tex$/i, '') : 'slides';
+    const { box, close } = mountModal({
+      boxClass: 'settings-box', boxStyle: 'width:520px;height:auto',
+      html: `<strong style="font-size:13.5px">导出 PDF</strong>
+        <label class="rad-row"><input type="radio" name="bmexp" value="projection" checked /><span>投影版 (<code>-projection.pdf</code>)</span></label>
+        <label class="rad-row"><input type="radio" name="bmexp" value="speaker" /><span>讲者版 (<code>-speaker.pdf</code>)</span></label>
+        <label class="rad-row"><input type="radio" name="bmexp" value="both" /><span>同时导出两版</span></label>
+        <div class="settings-field-row"><span class="settings-field-label">文件前缀</span><input class="settings-search" id="bm-exp-prefix" value="${escHtml(defaultPrefix)}" /></div>
+        <div id="bm-exp-status" style="font-size:12px;color:var(--ink-secondary);min-height:18px"></div>
+        <div class="settings-footer"><span></span><div class="settings-footer-right"><button class="btn-save" id="bm-exp-run">开始导出</button><button class="btn-subtle" id="bm-exp-cancel">取消</button></div></div>`,
+    });
+    const statusEl = qs(box, '#bm-exp-status');
+    qs(box, '#bm-exp-cancel').onclick = close;
+    qs(box, '#bm-exp-run').onclick = async () => {
+      const mode = qs<HTMLInputElement>(box, 'input[name="bmexp"]:checked').value;
+      const prefix = qs<HTMLInputElement>(box, '#bm-exp-prefix').value.trim() || 'slides';
+      const outDir = (await bridge.invoke<{ path: string }>('file.pickFolder', { title: '选择导出目录' }).catch(() => ({ path: defaultDir })))?.path || defaultDir;
+      if (!outDir) { statusEl.textContent = '未选择导出目录'; return; }
+      const raw = this.hooks.getText(), jobs: [string, string][] = [];
+      if (mode !== 'speaker') jobs.push(['-projection.pdf', '\\setbeameroption{hide notes}']);
+      if (mode !== 'projection') jobs.push(['-speaker.pdf', '\\usepackage{pgfpages}\n\\setbeameroption{show notes on second screen=right}']);
+      const built: { pdfPath: string; dst: string }[] = [];
+      for (const [suf, opt] of jobs) {
+        statusEl.textContent = `正在后台编译 ${prefix}${suf}…`;
+        const res = await bridge.invoke<{ ok: boolean; pdfPath?: string }>('tex.compileSnippet', {
+          workDir: defaultDir, texSource: raw.replace(/\\begin\{document\}/, `${opt}\n\\begin{document}`), engine: this.hooks.getEngine(), jobTag: 'beamer_export', baseName: prefix + suf.replace(/\.pdf$/, ''),
+        });
+        if (!res?.ok || !res.pdfPath) { statusEl.textContent = `编译 ${prefix}${suf} 失败，已中止导出`; return; }
+        built.push({ pdfPath: res.pdfPath, dst: `${outDir}\\${prefix}${suf}` });
+      }
+      const saved: string[] = [];
+      for (const b of built) if ((await bridge.invoke<{ ok: boolean }>('file.exportCopy', { srcPath: b.pdfPath, dstPath: b.dst, overwrite: true }))?.ok) saved.push(b.dst);
+      statusEl.textContent = `导出完成：${saved.join('，')}`;
+    };
+  }
+}

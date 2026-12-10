@@ -1,0 +1,182 @@
+import { bridge } from '../../bridge/nativeBridge';
+import { escHtml } from '../../ui/dom';
+
+export interface PdfAnnotation {
+  id: number;
+  page: number;
+  xPt: number;
+  yPt: number;
+  wPt: number;
+  hPt: number;
+  excerpt: string;
+  comment: string;
+  sourceFile: string;
+  sourceLine: number;
+  createdAt: string;
+}
+
+interface AnnotationStoreFile { nextId: number; annotations: PdfAnnotation[]; draftText: string; }
+
+function hashPath(p: string): string {
+  let h = 2166136261;
+  for (const ch of p.toLowerCase()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return `ann_${(h >>> 0).toString(16)}`;
+}
+
+const sanitizeAnnotationLatex = (raw: string): string =>
+  raw.replace(/\\(?:write18|immediate|openout|openin|input|include|catcode|def|edef|gdef|xdef|let)\b/gi, '\\textbackslash ').trim();
+
+export class PdfAnnotationManager {
+  private pdfPath = '';
+  private nextId = 1;
+  private annotations: PdfAnnotation[] = [];
+  private deletedStack: PdfAnnotation[] = [];
+  private draftText = '';
+  private annotatedPdfPath = '';
+  private viewMode: 'original' | 'annotated' = 'original';
+
+  constructor(private onChange: () => void) {}
+
+  public getAnnotations(): PdfAnnotation[] { return [...this.annotations]; }
+  public getViewMode(): 'original' | 'annotated' { return this.viewMode; }
+  public getAnnotatedPdfPath(): string { return this.annotatedPdfPath; }
+  public getDraftText(): string { return this.draftText; }
+  public setDraftText(t: string): void { this.draftText = t; this.persist().catch(() => {}); }
+  public canUndoDelete(): boolean { return this.deletedStack.length > 0; }
+  public setViewMode(mode: 'original' | 'annotated'): void { this.viewMode = mode; this.onChange(); }
+
+  public async loadForPdf(pdfPath: string): Promise<void> {
+    this.pdfPath = pdfPath; this.annotatedPdfPath = ''; this.viewMode = 'original';
+    if (!pdfPath || !bridge.isNative) { this.annotations = []; this.nextId = 1; this.onChange(); return; }
+    const res = await bridge.invoke<{ exists: boolean; data: AnnotationStoreFile }>('store.readJson', { relPath: `research-annotations/${hashPath(pdfPath)}.json` }).catch(() => null);
+    if (res?.exists && Array.isArray(res.data?.annotations)) {
+      this.annotations = res.data.annotations;
+      this.nextId = Math.max(res.data.nextId || 1, ...this.annotations.map((a) => a.id + 1), 1);
+      this.draftText = res.data.draftText || '';
+    } else { this.annotations = []; this.nextId = 1; this.draftText = ''; }
+    this.onChange();
+  }
+
+  private async persist(): Promise<void> {
+    if (!this.pdfPath || !bridge.isNative) return;
+    await bridge.invoke('store.writeJson', {
+      relPath: `research-annotations/${hashPath(this.pdfPath)}.json`,
+      data: { nextId: this.nextId, annotations: this.annotations, draftText: this.draftText } as AnnotationStoreFile,
+    });
+  }
+
+  public async addAnnotation(input: { page: number; xPt: number; yPt: number; wPt: number; hPt: number; excerpt: string; comment: string }): Promise<PdfAnnotation | null> {
+    const clean = input.comment.trim();
+    if (!clean) return null;
+    let sourceFile = '', sourceLine = 0;
+    if (this.pdfPath && bridge.isNative) {
+      const inv = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', { pdfPath: this.pdfPath, page: input.page, x: input.xPt, y: input.yPt }).catch(() => ({ ok: false as const }));
+      if (inv.ok && inv.line) { sourceFile = inv.file || ''; sourceLine = inv.line; }
+    }
+    const ann: PdfAnnotation = { id: this.nextId++, ...input, excerpt: input.excerpt || '[框选区域]', comment: clean, sourceFile, sourceLine, createdAt: new Date().toISOString() };
+    this.annotations.push(ann); this.draftText = ''; this.annotatedPdfPath = '';
+    await this.persist(); this.onChange();
+    return ann;
+  }
+
+  public async updateAnnotation(id: number, newComment: string): Promise<void> {
+    const target = this.annotations.find((a) => a.id === id);
+    if (!target || !newComment.trim()) return;
+    target.comment = newComment.trim(); this.annotatedPdfPath = '';
+    await this.persist(); this.onChange();
+  }
+
+  public async deleteAnnotation(id: number): Promise<void> {
+    const idx = this.annotations.findIndex((a) => a.id === id);
+    if (idx < 0) return;
+    this.deletedStack.push(this.annotations.splice(idx, 1)[0]);
+    this.annotatedPdfPath = '';
+    if (!this.annotations.length) this.viewMode = 'original';
+    await this.persist(); this.onChange();
+  }
+
+  public async undoDelete(): Promise<void> {
+    const last = this.deletedStack.pop();
+    if (!last) return;
+    this.annotations.push(last); this.annotations.sort((a, b) => a.id - b.id);
+    this.annotatedPdfPath = '';
+    await this.persist(); this.onChange();
+  }
+
+  public async buildAnnotatedPdf(engine: string): Promise<{ ok: boolean; pdfPath?: string; error?: string }> {
+    if (!this.annotations.length) return { ok: false, error: '当前没有批注' };
+    const primary = this.annotations.find((a) => a.sourceFile)?.sourceFile || this.pdfPath.replace(/\.pdf$/i, '.tex');
+    if (!primary) return { ok: false, error: '无法定位原始 .tex 源码' };
+    const rd = await bridge.invoke<{ content: string }>('file.read', { path: primary }).catch(() => null);
+    if (!rd?.content) return { ok: false, error: `无法读取原始源码：${primary}` };
+
+    const lines = rd.content.split('\n'), byLine = new Map<number, PdfAnnotation[]>();
+    for (const ann of this.annotations) {
+      let ln = ann.sourceLine > 0 ? Math.min(lines.length, ann.sourceLine) : Math.max(1, lines.length - 1);
+      while (ln < lines.length && lines[ln - 1].trim() && !lines[ln - 1].includes('\\end{document}')) {
+        if (/\\end\{(equation|align|theorem|lemma|proof|figure|table)/.test(lines[ln - 1])) break;
+        ln++;
+      }
+      byLine.set(ln, [...(byLine.get(ln) || []), ann]);
+    }
+
+    const out: string[] = [];
+    let injected = false;
+    lines.forEach((raw, i) => {
+      if (!injected && raw.includes('\\begin{document}')) {
+        out.push('\\PassOptionsToPackage{nosetpagesize}{xcolor}', '\\IfFileExists{xcolor.sty}{\\RequirePackage{xcolor}}{}',
+          '\\newcommand{\\texlineannbox}[2]{\\par\\medskip\\noindent\\fcolorbox{black!30}{black!3}{\\parbox{\\dimexpr\\linewidth-2\\fboxsep-2\\fboxrule\\relax}{\\small\\textbf{[批注 \\##1]} #2}}\\par\\medskip}');
+        injected = true;
+      }
+      out.push(raw);
+      for (const h of byLine.get(i + 1) || []) out.push(`\\texlineannbox{${h.id}}{${sanitizeAnnotationLatex(h.comment)}}`);
+    });
+
+    const res = await bridge.invoke<{ ok: boolean; pdfPath?: string }>('tex.compileSnippet', {
+      workDir: primary.replace(/[\\/][^\\/]+$/, ''), texSource: out.join('\n'), engine: engine || 'auto', jobTag: 'annotated_build', baseName: 'annotated_preview',
+    });
+    if (res?.ok && res.pdfPath) { this.annotatedPdfPath = res.pdfPath; this.onChange(); return { ok: true, pdfPath: res.pdfPath }; }
+    return { ok: false, error: '批注稿排版失败，请检查批注中的 LaTeX 公式语法' };
+  }
+
+  public formatItemizedMarkdown(): string {
+    const parts = [`# 批注意见汇总：${this.pdfPath.split(/[\\/]/).pop() || 'document.pdf'}`, ''];
+    for (const a of this.annotations) {
+      parts.push(`## 批注 #${a.id}（${a.sourceLine > 0 ? `第 ${a.page} 页 · 源码第 ${a.sourceLine} 行` : `第 ${a.page} 页`}）`);
+      if (a.excerpt) parts.push(`> ${a.excerpt.replace(/\n/g, ' ')}`);
+      parts.push('', a.comment, '');
+    }
+    return parts.join('\n');
+  }
+
+  public openComposerPopover(opts: { anchorX: number; anchorY: number; page: number; xPt: number; yPt: number; wPt: number; hPt: number; excerpt: string; editing?: PdfAnnotation }): void {
+    document.querySelectorAll('.ann-composer').forEach((el) => el.remove());
+    const box = document.createElement('div');
+    box.className = 'popover visible ann-composer';
+    box.style.cssText = `width:320px;padding:10px;left:${Math.max(12, Math.min(opts.anchorX, window.innerWidth - 336))}px;top:${Math.max(48, Math.min(opts.anchorY + 8, window.innerHeight - 230))}px`;
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><strong style="font-size:12.5px">${opts.editing ? `批注 #${opts.editing.id}` : '添加批注'}</strong></div>
+      <div style="font-size:11.5px;color:var(--ink-muted);margin-bottom:6px;max-height:34px;overflow:hidden;text-overflow:ellipsis">${escHtml(opts.excerpt)}</div>
+      <textarea id="ann-ta" style="width:100%;height:84px;border:1px solid var(--border-strong);border-radius:6px;padding:7px;font-family:var(--editor-font);font-size:12.5px;resize:vertical;outline:none">${escHtml(opts.editing ? opts.editing.comment : this.draftText)}</textarea>
+      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px">
+        ${opts.editing ? `<button class="btn-subtle" id="ann-del" style="color:var(--accent-danger);margin-right:auto">删除</button>` : ''}
+        <button class="btn-subtle" id="ann-cancel">关闭</button><button class="btn-save" id="ann-save">保存</button>
+      </div>`;
+    document.body.appendChild(box);
+    const ta = box.querySelector('#ann-ta') as HTMLTextAreaElement;
+    ta.focus();
+    const save = async () => {
+      const text = ta.value.trim();
+      if (text) { if (opts.editing) await this.updateAnnotation(opts.editing.id, text); else await this.addAnnotation({ ...opts, comment: text }); }
+      box.remove();
+    };
+    const cancel = () => { if (!opts.editing) this.setDraftText(ta.value); box.remove(); };
+    box.querySelector('#ann-save')!.addEventListener('click', save);
+    box.querySelector('#ann-cancel')!.addEventListener('click', cancel);
+    box.querySelector('#ann-del')?.addEventListener('click', async () => { if (opts.editing) await this.deleteAnnotation(opts.editing.id); box.remove(); });
+    ta.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); void save(); }
+      if (ev.key === 'Escape') { ev.preventDefault(); cancel(); }
+    });
+  }
+}

@@ -1,0 +1,390 @@
+import { EditorSelection, Transaction, StateEffect, StateField } from '@codemirror/state';
+import { EditorView, Decoration, DecorationSet } from '@codemirror/view';
+import { isolateHistory } from '@codemirror/commands';
+import { bridge } from '../../bridge/nativeBridge';
+
+export type CompletionMode = 'off' | 'manual' | 'auto';
+export interface UserSnippet { prefix: string; body: string; description?: string; }
+export interface CompletionItem {
+  label: string; detail: string; insertText: string; isSnippet: boolean;
+  kind: 'command' | 'macro' | 'env' | 'label' | 'cite' | 'snippet'; usesSelection?: boolean; sortKey: number;
+}
+interface ParsedStop { index: number; from: number; to: number; defaultText: string; }
+interface ActiveSnippetGroup { index: number; ranges: { from: number; to: number }[]; }
+interface ActiveSnippetSession { groups: ActiveSnippetGroup[]; currentPos: number; suppressMirror: boolean; }
+
+const BUILTIN_COMMANDS: { cmd: string; snippet?: string; detail: string }[] = [
+  ['\\frac', '分式', '\\frac{${1}}{${2}}$0'], ['\\sqrt', '平方根', '\\sqrt{${1}}$0'],
+  ['\\sum', '求和', '\\sum_{${1:i=1}}^{${2:n}}$0'], ['\\prod', '连乘', '\\prod_{${1:i=1}}^{${2:n}}$0'],
+  ['\\int', '积分', '\\int_{${1}}^{${2}}$0'], ['\\lim', '极限', '\\lim_{${1:n \\to \\infty}}$0'],
+  ['\\begin', '环境块', '\\begin{${1:align}}\n  $2\n\\end{$1}$0'], ['\\section', '一级节', '\\section{${1}}$0'],
+  ['\\subsection', '二级节', '\\subsection{${1}}$0'], ['\\subsubsection', '三级节', '\\subsubsection{${1}}$0'],
+  ['\\textbf', '粗体', '\\textbf{${1}}$0'], ['\\textit', '斜体', '\\textit{${1}}$0'], ['\\emph', '强调', '\\emph{${1}}$0'],
+  ['\\texttt', '等宽', '\\texttt{${1}}$0'], ['\\mathbb', '黑板粗体', '\\mathbb{${1:R}}$0'], ['\\mathcal', '花体字母', '\\mathcal{${1:M}}$0'],
+  ['\\mathrm', '正体数学', '\\mathrm{${1}}$0'], ['\\operatorname', '算子名', '\\operatorname{${1}}$0'],
+  ['\\label', '标签', '\\label{${1}}$0'], ['\\ref', '交叉引用', '\\ref{${1}}$0'], ['\\eqref', '公式引用', '\\eqref{${1}}$0'],
+  ['\\cite', '文献引用', '\\cite{${1}}$0'], ['\\left', '自适应括号', '\\left(${1}\\right)$0'],
+  ['\\usepackage', '宏包', '\\usepackage{${1}}$0'], ['\\includegraphics', '插图', '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
+  ['\\le', '≤'], ['\\ge', '≥'], ['\\neq', '≠'], ['\\approx', '≈'], ['\\equiv', '≡'], ['\\in', '∈'], ['\\notin', '∉'],
+  ['\\subset', '⊂'], ['\\subseteq', '⊆'], ['\\cup', '∪'], ['\\cap', '∩'], ['\\to', '→'], ['\\mapsto', '↦'],
+  ['\\implies', '⇒'], ['\\iff', '⇔'], ['\\forall', '∀'], ['\\exists', '∃'], ['\\infty', '∞'], ['\\partial', '∂'],
+  ['\\nabla', '∇'], ['\\cdot', '·'], ['\\times', '×'], ['\\otimes', '⊗'], ['\\oplus', '⊕'], ['\\bigl', '大左括号'], ['\\bigr', '大右括号'],
+  ['\\alpha', 'α'], ['\\beta', 'β'], ['\\gamma', 'γ'], ['\\delta', 'δ'], ['\\epsilon', 'ε'], ['\\varepsilon', 'ε'],
+  ['\\zeta', 'ζ'], ['\\eta', 'η'], ['\\theta', 'θ'], ['\\lambda', 'λ'], ['\\mu', 'μ'], ['\\nu', 'ν'], ['\\xi', 'ξ'],
+  ['\\pi', 'π'], ['\\rho', 'ρ'], ['\\sigma', 'σ'], ['\\tau', 'τ'], ['\\phi', 'φ'], ['\\varphi', 'φ'], ['\\psi', 'ψ'], ['\\omega', 'ω'],
+  ['\\Gamma', 'Γ'], ['\\Delta', 'Δ'], ['\\Theta', 'Θ'], ['\\Lambda', 'Λ'], ['\\Sigma', 'Σ'], ['\\Omega', 'Ω'],
+  ['\\det', '行列式'], ['\\log', '对数'], ['\\exp', '指数'], ['\\sin', '正弦'], ['\\cos', '余弦'], ['\\min', '最小'],
+  ['\\max', '最大'], ['\\sup', '上确界'], ['\\inf', '下确界'], ['\\arg', '幅角'], ['\\dim', '维数'], ['\\ker', '核'],
+].map(([cmd, detail, snippet]) => ({ cmd, detail, snippet }));
+
+const BUILTIN_ENVS = 'align align* equation equation* gather gather* multline theorem lemma proposition corollary definition remark proof example itemize enumerate description figure table tabular frame columns column pmatrix bmatrix Bmatrix vmatrix Vmatrix cases aligned tikzpicture abstract'.split(' ');
+
+export const snippetHighlightEffect = StateEffect.define<{ from: number; to: number }[]>();
+export const snippetHighlightField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    let next = decos.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(snippetHighlightEffect)) {
+        next = Decoration.set(
+          e.value.filter((r) => r.from >= 0 && r.to <= tr.state.doc.length && r.from < r.to)
+            .sort((a, b) => a.from - b.from).map((r) => Decoration.mark({ class: 'cm-snippet-stop' }).range(r.from, r.to)),
+          true
+        );
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+export function validateUserSnippet(s: UserSnippet, existingPrefixes: Set<string>): string | null {
+  const prefix = s.prefix.trim();
+  if (!prefix || prefix.length > 64) return '前缀须为 1–64 个字符，例如 ff 或 \\myresult';
+  if (/\s/.test(prefix)) return '前缀不能包含空白字符';
+  if (existingPrefixes.has(prefix)) return `前缀 “${prefix}” 已存在`;
+  if (!s.body) return '请填写片段内容';
+  if (s.body.length > 16384) return '片段不得超过 16384 个字符';
+  if ((s.description || '').length > 200) return '说明最多 200 个字符';
+  for (const m of s.body.matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g)) {
+    const name = m[1] || m[2];
+    if (name !== 'TM_SELECTED_TEXT') return `不支持的变量 $${name}，仅支持数字字段与 TM_SELECTED_TEXT`;
+  }
+  return null;
+}
+
+export function parseSnippetBody(body: string, selectedText: string): { text: string; stops: ParsedStop[] } {
+  let out = ''; const stops: ParsedStop[] = [], defaults = new Map<number, string>();
+  const subSel = (s: string) => s.replace(/\\\}/g, '}').replace(/\$\{TM_SELECTED_TEXT\}|\$TM_SELECTED_TEXT/g, () => selectedText);
+  for (const dm of body.matchAll(/\$\{(\d+):((?:\\\}|[^}])*)\}/g)) {
+    const idx = parseInt(dm[1], 10);
+    if (!defaults.has(idx)) defaults.set(idx, subSel(dm[2]));
+  }
+  for (let i = 0; i < body.length;) {
+    if (body[i] === '\\' && body[i + 1] === '$') { out += '$'; i += 2; continue; }
+    if (body[i] === '$') {
+      if (body.startsWith('${TM_SELECTED_TEXT}', i)) { out += selectedText; i += 19; continue; }
+      if (body.startsWith('$TM_SELECTED_TEXT', i)) { out += selectedText; i += 17; continue; }
+      if (body[i + 1] === '{' && /^\d+/.test(body.slice(i + 2))) {
+        let d = 1, j = i + 2;
+        while (j < body.length && d > 0) {
+          if (body[j] === '\\') { j += 2; continue; }
+          if (body[j] === '$' && body[j + 1] === '{') { d++; j += 2; continue; }
+          if (body[j] === '}' && --d === 0) break;
+          j++;
+        }
+        if (d === 0) {
+          const inner = body.slice(i + 2, j), colon = inner.indexOf(':');
+          const idx = parseInt(colon === -1 ? inner : inner.slice(0, colon), 10);
+          const def = colon === -1 ? (defaults.get(idx) || '') : subSel(inner.slice(colon + 1));
+          if (!defaults.has(idx) && def) defaults.set(idx, def);
+          const resolved = def || defaults.get(idx) || '', from = out.length;
+          out += resolved; stops.push({ index: idx, from, to: out.length, defaultText: resolved });
+          i = j + 1; continue;
+        }
+      }
+      const m = /^\$(\d+)/.exec(body.slice(i));
+      if (m) {
+        const idx = parseInt(m[1], 10), resolved = idx === 0 ? '' : (defaults.get(idx) || ''), from = out.length;
+        out += resolved; stops.push({ index: idx, from, to: out.length, defaultText: resolved });
+        i += m[0].length; continue;
+      }
+    }
+    out += body[i++];
+  }
+  return { text: out, stops };
+}
+
+type ExtProvider = (line0: number, char0: number) => Promise<{ label: string; detail: string; insertText: string; kind: CompletionItem['kind'] }[]>;
+
+export class CompletionController {
+  private mode: CompletionMode = 'off';
+  private popupEl: HTMLDivElement;
+  private items: CompletionItem[] = [];
+  private selectedIdx = 0;
+  private replaceFrom = 0;
+  private replaceTo = 0;
+  private visible = false;
+  private autoTimer: number | null = null;
+  private userSnippets: UserSnippet[] = [];
+  private usageCounts = new Map<string, number>();
+  private projectMacros: { cmd: string; args: number }[] = [];
+  private projectEnvs: string[] = [];
+  private projectLabels: string[] = [];
+  private projectCites: { key: string; title: string }[] = [];
+  private sessions: ActiveSnippetSession[] = [];
+  private externalProvider: ExtProvider | null = null;
+  private externalReqSeq = 0;
+
+  constructor(private view: EditorView) {
+    this.popupEl = document.createElement('div');
+    this.popupEl.className = 'completion-popup';
+    document.body.appendChild(this.popupEl);
+    this.loadSnippets().catch(() => {});
+  }
+
+  public setExternalProvider(fn: ExtProvider | null): void { this.externalProvider = fn; }
+  async loadSnippets(): Promise<UserSnippet[]> {
+    if (!bridge.isNative) return this.userSnippets;
+    const res = await bridge.invoke<{ exists: boolean; data: UserSnippet[] }>('store.readJson', { relPath: 'snippets.json' }).catch(() => null);
+    if (res?.exists && Array.isArray(res.data)) this.userSnippets = res.data;
+    return this.userSnippets;
+  }
+  async saveSnippets(list: UserSnippet[]): Promise<void> {
+    this.userSnippets = list.slice(0, 128);
+    if (bridge.isNative) await bridge.invoke('store.writeJson', { relPath: 'snippets.json', data: this.userSnippets });
+  }
+  getSnippets(): UserSnippet[] { return [...this.userSnippets]; }
+  getMode(): CompletionMode { return this.mode; }
+  isPopupVisible(): boolean { return this.visible; }
+  hasActiveSnippet(): boolean { return this.sessions.length > 0; }
+  closePopup(): void { this.visible = false; this.popupEl.classList.remove('visible'); }
+  destroy(): void { this.popupEl.remove(); }
+
+  setMode(mode: CompletionMode): void {
+    this.mode = mode;
+    if (mode === 'off') { this.closePopup(); this.clearAllSessions(); if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; } }
+  }
+
+  scanDocumentSymbols(docText: string, bibTexts: string[] = []): void {
+    const macroMap = new Map<string, number>();
+    for (const m of docText.matchAll(/\\(?:re)?newcommand\*?\{(\\[a-zA-Z@]+)\}(?:\[(\d+)\])?/g)) macroMap.set(m[1], m[2] ? parseInt(m[2], 10) : 0);
+    for (const m of docText.matchAll(/\\DeclareMathOperator\*?\{(\\[a-zA-Z@]+)\}/g)) if (!macroMap.has(m[1])) macroMap.set(m[1], 0);
+    this.projectMacros = Array.from(macroMap, ([cmd, args]) => ({ cmd, args }));
+    const envSet = new Set<string>(BUILTIN_ENVS);
+    for (const m of docText.matchAll(/\\(?:newenvironment|newtheorem)\*?\{([a-zA-Z0-9_*]+)\}/g)) envSet.add(m[1]);
+    this.projectEnvs = Array.from(envSet);
+    this.projectLabels = Array.from(new Set(Array.from(docText.matchAll(/\\label\{([^}]+)\}/g), (m) => m[1])));
+    const cites: { key: string; title: string }[] = [], seen = new Set<string>();
+    for (const bt of bibTexts) {
+      for (const m of bt.matchAll(/@[a-zA-Z]+\s*\{\s*([^,\s]+)\s*,([\s\S]*?)(?=\n@|$)/g)) {
+        const key = m[1].trim(); if (seen.has(key)) continue; seen.add(key);
+        const tm = /title\s*=\s*[{"]([^}"]{1,80})/i.exec(m[2]);
+        cites.push({ key, title: tm ? tm[1].replace(/[{}]/g, '').trim() : '' });
+      }
+    }
+    for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) if (!seen.has(m[1])) { seen.add(m[1]); cites.push({ key: m[1], title: 'bibitem' }); }
+    this.projectCites = cites;
+  }
+
+  handleDocUpdate(tr: Transaction): void {
+    if (this.sessions.length && tr.docChanged) {
+      const top = this.sessions[this.sessions.length - 1];
+      if (!top.suppressMirror) this.mapAndMirrorSession(top, tr);
+    }
+    if (this.mode === 'off') return;
+    if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; }
+    if (tr.docChanged && this.mode === 'auto' && !this.view.composing) this.autoTimer = window.setTimeout(() => this.trigger(false), 300);
+    else if (this.visible && (tr.docChanged || tr.selection)) this.trigger(false);
+  }
+
+  handleKeyDown(ev: KeyboardEvent): boolean {
+    if (this.mode === 'off' || ev.isComposing || this.view.composing) return false;
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === '/' || ev.code === 'Slash')) { ev.preventDefault(); this.trigger(true); return true; }
+    if (this.visible) {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        this.selectedIdx = (this.selectedIdx + (ev.key === 'ArrowDown' ? 1 : -1) + this.items.length) % this.items.length;
+        this.renderPopup(); return true;
+      }
+      if ((ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey) || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey))) {
+        ev.preventDefault(); this.acceptSelected(); return true;
+      }
+      if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey) { this.closePopup(); return false; }
+      if (ev.key === 'Tab' && ev.shiftKey) { ev.preventDefault(); this.closePopup(); if (this.sessions.length) this.stepSnippet(-1); return true; }
+      if (ev.key === 'Escape') { ev.preventDefault(); this.closePopup(); this.clearAllSessions(); return true; }
+    }
+    if (this.sessions.length) {
+      const sel = this.view.state.selection.main;
+      const multi = !sel.empty && this.view.state.doc.lineAt(sel.from).number !== this.view.state.doc.lineAt(sel.to).number;
+      if (ev.key === 'Escape') { ev.preventDefault(); this.clearAllSessions(); return true; }
+      if (!multi && ev.key === 'Tab' && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); this.stepSnippet(ev.shiftKey ? -1 : 1); return true; }
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); this.stepSnippet(1); return true; }
+    }
+    return false;
+  }
+
+  public trigger(manual: boolean): void {
+    if (this.mode === 'off' || this.view.composing) { this.closePopup(); return; }
+    const { state } = this.view, sel = state.selection.main;
+    if (!sel.empty) {
+      if (!manual) { this.closePopup(); return; }
+      const snips = this.userSnippets.filter((s) => s.body.includes('TM_SELECTED_TEXT')).map((s): CompletionItem =>
+        ({ label: s.prefix, detail: s.description || '选区片段', insertText: s.body, isSnippet: true, kind: 'snippet', usesSelection: true, sortKey: 0 }));
+      this.presentCandidates(sel.from, sel.to, snips); return;
+    }
+    const pos = sel.head, line = state.doc.lineAt(pos), before = line.text.slice(0, pos - line.from);
+
+    const refM = /\\(?:eq|page|auto|[cC])?ref\{([^{}\s]*)$/.exec(before);
+    if (refM) {
+      const q = refM[1].toLowerCase();
+      this.presentCandidates(pos - refM[1].length, pos, this.projectLabels.filter((l) => l.toLowerCase().includes(q)).slice(0, 24)
+        .map((l): CompletionItem => ({ label: l, detail: '标签', insertText: l, isSnippet: false, kind: 'label', sortKey: l.toLowerCase().startsWith(q) ? 0 : 1 })));
+      return;
+    }
+    const citeM = /\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
+    if (citeM) {
+      const q = citeM[1].toLowerCase();
+      this.presentCandidates(pos - citeM[1].length, pos, this.projectCites.filter((c) => c.key.toLowerCase().includes(q) || c.title.toLowerCase().includes(q)).slice(0, 24)
+        .map((c): CompletionItem => ({ label: c.key, detail: c.title || '文献', insertText: c.key, isSnippet: false, kind: 'cite', sortKey: c.key.toLowerCase().startsWith(q) ? 0 : 1 })));
+      return;
+    }
+    const envM = /\\(?:begin|end)\{([a-zA-Z0-9_*]*)$/.exec(before);
+    if (envM) {
+      const q = envM[1].toLowerCase(), isBegin = before.slice(0, before.length - envM[1].length).endsWith('\\begin{');
+      const closeBrace = state.doc.sliceString(pos, pos + 1) === '}';
+      this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, this.projectEnvs.filter((e) => e.toLowerCase().startsWith(q)).slice(0, 20)
+        .map((e): CompletionItem => ({ label: e, detail: '环境', insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`, isSnippet: true, kind: 'env', sortKey: e === q ? 0 : 1 })));
+      return;
+    }
+    const cmdM = /(\\[a-zA-Z@*]*)$/.exec(before);
+    if (cmdM && (manual || cmdM[1].length >= 2)) {
+      const q = cmdM[1], qLow = q.toLowerCase(), cands: CompletionItem[] = [];
+      for (const s of this.userSnippets) if (s.prefix.startsWith('\\') && s.prefix.toLowerCase().startsWith(qLow))
+        cands.push({ label: s.prefix, detail: s.description || '片段', insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? -10 : 0 });
+      for (const pm of this.projectMacros) if (pm.cmd.toLowerCase().startsWith(qLow))
+        cands.push({ label: pm.args > 0 ? `${pm.cmd}{…}` : pm.cmd, detail: '项目宏', insertText: pm.args > 0 ? pm.cmd + Array.from({ length: pm.args }, (_, i) => `{\${${i + 1}}}`).join('') + '$0' : pm.cmd, isSnippet: pm.args > 0, kind: 'macro', sortKey: pm.cmd === q ? -5 : pm.args > 0 ? 1 : 2 });
+      for (const b of BUILTIN_COMMANDS) if (b.cmd.toLowerCase().startsWith(qLow))
+        cands.push({ label: b.snippet ? `${b.cmd}…` : b.cmd, detail: b.detail, insertText: b.snippet || b.cmd, isSnippet: Boolean(b.snippet), kind: 'command', sortKey: (b.cmd === q ? -20 : 10) - Math.min(8, this.usageCounts.get(b.cmd) || 0) + (b.snippet ? -1 : 0) + b.cmd.length * 0.05 });
+      cands.sort((a, b) => a.sortKey - b.sortKey);
+      this.presentCandidates(pos - q.length, pos, cands.slice(0, 18));
+      this.mergeExternalCandidates(pos - q.length, pos, qLow, line.number - 1, pos - line.from);
+      return;
+    }
+    const wordM = /([a-zA-Z0-9_]{1,24})$/.exec(before);
+    if (wordM) {
+      const q = wordM[1];
+      const matched = this.userSnippets.filter((s) => !s.prefix.startsWith('\\') && !s.body.includes('TM_SELECTED_TEXT') && (manual ? s.prefix.startsWith(q) : s.prefix === q))
+        .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || '缩写片段', insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
+      if (matched.length) { this.presentCandidates(pos - q.length, pos, matched); return; }
+    }
+    this.closePopup();
+  }
+
+  private mergeExternalCandidates(from: number, to: number, prefixLow: string, line0: number, char0: number): void {
+    if (!this.externalProvider || this.mode === 'off') return;
+    const seq = ++this.externalReqSeq, snapHead = this.view.state.selection.main.head;
+    void this.externalProvider(line0, char0).then((extra) => {
+      if (seq !== this.externalReqSeq || !extra?.length || this.mode === 'off' || this.view.state.selection.main.head !== snapHead) return;
+      const base = this.visible && this.replaceFrom === from ? [...this.items] : [];
+      const existing = new Set(base.map((it) => it.insertText.toLowerCase())); let added = 0;
+      for (const ex of extra) {
+        const ins = ex.insertText.startsWith('\\') || !prefixLow.startsWith('\\') ? ex.insertText : `\\${ex.insertText}`;
+        const lbl = ex.label.startsWith('\\') || !prefixLow.startsWith('\\') ? ex.label : `\\${ex.label}`;
+        if (!lbl.toLowerCase().startsWith(prefixLow) || existing.has(ins.toLowerCase())) continue;
+        existing.add(ins.toLowerCase());
+        base.push({ label: lbl, detail: ex.detail || 'texlab', insertText: ins, isSnippet: false, kind: ex.kind, sortKey: 25 + added++ });
+        if (base.length >= 22) break;
+      }
+      if (added > 0) this.presentCandidates(from, to, base);
+    }).catch(() => {});
+  }
+
+  private presentCandidates(from: number, to: number, items: CompletionItem[]): void {
+    if (!items.length) { this.closePopup(); return; }
+    this.replaceFrom = from; this.replaceTo = to; this.items = items; this.selectedIdx = 0;
+    const coords = this.view.coordsAtPos(from) || this.view.coordsAtPos(this.view.state.selection.main.head);
+    if (!coords) { this.closePopup(); return; }
+    this.visible = true; this.renderPopup(); this.popupEl.classList.add('visible');
+    const pw = this.popupEl.offsetWidth || 240, ph = this.popupEl.offsetHeight || 180;
+    this.popupEl.style.left = `${Math.max(8, Math.min(coords.left, window.innerWidth - pw - 12))}px`;
+    this.popupEl.style.top = `${coords.bottom + ph + 16 < window.innerHeight ? coords.bottom + 4 : Math.max(44, coords.top - ph - 4)}px`;
+  }
+
+  private renderPopup(): void {
+    this.popupEl.innerHTML = '';
+    this.items.forEach((it, idx) => {
+      const btn = document.createElement('button');
+      btn.className = `completion-row${idx === this.selectedIdx ? ' selected' : ''}`;
+      btn.innerHTML = `<span class="completion-label">${it.label.replace(/</g, '&lt;')}</span><span class="completion-detail">${it.detail.replace(/</g, '&lt;')}</span>`;
+      btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); this.selectedIdx = idx; this.acceptSelected(); });
+      this.popupEl.appendChild(btn);
+    });
+  }
+
+  public acceptSelected(): void {
+    const item = this.items[this.selectedIdx]; this.closePopup(); if (!item) return;
+    const k = item.label.replace(/…$/, '');
+    this.usageCounts.set(k, (this.usageCounts.get(k) || 0) + 1);
+    const selText = item.usesSelection ? this.view.state.sliceDoc(this.replaceFrom, this.replaceTo) : '';
+    if (!item.isSnippet) {
+      this.view.dispatch({ changes: { from: this.replaceFrom, to: this.replaceTo, insert: item.insertText }, selection: EditorSelection.cursor(this.replaceFrom + item.insertText.length), annotations: [Transaction.userEvent.of('input.complete'), isolateHistory.of('full')] });
+      this.view.focus(); return;
+    }
+    this.insertSnippetAt(this.replaceFrom, this.replaceTo, item.insertText, selText);
+  }
+
+  public insertSnippetAt(from: number, to: number, body: string, selectedText = ''): void {
+    const { text, stops } = parseSnippetBody(body, selectedText);
+    const byIndex = new Map<number, { from: number; to: number }[]>();
+    for (const s of stops) (byIndex.get(s.index) ?? byIndex.set(s.index, []).get(s.index)!).push({ from: from + s.from, to: from + s.to });
+    const groups: ActiveSnippetGroup[] = Array.from(byIndex.keys()).sort((a, b) => a === 0 ? 1 : b === 0 ? -1 : a - b).map((k) => ({ index: k, ranges: byIndex.get(k)! }));
+    if (!groups.some((g) => g.index === 0)) groups.push({ index: 0, ranges: [{ from: from + text.length, to: from + text.length }] });
+    const first = groups[0], fr = first.ranges[0];
+    this.view.dispatch({ changes: { from, to, insert: text }, selection: EditorSelection.range(fr.from, fr.to), effects: snippetHighlightEffect.of(first.index === 0 ? [] : first.ranges), annotations: [Transaction.userEvent.of('input.snippet'), isolateHistory.of('full')] });
+    this.view.focus();
+    if (groups.length > 1 || first.index !== 0) { if (this.sessions.length >= 4) this.sessions.shift(); this.sessions.push({ groups, currentPos: 0, suppressMirror: false }); }
+  }
+
+  private stepSnippet(delta: 1 | -1): void {
+    const top = this.sessions[this.sessions.length - 1]; if (!top) return;
+    const nextPos = top.currentPos + delta;
+    if (nextPos < 0) return;
+    if (nextPos >= top.groups.length) { this.sessions.pop(); this.refreshSessionHighlight(); return; }
+    top.currentPos = nextPos;
+    const grp = top.groups[nextPos], r = grp.ranges[0], len = this.view.state.doc.length;
+    const cf = Math.max(0, Math.min(r.from, len)), ct = Math.max(cf, Math.min(r.to, len));
+    this.view.dispatch({ selection: EditorSelection.range(cf, ct), effects: snippetHighlightEffect.of(grp.index === 0 ? [] : grp.ranges) });
+    if (grp.index === 0) { this.sessions.pop(); this.refreshSessionHighlight(); }
+  }
+
+  private mapAndMirrorSession(sess: ActiveSnippetSession, tr: Transaction): void {
+    const active = sess.groups[sess.currentPos]; let editedIdx = -1;
+    for (const grp of sess.groups) {
+      for (let i = 0; i < grp.ranges.length; i++) {
+        const old = grp.ranges[i], nf = tr.changes.mapPos(old.from, -1), nt = tr.changes.mapPos(old.to, 1);
+        if (grp === active) tr.changes.iterChangedRanges((fa, ta) => { if (fa <= old.to && ta >= old.from && editedIdx === -1) editedIdx = i; });
+        grp.ranges[i] = { from: nf, to: Math.max(nf, nt) };
+      }
+    }
+    if (!active || active.ranges.length <= 1 || editedIdx === -1) return;
+    const src = active.ranges[editedIdx], content = tr.state.sliceDoc(src.from, src.to);
+    const sel = tr.state.selection.main, relA = sel.anchor - src.from, relH = sel.head - src.from;
+    const changes = active.ranges.flatMap((r, i) => i !== editedIdx && tr.state.sliceDoc(r.from, r.to) !== content ? [{ from: r.from, to: r.to, insert: content }] : []);
+    if (!changes.length) return;
+    sess.suppressMirror = true;
+    window.queueMicrotask(() => {
+      const mtr = this.view.state.update({ changes, annotations: Transaction.userEvent.of('input.snippet.mirror') });
+      for (const grp of sess.groups) grp.ranges = grp.ranges.map((r) => { const f = mtr.changes.mapPos(r.from, -1); return { from: f, to: Math.max(f, mtr.changes.mapPos(r.to, 1)) }; });
+      const u = active.ranges[editedIdx];
+      this.view.dispatch({ changes, selection: EditorSelection.range(Math.max(u.from, Math.min(u.to, u.from + relA)), Math.max(u.from, Math.min(u.to, u.from + relH))), effects: snippetHighlightEffect.of(active.ranges) });
+      sess.suppressMirror = false;
+    });
+  }
+
+  private clearAllSessions(): void { this.sessions = []; this.view.dispatch({ effects: snippetHighlightEffect.of([]) }); }
+  private refreshSessionHighlight(): void {
+    const top = this.sessions[this.sessions.length - 1], grp = top?.groups[top.currentPos];
+    this.view.dispatch({ effects: snippetHighlightEffect.of(grp && grp.index !== 0 ? grp.ranges : []) });
+  }
+}

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>TeXline</title>
+  <defs>
+    <path id="paper" d="M68 8H188C236 8 248 20 248 68V188C248 236 236 248 188 248H68C20 248 8 236 8 188V68C8 20 20 8 68 8Z"/>
+    <linearGradient id="wash" x2="0" y2="1">
+      <stop stop-color="#fdfcf9"/>
+      <stop offset=".52" stop-color="#fcfaf6"/>
+      <stop offset="1" stop-color="#f4f1e8"/>
+    </linearGradient>
+  </defs>
+  <use href="#paper" fill="#e0ded6"/>
+  <use href="#paper" transform="translate(1.6 1.6) scale(.9875)" fill="url(#wash) #fcfaf6"/>
+  <path fill="#18181b" d="M48 64H176V88H128V176H96V88H48Z"/>
+  <path fill="#c2410c" d="M144 176H208V192H144V176Z"/>
+</svg>

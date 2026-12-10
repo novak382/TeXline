@@ -1,0 +1,2093 @@
+import './styles/theme.css';
+import {
+  bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS,
+  CompileDoneEvent, Diagnostic, PreloadedDoc, ProjectEntry, WindowBounds,
+} from './bridge/nativeBridge';
+import { LatexEditorController, OutlineHeading, LabelAnchor, EditorBufferSnapshot } from './editor/latexEditor';
+import { AmbientContextChipController, ContextActionKind } from './editor/contextChips';
+import { parseBibPeekEntries, BibPeekEntry } from './editor/hoverPeek';
+import { findMathAtCursor, setDynamicKatexMacros } from './editor/mathPreview';
+import { escHtml, mountModal, qs } from './ui/dom';
+import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
+import { Lang, tr, explainTexDiagnostic } from './ui/i18n';
+
+import type { SettingsModalController, SettingsTabId } from './ui/settingsModal';
+import type { CustomFindBarController } from './ui/findBar';
+import type { WelcomeViewController } from './ui/welcomeView';
+import type { ArticleStructure, ArticleTheoremObj } from './features/article/articleManager';
+import type { PinnedReferencePanel } from './features/article/pinnedRefPanel';
+import type { BeamerModeController } from './features/beamer/beamerMode';
+import type { WorkspaceMemoryManager } from './features/collaboration/workspaceMemory';
+import type { CollabDrawerController, CollabTab } from './features/collaboration/collabDrawer';
+import type { AgentDrawerController, AgentBackendId } from './features/agent/agentDrawer';
+import type { TexlabClient } from './features/lsp/texlabClient';
+
+const isBeamerText = (s: string) => /\\documentclass(?:\[[^\]]*\])?\{(?:ctex)?beamer\}/.test(s.slice(0, 4000));
+const formatEngineLabel = (eng: string, l: Lang): string =>
+  ({ auto: tr(l, 'engineAuto'), xelatex: 'XeLaTeX', pdflatex: 'pdfLaTeX', lualatex: 'LuaLaTeX', latexmk: 'Latexmk' }[eng.toLowerCase()] || eng);
+
+const ICONS = {
+  doc: monoIcon('doc', 'doc-icon'), sidebar: monoIcon('sidebar'), search: monoIcon('search'),
+  chevron: monoIcon('chevron', 'tiny-chev'), dualPane: monoIcon('dualPane'), more: monoIcon('more'),
+  play: playIcon, stop: stopIcon,
+  min: `<svg viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6"/></svg>`,
+  max: `<svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="0.8"/></svg>`,
+  restore: `<svg viewBox="0 0 12 12"><rect x="2" y="3.5" width="6.2" height="6.2" rx="0.7"/><path d="M4.2 3.5V2.2h5.6v5.6H8.5"/></svg>`,
+  close: `<svg viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>`,
+};
+
+const _focusMeterCtx = document.createElement('canvas').getContext('2d');
+const _graphemeSeg = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+function fitFocusName(slot: HTMLElement | null): void {
+  const el = slot?.querySelector<HTMLElement>('#focus-island-title');
+  if (!slot || !el) return;
+  const name = slot.dataset.name || '';
+  if (!name || !_focusMeterCtx || slot.clientWidth <= 2) { el.textContent = name; return; }
+  const font = getComputedStyle(el);
+  _focusMeterCtx.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
+  const fits = (s: string) => _focusMeterCtx.measureText(s).width <= slot.clientWidth + 2;
+  if (fits(name)) { el.textContent = name; return; }
+  const chars: string[] = _graphemeSeg ? Array.from(_graphemeSeg.segment(name), (p: any) => p.segment) : Array.from(name);
+  let lo = 0, hi = chars.length;
+  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (fits(chars.slice(0, mid).join('') + '…')) lo = mid; else hi = mid - 1; }
+  el.textContent = (chars.slice(0, lo).join('').replace(/[.…。\s]+$/u, '') || chars[0] || '') + '…';
+}
+
+interface CommandItem { id: string; label: string; detail?: string; shortcut?: string; keywords: string; run: () => void; }
+interface ExternalSyncSnapshot { filePath: string; syncVersion: number; prevText: string; nextText: string; added: number; removed: number; }
+type EnvSpan = { from: number; to: number; env: string; raw: string };
+
+export interface OpenBuffer {
+  id: string; filePath: string; untitledSeq: number; stateSnap: EditorBufferSnapshot | null;
+  lastKnownMtime: number; lastKnownSha256: string; lastKnownHasBom: boolean;
+  diagnostics: Diagnostic[]; lspDiagnostics: Diagnostic[]; currentPdfPath: string;
+  dirtySinceCompile: boolean; lastExternalSyncSnapshot: ExternalSyncSnapshot | null;
+  scopedHeading: OutlineHeading | null; isDropboxDoc: boolean;
+}
+
+class TeXEditorApp {
+  public settings: AppSettings = { ...DEFAULT_SETTINGS };
+  public editor!: LatexEditorController;
+  public settingsModal: SettingsModalController | null = null;
+  public findBar: CustomFindBarController | null = null;
+  public welcomeView: WelcomeViewController | null = null;
+  public contextChips!: AmbientContextChipController;
+  public pinnedRef: PinnedReferencePanel | null = null;
+  public beamerCtrl: BeamerModeController | null = null;
+  public collabDrawer: CollabDrawerController | null = null;
+  public agentDrawer: AgentDrawerController | null = null;
+  public texlab: TexlabClient | null = null;
+
+  public currentFilePath = '';
+  public currentPdfPath = '';
+  public openBuffers: OpenBuffer[] = [];
+  public activeBufferId = '';
+  public isCompiling = false;
+  public focusMode = false;
+  public focusBarVisible = false;
+  public lastCompileResult: CompileDoneEvent | null = null;
+  public activeHeading: OutlineHeading | null = null;
+  public scopedHeading: OutlineHeading | null = null;
+  public articleStruct: ArticleStructure | null = null;
+  public startupMetrics = { nativeBootMs: 0, firstEditorPaintMs: 0, warmOpenCount: 0, lastWarmOpenMs: 0 };
+
+  private nextBufferSeq = 1;
+  private nextUntitledSeq = 1;
+  private docGeneration = 0;
+  private lastKnownMtime = 0;
+  private lastKnownSha256 = '';
+  private lastKnownHasBom = false;
+  private lastReviewCounts = { comments: 0, changes: 0 };
+  private activeCompileGen = -1;
+  private activeCompilePath = '';
+  private activeCompileVersion = -1;
+  private beamerPausedByFocus = false;
+  private isDropboxDoc = false;
+  private dropboxWriteBack = false;
+  private dirtySinceCompile = false;
+  private structTimer: number | null = null;
+  private pauseCompileTimer: number | null = null;
+  private workspaceSaveTimer: number | null = null;
+  private externalSyncLock = false;
+  private pendingExternalRecheck = false;
+  private lastExternalSyncSnapshot: ExternalSyncSnapshot | null = null;
+  private lspDiagnostics: Diagnostic[] = [];
+  private cachedBibEntries: BibPeekEntry[] = [];
+  private workspaceMemory: WorkspaceMemoryManager | null = null;
+  private verifyMode = false;
+  private warmOpenQueue: Promise<void> = Promise.resolve();
+
+  private shellEl!: HTMLElement; private bufferTabsEl!: HTMLElement; private fileNameEl!: HTMLElement; private fileDirtyEl!: HTMLElement;
+  private sidebarBtn!: HTMLButtonElement; private scopeBtn!: HTMLButtonElement; private scopeRuleEl!: HTMLElement;
+  private scopeBannerEl!: HTMLElement; private scopeBannerTextEl!: HTMLElement;
+  private pdfBtn!: HTMLButtonElement; private problemBtn!: HTMLButtonElement; private compileMainBtn!: HTMLButtonElement;
+  private menuTriggerBtn!: HTMLButtonElement; private maxBtn!: HTMLButtonElement; private focusMaxBtn!: HTMLButtonElement;
+  private externalBannerEl!: HTMLElement; private statusDiffBtn!: HTMLButtonElement;
+  private statusReviewBtn!: HTMLButtonElement; private statusAgentBtn!: HTMLButtonElement;
+  private statusMsgEl!: HTMLElement; private statusEngineBtn!: HTMLButtonElement; private statusPosEl!: HTMLElement;
+  private sidebarEl!: HTMLElement; private sidebarFilterWrap!: HTMLElement; private sidebarFilterInput!: HTMLInputElement; private sidebarListEl!: HTMLElement;
+  private diagDrawerEl!: HTMLElement; private diagBodyEl!: HTMLElement; private diagTabMode: 'issues' | 'log' = 'issues';
+  private fullCompileLog = ''; private diagnostics: Diagnostic[] = []; private projectEntries: ProjectEntry[] = [];
+  private cachedHeadings: OutlineHeading[] = []; private cachedLabels: LabelAnchor[] = [];
+  private focusTopbarEl!: HTMLElement; private focusFileSlotEl!: HTMLElement; private focusIslandDirtyEl!: HTMLElement;
+  private focusIslandSepEl!: HTMLElement; private focusIslandSecEl!: HTMLElement; private focusErrBtn!: HTMLButtonElement;
+  private islandHideTimer: number | null = null; private toastEl!: HTMLElement; private toastTimer: number | null = null;
+
+  private activePopover: HTMLElement | null = null; private activeSubmenu: HTMLElement | null = null;
+  private activeSubmenuTrigger: HTMLElement | null = null; private submenuCloseTimer: number | null = null;
+  private submenuPortal!: HTMLElement; private lastPopoverAnchor: HTMLElement | null = null;
+  private projectPopover!: HTMLElement; private scopePopover!: HTMLElement; private enginePopover!: HTMLElement;
+  private mainMenuPopover!: HTMLElement; private contextMenuPopover!: HTMLElement;
+  private paletteBackdrop!: HTMLElement; private paletteInput!: HTMLInputElement;
+  private paletteListWrap!: HTMLElement; private paletteList!: HTMLElement;
+  private paletteCommands: CommandItem[] = []; private paletteFiltered: CommandItem[] = []; private paletteSelIdx = 0;
+  private compileDoneResolvers: ((ev: CompileDoneEvent) => void)[] = [];
+
+  public get lang(): Lang { return this.settings.language === 'en' ? 'en' : 'zh'; }
+
+  async boot(init: AppInitPayload | null): Promise<void> {
+    this.verifyMode = Boolean(init?.verifyDir);
+    let migrated = false;
+    if (init?.settings) {
+      this.settings = { ...DEFAULT_SETTINGS, ...init.settings };
+      if ((init.settings.settingsSchemaVersion ?? 1) < 2) {
+        if (this.settings.editorFontFamily === 'editorial-sans') this.settings.editorFontFamily = 'geist-mono';
+        if (this.settings.editorFontSize === 15) this.settings.editorFontSize = 14;
+        if (this.settings.editorLineHeight === 1.72) this.settings.editorLineHeight = 1.65;
+        this.settings.autoFoldPreamble = false; this.settings.liveMathMode = false; this.settings.settingsSchemaVersion = 2;
+        migrated = true;
+      }
+    }
+
+    this.mountDom();
+    this.bindEvents();
+    if (init) this.updateMaxIcons(init.maximized);
+
+    const preloaded = init?.initialDoc;
+    this.contextChips = new AmbientContextChipController(document.getElementById('editor-pane')!, () => this.lang, (k) => this.handleContextChipAction(k));
+    this.editor = new LatexEditorController(document.getElementById('editor-host')!, preloaded?.content ?? '', {
+      onDocChange: (dirty) => {
+        if (this.welcomeView?.isVisible() && this.editor.getText().length > 0) this.welcomeView.hide();
+        if (!this.dirtySinceCompile && this.currentPdfPath) {
+          this.pdfBtn.classList.add('is-stale');
+          bridge.invoke('window.notifyPdfStale', { stale: true }).catch(() => {});
+        }
+        this.dirtySinceCompile = true;
+        this.updateDirtyUi(dirty);
+        if (dirty && this.statusMsgEl.textContent === tr(this.lang, 'saved')) this.statusMsgEl.textContent = tr(this.lang, 'ready');
+        if (this.lastExternalSyncSnapshot && this.editor.getDocVersion() !== this.lastExternalSyncSnapshot.syncVersion) {
+          this.lastExternalSyncSnapshot = null; this.statusDiffBtn.style.display = 'none';
+        }
+        this.scheduleArticleAnalysis();
+        if (this.currentFilePath) this.texlab?.didChange(this.currentFilePath, this.editor.getText());
+        if (dirty) this.schedulePauseAutoCompile();
+        if (this.beamerCtrl?.isActive()) this.beamerCtrl.refreshFrames();
+      },
+      onCursorStats: (st) => {
+        const sel = st.selectedChars > 0 ? ' · ' + (st.selectedLines > 1 ? tr(this.lang, 'selCharsLines', { chars: st.selectedChars, lines: st.selectedLines }) : tr(this.lang, 'selChars', { chars: st.selectedChars })) : '';
+        this.statusPosEl.textContent = tr(this.lang, 'linePos', { line: st.line, total: st.totalLines }) + sel;
+      },
+      onOutlineChange: (h, l, act) => { this.cachedHeadings = h; this.cachedLabels = l; this.activeHeading = act; this.renderSidebar(); this.syncFocusSectionPill(act); },
+      onActiveHeadingChange: (act) => {
+        if (this.activeHeading?.line === act?.line && this.activeHeading?.title === act?.title) return;
+        this.activeHeading = act; this.syncActiveOutlineRow(); this.syncFocusSectionPill(act);
+      },
+      onCursorActivity: () => { this.contextChips.update(this.editor.view, this.focusMode); this.scheduleWorkspaceSnapshot(); },
+      onUserKeystroke: () => { if (this.focusMode && this.focusBarVisible) this.setFocusBarVisible(false); },
+      onContextMenu: (x, y) => this.openContextMenu(x, y),
+      onOpenFind: () => void this.openFindBar(false),
+      onFormatDocument: () => void this.formatCurrentDocument(),
+      onGotoDefinition: (pos) => void this.gotoDefinitionAtCursor(pos),
+      onDelimiterCycled: (lbl) => { this.statusMsgEl.textContent = `${this.lang === 'en' ? 'Delimiters' : '括号'} · ${lbl}`; },
+      onMagicCommentClick: (act, el) => act === 'program' ? this.openMagicEnginePopover(el) : void this.openProjectFiles(),
+      onReviewInspect: (id) => void this.openCollabDrawerInspect(id),
+      onReviewUserSuggest: (edits) => void this.ensureCollabDrawer().then((c) => c.addAuthorSuggestedEdits(edits)),
+      onReviewStatusTransitions: (t) => this.collabDrawer?.syncStatusTransitions(t),
+      hoverPeek: {
+        getLang: () => this.lang, getArticleStruct: () => this.articleStruct, getBibEntries: () => this.cachedBibEntries,
+        onJumpToLine: async (fp, ln) => { if (fp && fp.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(fp); this.editor.jumpToLine(ln, true); },
+        onPinTheorem: (thm) => void this.pinTheoremObject(thm),
+        requestLspHover: (line0, col0) => this.texlab?.isRunning() && this.currentFilePath ? this.texlab.requestHover(this.currentFilePath, line0, col0) : Promise.resolve(null),
+      },
+    });
+
+    const initialBuf = this.createEmptyBufferEntry();
+    if (preloaded?.path) {
+      initialBuf.filePath = preloaded.path;
+      this.currentFilePath = preloaded.path;
+      this.applyDiskMeta(preloaded);
+      this.currentPdfPath = preloaded.existingPdf || '';
+    }
+    this.openBuffers = [initialBuf]; this.activeBufferId = initialBuf.id;
+    this.syncActiveBufferMeta(false);
+    this.applySettingsToDom(); this.syncEditorSettings(); this.applyLanguageUi();
+    this.updateSidebarVisibility(); this.updateTitleUi();
+    this.statusMsgEl.textContent = tr(this.lang, 'ready');
+    if (preloaded?.path) this.editor.focus();
+
+    this.startupMetrics.nativeBootMs = Math.round(init?.bootElapsedMs || 0);
+    const coldBufId = initialBuf.id, coldGen = this.docGeneration;
+    this.bindNativeEvents();
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      this.startupMetrics.firstEditorPaintMs = Math.round(performance.now());
+      window.setTimeout(() => void this.hydratePostPaint(init, migrated, coldBufId, coldGen), 0);
+    }));
+  }
+
+  private applyDiskMeta(rd: Partial<PreloadedDoc>): void {
+    if (rd.stat?.mtimeMs) this.lastKnownMtime = rd.stat.mtimeMs;
+    if (rd.sha256) this.lastKnownSha256 = rd.sha256;
+    if (rd.hasBom !== undefined) this.lastKnownHasBom = Boolean(rd.hasBom);
+  }
+
+  private async hydratePostPaint(init: AppInitPayload | null, migrated: boolean, coldBufId: string, coldGen: number): Promise<void> {
+    void import('./ui/liquidGlass').then((m) => m.initLiquidGlassMotion()).catch(() => {});
+    if (bridge.isNative) {
+      const { WorkspaceMemoryManager } = await import('./features/collaboration/workspaceMemory');
+      this.workspaceMemory = new WorkspaceMemoryManager(bridge);
+      await this.workspaceMemory.load();
+      if (migrated && !this.verifyMode) this.saveSettings();
+    }
+    if (init?.initialDoc?.path) {
+      if (this.activeBufferId === coldBufId && this.docGeneration === coldGen) {
+        this.recordRecentFile(init.initialDoc.path, !this.verifyMode);
+        await this.finishFileHydration(init.initialDoc.path, init.initialDoc.content, init.initialDoc.existingPdf || '', coldGen);
+      }
+    } else if (init?.initialFile) {
+      if (this.activeBufferId === coldBufId && this.docGeneration === coldGen) await this.openFileByPath(init.initialFile);
+    } else if (!init?.verifyDir && this.activeBufferId === coldBufId && this.docGeneration === coldGen) {
+      await this.showWelcome();
+      if (this.settings.startupAction === 'template') void this.openTemplates();
+      else if (this.settings.startupAction === 'open') void this.openFileDialog();
+    }
+    if (!init?.verifyDir && !this.settings.onboardingCompleted) window.setTimeout(() => void this.openOnboardingGuide(), 220);
+    if (init?.verifyDir && init.allowCapture) {
+      window.setTimeout(async () => {
+        try { const { runVerificationSuite } = await import('./verifySuite'); await runVerificationSuite(this, init.verifyDir); }
+        catch (err) { console.error('Verification suite error:', err); bridge.invoke('window.close').catch(() => {}); }
+      }, 280);
+    }
+  }
+
+  private recordRecentFile(filePath: string, persist = true): void {
+    this.settings.recentFiles = [filePath, ...this.settings.recentFiles.filter((x) => x.toLowerCase() !== filePath.toLowerCase())].slice(0, 10);
+    if (persist) this.saveSettings();
+  }
+
+  public enqueueForwardedOpen(filePath: string): Promise<boolean> {
+    let result = false;
+    const job = this.warmOpenQueue.then(async () => {
+      const t0 = performance.now();
+      result = await this.openFileByPath(filePath);
+      if (result) {
+        this.startupMetrics.warmOpenCount++;
+        this.startupMetrics.lastWarmOpenMs = Math.round(performance.now() - t0);
+      }
+    });
+    this.warmOpenQueue = job.catch(() => {});
+    return job.then(() => result);
+  }
+
+  private bindNativeEvents(): void {
+    bridge.on('window.state', (st: { maximized: boolean }) => {
+      this.updateMaxIcons(st.maximized); this.shellEl.classList.toggle('maximized', st.maximized); this.scheduleWorkspaceSnapshot();
+    });
+    bridge.on('app.beforeClose', () => void this.requestWindowClose());
+    bridge.on('app.openFile', (ev: { path?: string }) => {
+      if (ev?.path) void this.enqueueForwardedOpen(ev.path);
+    });
+    bridge.on('file.dropped', (ev: { path: string }) => { if (ev?.path) void this.handleDroppedFile(ev.path); });
+    bridge.on('file.externalChanged', (ev: { path?: string; stat?: { mtimeMs?: number } }) => {
+      if (ev?.path && this.currentFilePath && ev.path.toLowerCase() === this.currentFilePath.toLowerCase()) void this.handleExternalChange(ev.stat?.mtimeMs);
+    });
+    bridge.on('pdf.stateChanged', (st: Record<string, unknown>) => {
+      if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || !this.workspaceMemory) return;
+      this.workspaceMemory.patch(this.currentFilePath, {
+        pdfOpen: true, pdfPage: typeof st.pdfPage === 'number' ? st.pdfPage : undefined,
+        pdfScrollTop: typeof st.pdfScrollTop === 'number' ? st.pdfScrollTop : undefined,
+        pdfFitMode: st.pdfFitMode as AppSettings['pdfFitMode'], pdfScale: typeof st.pdfScale === 'number' ? st.pdfScale : undefined,
+      });
+    });
+    bridge.on('compile.log', (ev: { chunk: string }) => {
+      this.fullCompileLog += ev.chunk || '';
+      if (this.diagDrawerEl.classList.contains('visible') && this.diagTabMode === 'log') this.renderDiagBody();
+    });
+    bridge.on('compile.done', (ev: CompileDoneEvent) => this.handleCompileDone(ev));
+    bridge.on('editor.inverseSync', async (ev: { file?: string; line?: number }) => {
+      if (ev?.file && ev.file.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(ev.file);
+      if (ev?.line) this.editor.jumpToLine(ev.line, true);
+    });
+    bridge.on('editor.requestCompile', () => void this.compileCurrentFile());
+    bridge.on('editor.openSettings', (ev: { tab?: SettingsTabId }) => void this.openSettings(ev?.tab || 'general'));
+    bridge.on('settings.updated', (next: Partial<AppSettings>) => {
+      const langChanged = next.language && next.language !== this.settings.language;
+      this.settings = { ...this.settings, ...next };
+      this.applySettingsToDom(); this.syncEditorSettings();
+      if (langChanged) this.applyLanguageUi();
+    });
+  }
+
+  // ---- Lazy Accessors ----
+  public async ensureFindBar(): Promise<CustomFindBarController> {
+    if (!this.findBar) { const { CustomFindBarController } = await import('./ui/findBar'); this.findBar = new CustomFindBarController(document.getElementById('editor-pane')!, this.editor.view, () => this.lang); }
+    return this.findBar;
+  }
+  public async openFindBar(withReplace = false): Promise<void> { (await this.ensureFindBar()).open(withReplace); }
+
+  public async ensureWelcomeView(): Promise<WelcomeViewController> {
+    if (!this.welcomeView) {
+      const { WelcomeViewController } = await import('./ui/welcomeView');
+      this.welcomeView = new WelcomeViewController(document.getElementById('editor-pane')!, {
+        onNewBlank: () => { this.welcomeView?.hide(); void this.newDocument(false); },
+        onOpenFile: () => void this.openFileDialog(), onFromTemplate: () => void this.openTemplates(), onOpenRecent: (p) => void this.openFileByPath(p),
+      });
+    }
+    return this.welcomeView;
+  }
+  public async showWelcome(): Promise<void> { (await this.ensureWelcomeView()).show(this.lang, this.settings.recentFiles || [], this.settings.showRecentOnBlank); }
+
+  public async ensurePinnedRef(): Promise<PinnedReferencePanel> {
+    if (!this.pinnedRef) {
+      const { PinnedReferencePanel } = await import('./features/article/pinnedRefPanel');
+      this.pinnedRef = new PinnedReferencePanel(document.getElementById('pinned-ref-drawer')!, async (fp, ln) => {
+        if (fp && fp.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(fp);
+        this.editor.jumpToLine(ln, true);
+      });
+    }
+    return this.pinnedRef;
+  }
+
+  public async ensureTexlab(): Promise<TexlabClient> {
+    if (!this.texlab) {
+      const { TexlabClient } = await import('./features/lsp/texlabClient');
+      this.texlab = new TexlabClient();
+      this.texlab.setDiagnosticsHandler((filePath, diags) => {
+        const tgt = this.openBuffers.find((b) => b.filePath?.toLowerCase() === filePath.toLowerCase());
+        if (tgt) { tgt.lspDiagnostics = diags; if (tgt.id === this.activeBufferId) { this.lspDiagnostics = diags; this.applyCombinedDiagnostics(); } }
+      });
+      this.editor.completion.setExternalProvider((l, c) => this.texlab?.isRunning() && this.currentFilePath ? this.texlab.requestCompletions(this.currentFilePath, l, c) : Promise.resolve([]));
+    }
+    return this.texlab;
+  }
+
+  private getDocDir(): string { return this.currentFilePath ? this.currentFilePath.replace(/[\\/][^\\/]+$/, '') : ''; }
+  private getDocRelPath(): string {
+    const dir = this.getDocDir();
+    if (!this.currentFilePath) return 'untitled.tex';
+    return (dir ? this.currentFilePath.slice(dir.length).replace(/^[\\/]+/, '') : this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex').replace(/\\/g, '/') || 'untitled.tex';
+  }
+
+  public async ensureCollabDrawer(): Promise<CollabDrawerController> {
+    if (!this.collabDrawer) {
+      const { CollabDrawerController } = await import('./features/collaboration/collabDrawer');
+      this.collabDrawer = new CollabDrawerController(this.shellEl, {
+        getLang: () => this.lang,
+        getAuthor: () => ({ id: 'local-author', display: this.settings.authorName?.trim() || (this.lang === 'en' ? 'Author' : '作者') }),
+        getDocDir: () => this.getDocDir(), getDocGen: () => this.docGeneration, getDocVersion: () => this.editor.getDocVersion(),
+        getCurrentFilePath: () => this.currentFilePath, getDocRelPath: () => this.getDocRelPath(), getText: () => this.editor.getText(),
+        isDirty: () => this.editor.isDirty(), saveBeforeMilestone: () => this.saveCurrentFile(true),
+        getSelection: () => { const s = this.editor.view.state.selection.main; return { from: s.from, to: s.to, text: this.editor.view.state.doc.sliceString(s.from, s.to) }; },
+        getPreferredEngine: () => this.settings.preferredEngine, jumpToOffset: (f, t) => this.editor.jumpToOffset(f, t),
+        setReviewDecorations: (sug, cmt, act) => this.editor.setReviewItems(sug, cmt, act),
+        setSuggestingMode: (en) => this.editor.setSuggestingMode(en), isSuggestingMode: () => this.editor.isSuggestingMode(),
+        acceptSuggestion: (id) => this.editor.acceptSuggestion(id), rejectSuggestion: (id) => this.editor.rejectSuggestion(id),
+        acceptAllSuggestions: () => this.editor.acceptAllSuggestions(), rejectAllSuggestions: () => this.editor.rejectAllSuggestions(),
+        restoreFileAtomic: (c) => this.editor.replaceRangeAtomic(0, this.editor.getText().length, c),
+        openDiffPreview: async (title, oldText, newText, onApply) => {
+          const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
+          openExternalMergeModal({ fileName: title, currentText: oldText, diskText: newText, mode: 'review-synced', onJumpToLine: (ln) => this.editor.jumpToLine(ln, true), onApplyMerged: onApply });
+        },
+        openPdfFile: async (pdfPath, title) => { await bridge.invoke('window.openPdf', { pdfPath, title, focus: true }); },
+        openFullGitModal: () => void this.openGitModal(),
+        openClonedProject: async (dir) => {
+          const entries = await bridge.invoke<ProjectEntry[]>('project.listFiles', { dir }).catch(() => []);
+          const mainTex = entries.find((e) => !e.isDir && /(?:^|[\\/])main\.tex$/i.test(e.relPath)) || entries.find((e) => !e.isDir && /\.tex$/i.test(e.relPath));
+          if (mainTex) { await this.openFileByPath(mainTex.fullPath); this.showToast(this.lang === 'en' ? 'Cloned and opened project' : '已克隆并打开项目'); }
+          else this.showToast(this.lang === 'en' ? 'Cloned repository cleanly' : '仓库克隆完成');
+        },
+        onCountsChanged: (c, ch) => this.updateReviewStatusBadge(c, ch), showToast: (m) => this.showToast(m),
+      });
+      await this.collabDrawer.loadForCurrentProject();
+    }
+    return this.collabDrawer;
+  }
+
+  public async ensureAgentDrawer(): Promise<AgentDrawerController> {
+    if (!this.agentDrawer) {
+      const { AgentDrawerController } = await import('./features/agent/agentDrawer');
+      this.agentDrawer = new AgentDrawerController(this.shellEl, {
+        getLang: () => this.lang, getFileName: () => this.getDocRelPath(), getDocPath: () => this.currentFilePath,
+        getDocGen: () => this.docGeneration, getDocVersion: () => this.editor.getDocVersion(), getText: () => this.editor.getText(),
+        getSelection: () => { const s = this.editor.view.state.selection.main; return { from: s.from, to: s.to }; },
+        getDiagnostics: () => this.diagnostics,
+        getBackendConfig: () => ({ backend: (this.settings.agentBackend || 'codex') as AgentBackendId, model: this.settings.agentModel || '', compatUrl: this.settings.agentCompatUrl || '', ollamaUrl: this.settings.agentOllamaUrl || 'http://127.0.0.1:11434' }),
+        saveBackendConfig: (patch) => { Object.assign(this.settings, patch); this.saveSettings(); },
+        routePatchesToReview: async (patches, agentName) => {
+          const res = await (await this.ensureCollabDrawer()).addBatchSuggestions(patches, 'agent', { id: 'agent', display: agentName });
+          if (!res.ok) return false;
+          this.agentDrawer?.close();
+          this.showToast(this.lang === 'en' ? `Added ${res.count} suggestion(s)` : `已添加 ${res.count} 处建议修订`);
+          return true;
+        },
+        showToast: (m) => this.showToast(m),
+      });
+    }
+    return this.agentDrawer;
+  }
+
+  // ---- Shell DOM & Language ----
+  private mountDom(): void {
+    document.getElementById('app')!.innerHTML = `
+      <div class="shell" id="shell">
+        <div class="top-resize-strip" id="top-resize-strip"></div>
+        <header class="chrome-top" id="chrome-top">
+          <button class="tb-btn" id="btn-sidebar" aria-controls="sidebar" aria-pressed="true">${ICONS.sidebar}</button>
+          <button class="title-file-btn" id="btn-file-tree">${ICONS.doc}<span class="title-file-name" id="file-name">未命名.tex</span><span class="title-dirty" id="file-dirty" style="display:none">*</span>${ICONS.chevron}</button>
+          <span class="chrome-rule" id="scope-rule" aria-hidden="true"></span>
+          <button class="tb-btn primary-text" id="btn-scope"><span id="scope-label">全文</span>${ICONS.chevron}</button>
+          <button class="tb-btn" id="btn-find">${ICONS.search}</button>
+          <div class="titlebar-drag" id="titlebar-drag"></div>
+          <button class="tb-btn error-pill" id="btn-problems" style="display:none"></button>
+          <button class="tb-btn icon-only compile-pill-btn" id="btn-compile-main">${ICONS.play}</button>
+          <button class="tb-btn icon-only pdf-icon-btn muted-text" id="btn-pdf-window">${ICONS.dualPane}</button>
+          <button class="tb-btn icon-only" id="btn-main-menu">${ICONS.more}</button>
+          <span class="chrome-rule" aria-hidden="true"></span>
+          <div class="win-controls"><button class="win-btn" id="win-min">${ICONS.min}</button><button class="win-btn" id="win-max">${ICONS.max}</button><button class="win-btn close" id="win-close">${ICONS.close}</button></div>
+        </header>
+        <div class="external-banner" id="external-banner">
+          <span id="ext-banner-text">文件已在外部修改</span>
+          <div class="external-banner-actions"><button class="btn-subtle" id="btn-ext-merge">合并更改…</button><button class="btn-subtle" id="btn-ext-keep">保留本地</button><button class="btn-save" id="btn-ext-reload">采用磁盘版本</button></div>
+        </div>
+        <div class="scope-banner" id="scope-banner"><span id="scope-banner-text"></span><button class="btn-link-muted" id="btn-scope-reset">返回全文</button></div>
+        <main class="workspace">
+          <aside class="sidebar" id="sidebar">${this.buildNormalSidebarHtml()}</aside>
+          <section class="editor-pane" id="editor-pane">
+            <div class="buffer-tabs" id="buffer-tabs" role="tablist" aria-label="Open editors"></div>
+            <div class="editor-host" id="editor-host"></div>
+            <div class="focus-edge-fade-top" aria-hidden="true"></div>
+            <div class="focus-edge-fade-bottom" aria-hidden="true"></div>
+          </section>
+          <aside class="beamer-preview-pane" id="beamer-preview-pane"></aside>
+        </main>
+        <section class="pinned-ref-drawer" id="pinned-ref-drawer"></section>
+        <section class="diag-drawer" id="diag-drawer">
+          <div class="diag-header">
+            <div class="diag-tabs"><button class="tb-btn active" id="diag-tab-issues" style="height:24px;font-size:12px">问题</button><button class="tb-btn" id="diag-tab-log" style="height:24px;font-size:12px">日志</button></div>
+            <button class="tb-btn" id="diag-close" style="height:24px;font-size:12px">关闭</button>
+          </div>
+          <div class="diag-body" id="diag-body"></div>
+        </section>
+        <footer class="statusbar">
+          <div class="status-group"><span id="status-msg">就绪</span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
+          <div class="status-group">
+            <button class="status-btn" id="status-review-btn">审阅</button><button class="status-btn" id="status-agent-btn">AI</button>
+            <span class="status-sep" aria-hidden="true"></span><button class="status-btn" id="status-engine-btn">自动</button>
+            <span class="status-sep" aria-hidden="true"></span><span id="status-pos">行 1 / 1</span>
+          </div>
+        </footer>
+        <div class="focus-dwell-zone" id="focus-dwell-zone"></div>
+        <div class="focus-topbar" id="focus-topbar" inert>
+          <div class="focus-capsule focus-cap-left">
+            <button class="tb-btn icon-only" id="focus-compile-btn">${ICONS.play}</button><span class="focus-cap-sep" aria-hidden="true"></span>
+            <button class="tb-btn icon-only" id="focus-menu-btn">${ICONS.more}</button><button class="tb-btn error-pill focus-err-btn" id="focus-err-btn" style="display:none"></button>
+          </div>
+          <div class="focus-capsule focus-island-pill" id="focus-island-pill">
+            ${ICONS.doc}<span class="focus-file-slot" id="focus-file-slot" data-name="未命名.tex"><span id="focus-island-title">未命名.tex</span></span>
+            <span class="focus-island-dirty" id="focus-island-dirty" style="display:none">*</span>
+            <span class="focus-island-sep" id="focus-island-sep" style="display:none">›</span><span class="focus-island-sec" id="focus-island-sec" style="display:none"></span>
+          </div>
+          <div class="focus-capsule focus-cap-right"><button class="win-btn" id="focus-win-min">${ICONS.min}</button><button class="win-btn" id="focus-win-max">${ICONS.max}</button><button class="win-btn close" id="focus-win-close">${ICONS.close}</button></div>
+        </div>
+        <div class="popover project-popover" id="popover-project"></div><div class="popover" id="popover-scope"></div>
+        <div class="popover" id="popover-engine"></div><div class="popover" id="popover-menu"></div><div class="popover" id="popover-context"></div>
+        <div class="modal-backdrop" id="palette-backdrop"><div class="palette-box">
+          <div class="palette-head">${ICONS.search}<input class="palette-input" id="palette-input" autocomplete="off" spellcheck="false" /></div>
+          <div class="palette-list-wrap" id="palette-list-wrap"><div class="palette-list" id="palette-list"></div></div>
+        </div></div>
+        <div class="modal-backdrop" id="settings-backdrop"></div><div class="toast" id="toast"></div>
+      </div>`;
+
+    const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+    this.shellEl = $('shell'); this.bufferTabsEl = $('buffer-tabs'); this.fileNameEl = $('file-name'); this.fileDirtyEl = $('file-dirty');
+    this.sidebarBtn = $('btn-sidebar'); this.scopeBtn = $('btn-scope'); this.scopeRuleEl = $('scope-rule');
+    this.scopeBannerEl = $('scope-banner'); this.scopeBannerTextEl = $('scope-banner-text');
+    this.pdfBtn = $('btn-pdf-window'); this.problemBtn = $('btn-problems'); this.compileMainBtn = $('btn-compile-main');
+    this.menuTriggerBtn = $('btn-main-menu'); this.maxBtn = $('win-max'); this.focusMaxBtn = $('focus-win-max');
+    this.externalBannerEl = $('external-banner'); this.sidebarEl = $('sidebar'); this.bindNormalSidebarRefs();
+    this.statusMsgEl = $('status-msg'); this.statusDiffBtn = $('status-diff-btn');
+    this.statusReviewBtn = $('status-review-btn'); this.statusAgentBtn = $('status-agent-btn');
+    this.statusEngineBtn = $('status-engine-btn'); this.statusPosEl = $('status-pos');
+    this.diagDrawerEl = $('diag-drawer'); this.diagBodyEl = $('diag-body');
+    this.focusTopbarEl = $('focus-topbar'); this.focusFileSlotEl = $('focus-file-slot');
+    this.focusIslandDirtyEl = $('focus-island-dirty'); this.focusIslandSepEl = $('focus-island-sep');
+    this.focusIslandSecEl = $('focus-island-sec'); this.focusErrBtn = $('focus-err-btn'); this.toastEl = $('toast');
+    this.projectPopover = $('popover-project'); this.scopePopover = $('popover-scope');
+    this.enginePopover = $('popover-engine'); this.mainMenuPopover = $('popover-menu'); this.contextMenuPopover = $('popover-context');
+    this.paletteBackdrop = $('palette-backdrop'); this.paletteInput = $('palette-input');
+    this.paletteListWrap = $('palette-list-wrap'); this.paletteList = $('palette-list');
+
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => fitFocusName(this.focusFileSlotEl)).observe(this.focusFileSlotEl);
+    document.fonts?.ready?.then(() => fitFocusName(this.focusFileSlotEl)).catch(() => {});
+    this.paletteList.addEventListener('scroll', () => this.syncPaletteScrollFade());
+  }
+
+  private buildNormalSidebarHtml(): string {
+    const l = this.lang;
+    const tabs: [AppSettings['sidebarTab'], string][] = [['sections', tr(l, 'tabSections')], ['theorems', tr(l, 'tabTheorems')], ['files', tr(l, 'tabFiles')], ['labels', tr(l, 'tabLabels')]];
+    return `<div class="sidebar-head sidebar-tabs-head"><div class="sidebar-tabs" role="tablist">${tabs.map(([id, lbl]) =>
+      `<button type="button" role="tab" class="sidebar-tab-btn${this.settings.sidebarTab === id ? ' active' : ''}" data-tab="${id}">${lbl}</button>`).join('')
+    }</div><button class="tb-btn" id="btn-sidebar-filter" title="${tr(l, 'filterTitle')}" style="width:24px;height:24px;flex:none">${ICONS.search}</button></div>
+    <div class="sidebar-filter-wrap" id="sidebar-filter-wrap"><input class="sidebar-filter-input" id="sidebar-filter-input" placeholder="${tr(l, 'filterPlaceholder')}" /></div>
+    <div class="sidebar-list" id="sidebar-list"></div>`;
+  }
+
+  private bindNormalSidebarRefs(): void {
+    this.sidebarFilterWrap = document.getElementById('sidebar-filter-wrap')!;
+    this.sidebarFilterInput = document.getElementById('sidebar-filter-input') as HTMLInputElement;
+    this.sidebarListEl = document.getElementById('sidebar-list')!;
+    this.sidebarEl.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach((btn) => btn.addEventListener('click', () => {
+      const next = btn.dataset.tab as AppSettings['sidebarTab'];
+      if (!next) return;
+      this.settings.sidebarTab = next; this.saveSettings();
+      this.sidebarEl.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === next));
+      this.renderSidebar();
+    }));
+    document.getElementById('btn-sidebar-filter')?.addEventListener('click', () => {
+      const vis = this.sidebarFilterWrap.classList.toggle('visible');
+      if (vis) this.sidebarFilterInput.focus(); else { this.sidebarFilterInput.value = ''; this.renderSidebar(); }
+    });
+    this.sidebarFilterInput?.addEventListener('input', () => this.renderSidebar());
+  }
+
+  public applyLanguageUi(): void {
+    const l = this.lang;
+    const setT = (id: string, key: Parameters<typeof tr>[1]) => { document.getElementById(id)!.textContent = tr(l, key); };
+    const setTip = (el: HTMLElement, tip: string, aria = false) => { el.title = tip; if (aria) el.setAttribute('aria-label', tip); };
+    setTip(this.sidebarBtn, tr(l, 'sidebarToggleTitle')); setTip(document.getElementById('btn-file-tree')!, tr(l, 'fileTreeTitle'));
+    setTip(this.scopeBtn, tr(l, 'scopeTitle')); if (!this.scopedHeading) setT('scope-label', 'fullDoc');
+    setTip(document.getElementById('btn-find')!, tr(l, 'findTitle'));
+    setTip(this.pdfBtn, tr(l, 'pdfBtnTitle'), true);
+    setTip(this.compileMainBtn, tr(l, this.isCompiling ? 'stopTitle' : 'compileTitle'), true);
+    setTip(this.menuTriggerBtn, tr(l, 'menuMoreTitle'), true);
+    setTip(document.getElementById('focus-menu-btn')!, tr(l, 'menuMoreTitle'), true);
+    setTip(document.getElementById('focus-island-pill')!, tr(l, 'focusPillTitle'));
+    for (const [id, k] of [['ext-banner-text', 'extBannerText'], ['btn-ext-merge', 'extMerge'], ['btn-ext-keep', 'extKeep'], ['btn-ext-reload', 'extReload'], ['btn-scope-reset', 'scopeReset'], ['diag-tab-issues', 'diagIssues'], ['diag-tab-log', 'diagLog'], ['diag-close', 'diagClose']] as const) setT(id, k);
+    this.focusErrBtn.textContent = tr(l, 'focusErrHint');
+    this.statusEngineBtn.textContent = formatEngineLabel(this.settings.preferredEngine, l);
+    this.statusReviewBtn.title = l === 'en' ? 'Review & Collaboration (Ctrl+Shift+R)' : '审阅与协作 (Ctrl+Shift+R)';
+    this.updateReviewStatusBadge(this.lastReviewCounts.comments, this.lastReviewCounts.changes);
+    this.statusAgentBtn.textContent = 'AI';
+    this.statusAgentBtn.title = l === 'en' ? 'AI Assistant (Ctrl+Shift+A)' : 'AI 助手 (Ctrl+Shift+A)';
+    if (this.collabDrawer?.isVisible()) this.collabDrawer.render();
+    if (this.agentDrawer?.isVisible()) this.agentDrawer.render();
+    if (this.statusMsgEl.textContent === '就绪' || this.statusMsgEl.textContent === 'Ready') this.statusMsgEl.textContent = tr(l, 'ready');
+    else if (this.statusMsgEl.textContent === '已保存' || this.statusMsgEl.textContent === 'Saved') this.statusMsgEl.textContent = tr(l, 'saved');
+    if (!this.currentFilePath) { this.fileNameEl.textContent = tr(l, 'untitled'); this.focusFileSlotEl.dataset.name = tr(l, 'untitled'); fitFocusName(this.focusFileSlotEl); }
+    if (!this.beamerCtrl?.isActive()) { this.sidebarEl.innerHTML = this.buildNormalSidebarHtml(); this.bindNormalSidebarRefs(); this.renderSidebar(); }
+    else this.beamerCtrl.refreshFrames();
+    this.editor?.setLanguage(l); this.findBar?.refreshLang();
+    if (this.welcomeView?.isVisible()) this.welcomeView.show(l, this.settings.recentFiles || [], this.settings.showRecentOnBlank);
+    this.renderBufferTabs(); this.contextChips?.update(this.editor.view, this.focusMode);
+  }
+
+  private bindEvents(): void {
+    const on = (id: string, ev: string, fn: (e: any) => void) => document.getElementById(id)!.addEventListener(ev, fn);
+    on('top-resize-strip', 'mousedown', (ev: MouseEvent) => { if (ev.button === 0) bridge.invoke('window.startResize', { edge: 'top' }).catch(() => {}); });
+    on('titlebar-drag', 'mousedown', (ev: MouseEvent) => { if (ev.button === 0 && ev.detail === 1) bridge.invoke('window.startDrag').catch(() => {}); });
+    on('titlebar-drag', 'dblclick', () => bridge.invoke('window.toggleMaximize').catch(() => {}));
+    for (const [m, x, c] of [['win-min', 'win-max', 'win-close'], ['focus-win-min', 'focus-win-max', 'focus-win-close']]) {
+      on(m, 'click', () => bridge.invoke('window.minimize').catch(() => {}));
+      on(x, 'click', () => bridge.invoke('window.toggleMaximize').catch(() => {}));
+      on(c, 'click', () => void this.requestWindowClose());
+    }
+    this.bufferTabsEl.addEventListener('wheel', (ev) => { if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { ev.preventDefault(); this.bufferTabsEl.scrollLeft += ev.deltaY; } }, { passive: false });
+    on('btn-file-tree', 'click', (ev: Event) => { ev.stopPropagation(); void this.openProjectPopover(ev.currentTarget as HTMLElement); });
+    this.sidebarBtn.addEventListener('click', () => { this.settings.showOutline = !this.settings.showOutline; this.saveSettings(); this.updateSidebarVisibility(); });
+    on('btn-find', 'click', () => void this.openFindBar(false));
+    this.scopeBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openScopePopover(ev.currentTarget as HTMLElement); });
+    on('btn-scope-reset', 'click', () => this.setSectionScope(null));
+    this.problemBtn.addEventListener('click', () => { this.diagDrawerEl.classList.toggle('visible'); this.renderDiagBody(); });
+    this.focusErrBtn.addEventListener('click', () => { this.setFocusMode(false); this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); });
+    this.pdfBtn.addEventListener('click', () => void this.openSeparatePdfWindow(true));
+    this.compileMainBtn.addEventListener('click', () => this.isCompiling ? this.stopCompile() : void this.compileCurrentFile());
+    this.compileMainBtn.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.openEnginePopover(ev.currentTarget as HTMLElement); });
+    this.statusReviewBtn.addEventListener('click', () => void this.toggleCollabDrawer());
+    this.statusAgentBtn.addEventListener('click', () => void this.toggleAgentDrawer());
+    this.statusEngineBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openEnginePopover(ev.currentTarget as HTMLElement); });
+    this.statusDiffBtn.addEventListener('click', () => void this.openLastExternalSyncReview());
+    this.menuTriggerBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openMainMenu(ev.currentTarget as HTMLElement, true); });
+
+    // External change banner
+    on('btn-ext-merge', 'click', async () => {
+      if (!this.currentFilePath || !bridge.isNative) return;
+      const targetPath = this.currentFilePath, openVer = this.editor.getDocVersion();
+      const rd = await bridge.invoke<PreloadedDoc>('file.read', { path: targetPath }).catch(() => null);
+      if (!rd || targetPath !== this.currentFilePath) return;
+      const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
+      openExternalMergeModal({
+        fileName: targetPath.split(/[\\/]/).pop() || targetPath, currentText: this.editor.getText(), diskText: rd.content, mode: 'conflict',
+        onJumpToLine: (ln) => this.editor.jumpToLine(ln, true),
+        onApplyMerged: (merged) => {
+          if (targetPath !== this.currentFilePath) return;
+          if (this.editor.getDocVersion() !== openVer) { this.showToast(this.lang === 'en' ? 'Document edited while modal was open; reopen merge' : '合并期间文档已变化，请重新打开审核'); return; }
+          this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged);
+          this.applyDiskMeta(rd); this.externalBannerEl.classList.remove('visible');
+        },
+      });
+    });
+    on('btn-ext-keep', 'click', async () => {
+      this.externalBannerEl.classList.remove('visible');
+      if (!this.currentFilePath || !bridge.isNative) return;
+      const p = this.currentFilePath, rd = await bridge.invoke<PreloadedDoc>('file.read', { path: p }).catch(() => null);
+      if (rd && p === this.currentFilePath) this.applyDiskMeta(rd);
+    });
+    on('btn-ext-reload', 'click', async () => {
+      this.externalBannerEl.classList.remove('visible');
+      if (!this.currentFilePath || !bridge.isNative) return;
+      const gen = this.docGeneration, ver = this.editor.getDocVersion(), p = this.currentFilePath;
+      const rd = await bridge.invoke<PreloadedDoc>('file.read', { path: p }).catch(() => null);
+      if (!rd || gen !== this.docGeneration || p !== this.currentFilePath) return;
+      if (this.editor.getDocVersion() !== ver) { this.externalBannerEl.classList.add('visible'); return; }
+      this.lastKnownMtime = rd.stat?.mtimeMs || Date.now(); this.applyDiskMeta(rd);
+      this.editor.applyExternalSync(rd.content, true); void this.refreshArticleAndSymbols();
+    });
+
+    on('diag-close', 'click', () => this.diagDrawerEl.classList.remove('visible'));
+    for (const m of ['issues', 'log'] as const) {
+      on(`diag-tab-${m}`, 'click', () => {
+        this.diagTabMode = m;
+        document.getElementById('diag-tab-issues')!.classList.toggle('active', m === 'issues');
+        document.getElementById('diag-tab-log')!.classList.toggle('active', m === 'log');
+        this.renderDiagBody();
+      });
+    }
+
+    const dwell = document.getElementById('focus-dwell-zone')!;
+    const cancelHide = () => { if (this.islandHideTimer) { window.clearTimeout(this.islandHideTimer); this.islandHideTimer = null; } };
+    const scheduleHide = () => { cancelHide(); this.islandHideTimer = window.setTimeout(() => { if (!this.activePopover) this.setFocusBarVisible(false); }, 650); };
+    dwell.addEventListener('mouseenter', () => { if (this.focusMode) { cancelHide(); this.setFocusBarVisible(true); } });
+    this.focusTopbarEl.addEventListener('mouseenter', cancelHide);
+    this.focusTopbarEl.addEventListener('mouseleave', () => { if (this.focusMode) scheduleHide(); });
+    dwell.addEventListener('mouseleave', () => { if (this.focusMode) scheduleHide(); });
+    on('focus-compile-btn', 'click', () => this.isCompiling ? this.stopCompile() : void this.compileCurrentFile());
+    on('focus-menu-btn', 'click', (ev: Event) => { ev.stopPropagation(); this.openMainMenu(ev.currentTarget as HTMLElement, false); });
+    on('focus-island-pill', 'mousedown', (ev: MouseEvent) => { if (ev.button === 0 && ev.detail === 1) bridge.invoke('window.startDrag').catch(() => {}); });
+    on('focus-island-pill', 'dblclick', () => this.setFocusMode(false));
+
+    window.addEventListener('mousedown', (ev) => {
+      const tgt = ev.target as Node;
+      if (this.activePopover && !this.activePopover.contains(tgt) && !this.activeSubmenu?.contains(tgt)) this.closePopovers();
+    });
+    this.paletteBackdrop.addEventListener('mousedown', (ev) => { if (ev.target === this.paletteBackdrop) this.closeCommandPalette(); });
+    this.paletteInput.addEventListener('input', () => { this.paletteSelIdx = 0; this.renderPaletteList(); });
+    this.paletteInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); this.closeCommandPalette(); }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); this.paletteSelIdx = Math.min(this.paletteFiltered.length - 1, this.paletteSelIdx + 1); this.renderPaletteList(); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); this.paletteSelIdx = Math.max(0, this.paletteSelIdx - 1); this.renderPaletteList(); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); const cmd = this.paletteFiltered[this.paletteSelIdx]; this.closeCommandPalette(); cmd?.run(); }
+    });
+    window.addEventListener('focus', () => void this.handleExternalChange());
+    window.addEventListener('resize', () => this.scheduleWorkspaceSnapshot());
+    window.addEventListener('beforeunload', () => void this.captureWorkspaceStateNow(true));
+
+    const modKeys: Record<string, () => void> = {
+      'k': () => this.openCommandPalette('commands'), 'p': () => this.openCommandPalette('files'),
+      'f': () => void this.openFindBar(false), 'h': () => void this.openFindBar(true),
+      's': () => void this.saveCurrentFile(), 'o': () => void this.openFileDialog(),
+      'n': () => void this.newDocument(false), 'w': () => void this.closeBuffer(),
+      't': () => void this.compileCurrentFile(), ',': () => void this.openSettings('general'),
+      "'": () => void this.triggerForwardSync(),
+      'shift+f': () => this.setFocusMode(!this.focusMode), 'shift+r': () => void this.toggleCollabDrawer(),
+      'shift+a': () => void this.toggleAgentDrawer(), 'shift+l': () => void this.openPreflightCheck(),
+      'shift+s': () => void this.saveFileAs(), 'shift+p': () => void this.openSeparatePdfWindow(true),
+      'shift+o': () => { this.settings.showOutline = !this.settings.showOutline; this.saveSettings(); this.updateSidebarVisibility(); },
+      'alt+m': () => void this.openCollabDrawer('comments', true), 'alt+b': () => void this.toggleBeamerMode(),
+    };
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        if (this.paletteBackdrop.classList.contains('visible')) return this.closeCommandPalette();
+        if (this.settingsModal?.isOpen()) return this.settingsModal.close();
+        if (this.findBar?.isOpen()) return this.findBar.close();
+        if (this.collabDrawer?.isVisible()) return this.collabDrawer.close();
+        if (this.agentDrawer?.isVisible()) return this.agentDrawer.close();
+        if (this.activePopover) return this.closePopovers();
+        if (this.focusMode && this.focusBarVisible) return this.setFocusBarVisible(false);
+      }
+      if (ev.key === 'F11') { ev.preventDefault(); this.setFocusMode(!this.focusMode); return; }
+      if (ev.ctrlKey && ev.key === 'Tab') { ev.preventDefault(); this.cycleBuffer(ev.shiftKey ? -1 : 1); return; }
+      if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && this.focusMode) { this.setFocusBarVisible(!this.focusBarVisible); return; }
+      if (ev.ctrlKey || ev.metaKey) {
+        const sig = `${ev.shiftKey ? 'shift+' : ''}${ev.altKey ? 'alt+' : ''}${ev.key.toLowerCase()}`;
+        const fn = modKeys[sig];
+        if (fn) { ev.preventDefault(); fn(); }
+      }
+    });
+
+    document.getElementById('editor-host')!.addEventListener('paste', async (ev) => {
+      const items = ev.clipboardData?.items;
+      if (items && bridge.isNative) {
+        for (const it of Array.from(items)) {
+          if (it.kind === 'file' && it.type.startsWith('image/')) {
+            const file = it.getAsFile(); if (!file) continue;
+            ev.preventDefault();
+            if (!this.currentFilePath) { this.showToast(tr(this.lang, 'toastSaveBeforePaste')); return; }
+            const ext = it.type.includes('jpeg') || it.type.includes('jpg') ? 'jpg' : it.type.includes('webp') ? 'webp' : 'png';
+            const b64 = await new Promise<string>((resolve) => {
+              const r = new FileReader();
+              r.onload = () => { const s = String(r.result || ''); resolve(s.slice(s.indexOf(',') + 1)); };
+              r.onerror = () => resolve('');
+              r.readAsDataURL(file);
+            });
+            if (!b64) return;
+            const res = await bridge.invoke<{ ok: boolean; relPath?: string; error?: string }>('file.saveClipboardImage', { docDir: this.getDocDir(), base64Data: b64, ext }).catch(() => ({ ok: false, error: 'RPC error' } as { ok: boolean; relPath?: string; error?: string }));
+            if (res.ok && res.relPath) { this.insertFigureSnippet(res.relPath); this.showToast(tr(this.lang, 'toastImgInserted', { path: res.relPath })); }
+            else if (res.error) this.showToast(res.error);
+            return;
+          }
+        }
+      }
+      const plain = ev.clipboardData?.getData('text/plain') || '', html = ev.clipboardData?.getData('text/html') || '';
+      if (!plain.includes('\t') && !/<table[\s>]/i.test(html)) return;
+      const { parseSpreadsheetClipboard, openTableWorkbench } = await import('./features/visual/tableEditor');
+      const rows = parseSpreadsheetClipboard(plain, html);
+      if (!rows) return;
+      ev.preventDefault();
+      const s = this.editor.view.state.selection.main;
+      openTableWorkbench({ initialRows: rows, onApply: (latex) => this.editor.replaceRangeAtomic(s.from, s.to, latex) });
+    });
+  }
+
+  public applySettingsToDom(): void {
+    const root = document.documentElement;
+    const fMap: Record<AppSettings['editorFontFamily'], string> = {
+      'editorial-sans': 'var(--font-editorial-sans)', 'editorial-serif': 'var(--font-editorial-serif)',
+      'geist-mono': 'var(--font-mono-geist)', 'jetbrains-mono': 'var(--font-mono-jb)', consolas: 'var(--font-mono-consolas)',
+    };
+    root.style.setProperty('--editor-font', fMap[this.settings.editorFontFamily] || 'var(--font-mono-geist)');
+    root.style.setProperty('--editor-size', `${this.settings.editorFontSize}px`);
+    root.style.setProperty('--editor-lh', String(this.settings.editorLineHeight));
+    root.style.setProperty('--focus-max-width', `${this.settings.focusMaxWidth}px`);
+    this.shellEl.classList.remove('editor-hybrid');
+    this.shellEl.classList.toggle('focus-warm', this.settings.focusPaperWarm);
+    this.shellEl.classList.toggle('no-hl-line', !this.settings.highlightCurrentLine);
+    this.shellEl.classList.toggle('reduce-motion', this.settings.reduceMotion);
+    root.classList.toggle('reduce-motion', this.settings.reduceMotion);
+    if (this.statusEngineBtn) this.statusEngineBtn.textContent = formatEngineLabel(this.settings.preferredEngine, this.lang);
+  }
+
+  public syncEditorSettings(): void {
+    if (!this.editor) return;
+    this.editor.setLineNumbersVisible(this.focusMode ? this.settings.focusShowLineNumbers : this.settings.showLineNumbers);
+    this.editor.setWordWrap(this.settings.wordWrap); this.editor.setAutoIndent(this.settings.autoIndent);
+    this.editor.setIndentWidth(this.settings.indentWidth); this.editor.setSpotlightEnabled(this.settings.spotlightEnabled);
+    this.editor.setTypewriterEnabled(this.settings.typewriterMode); this.editor.setAutoWrapEnabled(this.settings.autoWrapBrackets);
+    this.editor.setMathDisplayConfig(this.settings.liveMathMode, this.settings.mathPreviewEnabled);
+    this.editor.setCompletionMode(this.settings.completionMode); this.editor.setLanguage(this.lang);
+  }
+
+  public saveSettings(): void {
+    if (bridge.isNative) bridge.invoke('settings.save', this.settings as unknown as Record<string, unknown>).catch(() => {});
+  }
+
+  private updateSidebarVisibility(): void {
+    const inBeamer = Boolean(this.beamerCtrl?.isActive());
+    this.scopeBtn.style.display = inBeamer ? 'none' : ''; this.scopeRuleEl.style.display = inBeamer ? 'none' : '';
+    const show = inBeamer ? !this.focusMode : (this.settings.showOutline && !this.focusMode);
+    this.sidebarEl.classList.toggle('hidden', !show); this.sidebarBtn.classList.toggle('active', show);
+    this.sidebarBtn.setAttribute('aria-pressed', String(show));
+  }
+
+  public setFocusMode(enable: boolean): void {
+    this.focusMode = enable; this.closePopovers();
+    if (enable) { this.collabDrawer?.close(); this.agentDrawer?.close(); }
+    this.editor?.setReviewPresentationVisible(!enable);
+    if (enable && this.beamerCtrl?.isActive()) { this.beamerPausedByFocus = true; this.beamerCtrl.exit(); }
+    else if (!enable && this.beamerPausedByFocus) { this.beamerPausedByFocus = false; this.beamerCtrl?.enter(); }
+    this.shellEl.classList.toggle('focus-mode', enable); this.setFocusBarVisible(false);
+    this.syncEditorSettings(); this.updateSidebarVisibility(); this.renderBufferTabs();
+    this.contextChips.update(this.editor.view, enable); this.editor.focus();
+  }
+
+  public setFocusBarVisible(visible: boolean): void {
+    this.focusBarVisible = visible;
+    const shown = visible && this.focusMode;
+    this.focusTopbarEl.classList.toggle('visible', shown); (this.focusTopbarEl as any).inert = !shown;
+    if (shown) window.requestAnimationFrame(() => fitFocusName(this.focusFileSlotEl));
+  }
+
+  public setSectionScope(heading: OutlineHeading | null): void {
+    this.scopedHeading = heading;
+    document.getElementById('scope-label')!.textContent = heading ? heading.title : tr(this.lang, 'fullDoc');
+    this.scopeBtn.title = heading ? heading.title : tr(this.lang, 'scopeTitle');
+    this.scopeBannerEl.classList.toggle('visible', Boolean(heading));
+    if (heading) this.scopeBannerTextEl.textContent = tr(this.lang, 'scopeBannerPrefix', { title: heading.title, from: heading.line, to: heading.endLine });
+    this.editor.setSectionScope(heading ? { fromLine: heading.line, toLine: heading.endLine } : null);
+  }
+
+  private updateMaxIcons(maximized: boolean): void {
+    const svg = maximized ? ICONS.restore : ICONS.max, title = maximized ? (this.lang === 'en' ? 'Restore' : '还原') : (this.lang === 'en' ? 'Maximize' : '最大化');
+    this.maxBtn.innerHTML = svg; this.maxBtn.title = title; this.focusMaxBtn.innerHTML = svg; this.focusMaxBtn.title = title;
+  }
+  private updateDirtyUi(dirty: boolean): void { this.fileDirtyEl.style.display = dirty ? '' : 'none'; this.updateTitleUi(); this.renderBufferTabs(); }
+
+  private updateTitleUi(): void {
+    const base = this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || tr(this.lang, 'untitled') : tr(this.lang, 'untitled');
+    const dirty = Boolean(this.editor?.isDirty());
+    this.fileNameEl.textContent = base; this.focusFileSlotEl.dataset.name = base; this.focusFileSlotEl.title = base;
+    this.focusIslandDirtyEl.style.display = dirty ? '' : 'none'; fitFocusName(this.focusFileSlotEl);
+    this.pdfBtn.classList.toggle('primary-text', Boolean(this.currentPdfPath)); this.pdfBtn.classList.toggle('muted-text', !this.currentPdfPath);
+    this.pdfBtn.dataset.available = String(Boolean(this.currentPdfPath));
+    if (bridge.isNative) bridge.invoke('window.setTitle', { title: `${dirty ? '* ' : ''}${base} — TeXline` }).catch(() => {});
+  }
+
+  private syncFocusSectionPill(active: OutlineHeading | null): void {
+    const sec = active && !active.isPreamble ? `§ ${active.title}` : '';
+    this.focusIslandSecEl.textContent = sec;
+    this.focusIslandSepEl.style.display = sec ? '' : 'none'; this.focusIslandSecEl.style.display = sec ? '' : 'none';
+    fitFocusName(this.focusFileSlotEl);
+  }
+
+  private syncActiveOutlineRow(): void {
+    if (this.beamerCtrl?.isActive() || this.settings.sidebarTab !== 'sections') return;
+    const prev = this.sidebarListEl.querySelector<HTMLElement>('.sidebar-item.ol-sec.active');
+    if (prev) { prev.classList.remove('active'); prev.removeAttribute('aria-current'); }
+    if (!this.activeHeading) return;
+    const next = this.sidebarListEl.querySelector<HTMLElement>(`.sidebar-item.ol-sec[data-sec-key="${CSS.escape(`${this.currentFilePath.toLowerCase()}#${this.activeHeading.line}`)}"]`);
+    if (next) { next.classList.add('active'); next.setAttribute('aria-current', 'location'); }
+  }
+
+  private renderSidebar(): void {
+    if (this.beamerCtrl?.isActive()) return;
+    const l = this.lang, q = (this.sidebarFilterInput?.value || '').trim().toLowerCase();
+    this.sidebarListEl.innerHTML = '';
+    const empty = (key: Parameters<typeof tr>[1]) => { this.sidebarListEl.innerHTML = `<div class="sidebar-empty"><span>${tr(l, key)}</span></div>`; };
+
+    if (this.settings.sidebarTab === 'theorems') {
+      const thms = (this.articleStruct?.theorems || []).filter((t) => !q || t.displayKind.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.label.toLowerCase().includes(q));
+      if (!thms.length) return empty('emptyTheorems');
+      for (const t of thms) {
+        const b = document.createElement('button'); b.className = 'sidebar-item';
+        b.textContent = `${t.displayKind}${t.title ? ` · ${t.title}` : t.label ? ` (${t.label})` : ''}`; b.title = `L${t.startLine}`;
+        b.addEventListener('click', async () => { if (t.filePath && t.filePath.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(t.filePath); this.editor.jumpToLine(t.startLine, true); });
+        b.addEventListener('contextmenu', (ev) => { ev.preventDefault(); void this.pinTheoremObject(t); });
+        this.sidebarListEl.appendChild(b);
+      }
+      return;
+    }
+    if (this.settings.sidebarTab === 'files') {
+      const files = this.projectEntries.filter((e) => !e.isDir && (!q || e.relPath.toLowerCase().includes(q)));
+      if (!files.length) return empty('emptyFiles');
+      for (const f of files) {
+        const b = document.createElement('button'); b.className = `sidebar-item${f.fullPath.toLowerCase() === this.currentFilePath.toLowerCase() ? ' active' : ''}`;
+        b.textContent = f.relPath; b.title = f.fullPath; b.addEventListener('click', () => void this.openFileByPath(f.fullPath));
+        this.sidebarListEl.appendChild(b);
+      }
+      return;
+    }
+    if (this.settings.sidebarTab === 'labels') {
+      const lbls = this.cachedLabels.filter((x) => !q || x.name.toLowerCase().includes(q));
+      if (!lbls.length) return empty('emptyLabels');
+      for (const x of lbls) {
+        const b = document.createElement('button'); b.className = 'sidebar-item'; b.textContent = x.name; b.title = `L${x.line}`;
+        b.addEventListener('click', () => this.editor.jumpToLine(x.line, true)); this.sidebarListEl.appendChild(b);
+      }
+      return;
+    }
+
+    const allSecs = this.articleStruct?.sections.length ? this.articleStruct.sections : this.cachedHeadings.map((h) => ({ ...h, filePath: this.currentFilePath, isExternal: false, isAbstract: false }));
+    let n1 = 0, n2 = 0, n3 = 0;
+    const indexed = allSecs.map((h) => {
+      let idx = '';
+      if (!h.isPreamble && !h.isAbstract && !h.starred) {
+        if (h.level === 1) { n1++; n2 = 0; n3 = 0; idx = `${n1}`; }
+        else if (h.level === 2) { n1 ||= 1; n2++; n3 = 0; idx = `${n1}.${n2}`; }
+        else { n1 ||= 1; n2 ||= 1; n3++; idx = `${n1}.${n2}.${n3}`; }
+      }
+      return { h, idx };
+    }).filter(({ h }) => !q || h.title.toLowerCase().includes(q));
+    if (!indexed.length) {
+      if (!q) return empty('emptySections');
+      const div = document.createElement('div'); div.className = 'sidebar-empty';
+      div.innerHTML = `<span>${tr(l, 'emptySectionsFilter')}</span><button type="button" class="btn-link-muted" id="sb-clear-filter" style="padding:2px 0">${tr(l, 'clearFilter')}</button>`;
+      qs(div, '#sb-clear-filter').addEventListener('click', () => { this.sidebarFilterInput.value = ''; this.renderSidebar(); });
+      this.sidebarListEl.appendChild(div); return;
+    }
+    for (const { h, idx } of indexed) {
+      const b = document.createElement('button'), isAct = Boolean(this.activeHeading?.line === h.line && !h.isExternal);
+      b.dataset.secKey = `${(h.filePath || this.currentFilePath).toLowerCase()}#${h.line}`;
+      b.className = `sidebar-item ol-sec level-${h.level}${h.isPreamble ? ' ol-preamble' : ''}${isAct ? ' active' : ''}`;
+      if (isAct) b.setAttribute('aria-current', 'location');
+      const rawTitle = h.isPreamble ? tr(l, 'preambleLabel') : h.title;
+      b.title = `${rawTitle} (L${h.line})`;
+      b.innerHTML = `<span class="ol-title">${escHtml(h.isExternal ? `${rawTitle} ↗` : rawTitle)}</span><span class="ol-folio" aria-hidden="true"><span class="ol-index">${idx}</span><span class="ol-line">L${h.line}</span></span>`;
+      b.addEventListener('click', async () => { if (this.scopedHeading) this.setSectionScope(null); if (h.isExternal && h.filePath) await this.openFileByPath(h.filePath); this.editor.jumpToLine(h.line, true); });
+      this.sidebarListEl.appendChild(b);
+    }
+  }
+
+  public showToast(msg: string): void {
+    if (this.focusMode) return;
+    this.toastEl.textContent = msg; this.toastEl.classList.add('visible');
+    if (this.toastTimer) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove('visible'), 2200);
+  }
+
+  // ---- Multi-File In-Memory Buffers ----
+  private createEmptyBufferEntry(): OpenBuffer {
+    return {
+      id: `buf-${this.nextBufferSeq++}`, filePath: '', untitledSeq: this.nextUntitledSeq++, stateSnap: null,
+      lastKnownMtime: 0, lastKnownSha256: '', lastKnownHasBom: false, diagnostics: [], lspDiagnostics: [],
+      currentPdfPath: '', dirtySinceCompile: false, lastExternalSyncSnapshot: null, scopedHeading: null, isDropboxDoc: false,
+    };
+  }
+  private getActiveBuffer(): OpenBuffer | null { return this.openBuffers.find((b) => b.id === this.activeBufferId) || null; }
+  private isBufferDirty(buf: OpenBuffer): boolean {
+    return buf.id === this.activeBufferId ? Boolean(this.editor?.isDirty()) : Boolean(buf.stateSnap && buf.stateSnap.currentVersion !== buf.stateSnap.savedVersion);
+  }
+  private getBufferDisplayName(buf: OpenBuffer, dups?: Set<string>): { base: string; dirPrefix: string } {
+    if (!buf.filePath) return { base: `${tr(this.lang, 'untitled')}${buf.untitledSeq > 1 ? ` (${buf.untitledSeq})` : ''}`, dirPrefix: '' };
+    const parts = buf.filePath.split(/[\\/]/).filter(Boolean), base = parts[parts.length - 1] || tr(this.lang, 'untitled');
+    return { base, dirPrefix: dups?.has(base.toLowerCase()) && parts.length >= 2 ? `${parts[parts.length - 2]}/` : '' };
+  }
+  private syncActiveBufferMeta(captureEditor: boolean): void {
+    const cur = this.getActiveBuffer(); if (!cur) return;
+    Object.assign(cur, {
+      filePath: this.currentFilePath, lastKnownMtime: this.lastKnownMtime, lastKnownSha256: this.lastKnownSha256,
+      lastKnownHasBom: this.lastKnownHasBom, diagnostics: this.diagnostics, lspDiagnostics: this.lspDiagnostics,
+      currentPdfPath: this.currentPdfPath, dirtySinceCompile: this.dirtySinceCompile,
+      lastExternalSyncSnapshot: this.lastExternalSyncSnapshot, scopedHeading: this.scopedHeading, isDropboxDoc: this.isDropboxDoc,
+    });
+    if (captureEditor && this.editor) cur.stateSnap = this.editor.captureBufferState();
+  }
+
+  public renderBufferTabs(): void {
+    if (!this.bufferTabsEl) return;
+    const show = this.openBuffers.length >= 2 && !this.focusMode;
+    this.bufferTabsEl.classList.toggle('visible', show);
+    if (!show) { if (this.bufferTabsEl.childElementCount) this.bufferTabsEl.innerHTML = ''; return; }
+    const counts = new Map<string, number>();
+    for (const b of this.openBuffers) if (b.filePath) { const k = (b.filePath.split(/[\\/]/).pop() || '').toLowerCase(); counts.set(k, (counts.get(k) || 0) + 1); }
+    const dups = new Set([...counts.entries()].filter(([, v]) => v > 1).map(([k]) => k));
+    this.bufferTabsEl.innerHTML = '';
+    let activeEl: HTMLElement | null = null;
+    const closeTitle = tr(this.lang, 'tabCloseTitle');
+    for (const buf of this.openBuffers) {
+      const isAct = buf.id === this.activeBufferId, { base, dirPrefix } = this.getBufferDisplayName(buf, dups);
+      const tab = document.createElement('div');
+      tab.className = `buffer-tab${isAct ? ' active' : ''}`;
+      tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(isAct));
+      tab.dataset.bufferId = buf.id; tab.title = buf.filePath || base;
+      tab.innerHTML = `<span class="buffer-tab-name">${dirPrefix ? `<span class="buffer-tab-dir">${escHtml(dirPrefix)}</span>` : ''}${escHtml(base)}</span>${this.isBufferDirty(buf) ? '<span class="buffer-tab-dirty">*</span>' : ''}<button type="button" class="buffer-tab-close" title="${closeTitle}" aria-label="${closeTitle}">${ICONS.close}</button>`;
+      tab.querySelector('.buffer-tab-close')!.addEventListener('click', (ev) => { ev.stopPropagation(); void this.closeBuffer(buf.id); });
+      tab.addEventListener('click', () => { if (!isAct) void this.switchToBuffer(buf.id); });
+      tab.addEventListener('auxclick', (ev) => { if (ev.button === 1) { ev.preventDefault(); void this.closeBuffer(buf.id); } });
+      tab.addEventListener('mousedown', (ev) => { if (ev.button === 1) ev.preventDefault(); });
+      this.bufferTabsEl.appendChild(tab);
+      if (isAct) activeEl = tab;
+    }
+    activeEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  private applyCombinedDiagnostics(): void {
+    const seen = new Set(this.diagnostics.map((d) => `${d.line}:${d.severity}:${d.message}`));
+    const merged = [...this.diagnostics, ...this.lspDiagnostics.filter((d) => { const k = `${d.line}:${d.severity}:${d.message}`; return seen.has(k) ? false : (seen.add(k), true); })];
+    this.editor.setDiagnostics(merged);
+  }
+
+  private async activateBufferWithoutStash(target: OpenBuffer): Promise<void> {
+    this.closePopovers();
+    const gen = ++this.docGeneration;
+    this.activeBufferId = target.id;
+    Object.assign(this, {
+      currentFilePath: target.filePath, lastKnownMtime: target.lastKnownMtime, lastKnownSha256: target.lastKnownSha256,
+      lastKnownHasBom: target.lastKnownHasBom, diagnostics: target.diagnostics, lspDiagnostics: target.lspDiagnostics,
+      currentPdfPath: target.currentPdfPath, dirtySinceCompile: target.dirtySinceCompile,
+      lastExternalSyncSnapshot: target.lastExternalSyncSnapshot, isDropboxDoc: target.isDropboxDoc, lastCompileResult: null,
+    });
+    this.externalBannerEl.classList.remove('visible');
+    this.statusDiffBtn.style.display = this.lastExternalSyncSnapshot ? 'inline-flex' : 'none';
+    this.pdfBtn.classList.toggle('is-stale', this.dirtySinceCompile && Boolean(this.currentPdfPath));
+    const errN = this.diagnostics.filter((d) => d.severity === 'error').length;
+    this.problemBtn.style.display = errN ? '' : 'none'; this.focusErrBtn.style.display = errN ? '' : 'none';
+    if (errN) { this.problemBtn.textContent = tr(this.lang, 'errorPill', { n: errN > 99 ? '99+' : errN }); this.problemBtn.title = tr(this.lang, 'errorPillTitle', { n: errN }); }
+    this.welcomeView?.hide();
+    if (target.stateSnap) { this.editor.restoreBufferState(target.stateSnap); target.stateSnap = null; } else this.editor.resetDocument('', false);
+    this.setSectionScope(target.scopedHeading); this.applyCombinedDiagnostics();
+    if (bridge.isNative) {
+      bridge.invoke('file.watch', { path: this.currentFilePath }).catch(() => {});
+      bridge.invoke('window.notifyPdfStale', { stale: this.dirtySinceCompile && Boolean(this.currentPdfPath) }).catch(() => {});
+    }
+    this.updateDirtyUi(this.editor.isDirty()); this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.renderBufferTabs();
+    void this.collabDrawer?.loadForCurrentProject();
+    if (this.currentFilePath && bridge.isNative) {
+      const entries = await bridge.invoke<ProjectEntry[]>('project.listFiles', { dir: this.getDocDir() }).catch(() => this.projectEntries);
+      if (gen !== this.docGeneration) return;
+      this.projectEntries = entries;
+    }
+    const txt = this.editor.getText();
+    if (this.settings.autoDetectSlides && isBeamerText(txt) && !this.focusMode) await this.setBeamerMode(true);
+    else if (this.beamerCtrl?.isActive() && !isBeamerText(txt)) await this.setBeamerMode(false);
+    if (gen !== this.docGeneration) return;
+    await this.refreshArticleAndSymbols();
+    if (gen !== this.docGeneration) return;
+    this.renderSidebar(); this.editor.focus();
+    if (this.currentFilePath) void this.handleExternalChange();
+  }
+
+  public async switchToBuffer(bufferId: string): Promise<void> {
+    if (bufferId === this.activeBufferId) { this.welcomeView?.hide(); this.editor.focus(); return; }
+    const target = this.openBuffers.find((b) => b.id === bufferId); if (!target) return;
+    if (this.currentFilePath) void this.captureWorkspaceStateNow(false);
+    this.syncActiveBufferMeta(true);
+    await this.activateBufferWithoutStash(target);
+  }
+
+  public cycleBuffer(delta: 1 | -1): void {
+    if (this.openBuffers.length < 2) return;
+    const idx = this.openBuffers.findIndex((b) => b.id === this.activeBufferId);
+    void this.switchToBuffer(this.openBuffers[(idx + delta + this.openBuffers.length) % this.openBuffers.length].id);
+  }
+
+  public async closeBuffer(bufferId = this.activeBufferId): Promise<boolean> {
+    const idx = this.openBuffers.findIndex((b) => b.id === bufferId); if (idx < 0) return false;
+    const target = this.openBuffers[idx];
+    if (this.isBufferDirty(target) && !this.verifyMode) {
+      if (target.id !== this.activeBufferId) await this.switchToBuffer(target.id);
+      if (this.activeBufferId !== target.id) return false;
+      if (!(await this.confirmDiscardDirtyIfNeeded(this.getBufferDisplayName(target).base, target.id))) return false;
+    }
+    const liveIdx = this.openBuffers.findIndex((b) => b.id === bufferId); if (liveIdx < 0) return false;
+    const wasActive = target.id === this.activeBufferId, closedPath = target.filePath;
+    this.openBuffers.splice(liveIdx, 1);
+    if (closedPath) this.texlab?.didClose(closedPath);
+    if (!this.openBuffers.length) { const fresh = this.createEmptyBufferEntry(); this.openBuffers.push(fresh); await this.activateBufferWithoutStash(fresh); }
+    else if (wasActive) await this.activateBufferWithoutStash(this.openBuffers[Math.min(liveIdx, this.openBuffers.length - 1)]);
+    else this.renderBufferTabs();
+    return true;
+  }
+
+  private async requestWindowClose(): Promise<void> {
+    if (!this.verifyMode) {
+      for (const buf of [...this.openBuffers]) {
+        if (!this.openBuffers.some((b) => b.id === buf.id) || !this.isBufferDirty(buf)) continue;
+        if (buf.id !== this.activeBufferId) await this.switchToBuffer(buf.id);
+        if (this.activeBufferId !== buf.id) return;
+        if (!(await this.confirmDiscardDirtyIfNeeded(this.getBufferDisplayName(buf).base, buf.id))) return;
+      }
+    }
+    await this.captureWorkspaceStateNow(true);
+    bridge.invoke('window.close').catch(() => {});
+  }
+
+  private async confirmDiscardDirtyIfNeeded(fileLabel?: string, expectedBufferId = this.activeBufferId): Promise<boolean> {
+    if (this.verifyMode) return true;
+    const targetBuf = this.openBuffers.find((b) => b.id === expectedBufferId);
+    if (!targetBuf || !this.isBufferDirty(targetBuf)) return true;
+    const en = this.lang === 'en', name = escHtml(fileLabel || this.fileNameEl.textContent || tr(this.lang, 'untitled'));
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (v: boolean) => { if (!settled) { settled = true; modal.close(); resolve(v); } };
+      const modal = mountModal({
+        boxStyle: 'width:400px;height:auto;max-height:220px',
+        onClose: () => { if (!settled) { settled = true; resolve(false); } },
+        html: `<div class="wb-header"><strong class="wb-header-title">${en ? 'Unsaved Changes' : '未保存的更改'}</strong></div>
+          <div style="padding:16px 18px;font-size:13px;line-height:1.55;color:var(--ink-secondary)">${en ? `Save changes to "${name}" before closing?` : `是否要保存对“${name}”所做的更改？`}</div>
+          <div class="workbench-foot" style="justify-content:flex-end;gap:8px"><button type="button" class="btn-subtle" id="uc-cancel">${en ? 'Cancel' : '取消'}</button><button type="button" class="btn-subtle" id="uc-discard">${en ? "Don't Save" : '不保存'}</button><button type="button" class="btn-save" id="uc-save">${en ? 'Save' : '保存'}</button></div>`,
+      });
+      qs(modal.box, '#uc-cancel').addEventListener('click', () => done(false));
+      qs(modal.box, '#uc-discard').addEventListener('click', () => done(true));
+      qs(modal.box, '#uc-save').addEventListener('click', async () => {
+        if (this.activeBufferId !== expectedBufferId) {
+          if (!this.openBuffers.some((b) => b.id === expectedBufferId)) { done(false); return; }
+          await this.switchToBuffer(expectedBufferId);
+          if (this.activeBufferId !== expectedBufferId) { done(false); return; }
+        }
+        const savedOk = await this.saveCurrentFile();
+        done(savedOk && this.activeBufferId === expectedBufferId && !this.editor.isDirty());
+      });
+    });
+  }
+
+  async newDocument(showWelcome = false): Promise<void> {
+    const curBuf = this.getActiveBuffer();
+    if (!showWelcome && curBuf && !this.currentFilePath && !this.editor.isDirty() && !this.editor.getText()) { this.welcomeView?.hide(); this.editor.focus(); return; }
+    await this.captureWorkspaceStateNow(true);
+    if (!showWelcome) { this.syncActiveBufferMeta(true); const next = this.createEmptyBufferEntry(); this.openBuffers.push(next); this.activeBufferId = next.id; }
+    else if (curBuf) { if (!(await this.confirmDiscardDirtyIfNeeded())) return; curBuf.filePath = ''; curBuf.stateSnap = null; }
+    this.docGeneration++;
+    if (bridge.isNative) bridge.invoke('file.watch', { path: '' }).catch(() => {});
+    Object.assign(this, { currentFilePath: '', currentPdfPath: '', lastKnownMtime: 0, lastKnownSha256: '', lastKnownHasBom: false, diagnostics: [], lspDiagnostics: [], lastCompileResult: null, lastExternalSyncSnapshot: null, isDropboxDoc: false, dirtySinceCompile: false });
+    this.statusDiffBtn.style.display = 'none'; this.externalBannerEl.classList.remove('visible');
+    this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.pdfBtn.classList.remove('is-stale');
+    this.setSectionScope(null); this.editor.resetDocument('', false); this.syncActiveBufferMeta(false);
+    void this.collabDrawer?.loadForCurrentProject();
+    this.updateTitleUi(); this.renderBufferTabs(); this.statusMsgEl.textContent = tr(this.lang, 'ready');
+    if (showWelcome) void this.showWelcome(); else { this.welcomeView?.hide(); this.editor.focus(); }
+  }
+
+  async openFileDialog(): Promise<void> {
+    if (!bridge.isNative) return;
+    const res = await bridge.invoke<{ path: string }>('file.openDialog');
+    if (res.path) await this.openFileByPath(res.path);
+  }
+
+  private async hydrateReviewDecorationsLazy(filePath: string, gen: number): Promise<void> {
+    if (!bridge.isNative || !filePath) return;
+    const docDir = filePath.replace(/[\\/][^\\/]+$/, '');
+    const rel = filePath.slice(docDir.length + 1).replace(/\\/g, '/');
+    const [{ ReviewStore }, { resolveTextAnchor }] = await Promise.all([
+      import('./features/collaboration/reviewStore'),
+      import('./features/collaboration/reviewModel'),
+    ]);
+    if (gen !== this.docGeneration || this.collabDrawer) return;
+    const store = new ReviewStore(); store.setDocDir(docDir);
+    if (!(await store.loadAll()) || gen !== this.docGeneration || this.collabDrawer) return;
+    const docText = this.editor.getText();
+    const activeSug = store.suggestions
+      .filter((s) => s.status === 'pending' && s.anchor.docRelPath === rel)
+      .map((s) => ({ s, r: resolveTextAnchor(docText, s.anchor) }))
+      .filter(({ r }) => r.status === 'anchored')
+      .map(({ s, r }) => ({ id: s.id, from: r.from, to: r.to, oldText: s.oldText, replacement: s.replacement, source: s.source, author: s.actor.display, note: s.note }));
+    const activeCmt = store.threads
+      .filter((t) => t.anchor.docRelPath === rel)
+      .map((t) => ({ t, r: resolveTextAnchor(docText, t.anchor) }))
+      .filter(({ r }) => r.status === 'anchored')
+      .map(({ t, r }) => ({ id: t.id, from: r.from, to: r.to, resolved: t.resolved, author: t.actor.display, count: 1 + t.replies.length }));
+    this.editor.setReviewItems(activeSug, activeCmt, null);
+    this.updateReviewStatusBadge(
+      store.threads.filter((t) => !t.resolved && (!rel || t.anchor.docRelPath === rel)).length,
+      store.suggestions.filter((s) => s.status === 'pending' && (!rel || s.anchor.docRelPath === rel)).length,
+    );
+  }
+
+  private async finishFileHydration(filePath: string, content: string, existingPdf: string, gen: number): Promise<void> {
+    if (gen !== this.docGeneration) return;
+    bridge.invoke('file.watch', { path: filePath }).catch(() => {});
+    const [projEntries, dbx] = await Promise.all([
+      bridge.invoke<ProjectEntry[]>('project.listFiles', { dir: filePath.replace(/[\\/][^\\/]+$/, '') }).catch(() => []),
+      bridge.invoke<{ isDropbox: boolean }>('file.isDropboxPath', { path: filePath }).catch(() => ({ isDropbox: false })),
+    ]);
+    if (gen !== this.docGeneration) return;
+    this.projectEntries = projEntries; this.isDropboxDoc = Boolean(dbx?.isDropbox);
+    this.dirtySinceCompile = false; this.pdfBtn.classList.remove('is-stale'); this.currentPdfPath = existingPdf || '';
+    this.syncActiveBufferMeta(false);
+    if (this.collabDrawer) void this.collabDrawer.loadForCurrentProject();
+    else void this.hydrateReviewDecorationsLazy(filePath, gen);
+    void this.ensureTexlab().then((t) => t.didOpen(filePath, content)).catch(() => {});
+    await this.refreshArticleAndSymbols();
+    if (gen !== this.docGeneration) return;
+    this.renderSidebar();
+    if (this.settings.autoDetectSlides && isBeamerText(content) && !this.focusMode) await this.setBeamerMode(true);
+    else if (this.beamerCtrl?.isActive() && !isBeamerText(content)) await this.setBeamerMode(false);
+    if (gen !== this.docGeneration) return;
+    this.updateTitleUi(); bridge.invoke('window.notifyPdfStale', { stale: false }).catch(() => {});
+
+    const saved = !this.verifyMode && this.settings.rememberWorkspaceLayout ? this.workspaceMemory?.get(filePath) : null;
+    const wantFold = saved?.preambleFolded !== undefined ? saved.preambleFolded : this.settings.autoFoldPreamble;
+    if (wantFold && !isBeamerText(content)) this.editor.setPreambleFolded(true);
+    if (saved) {
+      if (saved.editorBounds) bridge.invoke('window.setBounds', { target: 'editor', ...saved.editorBounds }).catch(() => {});
+      if (saved.cursorLine && saved.cursorLine > 1) this.editor.setCursorPosition(saved.cursorLine, saved.cursorCol || 0);
+      if (typeof saved.editorScrollTop === 'number' && saved.editorScrollTop > 0) window.requestAnimationFrame(() => { if (gen === this.docGeneration) this.editor.setScrollTop(saved.editorScrollTop!); });
+    }
+    const shouldOpenPdf = saved?.pdfOpen ?? this.settings.openPdfOnStart;
+    if (shouldOpenPdf && this.currentPdfPath && !this.verifyMode) {
+      await this.openSeparatePdfWindow(false);
+      if (gen !== this.docGeneration) return;
+      if (saved?.pdfBounds) bridge.invoke('window.setBounds', { target: 'pdf', ...saved.pdfBounds }).catch(() => {});
+      if (saved && (saved.pdfPage || saved.pdfScrollTop || saved.pdfScale)) {
+        bridge.invoke('window.pdfRestoreState', { pdfPage: saved.pdfPage, pdfScrollTop: saved.pdfScrollTop, pdfFitMode: saved.pdfFitMode, pdfScale: saved.pdfScale }).catch(() => {});
+      }
+    }
+  }
+
+  async openFileByPath(filePath: string, opts?: { forceReload?: boolean }): Promise<boolean> {
+    if (!bridge.isNative) return false;
+    const existing = this.openBuffers.find((b) => b.filePath?.toLowerCase() === filePath.toLowerCase());
+    if (existing && !opts?.forceReload) {
+      if (existing.id !== this.activeBufferId) await this.switchToBuffer(existing.id);
+      else { this.welcomeView?.hide(); this.editor.focus(); }
+      return true;
+    }
+    if (existing && opts?.forceReload) {
+      if (existing.id !== this.activeBufferId) await this.switchToBuffer(existing.id);
+      if (!(await this.confirmDiscardDirtyIfNeeded(this.getBufferDisplayName(existing).base, existing.id))) return false;
+    }
+    const gen = ++this.docGeneration;
+    try {
+      if (this.currentFilePath && this.currentFilePath.toLowerCase() !== filePath.toLowerCase()) { await this.captureWorkspaceStateNow(true); if (gen !== this.docGeneration) return false; }
+      const res = await bridge.invoke<PreloadedDoc>('file.read', { path: filePath });
+      if (gen !== this.docGeneration) return false;
+      const canon = this.openBuffers.find((b) => b.filePath?.toLowerCase() === res.path.toLowerCase());
+      if (canon && !opts?.forceReload) { await this.switchToBuffer(canon.id); return true; }
+      const curBuf = this.getActiveBuffer();
+      const pristine = Boolean(!canon && curBuf && this.openBuffers.length === 1 && !curBuf.filePath && !this.editor.isDirty() && !this.editor.getText());
+      if (canon) { this.activeBufferId = canon.id; canon.stateSnap = null; }
+      else if (pristine && curBuf) { curBuf.filePath = res.path; curBuf.stateSnap = null; }
+      else { this.syncActiveBufferMeta(true); const nb = this.createEmptyBufferEntry(); nb.filePath = res.path; this.openBuffers.push(nb); this.activeBufferId = nb.id; }
+
+      this.welcomeView?.hide();
+      this.currentFilePath = res.path; this.lastKnownMtime = 0; this.lastKnownSha256 = ''; this.lastKnownHasBom = false; this.applyDiskMeta(res);
+      this.diagnostics = []; this.lspDiagnostics = []; this.lastCompileResult = null; this.lastExternalSyncSnapshot = null;
+      this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.statusDiffBtn.style.display = 'none';
+      this.externalBannerEl.classList.remove('visible'); this.setSectionScope(null);
+
+      const saved = !this.verifyMode && this.settings.rememberWorkspaceLayout ? this.workspaceMemory?.get(res.path) : null;
+      const shouldFold = saved?.preambleFolded !== undefined ? saved.preambleFolded && !isBeamerText(res.content) : this.settings.autoFoldPreamble && !isBeamerText(res.content);
+      this.editor.resetDocument(res.content, shouldFold); this.syncActiveBufferMeta(false); this.renderBufferTabs(); this.updateTitleUi();
+      this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.editor.focus();
+      this.recordRecentFile(res.path);
+      await this.finishFileHydration(res.path, res.content, res.existingPdf || '', gen);
+      return true;
+    } catch (e: any) { if (gen === this.docGeneration) this.showToast(tr(this.lang, 'toastOpenErr', { err: e.message || e })); return false; }
+  }
+
+  private async saveCurrentFileDetailed(silent = false): Promise<{ ok: boolean; docGen: number; savedVersion: number; filePath: string }> {
+    if (!this.currentFilePath) { const ok = await this.saveFileAs(); return { ok, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }; }
+    if (!bridge.isNative) return { ok: false, docGen: this.docGeneration, savedVersion: -1, filePath: '' };
+    try {
+      const saveGen = this.docGeneration, saveVer = this.editor.getDocVersion(), targetPath = this.currentFilePath;
+      const res = await bridge.invoke<{ ok: boolean; conflict?: boolean; sha256?: string; stat?: { mtimeMs?: number } }>('file.write', {
+        path: targetPath, content: this.editor.getText(), expectedSha256: this.lastKnownSha256, preserveBom: this.lastKnownHasBom,
+      });
+      if (saveGen !== this.docGeneration || targetPath !== this.currentFilePath) return { ok: false, docGen: saveGen, savedVersion: saveVer, filePath: targetPath };
+      if (res.conflict) {
+        this.externalBannerEl.classList.add('visible');
+        this.showToast(this.lang === 'en' ? 'File changed on disk before save — review external changes first' : '保存前检测到磁盘文件已被外部修改，请先审核合并');
+        void this.handleExternalChange();
+        return { ok: false, docGen: saveGen, savedVersion: saveVer, filePath: targetPath };
+      }
+      this.lastKnownMtime = res.stat?.mtimeMs || Date.now(); if (res.sha256) this.lastKnownSha256 = res.sha256;
+      this.editor.markSavedVersion(saveVer); this.syncActiveBufferMeta(false); this.texlab?.didSave(targetPath);
+      this.externalBannerEl.classList.remove('visible');
+      if (!silent) this.statusMsgEl.textContent = tr(this.lang, 'saved');
+      if (!silent && this.settings.autoCompileMode === 'onSave' && !this.isCompiling) void this.compileCurrentFile(false);
+      return { ok: true, docGen: saveGen, savedVersion: saveVer, filePath: targetPath };
+    } catch (e: any) {
+      this.showToast(tr(this.lang, 'toastSaveErr', { err: e.message || e }));
+      return { ok: false, docGen: this.docGeneration, savedVersion: -1, filePath: '' };
+    }
+  }
+  async saveCurrentFile(silent = false): Promise<boolean> { return (await this.saveCurrentFileDetailed(silent)).ok; }
+
+  async saveFileAs(): Promise<boolean> {
+    if (!bridge.isNative) return false;
+    const startGen = this.docGeneration, prevPath = this.currentFilePath;
+    const picked = await bridge.invoke<{ path: string }>('file.saveDialog', { defaultName: this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex' : 'untitled.tex' });
+    if (!picked.path || startGen !== this.docGeneration) return false;
+    const conflictBuf = this.openBuffers.find((b) => b.id !== this.activeBufferId && b.filePath.toLowerCase() === picked.path.toLowerCase());
+    if (conflictBuf && this.isBufferDirty(conflictBuf) && !this.verifyMode) {
+      const en = this.lang === 'en', cname = escHtml(this.getBufferDisplayName(conflictBuf).base);
+      const allowOverwrite = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const done = (v: boolean) => { if (!settled) { settled = true; modal.close(); resolve(v); } };
+        const modal = mountModal({
+          boxStyle: 'width:400px;height:auto;max-height:220px',
+          onClose: () => { if (!settled) { settled = true; resolve(false); } },
+          html: `<div class="wb-header"><strong class="wb-header-title">${en ? 'Overwrite Open Tab' : '覆盖已打开标签'}</strong></div>
+            <div style="padding:16px 18px;font-size:13px;line-height:1.55;color:var(--ink-secondary)">${en ? `"${cname}" is already open with unsaved edits. Overwrite it?` : `“${cname}”已在另一个标签页打开且有未保存修改，确定覆盖？`}</div>
+            <div class="workbench-foot" style="justify-content:flex-end;gap:8px"><button type="button" class="btn-subtle" id="ov-cancel">${en ? 'Cancel' : '取消'}</button><button type="button" class="btn-save" id="ov-ok">${en ? 'Overwrite' : '覆盖'}</button></div>`,
+        });
+        qs(modal.box, '#ov-cancel').addEventListener('click', () => done(false));
+        qs(modal.box, '#ov-ok').addEventListener('click', () => done(true));
+      });
+      if (!allowOverwrite || startGen !== this.docGeneration) return false;
+    }
+    try {
+      const saveVer = this.editor.getDocVersion(), snapshot = this.editor.getText();
+      const existingRd = await bridge.invoke<{ sha256?: string }>('file.read', { path: picked.path }).catch(() => null);
+      if (startGen !== this.docGeneration) return false;
+      const wr = await bridge.invoke<{ ok: boolean; conflict?: boolean; sha256?: string; stat?: { mtimeMs?: number } }>('file.write', {
+        path: picked.path, content: snapshot, expectedSha256: existingRd?.sha256 || '__ABSENT__', preserveBom: this.lastKnownHasBom,
+      });
+      if (startGen !== this.docGeneration || !wr?.ok || wr.conflict) {
+        if (wr?.conflict) this.showToast(this.lang === 'en' ? 'Destination file changed during Save As — try again' : '另存为期间目标文件发生变化，请重试');
+        return false;
+      }
+      this.currentFilePath = picked.path; this.lastKnownMtime = wr.stat?.mtimeMs || Date.now(); this.lastKnownSha256 = wr.sha256 || '';
+      this.editor.markSavedVersion(saveVer); this.externalBannerEl.classList.remove('visible');
+      this.openBuffers = this.openBuffers.filter((b) => b.id === this.activeBufferId || b.filePath.toLowerCase() !== picked.path.toLowerCase());
+      this.syncActiveBufferMeta(false); this.renderBufferTabs();
+      void this.texlab?.didOpen(picked.path, snapshot);
+      bridge.invoke('file.watch', { path: picked.path }).catch(() => {});
+      if (!prevPath) await this.collabDrawer?.migrateUntitledToSaved(this.getDocDir(), this.getDocRelPath());
+      else void this.collabDrawer?.loadForCurrentProject();
+      this.updateTitleUi(); this.statusMsgEl.textContent = tr(this.lang, 'saved');
+      return true;
+    } catch (e: any) { this.showToast(tr(this.lang, 'toastSaveErr', { err: e.message || e })); return false; }
+  }
+
+  private async handleExternalChange(_notifiedMtime?: number): Promise<void> {
+    if (!bridge.isNative || !this.currentFilePath) return;
+    if (this.externalSyncLock) { this.pendingExternalRecheck = true; return; }
+    this.externalSyncLock = true;
+    try {
+      do {
+        this.pendingExternalRecheck = false;
+        const p = this.currentFilePath, snapBufId = this.activeBufferId, snapGen = this.docGeneration; if (!p) break;
+        const rd = await bridge.invoke<PreloadedDoc>('file.read', { path: p });
+        if (this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || p !== this.currentFilePath) break;
+        const curText = this.editor.getText(), snapVer = this.editor.getDocVersion();
+        if (rd.content === curText) { this.applyDiskMeta(rd); continue; }
+        const { computeLineDiffHunks } = await import('./features/collaboration/hunkDiff');
+        if (this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || p !== this.currentFilePath || this.editor.getDocVersion() !== snapVer) {
+          if (this.activeBufferId === snapBufId && this.docGeneration === snapGen) this.pendingExternalRecheck = true;
+          break;
+        }
+        const diff = computeLineDiffHunks(curText, rd.content);
+        if (!this.editor.isDirty()) {
+          this.lastKnownMtime = rd.stat?.mtimeMs || Date.now(); this.applyDiskMeta(rd);
+          this.editor.applyExternalSync(rd.content, true);
+          this.lastExternalSyncSnapshot = { filePath: p, syncVersion: this.editor.getDocVersion(), prevText: curText, nextText: rd.content, added: diff.addedLines, removed: diff.removedLines };
+          this.externalBannerEl.classList.remove('visible'); this.dirtySinceCompile = true;
+          if (this.currentPdfPath) { this.pdfBtn.classList.add('is-stale'); bridge.invoke('window.notifyPdfStale', { stale: true }).catch(() => {}); }
+          this.statusMsgEl.textContent = tr(this.lang, 'extSyncedStatus', { add: diff.addedLines, del: diff.removedLines });
+          this.statusDiffBtn.textContent = tr(this.lang, 'extReviewDiff'); this.statusDiffBtn.style.display = 'inline-flex';
+          void this.refreshArticleAndSymbols();
+          if (this.beamerCtrl?.isActive()) this.beamerCtrl.refreshFrames();
+          if ((this.settings.autoCompileMode === 'onSave' || this.settings.autoCompileMode === 'onPause') && !this.isCompiling) void this.compileCurrentFile(false);
+        } else {
+          document.getElementById('ext-banner-text')!.textContent = tr(this.lang, 'extBannerDirty', { add: diff.addedLines, del: diff.removedLines });
+          this.externalBannerEl.classList.add('visible');
+        }
+      } while (this.pendingExternalRecheck);
+    } catch { /* transient lock */ } finally { this.externalSyncLock = false; }
+  }
+
+  public async openLastExternalSyncReview(): Promise<void> {
+    const snap = this.lastExternalSyncSnapshot;
+    if (!snap || snap.filePath !== this.currentFilePath || this.editor.getDocVersion() !== snap.syncVersion) {
+      this.lastExternalSyncSnapshot = null; this.statusDiffBtn.style.display = 'none'; return;
+    }
+    const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
+    openExternalMergeModal({
+      fileName: snap.filePath.split(/[\\/]/).pop() || snap.filePath, currentText: snap.prevText, diskText: snap.nextText, mode: 'review-synced',
+      onJumpToLine: (ln) => this.editor.jumpToLine(ln, true),
+      onApplyMerged: (merged) => { if (snap.filePath === this.currentFilePath && this.editor.getDocVersion() === snap.syncVersion && merged !== this.editor.getText()) this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged); },
+    });
+  }
+
+  private schedulePauseAutoCompile(): void {
+    if (this.pauseCompileTimer) { window.clearTimeout(this.pauseCompileTimer); this.pauseCompileTimer = null; }
+    if (this.settings.autoCompileMode !== 'onPause' || !this.currentFilePath || this.verifyMode) return;
+    this.pauseCompileTimer = window.setTimeout(() => {
+      this.pauseCompileTimer = null;
+      if (!this.isCompiling && !this.editor.view.composing && this.editor.isDirty() && !this.externalBannerEl.classList.contains('visible')) void this.compileCurrentFile(false);
+    }, 1600);
+  }
+  private scheduleWorkspaceSnapshot(): void {
+    if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || this.verifyMode || !this.workspaceMemory) return;
+    if (this.workspaceSaveTimer) window.clearTimeout(this.workspaceSaveTimer);
+    this.workspaceSaveTimer = window.setTimeout(() => { this.workspaceSaveTimer = null; void this.captureWorkspaceStateNow(false); }, 650);
+  }
+  public async captureWorkspaceStateNow(flush = false): Promise<void> {
+    if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || !bridge.isNative || this.verifyMode || !this.workspaceMemory) return;
+    const pos = this.editor.getCurrentLineCol();
+    const [edB, pdfB] = await Promise.all([
+      bridge.invoke<WindowBounds & { open?: boolean }>('window.getBounds', { target: 'editor' }).catch(() => null),
+      bridge.invoke<WindowBounds & { open?: boolean }>('window.getBounds', { target: 'pdf' }).catch(() => null),
+    ]);
+    this.workspaceMemory.patch(this.currentFilePath, {
+      editorBounds: edB?.open ? { x: edB.x, y: edB.y, width: edB.width, height: edB.height, maximized: edB.maximized } : undefined,
+      pdfBounds: pdfB?.open ? { x: pdfB.x, y: pdfB.y, width: pdfB.width, height: pdfB.height, maximized: pdfB.maximized } : undefined,
+      pdfOpen: Boolean(pdfB?.open), editorScrollTop: Math.round(this.editor.getScrollTop()), cursorLine: pos.line, cursorCol: pos.col, preambleFolded: this.editor.isPreambleFolded(),
+    });
+    if (flush) await this.workspaceMemory.flush();
+  }
+
+  async openSeparatePdfWindow(focus = true): Promise<void> {
+    if (!bridge.isNative) return;
+    if (!this.currentPdfPath) { this.showToast(tr(this.lang, 'toastCompileFirst')); return; }
+    await bridge.invoke('window.openPdf', { pdfPath: this.currentPdfPath, title: this.currentPdfPath.split(/[\\/]/).pop() || 'PDF', focus });
+  }
+
+  // ---- Compile & SyncTeX ----
+  private setCompileUi(busy: boolean): void {
+    this.compileMainBtn.classList.toggle('is-compiling', busy);
+    this.compileMainBtn.innerHTML = busy ? ICONS.stop : ICONS.play;
+    this.compileMainBtn.title = tr(this.lang, busy ? 'stopTitle' : 'compileTitle');
+    const fc = document.getElementById('focus-compile-btn');
+    if (fc) { fc.innerHTML = this.compileMainBtn.innerHTML; fc.title = this.compileMainBtn.title; }
+  }
+
+  async compileCurrentFile(openPdfAfter = true): Promise<CompileDoneEvent | null> {
+    if (this.isCompiling) return null;
+    if (this.externalBannerEl.classList.contains('visible')) { this.showToast(this.lang === 'en' ? 'Resolve external file changes before typesetting' : '请先处理顶部提示的外部文件改动后再编译'); return null; }
+    this.isCompiling = true;
+    const saveRes = await this.saveCurrentFileDetailed(true);
+    if (!saveRes.ok || !saveRes.filePath) { this.isCompiling = false; this.setCompileUi(false); return null; }
+    this.activeCompileGen = saveRes.docGen; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
+    this.setCompileUi(true); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
+    this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.statusMsgEl.textContent = tr(this.lang, 'compiling');
+    let resolverRef: ((ev: CompileDoneEvent) => void) | null = null;
+    const donePromise = new Promise<CompileDoneEvent>((r) => { resolverRef = r; this.compileDoneResolvers.push(r); });
+    try {
+      const startRes = await bridge.invoke<{ started?: boolean }>('tex.compile', { filePath: this.activeCompilePath, engine: this.settings.preferredEngine, writeBack: this.isDropboxDoc ? this.dropboxWriteBack : true });
+      if (startRes?.started === false) {
+        if (resolverRef) this.compileDoneResolvers.splice(this.compileDoneResolvers.indexOf(resolverRef), 1);
+        this.isCompiling = false; this.setCompileUi(false); this.statusMsgEl.textContent = tr(this.lang, 'ready'); return null;
+      }
+    } catch (e: any) {
+      if (resolverRef) this.compileDoneResolvers.splice(this.compileDoneResolvers.indexOf(resolverRef), 1);
+      this.isCompiling = false; this.setCompileUi(false); this.statusMsgEl.textContent = tr(this.lang, 'compileStartErr', { err: e.message || e }); return null;
+    }
+    const res = await donePromise;
+    if (res.ok && res.pdfPath && openPdfAfter && this.docGeneration === saveRes.docGen && this.currentFilePath === saveRes.filePath) await this.openSeparatePdfWindow(false);
+    return res;
+  }
+  stopCompile(): void { if (bridge.isNative) bridge.invoke('tex.stop').catch(() => {}); }
+
+  public async cleanCacheAndRebuild(): Promise<void> {
+    if (!bridge.isNative || !this.currentFilePath || this.isCompiling) return;
+    const r = await bridge.invoke<{ ok: boolean; error?: string }>('tex.cleanCache', { docDir: this.getDocDir() }).catch(() => ({ ok: false, error: 'RPC error' } as { ok: boolean; error?: string }));
+    if (!r.ok && r.error) { this.showToast(r.error); return; }
+    this.statusMsgEl.textContent = tr(this.lang, 'toastCacheCleaned');
+    await this.compileCurrentFile(true);
+  }
+
+  private handleCompileDone(ev: CompileDoneEvent): void {
+    const { activeCompileGen: cGen, activeCompilePath: cPath, activeCompileVersion: cVer } = this;
+    this.isCompiling = false; this.setCompileUi(false);
+    const sameDoc = (!cPath || this.currentFilePath === cPath) && (cGen < 0 || this.docGeneration === cGen);
+    if (!sameDoc) {
+      const bg = cPath ? this.openBuffers.find((b) => b.filePath.toLowerCase() === cPath.toLowerCase()) : null;
+      if (bg) { bg.diagnostics = ev.diagnostics || []; if (ev.ok && ev.pdfPath) { bg.currentPdfPath = ev.pdfPath; bg.dirtySinceCompile = false; } }
+      for (const r of this.compileDoneResolvers.splice(0)) r(ev);
+      return;
+    }
+    const unchanged = cVer < 0 || this.editor.getDocVersion() === cVer;
+    this.lastCompileResult = ev; this.fullCompileLog = ev.log || this.fullCompileLog;
+    if (unchanged) { this.diagnostics = ev.diagnostics || []; this.applyCombinedDiagnostics(); }
+    const errors = (ev.diagnostics || []).filter((d) => d.severity === 'error'), warns = (ev.diagnostics || []).filter((d) => d.severity === 'warning');
+    const sec = (ev.durationMs / 1000).toFixed(1);
+    if (ev.cancelled) this.statusMsgEl.textContent = tr(this.lang, 'compileStopped');
+    else if (ev.ok && ev.pdfPath) {
+      this.currentPdfPath = ev.pdfPath; this.dirtySinceCompile = !unchanged;
+      this.pdfBtn.classList.toggle('is-stale', !unchanged);
+      bridge.invoke('window.notifyPdfStale', { stale: !unchanged }).catch(() => {});
+      this.syncActiveBufferMeta(false); this.updateTitleUi();
+      if (this.beamerCtrl?.isActive()) this.beamerCtrl.loadVerifiedPdf(ev.pdfPath).catch(() => {});
+      if (this.pinnedRef?.isOpen()) {
+        const tgt = this.pinnedRef.getTarget();
+        void import('./features/article/articleManager').then(({ findTheoremAtLine }) => this.pinnedRef?.refreshAfterCompile(ev.pdfPath, tgt ? findTheoremAtLine(this.articleStruct, tgt.filePath, tgt.startLine) : null).catch(() => {}));
+      }
+      const eng = formatEngineLabel(ev.engine, this.lang);
+      this.statusMsgEl.textContent = warns.length ? tr(this.lang, 'compileDoneWarn', { engine: eng, sec, w: warns.length }) : tr(this.lang, 'compileDone', { engine: eng, sec });
+      if (this.settings.autoHideOutput) this.diagDrawerEl.classList.remove('visible');
+    } else {
+      const n = Math.max(1, errors.length);
+      this.statusMsgEl.textContent = errors.length ? tr(this.lang, 'compileFailedN', { n: errors.length }) : tr(this.lang, 'compileFailed');
+      this.problemBtn.textContent = tr(this.lang, 'errorPill', { n: n > 99 ? '99+' : n });
+      this.problemBtn.title = tr(this.lang, 'errorPillTitle', { n });
+      this.problemBtn.style.display = ''; this.focusErrBtn.style.display = '';
+      if (!this.focusMode) { this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); }
+    }
+    for (const r of this.compileDoneResolvers.splice(0)) r(ev);
+  }
+
+  private renderDiagBody(): void {
+    const l = this.lang; this.diagBodyEl.innerHTML = '';
+    if (this.diagTabMode === 'log') {
+      const pre = document.createElement('pre'); pre.className = 'diag-raw-log'; pre.textContent = this.fullCompileLog || tr(l, 'diagNoLog');
+      this.diagBodyEl.appendChild(pre); this.diagBodyEl.scrollTop = this.diagBodyEl.scrollHeight; return;
+    }
+    if (!this.diagnostics.length) { this.diagBodyEl.innerHTML = `<div style="padding:10px;color:var(--ink-muted);">${tr(l, 'diagEmpty')}</div>`; return; }
+    for (const d of this.diagnostics) {
+      const row = document.createElement('button'), hint = explainTexDiagnostic(d.message, l);
+      row.className = 'diag-item';
+      row.innerHTML = `<span class="${d.severity === 'error' ? 'diag-badge-err' : 'diag-badge-warn'}">${tr(l, d.severity === 'error' ? 'diagErr' : 'diagWarn')}</span><span class="diag-line">${d.line > 0 ? tr(l, 'diagLine', { n: d.line }) : '—'}</span><span class="diag-msg-col"><span>${escHtml(d.message)}</span>${hint ? `<span class="diag-hint-sub">${hint}</span>` : ''}</span>`;
+      row.addEventListener('click', () => { if (d.line > 0) this.editor.jumpToLine(d.line, true); });
+      this.diagBodyEl.appendChild(row);
+    }
+  }
+
+  async triggerForwardSync(): Promise<boolean> {
+    if (!bridge.isNative || !this.currentFilePath || !this.currentPdfPath) { this.showToast(tr(this.lang, 'toastCompileFirst')); return false; }
+    const { line, col } = this.editor.getCurrentLineCol();
+    const res = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', { texPath: this.currentFilePath, pdfPath: this.currentPdfPath, line, col });
+    if (res.ok && res.page) {
+      await this.openSeparatePdfWindow(true);
+      await bridge.invoke('window.pdfForwardSync', { page: res.page, x: res.x || 72, y: res.y || 72, w: res.w || 180, h: res.h || 14 });
+      return true;
+    }
+    this.showToast(tr(this.lang, 'toastNoSyncPage')); return false;
+  }
+
+  // ---- Menus, Submenu Portal & Command Palette ----
+  private ensureSubmenuPortal(): HTMLElement {
+    if (this.submenuPortal?.isConnected) return this.submenuPortal;
+    const el = document.createElement('div'); el.id = 'submenu-portal'; el.className = 'submenu-panel';
+    el.addEventListener('mouseenter', () => { if (this.submenuCloseTimer !== null) { window.clearTimeout(this.submenuCloseTimer); this.submenuCloseTimer = null; } });
+    el.addEventListener('mouseleave', () => this.scheduleCloseSubmenu());
+    document.body.appendChild(el); return (this.submenuPortal = el);
+  }
+  private closeSubmenu(): void {
+    if (this.submenuCloseTimer !== null) { window.clearTimeout(this.submenuCloseTimer); this.submenuCloseTimer = null; }
+    if (this.submenuPortal) { this.submenuPortal.classList.remove('visible'); this.submenuPortal.innerHTML = ''; }
+    this.activeSubmenuTrigger?.classList.remove('submenu-active'); this.activeSubmenuTrigger = null; this.activeSubmenu = null;
+  }
+  private scheduleCloseSubmenu(): void {
+    if (this.submenuCloseTimer !== null) window.clearTimeout(this.submenuCloseTimer);
+    this.submenuCloseTimer = window.setTimeout(() => { this.submenuCloseTimer = null; this.closeSubmenu(); }, 150);
+  }
+  private openSubmenuPortal(trigger: HTMLElement, children: HTMLElement[], alignRight: boolean): void {
+    if (this.submenuCloseTimer !== null) { window.clearTimeout(this.submenuCloseTimer); this.submenuCloseTimer = null; }
+    const portal = this.ensureSubmenuPortal();
+    if (this.activeSubmenuTrigger && this.activeSubmenuTrigger !== trigger) this.activeSubmenuTrigger.classList.remove('submenu-active');
+    this.activeSubmenuTrigger = trigger; trigger.classList.add('submenu-active');
+    portal.innerHTML = ''; children.forEach((c) => portal.appendChild(c));
+    portal.style.maxHeight = ''; portal.style.overflowY = ''; portal.classList.add('visible');
+    const trRect = trigger.getBoundingClientRect(), popRect = this.mainMenuPopover.getBoundingClientRect();
+    const sw = portal.offsetWidth || 256, sh = portal.offsetHeight || 220;
+    let left = alignRight ? popRect.left - sw - 6 : popRect.right + 6;
+    if (alignRight && left < 8) left = Math.min(window.innerWidth - sw - 8, popRect.right + 6);
+    if (!alignRight && left + sw > window.innerWidth - 8) left = Math.max(8, popRect.left - sw - 6);
+    const availH = Math.max(140, window.innerHeight - 16), usedH = Math.min(sh, availH);
+    portal.style.left = `${Math.round(left)}px`;
+    portal.style.top = `${Math.round(Math.max(8, Math.min(window.innerHeight - usedH - 8, trRect.top - 6)))}px`;
+    if (sh > availH) { portal.style.maxHeight = `${availH}px`; portal.style.overflowY = 'auto'; }
+    this.activeSubmenu = portal;
+  }
+  private closePopovers(restoreFocus = false): void {
+    const had = Boolean(this.activePopover); this.closeSubmenu();
+    [this.projectPopover, this.scopePopover, this.enginePopover, this.mainMenuPopover, this.contextMenuPopover].forEach((p) => p.classList.remove('visible'));
+    this.activePopover = null;
+    if (restoreFocus && had && this.lastPopoverAnchor) { this.lastPopoverAnchor.focus(); this.lastPopoverAnchor = null; }
+  }
+  private placePopover(pop: HTMLElement, anchor: HTMLElement, alignRight = false): void {
+    this.closePopovers(); this.lastPopoverAnchor = anchor;
+    const r = anchor.getBoundingClientRect(); pop.style.maxHeight = ''; pop.style.overflowY = ''; pop.classList.add('visible');
+    const pw = pop.offsetWidth || 220, ph = pop.offsetHeight || 220;
+    const left = Math.max(8, Math.min(window.innerWidth - pw - 8, alignRight ? r.right - pw : r.left));
+    const spaceBelow = window.innerHeight - r.bottom - 8, openUp = spaceBelow < ph + 8 && r.top - 8 > spaceBelow;
+    const availH = Math.max(120, openUp ? r.top - 14 : window.innerHeight - r.bottom - 14), usedH = Math.min(ph, availH);
+    pop.style.left = `${left}px`; pop.style.top = `${openUp ? Math.max(8, r.top - usedH - 5) : Math.min(window.innerHeight - usedH - 8, r.bottom + 5)}px`;
+    if (pop.id !== 'popover-menu') { pop.style.maxHeight = `${availH}px`; if (ph > availH) pop.style.overflowY = 'auto'; }
+    this.activePopover = pop;
+  }
+  private mkMenuBtn(label: string, shortcut: string, fn: () => void, checked = false): HTMLButtonElement {
+    const b = document.createElement('button'); b.className = `menu-item${checked ? ' active-check' : ''}`;
+    const lbl = document.createElement('span'); lbl.textContent = label; b.appendChild(lbl);
+    if (shortcut) b.insertAdjacentHTML('beforeend', renderShortcutKeycaps(shortcut));
+    b.addEventListener('click', () => { this.closePopovers(); fn(); }); return b;
+  }
+  private mkSep(): HTMLDivElement { const d = document.createElement('div'); d.className = 'popover-sep'; return d; }
+  private mkLabel(text: string): HTMLDivElement { const d = document.createElement('div'); d.className = 'popover-section-label'; d.textContent = text; return d; }
+
+  private async openProjectPopover(anchor: HTMLElement): Promise<void> {
+    const l = this.lang; this.projectPopover.innerHTML = '';
+    this.projectPopover.append(this.mkMenuBtn(tr(l, 'menuOpenFile'), 'Ctrl+O', () => void this.openFileDialog()), this.mkMenuBtn(tr(l, 'menuQuickSwitch'), 'Ctrl+P', () => this.openCommandPalette('files')), this.mkMenuBtn(tr(l, 'menuNewBlank'), 'Ctrl+N', () => void this.newDocument(false)));
+    if (this.currentFilePath) this.projectPopover.append(this.mkMenuBtn(tr(l, 'menuReveal'), '', () => bridge.invoke('file.revealInExplorer', { path: this.currentFilePath }).catch(() => {})));
+    if (this.projectEntries.length) {
+      this.projectPopover.append(this.mkSep(), this.mkLabel(tr(l, 'menuSameDir')));
+      for (const e of this.projectEntries) if (!e.isDir) {
+        const it = document.createElement('button'); it.className = `project-file-item${e.fullPath.toLowerCase() === this.currentFilePath.toLowerCase() ? ' current' : ''}`;
+        it.textContent = e.relPath; it.addEventListener('click', () => { this.closePopovers(); void this.openFileByPath(e.fullPath); });
+        this.projectPopover.append(it);
+      }
+    }
+    this.placePopover(this.projectPopover, anchor, false);
+  }
+
+  private openScopePopover(anchor: HTMLElement): void {
+    const l = this.lang; this.scopePopover.innerHTML = '';
+    this.scopePopover.append(this.mkMenuBtn(tr(l, 'fullDoc'), '', () => this.setSectionScope(null), !this.scopedHeading));
+    const secs = this.cachedHeadings.filter((h) => !h.isPreamble);
+    if (secs.length) {
+      this.scopePopover.append(this.mkSep(), this.mkLabel(tr(l, 'menuScopeSection')));
+      for (const h of secs) this.scopePopover.append(this.mkMenuBtn(h.title, '', () => this.setSectionScope(h), this.scopedHeading?.line === h.line));
+    }
+    this.placePopover(this.scopePopover, anchor, false);
+  }
+
+  private openEnginePopover(anchor: HTMLElement): void {
+    const l = this.lang; this.enginePopover.innerHTML = '';
+    const setEng = (eng: AppSettings['preferredEngine']) => { this.settings.preferredEngine = eng; this.statusEngineBtn.textContent = formatEngineLabel(eng, l); this.saveSettings(); };
+    if (this.isDropboxDoc) this.enginePopover.append(this.mkLabel(tr(l, 'engDropboxTitle')), this.mkMenuBtn(tr(l, 'engDropboxCache'), '', () => { this.dropboxWriteBack = false; }, !this.dropboxWriteBack), this.mkMenuBtn(tr(l, 'engDropboxWriteBack'), '', () => { this.dropboxWriteBack = true; }, this.dropboxWriteBack), this.mkSep());
+    this.enginePopover.append(
+      this.mkMenuBtn('pdfLaTeX', '', () => setEng('pdflatex'), this.settings.preferredEngine === 'pdflatex'),
+      this.mkMenuBtn('XeLaTeX', '', () => setEng('xelatex'), this.settings.preferredEngine === 'xelatex'), this.mkSep(), this.mkLabel(tr(l, 'engOthers')),
+      this.mkMenuBtn('LuaLaTeX', '', () => setEng('lualatex'), this.settings.preferredEngine === 'lualatex'),
+      this.mkMenuBtn('Latexmk', '', () => setEng('latexmk'), this.settings.preferredEngine === 'latexmk'), this.mkSep(),
+      this.mkMenuBtn(tr(l, 'engResetAuto'), '', () => setEng('auto'), this.settings.preferredEngine === 'auto'),
+      this.mkMenuBtn(tr(l, 'engCleanRebuild'), '', () => void this.cleanCacheAndRebuild()),
+      this.mkMenuBtn(tr(l, 'engViewLog'), '', () => { this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); }),
+      this.mkMenuBtn(tr(l, 'engCheckEnv'), '', () => void this.openEnvDiagnostics()),
+    );
+    this.placePopover(this.enginePopover, anchor, true);
+  }
+
+  private openMagicEnginePopover(anchor: HTMLElement): void {
+    this.enginePopover.innerHTML = '';
+    for (const id of ['xelatex', 'pdflatex', 'lualatex', 'latexmk'] as const) {
+      this.enginePopover.append(this.mkMenuBtn(`% !TEX program = ${id}`, '', () => {
+        this.editor.updateMagicComment('program', id); this.settings.preferredEngine = id;
+        this.statusEngineBtn.textContent = formatEngineLabel(id, this.lang); this.saveSettings();
+        this.showToast(tr(this.lang, 'toastMagicUpdated', { key: 'program', val: id }));
+      }));
+    }
+    this.placePopover(this.enginePopover, anchor, false);
+  }
+
+  private openMainMenu(anchor: HTMLElement, alignRight: boolean): void {
+    const l = this.lang; this.mainMenuPopover.innerHTML = '';
+    type Spec = null | [string, string, () => void, boolean?];
+    const build = (specs: Spec[]) => specs.map((s) => s ? this.mkMenuBtn(s[0], s[1], s[2], Boolean(s[3])) : this.mkSep());
+    const mkRoot = (label: string, sc: string, fn: () => void) => { const b = this.mkMenuBtn(label, sc, fn); b.addEventListener('mouseenter', () => this.scheduleCloseSubmenu()); return b; };
+    const mkSub = (label: string, specs: Spec[]) => {
+      const wrap = document.createElement('div'); wrap.className = 'submenu-wrap';
+      const trigger = document.createElement('button'); trigger.className = 'menu-item'; trigger.innerHTML = `<span>${label}</span><span class="menu-shortcut">›</span>`;
+      const show = () => this.openSubmenuPortal(trigger, build(specs), alignRight);
+      trigger.addEventListener('mouseenter', show); trigger.addEventListener('click', (ev) => { ev.stopPropagation(); show(); });
+      trigger.addEventListener('mouseleave', () => this.scheduleCloseSubmenu());
+      wrap.appendChild(trigger); return wrap;
+    };
+    const tog = (k: 'mathPreviewEnabled' | 'showLineNumbers' | 'wordWrap' | 'spotlightEnabled' | 'typewriterMode') =>
+      () => { this.settings[k] = !this.settings[k]; this.saveSettings(); this.syncEditorSettings(); };
+
+    this.mainMenuPopover.append(
+      mkSub(tr(l, 'menuFile'), [
+        [tr(l, 'menuNewBlank'), 'Ctrl+N', () => void this.newDocument(false)], [tr(l, 'menuFromTemplate'), '', () => void this.openTemplates()],
+        [tr(l, 'menuOpenFile'), 'Ctrl+O', () => void this.openFileDialog()], [tr(l, 'menuQuickSwitch'), 'Ctrl+P', () => this.openCommandPalette('files')],
+        [tr(l, 'menuSave'), 'Ctrl+S', () => void this.saveCurrentFile()], [tr(l, 'menuSaveAs'), 'Ctrl+Shift+S', () => void this.saveFileAs()],
+        [tr(l, 'menuCloseTab'), 'Ctrl+W', () => void this.closeBuffer()], null,
+        [tr(l, 'menuProjectFiles'), '', () => void this.openProjectFiles()],
+        [l === 'en' ? 'Review & Collaboration…' : '审阅与协作…', 'Ctrl+Shift+R', () => void this.openCollabDrawer('comments')],
+        [l === 'en' ? 'AI Assistant…' : 'AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist')],
+        [tr(l, 'menuGit'), '', () => void this.openGitModal()], [tr(l, 'menuLatexDiff'), '', () => void this.openLatexDiff()],
+        ...(this.lastExternalSyncSnapshot ? [[tr(l, 'menuReviewLastSync'), '', () => void this.openLastExternalSyncReview()] as Spec] : []),
+      ]),
+      mkSub(tr(l, 'menuEdit'), [
+        [tr(l, 'menuUndo'), 'Ctrl+Z', () => this.editor.undo()], [tr(l, 'menuRedo'), 'Ctrl+Y', () => this.editor.redo()], null,
+        [tr(l, 'menuFindReplace'), 'Ctrl+F', () => void this.openFindBar(false)], [tr(l, 'menuToggleComment'), 'Ctrl+/', () => this.editor.toggleComment()],
+        [tr(l, 'menuMoveUp'), 'Alt+↑', () => this.editor.moveLineUp()], [tr(l, 'menuMoveDown'), 'Alt+↓', () => this.editor.moveLineDown()],
+        [tr(l, 'menuDupDown'), 'Shift+Alt+↓', () => this.editor.duplicateDown()], [tr(l, 'menuDelLine'), 'Ctrl+Shift+K', () => this.editor.deleteLine()],
+        [tr(l, 'menuFormatDoc'), 'Shift+Alt+F', () => void this.formatCurrentDocument()], [tr(l, 'menuGotoDef'), 'F12', () => void this.gotoDefinitionAtCursor()], null,
+        [tr(l, 'menuToggleMathMode'), 'Ctrl+Shift+M', () => { if (!this.editor.toggleMathMode()) this.showToast(tr(l, 'toastNoMathToToggle')); }],
+        [tr(l, 'menuDelimGrow'), 'Alt+]', () => { if (!this.editor.cycleDelimiterSize(1).cycled) this.showToast(tr(l, 'toastNoDelim')); }],
+        [tr(l, 'menuDelimShrink'), 'Alt+[', () => { if (!this.editor.cycleDelimiterSize(-1).cycled) this.showToast(tr(l, 'toastNoDelim')); }],
+        [tr(l, 'menuTogglePreamble'), '', () => this.editor.togglePreambleFold()], [tr(l, 'menuEditObject'), '', () => void this.editObjectAtCursor()],
+        [tr(l, 'menuOverlay'), '', () => void this.openBeamerOverlayWorkbench()], [tr(l, 'menuSnippets'), '', () => void this.openSnippetManager()], null,
+        [tr(l, 'menuSelectAll'), 'Ctrl+A', () => this.editor.selectAll()],
+      ]),
+      mkSub(tr(l, 'menuInsert'), [
+        [tr(l, 'menuBib'), '', () => void this.openBibliography()], null,
+        [tr(l, 'menuTable'), '', () => void this.openTableEditor()], [tr(l, 'menuFormula'), '', () => void this.openFormulaEditor()],
+        [tr(l, 'menuFigure'), '', () => void this.openFigureEditor()], [tr(l, 'menuTikz'), '', () => void this.openTikzEditor()],
+      ]),
+      mkSub(tr(l, 'menuView'), [
+        [tr(l, 'menuFocusMode'), 'F11', () => this.setFocusMode(!this.focusMode), this.focusMode],
+        [tr(l, 'menuBeamerMode'), 'Ctrl+Alt+B', () => void this.toggleBeamerMode(), Boolean(this.beamerCtrl?.isActive())],
+        [tr(l, 'menuSidebar'), 'Ctrl+Shift+O', () => { this.settings.showOutline = !this.settings.showOutline; this.saveSettings(); this.updateSidebarVisibility(); }, this.settings.showOutline],
+        [tr(l, 'menuPinRef'), '', () => void this.pinAtCursor()], null,
+        [tr(l, 'menuMathPreview'), '', tog('mathPreviewEnabled'), this.settings.mathPreviewEnabled],
+        [tr(l, 'menuLineNumbers'), '', tog('showLineNumbers'), this.settings.showLineNumbers],
+        [tr(l, 'menuWordWrap'), '', tog('wordWrap'), this.settings.wordWrap],
+        [tr(l, 'menuSpotlight'), '', tog('spotlightEnabled'), this.settings.spotlightEnabled],
+        [tr(l, 'menuTypewriter'), '', tog('typewriterMode'), this.settings.typewriterMode],
+      ]),
+      mkSub(tr(l, 'menuTypeset'), [
+        [tr(l, 'menuCompile'), 'Ctrl+T', () => void this.compileCurrentFile()], [tr(l, 'menuCleanRebuild'), '', () => void this.cleanCacheAndRebuild()],
+        [tr(l, 'menuForwardSync'), "Ctrl+'", () => void this.triggerForwardSync()], [tr(l, 'menuPreflight'), 'Ctrl+Shift+L', () => void this.openPreflightCheck()],
+        [tr(l, 'menuLatexDiff'), '', () => void this.openLatexDiff()], null,
+        [tr(l, 'menuShowLog'), '', () => { this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); }],
+        [tr(l, 'menuEnvDiag'), '', () => void this.openEnvDiagnostics()], null,
+        [tr(l, 'menuOpenPdf'), 'Ctrl+Shift+P', () => void this.openSeparatePdfWindow(true)],
+        [tr(l, 'menuSideBySide'), '', () => bridge.invoke('window.sideBySide').catch(() => {})],
+      ]),
+      this.mkSep(),
+      mkRoot(tr(l, 'menuCommandPalette'), 'Ctrl+K', () => this.openCommandPalette('commands')),
+      mkRoot(tr(l, 'menuOnboardingGuide'), '', () => void this.openOnboardingGuide()),
+      mkRoot(tr(l, 'menuSettings'), 'Ctrl+,', () => void this.openSettings('general')),
+    );
+    this.placePopover(this.mainMenuPopover, anchor, alignRight);
+  }
+
+  public openContextMenu(x: number, y: number): void {
+    const l = this.lang; this.closePopovers(); this.contextMenuPopover.innerHTML = '';
+    const hasSel = !this.editor.view.state.selection.main.empty, { line } = this.editor.getCurrentLineCol();
+    const thmAtCur = this.articleStruct?.theorems.find((t) => (!t.filePath || t.filePath.toLowerCase() === this.currentFilePath.toLowerCase()) && line >= t.startLine && line <= t.endLine) || null;
+    const env = this.detectCursorVisualEnv();
+    const mathAtCur = findMathAtCursor(this.editor.getText(), this.editor.view.state.selection.main.head);
+    const add = (label: string, sc: string, fn: () => void) => this.contextMenuPopover.append(this.mkMenuBtn(label, sc, fn));
+    let ctxAdded = false;
+    if (this.currentPdfPath) { add(tr(l, 'ctxJumpPdf'), "Ctrl+'", () => void this.triggerForwardSync()); ctxAdded = true; }
+    if (thmAtCur) { add(tr(l, 'ctxPinThm'), '', () => void this.pinTheoremObject(thmAtCur)); ctxAdded = true; }
+    if (env) {
+      const map = { tikz: ['ctxEditTikz', () => void this.openTikzEditor(env.span)], table: ['ctxEditTable', () => void this.openTableEditor(env.span)], figure: ['ctxEditFigure', () => void this.openFigureEditor(env.span)], formula: ['ctxEditFormula', () => void this.openFormulaEditor(env.span)] } as const;
+      add(tr(l, map[env.kind][0]), '', map[env.kind][1]); ctxAdded = true;
+    }
+    if (mathAtCur) { add(tr(l, 'menuToggleMathMode'), 'Ctrl+Shift+M', () => this.editor.toggleMathMode()); ctxAdded = true; }
+    if (ctxAdded) this.contextMenuPopover.append(this.mkSep());
+    if (hasSel) { add(tr(l, 'ctxCopy'), 'Ctrl+C', () => document.execCommand('copy')); add(tr(l, 'ctxCut'), 'Ctrl+X', () => document.execCommand('cut')); }
+    add(tr(l, 'ctxPaste'), 'Ctrl+V', async () => {
+      try { const text = await navigator.clipboard.readText(), r = this.editor.view.state.selection.main; this.editor.view.dispatch({ changes: { from: r.from, to: r.to, insert: text } }); }
+      catch { document.execCommand('paste'); }
+    });
+    this.contextMenuPopover.append(this.mkSep());
+    add(l === 'en' ? 'Add Comment' : '添加批注', 'Ctrl+Alt+M', () => void this.openCollabDrawer('comments', true));
+    add(l === 'en' ? 'Ask AI…' : '发送至 AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist'));
+    this.contextMenuPopover.append(this.mkSep());
+    add(tr(l, 'menuGotoDef'), 'F12', () => void this.gotoDefinitionAtCursor());
+    add(tr(l, 'menuFormatDoc'), 'Shift+Alt+F', () => void this.formatCurrentDocument());
+    add(tr(l, 'menuToggleComment'), 'Ctrl+/', () => this.editor.toggleComment());
+    add(tr(l, 'menuSelectAll'), 'Ctrl+A', () => this.editor.selectAll());
+    add(tr(l, 'menuCommandPalette'), 'Ctrl+K', () => this.openCommandPalette('commands'));
+    this.contextMenuPopover.classList.add('visible');
+    this.contextMenuPopover.style.left = `${Math.min(x, window.innerWidth - (this.contextMenuPopover.offsetWidth || 200) - 8)}px`;
+    this.contextMenuPopover.style.top = `${Math.min(y, window.innerHeight - (this.contextMenuPopover.offsetHeight || 200) - 8)}px`;
+    this.activePopover = this.contextMenuPopover;
+  }
+
+  private handleContextChipAction(kind: ContextActionKind): void {
+    if (kind === 'theorem') void this.pinAtCursor(); else if (kind === 'math-toggle') this.editor.toggleMathMode(); else void this.editObjectAtCursor();
+  }
+
+  private getCommands(): CommandItem[] {
+    const l = this.lang;
+    const c = (id: string, label: string, keywords: string, run: () => void, shortcut?: string): CommandItem => ({ id, label, shortcut, keywords, run });
+    return [
+      c('compile', tr(l, 'menuCompile'), 'compile build tex pdf 编译', () => void this.compileCurrentFile(), 'Ctrl+T'),
+      c('quickfile', tr(l, 'menuQuickSwitch'), 'file open switch 文件 切换', () => this.openCommandPalette('files'), 'Ctrl+P'),
+      c('nexttab', tr(l, 'menuNextTab'), 'tab buffer next switch 标签 缓冲', () => this.cycleBuffer(1), 'Ctrl+Tab'),
+      c('closetab', tr(l, 'menuCloseTab'), 'close tab buffer 关闭 标签', () => void this.closeBuffer(), 'Ctrl+W'),
+      c('pdf', tr(l, 'menuOpenPdf'), 'pdf preview 预览', () => void this.openSeparatePdfWindow(true), 'Ctrl+Shift+P'),
+      c('side', tr(l, 'menuSideBySide'), 'side by side tile 并排', () => bridge.invoke('window.sideBySide').catch(() => {})),
+      c('synctex', tr(l, 'menuForwardSync'), 'sync forward pdf 跳转', () => void this.triggerForwardSync(), "Ctrl+'"),
+      c('focus', tr(l, 'menuFocusMode'), 'focus zen 专注', () => this.setFocusMode(!this.focusMode), 'F11'),
+      c('preflight', tr(l, 'menuPreflight'), 'preflight check lint 体检 检查', () => void this.openPreflightCheck(), 'Ctrl+Shift+L'),
+      c('latexdiff', tr(l, 'menuLatexDiff'), 'latexdiff diff revision 修订 对比', () => void this.openLatexDiff()),
+      c('cleanrebuild', tr(l, 'menuCleanRebuild'), 'clean cache rebuild 清理 缓存', () => void this.cleanCacheAndRebuild()),
+      c('format', tr(l, 'menuFormatDoc'), 'format indent latexindent 格式化 缩进', () => void this.formatCurrentDocument(), 'Shift+Alt+F'),
+      c('gotodef', tr(l, 'menuGotoDef'), 'definition goto label ref texlab 转到定义', () => void this.gotoDefinitionAtCursor(), 'F12'),
+      c('delimgrow', tr(l, 'menuDelimGrow'), 'delimiter bracket 括号 放大', () => { if (!this.editor.cycleDelimiterSize(1).cycled) this.showToast(tr(l, 'toastNoDelim')); }, 'Alt+]'),
+      c('delimshrink', tr(l, 'menuDelimShrink'), 'delimiter bracket 括号 缩小', () => { if (!this.editor.cycleDelimiterSize(-1).cycled) this.showToast(tr(l, 'toastNoDelim')); }, 'Alt+['),
+      ...(this.lastExternalSyncSnapshot ? [c('extdiff', tr(l, 'menuReviewLastSync'), 'external sync diff 外部 更新', () => void this.openLastExternalSyncReview())] : []),
+      c('preamble', tr(l, 'menuTogglePreamble'), 'fold preamble 导言 折叠', () => this.editor.togglePreambleFold()),
+      c('togglemath', tr(l, 'menuToggleMathMode'), 'math inline display 公式 切换', () => this.editor.toggleMathMode(), 'Ctrl+Shift+M'),
+      c('beamer', tr(l, 'menuBeamerMode'), 'beamer slides 幻灯片', () => void this.toggleBeamerMode(), 'Ctrl+Alt+B'),
+      c('pin', tr(l, 'menuPinRef'), 'pin reference theorem 固定查阅 定理', () => void this.pinAtCursor()),
+      c('table', tr(l, 'menuTable'), 'table tabular excel 表格', () => void this.openTableEditor()),
+      c('formula', tr(l, 'menuFormula'), 'matrix formula align 公式 矩阵', () => void this.openFormulaEditor()),
+      c('figure', tr(l, 'menuFigure'), 'figure image 多图 图片', () => void this.openFigureEditor()),
+      c('tikz', tr(l, 'menuTikz'), 'tikz draw plot 绘图', () => void this.openTikzEditor()),
+      c('overlay', tr(l, 'menuOverlay'), 'overlay pause beamer 逐步显示', () => void this.openBeamerOverlayWorkbench()),
+      c('bib', tr(l, 'menuBib'), 'bib cite doi zotero 文献', () => void this.openBibliography()),
+      c('proj', tr(l, 'menuProjectFiles'), 'project rename search 项目', () => void this.openProjectFiles()),
+      c('tpl', tr(l, 'menuFromTemplate'), 'template 模板', () => void this.openTemplates()),
+      c('collab', l === 'en' ? 'Review & Collaboration' : '审阅与协作', 'review comment track changes 协作 审阅', () => void this.openCollabDrawer('comments'), 'Ctrl+Shift+R'),
+      c('comment-add', l === 'en' ? 'Add Comment' : '添加批注', 'comment note 批注', () => void this.openCollabDrawer('comments', true), 'Ctrl+Alt+M'),
+      c('agent', l === 'en' ? 'AI Assistant' : 'AI 助手', 'ai agent codex claude gemini openai 助手', () => void this.openAgentDrawer('assist'), 'Ctrl+Shift+A'),
+      c('agent-login', l === 'en' ? 'AI Models & Sign In' : 'AI 模型与登录', 'login auth api key 登录 模型', () => void this.openAgentDrawer('accounts')),
+      c('git', tr(l, 'menuGit'), 'git commit branch merge 版本', () => void this.openGitModal()),
+      c('snips', tr(l, 'menuSnippets'), 'snippets 片段', () => void this.openSnippetManager()),
+      c('env', tr(l, 'menuEnvDiag'), 'environment diagnose 环境 诊断', () => void this.openEnvDiagnostics()),
+      c('outline', tr(l, 'menuSidebar'), 'outline toc sidebar 大纲', () => { this.settings.showOutline = !this.settings.showOutline; this.saveSettings(); this.updateSidebarVisibility(); }, 'Ctrl+Shift+O'),
+      c('find', tr(l, 'menuFindReplace'), 'find replace 查找 替换', () => void this.openFindBar(false), 'Ctrl+F'),
+      c('comment', tr(l, 'menuToggleComment'), 'comment 注释', () => this.editor.toggleComment(), 'Ctrl+/'),
+      c('log', tr(l, 'menuShowLog'), 'log diagnostics 日志', () => { this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); }),
+      c('guide', tr(l, 'menuOnboardingGuide'), 'guide onboarding 入门 向导', () => void this.openOnboardingGuide()),
+      c('settings', tr(l, 'menuSettings'), 'settings preferences 设置', () => void this.openSettings('general'), 'Ctrl+,'),
+    ];
+  }
+
+  private getFileSwitchItems(): CommandItem[] {
+    const seen = new Set<string>(), items: CommandItem[] = [];
+    const curL = this.lang === 'en' ? 'Current' : '当前', openL = tr(this.lang, 'tabOpenBadge');
+    for (const b of this.openBuffers) {
+      const { base } = this.getBufferDisplayName(b); seen.add(b.filePath ? b.filePath.toLowerCase() : `buf:${b.id}`);
+      items.push({ id: `open:${b.id}`, label: `${base}${this.isBufferDirty(b) ? ' *' : ''}`, detail: b.id === this.activeBufferId ? curL : openL, keywords: `${base} ${b.filePath}`, run: () => void this.switchToBuffer(b.id) });
+    }
+    for (const e of this.projectEntries) if (!e.isDir && !seen.has(e.fullPath.toLowerCase())) {
+      seen.add(e.fullPath.toLowerCase());
+      items.push({ id: `proj:${e.fullPath.toLowerCase()}`, label: e.relPath, detail: '', keywords: `${e.name} ${e.relPath}`, run: () => void this.openFileByPath(e.fullPath) });
+    }
+    for (const rec of this.settings.recentFiles || []) {
+      const k = rec.toLowerCase(); if (seen.has(k)) continue; seen.add(k);
+      const parts = rec.split(/[\\/]/), name = parts.pop() || rec;
+      items.push({ id: `rec:${k}`, label: name, detail: parts.slice(-2).join(' / '), keywords: `${name} ${rec}`, run: () => void this.openFileByPath(rec) });
+    }
+    return items;
+  }
+
+  public openCommandPalette(mode: 'commands' | 'files' = 'commands'): void {
+    this.closePopovers();
+    this.paletteCommands = mode === 'files' ? this.getFileSwitchItems() : this.getCommands();
+    this.paletteInput.placeholder = tr(this.lang, mode === 'files' ? 'paletteFilePlaceholder' : 'paletteCmdPlaceholder');
+    this.paletteInput.value = ''; this.paletteSelIdx = 0; this.renderPaletteList();
+    this.paletteBackdrop.classList.add('visible'); this.paletteInput.focus();
+  }
+  public closeCommandPalette(): void { this.paletteBackdrop.classList.remove('visible'); this.editor.focus(); }
+  private syncPaletteScrollFade(): void { this.paletteListWrap.classList.toggle('has-more', this.paletteList.scrollTop + this.paletteList.clientHeight < this.paletteList.scrollHeight - 1); }
+
+  private renderPaletteList(): void {
+    const q = this.paletteInput.value.trim().toLowerCase();
+    this.paletteFiltered = q ? this.paletteCommands.filter((c) => c.label.toLowerCase().includes(q) || c.keywords.toLowerCase().includes(q)) : this.paletteCommands;
+    if (this.paletteSelIdx >= this.paletteFiltered.length) this.paletteSelIdx = 0;
+    this.paletteList.innerHTML = '';
+    let selEl: HTMLElement | null = null;
+    this.paletteFiltered.forEach((cmd, idx) => {
+      const row = document.createElement('button'), isSel = idx === this.paletteSelIdx;
+      row.className = `palette-row${isSel ? ' selected' : ''}`;
+      row.innerHTML = `<span>${escHtml(cmd.label)}</span>${cmd.shortcut ? renderShortcutKeycaps(cmd.shortcut) : cmd.detail ? `<span class="palette-detail">${escHtml(cmd.detail)}</span>` : ''}`;
+      row.addEventListener('click', () => { this.closeCommandPalette(); cmd.run(); });
+      this.paletteList.appendChild(row); if (isSel) selEl = row;
+    });
+    (selEl as HTMLElement | null)?.scrollIntoView({ block: 'nearest', behavior: 'instant' as ScrollBehavior });
+    window.requestAnimationFrame(() => this.syncPaletteScrollFade());
+  }
+
+  public async openSettings(tab: SettingsTabId = 'general'): Promise<void> {
+    this.closePopovers();
+    if (!this.settingsModal) {
+      const { SettingsModalController } = await import('./ui/settingsModal');
+      this.settingsModal = new SettingsModalController(document.getElementById('settings-backdrop')!, (next) => {
+        const lc = next.language !== this.settings.language; this.settings = next;
+        this.applySettingsToDom(); this.syncEditorSettings(); if (lc) this.applyLanguageUi(); this.saveSettings();
+      }, () => this.editor.focus(), () => void this.openSnippetManager());
+    }
+    this.settingsModal.open(this.settings, tab);
+  }
+  public closeSettings(): void { this.settingsModal?.close(); }
+
+  // ---- Lazy Advanced Features ----
+  private scheduleArticleAnalysis(): void {
+    if (this.structTimer) window.clearTimeout(this.structTimer);
+    this.structTimer = window.setTimeout(() => void this.refreshArticleAndSymbols(), 260);
+  }
+
+  public async refreshArticleAndSymbols(): Promise<void> {
+    const snapBufId = this.activeBufferId, snapGen = this.docGeneration, snapVer = this.editor.getDocVersion();
+    const snapPath = this.currentFilePath, text = this.editor.getText();
+    const snapEntries = this.projectEntries.slice();
+    const isStale = () => this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || this.editor.getDocVersion() !== snapVer;
+    const [{ analyzeArticleStructure }, { extractProjectMacros }] = await Promise.all([import('./features/article/articleManager'), import('./editor/macroExtractor')]);
+    if (isStale()) return;
+    const readCache = new Map<string, string | null>();
+    const readCached = async (p: string): Promise<string | null> => {
+      const k = p.toLowerCase();
+      if (readCache.has(k)) return readCache.get(k)!;
+      const c = bridge.isNative ? (await bridge.invoke<{ content: string }>('file.read', { path: p }).catch(() => null))?.content ?? null : null;
+      readCache.set(k, c); return c;
+    };
+    const nextStruct = await analyzeArticleStructure(snapPath, text);
+    if (isStale()) return;
+    const bibTexts: string[] = [];
+    for (const e of snapEntries) if (e.fullPath.toLowerCase().endsWith('.bib')) {
+      const c = await readCached(e.fullPath);
+      if (c) bibTexts.push(c);
+    }
+    if (isStale()) return;
+    const macros = await extractProjectMacros(text, snapPath, readCached);
+    if (isStale()) return;
+    this.articleStruct = nextStruct;
+    this.cachedBibEntries = parseBibPeekEntries(bibTexts);
+    this.editor.refreshCompletionSymbols(bibTexts);
+    const mRes = setDynamicKatexMacros(macros);
+    if (mRes.changed) this.editor.bumpMathMacros(mRes.version);
+    if (this.pinnedRef?.isOpen()) {
+      const cur = this.pinnedRef.getTarget();
+      if (cur) this.pinnedRef.updateOnSourceEdit(this.articleStruct.theorems.find((t) => (cur.label && t.label === cur.label) || (t.filePath === cur.filePath && Math.abs(t.startLine - cur.startLine) <= 20 && t.displayKind === cur.kind)) || null);
+    }
+    this.renderSidebar();
+  }
+
+  private insertFigureSnippet(relPath: string): void {
+    const cleanRel = relPath.replace(/\\/g, '/'), stem = cleanRel.split('/').pop()?.replace(/\.[^.]+$/, '') || 'figure';
+    const sn = `\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.78\\linewidth]{${cleanRel}}\n  \\caption{${this.lang === 'en' ? 'Caption' : '图题'}}\n  \\label{fig:${stem.replace(/[^a-zA-Z0-9_-]/g, '-')}}\n\\end{figure}\n`;
+    const s = this.editor.view.state.selection.main;
+    this.editor.replaceRangeAtomic(s.from, s.to, sn, s.from + sn.indexOf('\\caption{') + 9);
+  }
+
+  private async handleDroppedFile(droppedPath: string): Promise<void> {
+    const ext = droppedPath.split('.').pop()?.toLowerCase() || '';
+    if (new Set(['png', 'jpg', 'jpeg', 'pdf', 'eps', 'svg', 'webp']).has(ext) && this.currentFilePath) {
+      const res = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.copyAssetToFigures', { docDir: this.getDocDir(), srcFile: droppedPath }).catch(() => ({ ok: false } as { ok: boolean; relPath?: string }));
+      if (res.ok && res.relPath) { this.insertFigureSnippet(res.relPath); this.showToast(tr(this.lang, 'toastImgInserted', { path: res.relPath })); return; }
+    }
+    if (ext === 'bib' && this.currentFilePath) return this.openBibliography();
+    if (ext === 'tex' && this.currentFilePath && droppedPath.toLowerCase() !== this.currentFilePath.toLowerCase()) {
+      const docDir = this.getDocDir().replace(/\//g, '\\').toLowerCase(), norm = droppedPath.replace(/\//g, '\\');
+      if (docDir && norm.toLowerCase().startsWith(docDir + '\\')) {
+        const rel = norm.slice(docDir.length + 1).replace(/\\/g, '/').replace(/\.tex$/i, '');
+        this.contextMenuPopover.innerHTML = '';
+        this.contextMenuPopover.append(
+          this.mkMenuBtn(this.lang === 'en' ? `Insert \\input{${rel}}` : `插入 \\input{${rel}}`, '', () => { const s = this.editor.view.state.selection.main; this.editor.replaceRangeAtomic(s.from, s.to, `\\input{${rel}}\n`); }),
+          this.mkMenuBtn(this.lang === 'en' ? 'Open Document' : '打开该文档', '', () => void this.openFileByPath(droppedPath)),
+        );
+        this.placePopover(this.contextMenuPopover, document.getElementById('btn-file-tree')!, false); return;
+      }
+    }
+    await this.openFileByPath(droppedPath);
+  }
+
+  public async openOnboardingGuide(): Promise<{ close: () => void; setStep: (i: number) => void }> {
+    const { openOnboardingModal } = await import('./ui/onboardingModal');
+    return openOnboardingModal({
+      lang: this.lang, onChangeLang: (n) => { this.settings.language = n; this.applyLanguageUi(); this.saveSettings(); },
+      onComplete: () => { if (!this.settings.onboardingCompleted) { this.settings.onboardingCompleted = true; this.saveSettings(); } },
+    });
+  }
+
+  public async openPreflightCheck(): Promise<void> {
+    const { openPreflightModal } = await import('./features/article/preflightModal');
+    openPreflightModal({
+      fileName: this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex' : tr(this.lang, 'untitled'),
+      getDocVersion: () => this.editor.getDocVersion(),
+      getInput: async () => {
+        const extraTexSources: string[] = []; let hasBibFile = false;
+        for (const e of this.projectEntries) if (!e.isDir) {
+          const low = e.fullPath.toLowerCase();
+          if (low.endsWith('.bib')) hasBibFile = true;
+          else if (low.endsWith('.tex') && low !== this.currentFilePath.toLowerCase() && extraTexSources.length < 16) {
+            const rd = await bridge.invoke<{ content: string }>('file.read', { path: e.fullPath }).catch(() => null);
+            if (rd?.content) extraTexSources.push(rd.content);
+          }
+        }
+        const figR = this.currentFilePath && bridge.isNative ? await bridge.invoke<{ ok: boolean; files?: string[] }>('project.listFigures', { docDir: this.getDocDir() }).catch(() => null) : null;
+        return { texSource: this.editor.getText(), extraTexSources, bibKeys: new Set(this.cachedBibEntries.map((e) => e.key)), hasBibFile, projectFigures: figR?.ok && Array.isArray(figR.files) ? figR.files : undefined };
+      },
+      onJumpToLine: (ln) => this.editor.jumpToLine(ln, true), onApplyFixes: (fixes, v) => this.editor.applyBatchEditsAtomic(fixes, v),
+    });
+  }
+
+  public async openLatexDiff(): Promise<void> {
+    if (!this.currentFilePath) { this.showToast(tr(this.lang, 'toastSaveBeforePaste')); return; }
+    const { openLatexDiffModal } = await import('./features/collaboration/latexdiffModal');
+    openLatexDiffModal({ currentFilePath: this.currentFilePath, preferredEngine: this.settings.preferredEngine, onOpenRevisionPdf: (pdfPath, title) => bridge.invoke('window.openPdf', { pdfPath, title, focus: true }).catch(() => {}) });
+  }
+
+  public async pinTheoremObject(obj: ArticleTheoremObj): Promise<void> {
+    (await this.ensurePinnedRef()).pin(obj, this.currentPdfPath, !this.dirtySinceCompile && Boolean(this.currentPdfPath));
+  }
+  public async pinAtCursor(): Promise<void> {
+    if (!this.articleStruct) await this.refreshArticleAndSymbols();
+    const { findTheoremAtLine } = await import('./features/article/articleManager');
+    const hit = findTheoremAtLine(this.articleStruct, this.currentFilePath, this.editor.getCurrentLineCol().line) || this.articleStruct?.theorems[0] || null;
+    if (!hit) { this.showToast(tr(this.lang, 'toastNoThm')); return; }
+    await this.pinTheoremObject(hit);
+  }
+
+  public async setBeamerMode(enable: boolean): Promise<void> {
+    if (enable) {
+      if (!this.beamerCtrl) {
+        const { BeamerModeController } = await import('./features/beamer/beamerMode');
+        this.beamerCtrl = new BeamerModeController(this.sidebarEl, document.getElementById('beamer-preview-pane')!, {
+          getLang: () => this.lang, getText: () => this.editor.getText(), getFilePath: () => this.currentFilePath,
+          getPdfPath: () => this.currentPdfPath, getEngine: () => this.settings.preferredEngine, isDirtySinceCompile: () => this.dirtySinceCompile,
+          replaceRangeAtomic: (f, t, ins, cur) => this.editor.replaceRangeAtomic(f, t, ins, cur),
+          setScopeLines: (r) => this.editor.setSectionScope(r), jumpToLine: (ln) => this.editor.jumpToLine(ln, true), showToast: (m) => this.showToast(m),
+        });
+      }
+      this.editor.setPreambleFolded(false); this.beamerCtrl.enter(); this.updateSidebarVisibility();
+    } else if (this.beamerCtrl?.isActive()) {
+      this.beamerCtrl.exit(); this.sidebarEl.innerHTML = this.buildNormalSidebarHtml(); this.bindNormalSidebarRefs(); this.updateSidebarVisibility(); this.renderSidebar();
+    }
+  }
+  public async toggleBeamerMode(): Promise<void> { await this.setBeamerMode(!this.beamerCtrl?.isActive()); }
+  public async openBeamerOverlayWorkbench(): Promise<void> {
+    if (!this.beamerCtrl?.isActive()) { if (!isBeamerText(this.editor.getText())) { this.showToast(tr(this.lang, 'toastNotBeamer')); return; } await this.setBeamerMode(true); }
+    this.beamerCtrl?.openOverlayForActiveFrame();
+  }
+
+  private detectCursorVisualEnv(): { kind: 'tikz' | 'table' | 'figure' | 'formula'; span: EnvSpan } | null {
+    const text = this.editor.getText(), pos = this.editor.view.state.selection.main.head;
+    const specs: ['tikz' | 'table' | 'figure' | 'formula', string][] = [
+      ['tikz', 'tikzpicture'], ['table', 'table\\*?|tabular\\*?|tabularx'],
+      ['figure', 'figure\\*?'], ['formula', 'pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|cases|aligned|align\\*?'],
+    ];
+    for (const [kind, pat] of specs) {
+      for (const m of text.matchAll(new RegExp(`\\\\begin\\{(${pat})\\}[\\s\\S]*?\\\\end\\{\\1\\}`, 'g'))) {
+        const from = m.index!, to = from + m[0].length;
+        if (pos >= from && pos <= to) return { kind, span: { from, to, env: m[1], raw: m[0] } };
+      }
+    }
+    return null;
+  }
+
+  public async editObjectAtCursor(): Promise<void> {
+    const hit = this.detectCursorVisualEnv();
+    if (hit?.kind === 'tikz') return this.openTikzEditor(hit.span);
+    if (hit?.kind === 'table') return this.openTableEditor(hit.span);
+    if (hit?.kind === 'figure') return this.openFigureEditor(hit.span);
+    if (hit?.kind === 'formula') return this.openFormulaEditor(hit.span);
+    if (this.beamerCtrl?.isActive()) { this.beamerCtrl.openOverlayForActiveFrame(); return; }
+    this.showToast(tr(this.lang, 'toastNoObj'));
+  }
+
+  private applyOrInsert(ex?: { from: number; to: number }): (latex: string) => void {
+    const s = this.editor.view.state.selection.main;
+    return (l) => this.editor.replaceRangeAtomic(ex ? ex.from : s.from, ex ? ex.to : s.to, l);
+  }
+  public async openTableEditor(ex?: { from: number; to: number; raw: string }): Promise<void> { (await import('./features/visual/tableEditor')).openTableWorkbench({ existingSource: ex?.raw, onApply: this.applyOrInsert(ex) }); }
+  public async openFormulaEditor(ex?: { from: number; to: number; raw: string }): Promise<void> { (await import('./features/visual/formulaEditor')).openFormulaWorkbench({ existingSource: ex?.raw, onApply: this.applyOrInsert(ex) }); }
+  public async openFigureEditor(ex?: { from: number; to: number; raw: string }): Promise<void> { (await import('./features/visual/figureLayout')).openMultiFigureWorkbench({ docDir: this.getDocDir(), existingSource: ex?.raw, onApply: this.applyOrInsert(ex) }); }
+  public async openTikzEditor(ex?: { from: number; to: number; raw: string }): Promise<void> { (await import('./features/visual/tikzWorkbench')).openTikzWorkbench({ existingSource: ex?.raw, workDir: this.getDocDir(), engine: this.settings.preferredEngine, onApply: this.applyOrInsert(ex) }); }
+  public async openSnippetManager(): Promise<void> { (await import('./features/completion/snippetModal')).openSnippetManagerModal(this.editor.completion, () => this.editor.focus()); }
+  public async openBibliography(): Promise<void> {
+    (await import('./features/collaboration/bibModal')).openBibliographyModal({ docDir: this.getDocDir(), currentTex: this.editor.getText(), onInsertCite: (k) => this.applyOrInsert()(`\\cite{${k}}`), onOpenBibInEditor: (p) => void this.openFileByPath(p) });
+  }
+  public async openProjectFiles(): Promise<void> {
+    (await import('./features/collaboration/projectFilesModal')).openProjectFilesModal({
+      docDir: this.getDocDir(), currentFilePath: this.currentFilePath, onOpenFile: (p) => void this.openFileByPath(p),
+      onInsertInput: (rel) => this.applyOrInsert()(`\\input{${rel}}\n`),
+      onSetRoot: (rel) => { const txt = this.editor.getText(), hdr = `% !TEX root = ${rel}\n`; this.editor.replaceRangeAtomic(0, txt.length, /^%\s*!TEX\s+root\s*=.*\n?/im.test(txt) ? txt.replace(/^%\s*!TEX\s+root\s*=.*\n?/im, hdr) : hdr + txt); },
+    });
+  }
+  public async openTemplates(): Promise<void> { (await import('./features/collaboration/templatesModal')).openTemplatesModal((p) => void this.openFileByPath(p)); }
+  public async openGitModal(): Promise<void> {
+    (await import('./features/collaboration/gitModal')).openGitCollaborationModal({ workDir: this.getDocDir(), hasUnsavedEdits: () => this.editor.isDirty(), onAfterCheckoutOrMerge: () => { if (this.currentFilePath) void this.openFileByPath(this.currentFilePath, { forceReload: true }); } });
+  }
+  public async openEnvDiagnostics(): Promise<void> { (await import('./features/collaboration/envDiagModal')).openEnvDiagnosticsModal(); }
+
+  private updateReviewStatusBadge(comments: number, changes: number): void {
+    this.lastReviewCounts = { comments, changes }; if (!this.statusReviewBtn) return;
+    const en = this.lang === 'en', parts: string[] = [];
+    if (changes > 0) parts.push(en ? `${changes} edit` : `${changes} 修订`);
+    if (comments > 0) parts.push(en ? `${comments} note` : `${comments} 批注`);
+    this.statusReviewBtn.textContent = parts.length ? parts.join(' · ') : (en ? 'Review' : '审阅');
+    this.statusReviewBtn.classList.toggle('has-pending', parts.length > 0);
+  }
+  public async openCollabDrawer(tab?: CollabTab, focusComment = false): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.agentDrawer?.close(); (await this.ensureCollabDrawer()).open(tab, focusComment); }
+  public async toggleCollabDrawer(tab?: CollabTab): Promise<void> { if (this.collabDrawer?.isVisible() && !tab) this.collabDrawer.close(); else await this.openCollabDrawer(tab); }
+  public async openCollabDrawerInspect(id: string): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.agentDrawer?.close(); (await this.ensureCollabDrawer()).inspectItem(id); }
+  public async openAgentDrawer(view?: 'assist' | 'accounts'): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.collabDrawer?.close(); (await this.ensureAgentDrawer()).open(view); }
+  public async toggleAgentDrawer(view?: 'assist' | 'accounts'): Promise<void> { if (this.agentDrawer?.isVisible() && !view) this.agentDrawer.close(); else await this.openAgentDrawer(view); }
+
+  public async formatCurrentDocument(): Promise<{ ok: boolean; usedExternal: boolean; changed: boolean }> {
+    const startGen = this.docGeneration, startVer = this.editor.getDocVersion(), orig = this.editor.getText();
+    const res = await (await import('./features/lsp/latexFormatter')).formatLatexSource(this.getDocDir(), orig, this.settings.indentWidth);
+    if (startGen !== this.docGeneration || this.editor.getDocVersion() !== startVer) return { ok: false, usedExternal: res.usedExternal, changed: false };
+    if (!res.changed) { this.statusMsgEl.textContent = tr(this.lang, 'statusFormatUnchanged'); return { ok: true, usedExternal: res.usedExternal, changed: false }; }
+    this.editor.replaceRangeAtomic(0, orig.length, res.formatted, Math.min(this.editor.view.state.selection.main.head, res.formatted.length));
+    this.statusMsgEl.textContent = tr(this.lang, res.usedExternal ? 'statusFormattedExt' : 'statusFormattedBuiltin');
+    return { ok: true, usedExternal: res.usedExternal, changed: true };
+  }
+
+  public async gotoDefinitionAtCursor(pos?: number): Promise<boolean> {
+    const state = this.editor.view.state, offset = pos ?? state.selection.main.head, lineObj = state.doc.lineAt(offset), col0 = offset - lineObj.from;
+    const { resolveBuiltinLatexDefinition } = await import('./features/lsp/texlabClient');
+    const target = (this.texlab?.isRunning() && this.currentFilePath ? await this.texlab.requestDefinition(this.currentFilePath, lineObj.number - 1, col0) : null)
+      || await resolveBuiltinLatexDefinition({ text: this.editor.getText(), lineText: lineObj.text, col: col0, currentFilePath: this.currentFilePath, articleStruct: this.articleStruct, projectEntries: this.projectEntries });
+    if (!target) { this.showToast(tr(this.lang, 'toastNoDefFound')); return false; }
+    if (target.filePath && target.filePath.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(target.filePath);
+    this.editor.jumpToLine(target.line, true);
+    return true;
+  }
+}
+
+export type TeXlineAppInstance = TeXEditorApp;
+
+async function bootstrap() {
+  const mode = new URLSearchParams(window.location.search).get('mode') || 'editor';
+  const init = bridge.isNative ? await bridge.invoke<AppInitPayload>('app.init') : null;
+  if (mode === 'pdf' || init?.role === 'pdf') {
+    void import('./ui/liquidGlass').then((m) => m.initLiquidGlassMotion()).catch(() => {});
+    const pdfApp = new (await import('./ui/pdfWindow')).PdfWindowApp();
+    if (init) await pdfApp.boot(init);
+  } else {
+    await new TeXEditorApp().boot(init);
+  }
+}
+bootstrap();

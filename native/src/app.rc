@@ -1,0 +1,6 @@
+#include <windows.h>
+
+1 RT_MANIFEST "app.manifest"
+101 ICON "texline.ico"
+102 ICON "texline.ico"
+103 ICON "texline.ico"

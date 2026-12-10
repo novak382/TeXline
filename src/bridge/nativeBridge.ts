@@ -1,0 +1,153 @@
+export interface TexTools { pdflatex: boolean; xelatex: boolean; lualatex: boolean; latexmk: boolean; synctex: boolean; }
+export interface FileStat { exists: boolean; mtimeMs?: number; size?: number; }
+export interface ProjectEntry { name: string; relPath: string; fullPath: string; isDir: boolean; depth: number; }
+export interface Diagnostic { file: string; line: number; severity: 'error' | 'warning'; message: string; }
+export interface CompileDoneEvent {
+  ok: boolean; cancelled: boolean; exitCode: number; durationMs: number;
+  engine: string; rootPath: string; pdfPath: string; log: string; diagnostics: Diagnostic[];
+}
+export interface SynctexForwardResult { ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number; error?: string; }
+export interface SynctexInverseResult { ok: boolean; file?: string; line?: number; col?: number; error?: string; }
+export interface WindowBounds { x: number; y: number; width: number; height: number; maximized: boolean; open?: boolean; }
+export interface CollabFileEntry { relPath: string; size: number; sha256: string; }
+export interface CliAgentInfo {
+  id: 'codex' | 'claude' | 'gemini'; installed: boolean; executable: boolean;
+  executablePath: string; version: string; authState: 'ready' | 'signed_out' | 'unknown' | 'missing'; detail: string;
+}
+export interface AgentStreamEvent { jobId: string; kind: 'started' | 'delta' | 'done' | 'error' | 'cancelled'; text?: string; error?: string; }
+export interface PreloadedDoc { path: string; content: string; sha256?: string; hasBom?: boolean; stat?: FileStat; existingPdf?: string; }
+
+export type PdfPaperColor = 'white' | 'warm' | 'cool' | 'sage' | 'night';
+export type PdfFitMode = 'fitContent' | 'fitWidth' | 'fitPage' | 'actual';
+export type AutoCompileMode = 'manual' | 'onSave' | 'onPause';
+export type EditorFontStyle = 'editorial-sans' | 'editorial-serif' | 'geist-mono' | 'jetbrains-mono' | 'consolas';
+
+export interface AppSettings {
+  settingsSchemaVersion?: number;
+  onboardingCompleted?: boolean;
+  authorName?: string;
+  agentBackend?: 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'openai_compat' | 'ollama';
+  agentModel?: string;
+  agentCompatUrl?: string;
+  agentOllamaUrl?: string;
+  language: 'zh' | 'en';
+  reduceMotion: boolean;
+  autoDetectSlides: boolean;
+  startupAction: 'blank' | 'template' | 'open';
+  openPdfOnStart: boolean;
+  showRecentOnBlank: boolean;
+  recentFiles: string[];
+  editorFontFamily: EditorFontStyle;
+  editorFontSize: number;
+  editorLineHeight: number;
+  showLineNumbers: boolean;
+  wordWrap: boolean;
+  autoIndent: boolean;
+  indentWidth: number;
+  highlightCurrentLine: boolean;
+  focusShowLineNumbers: boolean;
+  focusPaperWarm: boolean;
+  focusMaxWidth: number;
+  spotlightEnabled: boolean;
+  typewriterMode: boolean;
+  autoWrapBrackets: boolean;
+  mathPreviewEnabled: boolean;
+  liveMathMode: boolean;
+  autoFoldPreamble: boolean;
+  completionMode: 'off' | 'manual' | 'auto';
+  pdfPaperColor: PdfPaperColor;
+  pdfFitMode: PdfFitMode;
+  showOutline: boolean;
+  sidebarTab: 'sections' | 'theorems' | 'files' | 'labels';
+  preferredEngine: 'auto' | 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
+  autoCompileMode: AutoCompileMode;
+  rememberWorkspaceLayout: boolean;
+  autoHideOutput: boolean;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  settingsSchemaVersion: 2, onboardingCompleted: false, language: 'zh', reduceMotion: false,
+  autoDetectSlides: true, startupAction: 'blank', openPdfOnStart: false, showRecentOnBlank: true, recentFiles: [],
+  editorFontFamily: 'geist-mono', editorFontSize: 14, editorLineHeight: 1.65,
+  showLineNumbers: true, wordWrap: true, autoIndent: true, indentWidth: 2, highlightCurrentLine: true,
+  focusShowLineNumbers: false, focusPaperWarm: true, focusMaxWidth: 760, spotlightEnabled: false,
+  typewriterMode: false, autoWrapBrackets: true, mathPreviewEnabled: true, liveMathMode: false,
+  autoFoldPreamble: false, completionMode: 'off',
+  pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
+  showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',
+  rememberWorkspaceLayout: true, autoHideOutput: true,
+};
+
+export interface AppInitPayload {
+  version: string;
+  role: 'editor' | 'pdf';
+  initialFile: string;
+  initialDoc?: PreloadedDoc;
+  pendingPdfRestore?: Record<string, unknown>;
+  bootElapsedMs?: number;
+  activePdfPath: string;
+  activePdfTitle: string;
+  maximized: boolean;
+  fullscreen: boolean;
+  dpiScale: number;
+  allowCapture: boolean;
+  verifyDir: string;
+  texTools: TexTools;
+  settings: Partial<AppSettings>;
+}
+
+declare global {
+  interface Window {
+    chrome?: {
+      webview?: {
+        postMessage(msg: unknown): void;
+        addEventListener(type: 'message', listener: (ev: { data: unknown }) => void): void;
+      };
+    };
+  }
+}
+
+type EventHandler = (data: any) => void;
+
+export class NativeBridge {
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private listeners = new Map<string, Set<EventHandler>>();
+  public readonly isNative = Boolean(window.chrome?.webview);
+
+  constructor() {
+    window.chrome?.webview?.addEventListener('message', (ev) => {
+      const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if ('event' in msg) {
+        this.listeners.get(msg.event)?.forEach((fn) => fn(msg.data));
+        return;
+      }
+      if ('id' in msg) {
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(String(msg.error)));
+        else entry.resolve(msg.result);
+      }
+    });
+  }
+
+  invoke<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (!window.chrome?.webview) return Promise.reject(new Error(`Native host unavailable (${method})`));
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      window.chrome!.webview!.postMessage({ id, method, params });
+    });
+  }
+
+  on(event: string, handler: EventHandler): () => void {
+    let set = this.listeners.get(event);
+    if (!set) { set = new Set(); this.listeners.set(event, set); }
+    set.add(handler);
+    return () => set!.delete(handler);
+  }
+}
+
+export const bridge = new NativeBridge();
