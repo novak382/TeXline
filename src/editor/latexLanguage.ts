@@ -54,9 +54,15 @@ export const latexStreamLanguage = StreamLanguage.define<LatexState>({
     if (ch === '{' || ch === '}' || ch === '[' || ch === ']') { stream.next(); return 'bracket'; }
     if (ch === '&' || ch === '^' || ch === '_' || ch === '~') { stream.next(); return 'operator'; }
     const inMath = state.inMath !== 0 || state.mathEnvStack.length > 0;
-    if (ch && /[0-9]/.test(ch)) { stream.eatWhile(/[0-9.]/); return inMath ? 'number' : null; }
+    if (!inMath) {
+      if (stream.eatWhile(/[^\\$%{}[\]&^_~]+/)) return null;
+      stream.next();
+      return null;
+    }
+    if (ch && ch >= '0' && ch <= '9') { stream.eatWhile(/[0-9.]/); return 'number'; }
+    if (stream.eatWhile(/[^\\$%{}[\]&^_~0-9]+/)) return 'variableName';
     stream.next();
-    return inMath ? 'variableName' : null;
+    return 'variableName';
   },
 });
 

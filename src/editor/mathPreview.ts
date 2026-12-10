@@ -1,4 +1,4 @@
-import { EditorState, Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
+import { EditorState, Extension, RangeSetBuilder, StateEffect, StateField, Text } from '@codemirror/state';
 import { Decoration, DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 
 export interface ActiveMathBlock {
@@ -24,28 +24,28 @@ function isEscaped(text: string, idx: number): boolean {
   return (bs & 1) === 1;
 }
 
-export function findMathAtCursor(docText: string, cursorOffset: number): ActiveMathBlock | null {
-  const winStart = Math.max(0, cursorOffset - 3500);
-  const winEnd = Math.min(docText.length, cursorOffset + 3500);
-  const slice = docText.slice(winStart, winEnd);
+function findMathInSlice(slice: string, winStart: number, cursorOffset: number): ActiveMathBlock | null {
   const rel = cursorOffset - winStart;
 
-  MATH_ENV_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = MATH_ENV_RE.exec(slice)) !== null) {
-    const start = m.index, end = m.index + m[0].length;
-    if (rel >= start && rel <= end) {
-      const env = m[1], inner = m[2].trim();
-      if (!inner) return null;
-      let tex = env.startsWith('align') || env.startsWith('flalign') ? `\\begin{aligned}${inner}\\end{aligned}`
-        : env.startsWith('gather') || env.startsWith('multline') ? `\\begin{gathered}${inner}\\end{gathered}`
-        : inner;
-      tex = tex.replace(/\\label\{[^}]*\}/g, '').replace(/\\nonumber|\\notag/g, '');
-      return { tex, displayMode: true, from: winStart + start, to: winStart + end };
+  if (slice.includes('\\begin{')) {
+    MATH_ENV_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = MATH_ENV_RE.exec(slice)) !== null) {
+      const start = m.index, end = m.index + m[0].length;
+      if (start > rel) break;
+      if (rel >= start && rel <= end) {
+        const env = m[1], inner = m[2].trim();
+        if (!inner) return null;
+        let tex = env.startsWith('align') || env.startsWith('flalign') ? `\\begin{aligned}${inner}\\end{aligned}`
+          : env.startsWith('gather') || env.startsWith('multline') ? `\\begin{gathered}${inner}\\end{gathered}`
+          : inner;
+        tex = tex.replace(/\\label\{[^}]*\}/g, '').replace(/\\nonumber|\\notag/g, '');
+        return { tex, displayMode: true, from: winStart + start, to: winStart + end };
+      }
     }
   }
 
-  for (let i = 0; i < slice.length; i++) {
+  for (let i = 0; i <= rel && i < slice.length; i++) {
     const ch = slice[i];
     if (ch === '%' && !isEscaped(slice, i)) {
       const nl = slice.indexOf('\n', i);
@@ -93,6 +93,18 @@ export function findMathAtCursor(docText: string, cursorOffset: number): ActiveM
     }
   }
   return null;
+}
+
+export function findMathAtCursor(docText: string, cursorOffset: number): ActiveMathBlock | null {
+  const winStart = Math.max(0, cursorOffset - 3500);
+  const winEnd = Math.min(docText.length, cursorOffset + 3500);
+  return findMathInSlice(docText.slice(winStart, winEnd), winStart, cursorOffset);
+}
+
+export function findMathAtCursorInDoc(doc: Text, cursorOffset: number): ActiveMathBlock | null {
+  const winStart = Math.max(0, cursorOffset - 3500);
+  const winEnd = Math.min(doc.length, cursorOffset + 3500);
+  return findMathInSlice(doc.sliceString(winStart, winEnd), winStart, cursorOffset);
 }
 
 export const DEFAULT_KATEX_MACROS: Record<string, string> = {
@@ -173,7 +185,7 @@ class InFlowMathPreviewWidget extends WidgetType {
 function buildInflowDecorations(state: EditorState, cfg: LiveMathConfig, macroVer: number): DecorationSet {
   if (!cfg.inflowPreviewEnabled) return Decoration.none;
   const head = state.selection.main.head;
-  const math = findMathAtCursor(state.doc.toString(), head);
+  const math = findMathAtCursorInDoc(state.doc, head);
   if (!math || !math.tex) return Decoration.none;
   const endLine = state.doc.lineAt(Math.min(math.to, state.doc.length));
   const builder = new RangeSetBuilder<Decoration>();

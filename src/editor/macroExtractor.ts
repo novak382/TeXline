@@ -8,8 +8,14 @@ const MAX_MACROS = 250, MAX_BODY_LEN = 300, MAX_INCLUDES = 12;
 const isEscaped = (s: string, idx: number) => { let bs = 0; for (let i = idx - 1; i >= 0 && s[i] === '\\'; i--) bs++; return (bs & 1) === 1; };
 
 function stripCommentsAndVerbatim(src: string): string {
-  return src.replace(/\\begin\{(verbatim|Verbatim|lstlisting|minted|comment)\}[\s\S]*?\\end\{\1\}/g, '').split('\n').map((line) => {
-    for (let i = 0; i < line.length; i++) if (line[i] === '%' && !isEscaped(line, i)) return line.slice(0, i);
+  const noVerb = src.includes('\\begin{')
+    ? src.replace(/\\begin\{(verbatim|Verbatim|lstlisting|minted|comment)\}[\s\S]*?\\end\{\1\}/g, '')
+    : src;
+  if (noVerb.indexOf('%') === -1) return noVerb;
+  return noVerb.split('\n').map((line) => {
+    const pct = line.indexOf('%');
+    if (pct === -1) return line;
+    for (let i = pct; i < line.length; i++) if (line[i] === '%' && !isEscaped(line, i)) return line.slice(0, i);
     return line;
   }).join('\n');
 }
@@ -44,7 +50,10 @@ function isSafeMacro(name: string, body: string): boolean {
     && !UNSAFE_BODY_RE.test(t) && !t.includes('@') && !new RegExp(`\\\\${name.slice(1)}(?![a-zA-Z])`).test(t);
 }
 
+const HAS_MACRO_DECL_RE = /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator|def)\b/;
+
 export function extractLatexMacros(texSource: string, target: Record<string, string> = {}): Record<string, string> {
+  if (!HAS_MACRO_DECL_RE.test(texSource)) return target;
   const src = stripCommentsAndVerbatim(texSource);
   let count = Object.keys(target).length;
   for (let i = 0; i < src.length && count < MAX_MACROS;) {
@@ -111,6 +120,7 @@ export async function extractProjectMacros(mainText: string, mainPath: string, r
   let loaded = 0;
   const visit = async (src: string, curDir: string, depth: number): Promise<void> => {
     if (!readFileFn || depth > 2 || loaded >= MAX_INCLUDES) return;
+    if (!src.includes('\\input') && !src.includes('\\include')) return;
     const re = /\\(?:input|include)\s*\{([^}]+)\}/g, clean = stripCommentsAndVerbatim(src);
     let m: RegExpExecArray | null;
     while ((m = re.exec(clean)) !== null && loaded < MAX_INCLUDES) {

@@ -97,12 +97,25 @@ export const preambleFoldField = StateField.define<{ folded: boolean; lang: Lang
   create(state) { return { folded: false, lang: 'zh', range: findPreambleRange(state.doc), decorations: Decoration.none }; },
   update(val, trObj) {
     let { folded, lang } = val;
-    let changed = trObj.docChanged;
+    let changed = false;
     for (const e of trObj.effects) {
       if (e.is(setPreambleFoldedEffect)) { folded = e.value; changed = true; }
       else if (e.is(setPreambleLangEffect)) { lang = e.value; changed = true; }
     }
-    const range = trObj.docChanged ? findPreambleRange(trObj.state.doc) : val.range;
+    let touchesPreamble = false;
+    if (trObj.docChanged) {
+      const oldLimit = val.range
+        ? val.range.to + 256
+        : trObj.startState.doc.line(Math.min(trObj.startState.doc.lines, 400)).to + 256;
+      const newLimit = val.range
+        ? val.range.to + 256
+        : trObj.state.doc.line(Math.min(trObj.state.doc.lines, 400)).to + 256;
+      trObj.changes.iterChangedRanges((fromA, _toA, fromB) => {
+        if (fromA <= oldLimit || fromB <= newLimit) touchesPreamble = true;
+      });
+      if (touchesPreamble) changed = true;
+    }
+    const range = touchesPreamble ? findPreambleRange(trObj.state.doc) : val.range;
     if (folded && range && trObj.selection) {
       const head = trObj.state.selection.main.head;
       if (head > range.from && head < range.to) { folded = false; changed = true; }
@@ -130,6 +143,7 @@ export const latexFoldService = foldService.of((state, lineStart, lineEnd) => {
     let endLine = doc.lines;
     for (let ln = line.number + 1; ln <= doc.lines; ln++) {
       const t = doc.line(ln).text;
+      if (t.indexOf('\\') === -1) continue;
       if (/^\s*\\end\{document\}/.test(t)) { endLine = ln - 1; break; }
       const nextM = /^\s*\\(part|chapter|section|subsection|subsubsection)\*?(\[[^\]]*\])?\{/.exec(t);
       if (nextM && (HEADING_LEVEL[nextM[1]] ?? 1) <= rank) { endLine = ln - 1; break; }

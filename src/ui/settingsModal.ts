@@ -258,8 +258,8 @@ export class SettingsModalController {
     if (showTab('advanced')) {
       const adv = section(tr(l, 'setSecAdvanced'));
       const rows: [string, string][] = l === 'en'
-        ? [['Version', 'TeXline 2.7'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
-        : [['版本', 'TeXline 2.7'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
+        ? [['Version', 'TeXline 2.8'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
+        : [['版本', 'TeXline 2.8'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
       for (const [k, v] of rows) row(adv.card, `${k} ${v}`, (r) => {
         r.innerHTML = `<div class="settings-field-row" style="align-items:baseline"><span class="settings-field-label" style="flex:0 0 88px;color:var(--ink-secondary)">${k}</span><span style="font-size:12.4px;color:var(--ink-primary);text-align:right;font-family:var(--editor-font)">${v}</span></div>`;
       });

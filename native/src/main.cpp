@@ -449,7 +449,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
         Json res = Json::object();
-        res["version"] = "2.7.7"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
+        res["version"] = "2.8.0"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
             res["initialDoc"] = g_app.preloadCached.initialDoc;
             g_app.preloadCached.hasInitialDoc = false;

@@ -30,13 +30,44 @@ function resolveTexInclude(baseDir: string, raw: string): string {
   return joined.toLowerCase().startsWith(baseDir.toLowerCase() + '\\') ? joined : '';
 }
 
-export async function analyzeArticleStructure(activeFilePath: string, activeContent: string): Promise<ArticleStructure> {
+function stripLineComment(line: string): string {
+  const pct = line.indexOf('%');
+  if (pct === -1) return line;
+  for (let i = pct; i < line.length; i++) {
+    if (line[i] === '%') {
+      let bs = 0;
+      for (let j = i - 1; j >= 0 && line[j] === '\\'; j--) bs++;
+      if ((bs & 1) === 0) return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+export async function analyzeArticleStructure(
+  activeFilePath: string,
+  activeContent: string,
+  readFileFn?: (absPath: string) => Promise<string | null>,
+): Promise<ArticleStructure> {
   const customEnvLabels: Record<string, string> = { ...DEFAULT_ENV_LABELS };
-  for (const m of activeContent.matchAll(/\\newtheorem\*?\{([a-zA-Z0-9_*]+)\}(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-    customEnvLabels[m[1]] = m[2].replace(/\\[a-zA-Z]+\s*/g, '').trim() || m[1];
+  const rootLines = activeContent.split('\n');
+  let isBeamer = false, rootHasDocClass = false;
+  for (let i = 0; i < rootLines.length; i++) {
+    const raw = rootLines[i];
+    if (raw.indexOf('\\') === -1) continue;
+    const code = stripLineComment(raw);
+    if (!code) continue;
+    if (/\\begin\{document\}/.test(code)) break;
+    if (!rootHasDocClass && /\\documentclass(?:\[[^\]]*\])?\{/.test(code)) {
+      rootHasDocClass = true;
+      if (/\\documentclass(?:\[[^\]]*\])?\{(?:ctex)?beamer\}/.test(code)) isBeamer = true;
+    }
+    if (code.includes('\\newtheorem')) {
+      for (const m of code.matchAll(/\\newtheorem\*?\{([a-zA-Z0-9_*]+)\}(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
+        customEnvLabels[m[1]] = m[2].replace(/\\[a-zA-Z]+\s*/g, '').trim() || m[1];
+      }
+    }
   }
   const sections: ArticleSection[] = [], theorems: ArticleTheoremObj[] = [], visited = new Set<string>(), files: string[] = [];
-  const isBeamer = /\\documentclass(?:\[[^\]]*\])?\{(?:ctex)?beamer\}/.test(activeContent);
   const baseDir = activeFilePath ? dirOf(activeFilePath) : '';
 
   const scanFile = async (filePath: string, content: string, isRoot: boolean, depth: number): Promise<void> => {
@@ -45,9 +76,9 @@ export async function analyzeArticleStructure(activeFilePath: string, activeCont
     if (filePath) { visited.add(key); files.push(filePath); }
     if (depth > 3 || files.length > 32) return;
 
-    const lines = content.split('\n');
+    const lines = isRoot ? rootLines : content.split('\n');
     let inVerbatim = false, currentSection = '导言';
-    if (isRoot && lines.some((l) => l.includes('\\documentclass'))) {
+    if (isRoot && rootHasDocClass) {
       sections.push({ title: '导言', level: 1, filePath, line: 1, endLine: lines.length, isPreamble: true, isExternal: false });
     }
     const secRe = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
@@ -56,6 +87,7 @@ export async function analyzeArticleStructure(activeFilePath: string, activeCont
 
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
+      if (raw.indexOf('\\') === -1) continue;
       if (raw.trimStart().startsWith('%')) continue;
       if (/\\begin\{(verbatim|lstlisting|minted)\}/.test(raw)) { inVerbatim = true; continue; }
       if (/\\end\{(verbatim|lstlisting|minted)\}/.test(raw)) { inVerbatim = false; continue; }
@@ -86,11 +118,13 @@ export async function analyzeArticleStructure(activeFilePath: string, activeCont
         continue;
       }
       const im = inputRe.exec(raw);
-      if (im && baseDir && bridge.isNative && !im[2].includes('\\')) {
+      if (im && baseDir && (readFileFn || bridge.isNative) && !im[2].includes('\\')) {
         const child = resolveTexInclude(baseDir, im[2]);
         if (child) {
-          const rd = await bridge.invoke<{ path: string; content: string }>('file.read', { path: child }).catch(() => null);
-          if (rd?.content != null) await scanFile(rd.path, rd.content, false, depth + 1);
+          const childContent = readFileFn
+            ? await readFileFn(child).catch(() => null)
+            : (await bridge.invoke<{ path: string; content: string }>('file.read', { path: child }).catch(() => null))?.content ?? null;
+          if (childContent != null) await scanFile(child, childContent, false, depth + 1);
         }
       }
     }

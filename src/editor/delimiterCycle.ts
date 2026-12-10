@@ -127,14 +127,20 @@ export function findEnclosingDelimiterPair(docText: string, cursorPos: number): 
 }
 
 export function cycleLatexDelimiterSize(view: EditorView, direction: 1 | -1): { cycled: boolean; tierLabel: string } {
-  const { state } = view, sel = state.selection.main, docText = state.doc.toString();
-  const pair = findEnclosingDelimiterPair(docText, sel.empty ? sel.head : Math.floor((sel.from + sel.to) / 2))
-    || (!sel.empty ? findEnclosingDelimiterPair(docText, sel.from) : null);
-  if (!pair) return { cycled: false, tierLabel: '' };
-  const tier = DELIMITER_TIERS[(pair.tierIdx + direction + DELIMITER_TIERS.length) % DELIMITER_TIERS.length];
+  const { state } = view, sel = state.selection.main;
+  const anchorPos = sel.empty ? sel.head : Math.floor((sel.from + sel.to) / 2);
+  const winStart = Math.max(0, Math.min(sel.from, anchorPos) - 5000);
+  const winEnd = Math.min(state.doc.length, Math.max(sel.to, anchorPos) + 5000);
+  const slice = state.doc.sliceString(winStart, winEnd);
+  const localPair = findEnclosingDelimiterPair(slice, anchorPos - winStart)
+    || (!sel.empty ? findEnclosingDelimiterPair(slice, sel.from - winStart) : null);
+  if (!localPair) return { cycled: false, tierLabel: '' };
+  const openFrom = winStart + localPair.open.from, openTo = winStart + localPair.open.to;
+  const closeFrom = winStart + localPair.close.from, closeTo = winStart + localPair.close.to;
+  const tier = DELIMITER_TIERS[(localPair.tierIdx + direction + DELIMITER_TIERS.length) % DELIMITER_TIERS.length];
   const changes = state.changes([
-    { from: pair.open.from, to: pair.open.to, insert: `${tier.openPrefix}${pair.open.sym}` },
-    { from: pair.close.from, to: pair.close.to, insert: `${tier.closePrefix}${pair.close.sym}` },
+    { from: openFrom, to: openTo, insert: `${tier.openPrefix}${localPair.open.sym}` },
+    { from: closeFrom, to: closeTo, insert: `${tier.closePrefix}${localPair.close.sym}` },
   ]);
   view.dispatch({
     changes,

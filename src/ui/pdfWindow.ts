@@ -98,6 +98,7 @@ export class PdfWindowApp {
       },
       onHistoryChange: (canBack) => { this.navBackBtn.disabled = !canBack; },
       onOpenExternalUrl: (url) => { bridge.invoke('shell.openExternal', { url }).catch(() => {}); },
+      onPageGeometryChange: (pageNum) => { this.repositionAnnotationBadgesForPage(pageNum); },
       getLang: () => this.lang,
       isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
     });
@@ -122,7 +123,43 @@ export class PdfWindowApp {
       await this.applySavedReadingState(st);
     });
     bridge.on('pdf.stale', (ev: { stale?: boolean }) => this.setStale(Boolean(ev?.stale)));
-    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false }) => {
+    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom'; demoZoomScale?: number; demoReqId?: string }) => {
+      if (ev?.demoPerfCmd) {
+        void (async () => {
+          const t0 = performance.now();
+          let errMsg = '';
+          try {
+            if (ev.demoPerfCmd === 'jump' && ev.demoGoPage) {
+              this.viewer.goToPage(ev.demoGoPage, true);
+              await this.viewer.ensureVisibleWindowHydrated();
+            } else if (ev.demoPerfCmd === 'zoom' && ev.demoZoomScale) {
+              await this.viewer.setZoom(ev.demoZoomScale);
+            } else if (ev.demoPerfCmd === 'reload' && this.currentPdfPath) {
+              await this.viewer.loadPdf(this.currentPdfPath);
+            } else if (ev.demoPerfCmd === 'overlapZoom') {
+              // Fire two rapid overlapping zoom requests to verify hydration queue drains the newest token cleanly
+              const p1 = this.viewer.setZoom(1.1);
+              const p2 = this.viewer.setZoom(1.42);
+              await Promise.all([p1, p2]);
+            } else {
+              await this.viewer.ensureVisibleWindowHydrated();
+            }
+          } catch (err) {
+            errMsg = String(err);
+          }
+          const stats = this.viewer.getPerfStats();
+          bridge.invoke('window.pdfReportState', {
+            verifyKind: 'pdfPerf',
+            reqId: ev.demoReqId || '',
+            cmd: ev.demoPerfCmd,
+            elapsedMs: Math.round((performance.now() - t0) * 100) / 100,
+            currentPage: this.viewer.getCurrentPageNumber(),
+            errMsg,
+            ...stats,
+          }).catch(() => {});
+        })();
+        return;
+      }
       if (ev?.demoFind !== undefined) {
         if (ev.demoFind === false) {
           this.toggleFindBar(false);
@@ -599,11 +636,23 @@ export class PdfWindowApp {
       const wrap = scrollEl.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${ann.page}"]`); if (!wrap) continue;
       const badge = document.createElement('button');
       const sc = this.viewer.getPageMeta(ann.page)?.scale || (wrap.clientWidth / 595.28);
-      badge.className = 'pdf-ann-badge'; badge.style.top = `${Math.max(8, Math.min(wrap.clientHeight - 28, ann.yPt * sc))}px`;
+      badge.className = 'pdf-ann-badge';
+      badge.dataset.yPt = String(ann.yPt);
+      badge.style.top = `${Math.max(8, Math.min(wrap.clientHeight - 28, ann.yPt * sc))}px`;
       badge.textContent = `#${ann.id}`; badge.title = ann.comment;
       badge.onclick = (ev) => { ev.stopPropagation(); const r = badge.getBoundingClientRect(); this.annManager.openComposerPopover({ anchorX: r.left - 320, anchorY: r.top, page: ann.page, xPt: ann.xPt, yPt: ann.yPt, wPt: ann.wPt, hPt: ann.hPt, excerpt: ann.excerpt, editing: ann }); };
       wrap.appendChild(badge);
     }
+  }
+
+  private repositionAnnotationBadgesForPage(pageNum: number): void {
+    const scrollEl = document.getElementById('pdf-scroll'); if (!scrollEl) return;
+    const wrap = scrollEl.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${pageNum}"]`); if (!wrap) return;
+    const sc = this.viewer.getPageMeta(pageNum)?.scale || (wrap.clientWidth / 595.28);
+    wrap.querySelectorAll<HTMLElement>('.pdf-ann-badge').forEach((badge) => {
+      const yPt = parseFloat(badge.dataset.yPt || '0');
+      if (!Number.isNaN(yPt)) badge.style.top = `${Math.max(8, Math.min(wrap.clientHeight - 28, yPt * sc))}px`;
+    });
   }
 
   private updateMaxIcon(max: boolean): void {

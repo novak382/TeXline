@@ -1,5 +1,5 @@
 import {
-  EditorSelection, EditorState, Compartment, StateEffect, StateField, RangeSetBuilder, Transaction,
+  EditorSelection, EditorState, Compartment, StateEffect, StateField, RangeSetBuilder, Text, Transaction,
 } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -16,7 +16,7 @@ import {
   livingManuscriptExtension, setManuscriptScopeEffect, setPreambleFoldedEffect,
   setPreambleLangEffect, preambleFoldField,
 } from './manuscriptDecorations';
-import { findMathAtCursor, liveMathExtension, setLiveMathConfigEffect, bumpMathMacrosEffect } from './mathPreview';
+import { findMathAtCursorInDoc, liveMathExtension, setLiveMathConfigEffect, bumpMathMacrosEffect } from './mathPreview';
 import { createHoverPeekExtension, HoverPeekProvider } from './hoverPeek';
 import { createInlineDiagnosticsExtension, setDiagnosticsEffect } from './diagnostics';
 import { cycleLatexDelimiterSize } from './delimiterCycle';
@@ -244,9 +244,9 @@ export function smartLatexEnter(view: EditorView, indentStr: string, autoIndent:
 }
 
 export function toggleInlineDisplayMath(view: EditorView): boolean {
-  const doc = view.state.doc.toString(), block = findMathAtCursor(doc, view.state.selection.main.head);
+  const block = findMathAtCursorInDoc(view.state.doc, view.state.selection.main.head);
   if (!block) return false;
-  const raw = doc.slice(block.from, block.to);
+  const raw = view.state.sliceDoc(block.from, block.to);
   let insert = '', curOffset = 1;
   if (raw.startsWith('\\[') && raw.endsWith('\\]')) {
     insert = `$${raw.slice(2, -2).trim().replace(/\s*\n\s*/g, ' ')}$`;
@@ -262,35 +262,52 @@ export function toggleInlineDisplayMath(view: EditorView): boolean {
   return true;
 }
 
-export function extractOutline(text: string): OutlineHeading[] {
-  const headings: OutlineHeading[] = [], lines = text.split('\n');
-  const re = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
-  if (lines.slice(0, 40).some((l) => l.includes('\\documentclass'))) {
-    headings.push({ title: '导言', level: 1, line: 1, endLine: lines.length, isPreamble: true });
-  }
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trimStart().startsWith('%')) continue;
-    const m = re.exec(lines[i]);
-    if (!m) continue;
-    const level: 1 | 2 | 3 = m[1] === 'part' || m[1] === 'chapter' || m[1] === 'section' ? 1 : m[1] === 'subsection' ? 2 : 3;
-    const title = m[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || '(无标题)';
-    headings.push({ title, level, line: i + 1, endLine: lines.length, cmd: m[1], starred: Boolean(m[2]) });
+const OUTLINE_LINE_RE = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
+const LABEL_LINE_RE = /\\label\{([^}]+)\}/g;
+
+export function extractOutlineAndLabelsFromDoc(doc: Text): { headings: OutlineHeading[]; labels: LabelAnchor[]; sig: string } {
+  const headings: OutlineHeading[] = [], labels: LabelAnchor[] = [];
+  const totalLines = doc.lines;
+  const iter = doc.iterLines();
+  let ln = 0, hasDocClass = false, pastPreamble = false;
+  while (!iter.next().done) {
+    ln++;
+    const line = iter.value;
+    if (line.indexOf('\\') === -1) continue;
+    if (line.trimStart().startsWith('%')) continue;
+    if (!pastPreamble && line.includes('\\begin{document}')) pastPreamble = true;
+    if (!pastPreamble && !hasDocClass && line.includes('\\documentclass')) {
+      hasDocClass = true;
+      headings.push({ title: '导言', level: 1, line: 1, endLine: totalLines, isPreamble: true });
+    }
+    const m = OUTLINE_LINE_RE.exec(line);
+    if (m) {
+      const level: 1 | 2 | 3 = m[1] === 'part' || m[1] === 'chapter' || m[1] === 'section' ? 1 : m[1] === 'subsection' ? 2 : 3;
+      const title = m[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || '(无标题)';
+      headings.push({ title, level, line: ln, endLine: totalLines, cmd: m[1], starred: Boolean(m[2]) });
+    }
+    if (line.includes('\\label{')) {
+      LABEL_LINE_RE.lastIndex = 0;
+      let lm: RegExpExecArray | null;
+      while ((lm = LABEL_LINE_RE.exec(line)) !== null) labels.push({ name: lm[1], line: ln });
+    }
   }
   for (let i = 0; i < headings.length; i++) {
-    headings[i].endLine = i + 1 < headings.length ? Math.max(headings[i].line, headings[i + 1].line - 1) : lines.length;
+    headings[i].endLine = i + 1 < headings.length ? Math.max(headings[i].line, headings[i + 1].line - 1) : totalLines;
   }
-  return headings;
+  let hHash = 2166136261;
+  const mix = (s: string) => { for (let i = 0; i < s.length; i++) hHash = Math.imul(hHash ^ s.charCodeAt(i), 16777619); };
+  for (const h of headings) mix(`${h.line}:${h.endLine}:${h.level}:${h.cmd || ''}:${h.starred ? 1 : 0}:${h.isPreamble ? 1 : 0}:${h.title}|`);
+  for (const lb of labels) mix(`L${lb.line}:${lb.name}|`);
+  return { headings, labels, sig: `${headings.length}:${labels.length}:${(hHash >>> 0).toString(16)}` };
+}
+
+export function extractOutline(text: string): OutlineHeading[] {
+  return extractOutlineAndLabelsFromDoc(Text.of(text.split('\n'))).headings;
 }
 
 export function extractLabels(text: string): LabelAnchor[] {
-  const out: LabelAnchor[] = [], lines = text.split('\n'), re = /\\label\{([^}]+)\}/g;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trimStart().startsWith('%')) continue;
-    re.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(lines[i])) !== null) out.push({ name: m[1], line: i + 1 });
-  }
-  return out;
+  return extractOutlineAndLabelsFromDoc(Text.of(text.split('\n'))).labels;
 }
 
 const selectionContrastPlugin = ViewPlugin.fromClass(class {
@@ -344,6 +361,8 @@ export class LatexEditorController {
   private currentVersion = 0;
   private pulseTimer: number | null = null;
   private outlineTimer: number | null = null;
+  private outlineIdleId: number | null = null;
+  private lastOutlineSig = '';
   private cachedHeadings: OutlineHeading[] = [];
   private cachedLabels: LabelAnchor[] = [];
   private callbacks: EditorCallbacks;
@@ -461,8 +480,8 @@ export class LatexEditorController {
 
     this.view = new EditorView({ state: EditorState.create({ doc: initialText, extensions: this.baseExtensions }), parent });
     this.completion = new CompletionController(this.view);
-    this.completion.scanDocumentSymbols(initialText);
-    this.refreshOutlineNow(initialText);
+    if (initialText.length <= 200000) this.completion.scanDocumentSymbols(initialText);
+    this.refreshOutlineNow();
   }
 
   private reapplyCompartments(extraEffects: StateEffect<unknown>[] = []): void {
@@ -481,9 +500,11 @@ export class LatexEditorController {
     this.reviewHost.syncPresentation(this.view);
   }
 
-  private refreshOutlineNow(text: string): void {
-    this.cachedHeadings = extractOutline(text);
-    this.cachedLabels = extractLabels(text);
+  private refreshOutlineNow(): void {
+    const parsed = extractOutlineAndLabelsFromDoc(this.view.state.doc);
+    this.cachedHeadings = parsed.headings;
+    this.cachedLabels = parsed.labels;
+    this.lastOutlineSig = parsed.sig;
     this.emitCursorStats();
     this.emitActiveHeading(true);
   }
@@ -501,6 +522,8 @@ export class LatexEditorController {
   rejectAllSuggestions() { return rejectAllSuggestionsAtomic(this.view); }
   refreshCompletionSymbols(bibTexts: string[] = []): void { this.completion.scanDocumentSymbols(this.getText(), bibTexts); }
   getText(): string { return this.view.state.doc.toString(); }
+  getDocLength(): number { return this.view.state.doc.length; }
+  getLineCount(): number { return this.view.state.doc.lines; }
 
   jumpToOffset(from: number, to: number): void {
     const len = this.view.state.doc.length, a = Math.max(0, Math.min(from, len)), b = Math.max(a, Math.min(to, len));
@@ -518,21 +541,24 @@ export class LatexEditorController {
   restoreBufferState(snap: EditorBufferSnapshot): void {
     this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
+    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
     this.currentVersion = snap.currentVersion; this.savedVersion = snap.savedVersion;
     this.currentScopeRange = snap.scopeRange ? { ...snap.scopeRange } : null;
     this.view.setState(snap.state);
     this.reapplyCompartments();
-    this.refreshOutlineNow(this.getText());
+    this.refreshOutlineNow();
     window.requestAnimationFrame(() => this.setScrollTop(snap.scrollTop));
   }
 
   resetDocument(text: string, foldPreamble = false): void {
     this.completion.resetForDocumentSwitch();
+    if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
+    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
     this.currentScopeRange = null; this.currentVersion = 0; this.savedVersion = 0;
     this.view.setState(EditorState.create({ doc: text, extensions: this.baseExtensions }));
     this.reapplyCompartments([setPreambleFoldedEffect.of(foldPreamble), setDiagnosticsEffect.of([])]);
     this.callbacks.onDocChange(false);
-    this.refreshOutlineNow(text);
+    this.refreshOutlineNow();
   }
 
   setText(text: string, markClean = true, foldPreamble = false): void {
@@ -542,7 +568,7 @@ export class LatexEditorController {
       effects: [setScopeRangeEffect.of(null), setManuscriptScopeEffect.of(null), setDiagnosticsEffect.of([]), setPreambleFoldedEffect.of(foldPreamble)],
     });
     if (markClean) { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
-    this.refreshOutlineNow(text);
+    this.refreshOutlineNow();
   }
 
   markSaved(): void { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
@@ -573,7 +599,7 @@ export class LatexEditorController {
     const doc = this.view.state.doc, lineObj = doc.line(Math.max(1, Math.min(prevPos.line, doc.lines)));
     this.view.dispatch({ selection: EditorSelection.cursor(Math.min(lineObj.to, lineObj.from + prevPos.col)) });
     if (markClean) { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
-    this.refreshOutlineNow(nextText);
+    this.refreshOutlineNow();
     window.requestAnimationFrame(() => this.setScrollTop(prevScroll));
   }
 
@@ -639,10 +665,15 @@ export class LatexEditorController {
   getHeadings(): OutlineHeading[] { return this.cachedHeadings; }
   getLabels(): LabelAnchor[] { return this.cachedLabels; }
   getCurrentHeading(): OutlineHeading | null {
+    const hs = this.cachedHeadings;
+    if (!hs.length) return null;
     const curLine = this.view.state.doc.lineAt(this.view.state.selection.main.head).number;
-    let active: OutlineHeading | null = null;
-    for (const h of this.cachedHeadings) { if (h.line <= curLine) active = h; else break; }
-    return active;
+    let lo = 0, hi = hs.length - 1, ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (hs[mid].line <= curLine) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return ans >= 0 ? hs[ans] : null;
   }
   getCurrentLineCol(): { line: number; col: number } {
     const pos = this.view.state.selection.main.head, lineObj = this.view.state.doc.lineAt(pos);
@@ -685,12 +716,27 @@ export class LatexEditorController {
 
   private scheduleOutlineUpdate(): void {
     if (this.outlineTimer) window.clearTimeout(this.outlineTimer);
+    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') {
+      (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null;
+    }
+    const lines = this.view.state.doc.lines;
+    const delay = lines > 20000 ? 800 : lines > 5000 ? 420 : 180;
+    const run = () => {
+      const parsed = extractOutlineAndLabelsFromDoc(this.view.state.doc);
+      this.cachedHeadings = parsed.headings;
+      this.cachedLabels = parsed.labels;
+      const changed = parsed.sig !== this.lastOutlineSig;
+      this.lastOutlineSig = parsed.sig;
+      this.emitActiveHeading(changed);
+    };
     this.outlineTimer = window.setTimeout(() => {
-      const txt = this.getText();
-      this.cachedHeadings = extractOutline(txt);
-      this.cachedLabels = extractLabels(txt);
-      this.emitActiveHeading(true);
-    }, 180);
+      this.outlineTimer = null;
+      if (lines > 5000 && typeof (window as any).requestIdleCallback === 'function') {
+        this.outlineIdleId = (window as any).requestIdleCallback(() => { this.outlineIdleId = null; run(); }, { timeout: 600 });
+      } else {
+        run();
+      }
+    }, delay);
   }
 
   private emitActiveHeading(structureChanged = true): void {

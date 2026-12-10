@@ -106,9 +106,27 @@ class TeXEditorApp {
   private isDropboxDoc = false;
   private dropboxWriteBack = false;
   private dirtySinceCompile = false;
+  private lastDirtyUiState: boolean | null = null;
+  private sidebarDirty = false;
+  private completionSymbolsDirty = false;
   private structTimer: number | null = null;
+  private beamerRefreshTimer: number | null = null;
   private pauseCompileTimer: number | null = null;
   private workspaceSaveTimer: number | null = null;
+  private externalReadCache = new Map<string, { mtimeMs: number; size: number; content: string }>();
+  private bibEntriesCache = new Map<string, { mtimeMs: number; size: number; entries: BibPeekEntry[] }>();
+  private lastBibTexts: string[] = [];
+  private sbVirtual: {
+    kind: 'sections' | 'theorems' | 'files' | 'labels';
+    items: any[];
+    rowH: number;
+    lastStart: number;
+    lastEnd: number;
+    rafId: number | null;
+    topSpacer: HTMLElement | null;
+    botSpacer: HTMLElement | null;
+    sliceHost: HTMLElement | null;
+  } | null = null;
   private externalSyncLock = false;
   private pendingExternalRecheck = false;
   private saveInFlight = false;
@@ -169,7 +187,7 @@ class TeXEditorApp {
     this.contextChips = new AmbientContextChipController(document.getElementById('editor-pane')!, () => this.lang, (k) => this.handleContextChipAction(k));
     this.editor = new LatexEditorController(document.getElementById('editor-host')!, preloaded?.content ?? '', {
       onDocChange: (dirty) => {
-        if (this.welcomeView?.isVisible() && this.editor.getText().length > 0) this.welcomeView.hide();
+        if (this.welcomeView?.isVisible() && this.editor.getDocLength() > 0) this.welcomeView.hide();
         if (!this.dirtySinceCompile && this.currentPdfPath) {
           this.pdfBtn.classList.add('is-stale');
           bridge.invoke('window.notifyPdfStale', { stale: true }).catch(() => {});
@@ -181,9 +199,15 @@ class TeXEditorApp {
           this.lastExternalSyncSnapshot = null; this.statusDiffBtn.style.display = 'none';
         }
         this.scheduleArticleAnalysis();
-        if (this.currentFilePath) this.texlab?.didChange(this.currentFilePath, this.editor.getText());
+        if (this.currentFilePath && this.texlab?.isRunning()) {
+          const docSnap = this.editor.view.state.doc;
+          this.texlab.didChange(this.currentFilePath, () => docSnap.toString());
+        }
         if (dirty) this.schedulePauseAutoCompile();
-        if (this.beamerCtrl?.isActive()) this.beamerCtrl.refreshFrames();
+        if (this.beamerCtrl?.isActive()) {
+          if (this.beamerRefreshTimer) window.clearTimeout(this.beamerRefreshTimer);
+          this.beamerRefreshTimer = window.setTimeout(() => { this.beamerRefreshTimer = null; if (this.beamerCtrl?.isActive()) this.beamerCtrl.refreshFrames(); }, 180);
+        }
       },
       onCursorStats: (st) => {
         const sel = st.selectedChars > 0 ? ' · ' + (st.selectedLines > 1 ? tr(this.lang, 'selCharsLines', { chars: st.selectedChars, lines: st.selectedLines }) : tr(this.lang, 'selChars', { chars: st.selectedChars })) : '';
@@ -574,6 +598,45 @@ class TeXEditorApp {
       if (vis) this.sidebarFilterInput.focus(); else { this.sidebarFilterInput.value = ''; this.renderSidebar(); }
     });
     this.sidebarFilterInput?.addEventListener('input', () => this.renderSidebar());
+    this.sidebarListEl.addEventListener('scroll', () => {
+      if (!this.sbVirtual || this.sbVirtual.rafId !== null) return;
+      this.sbVirtual.rafId = window.requestAnimationFrame(() => {
+        if (!this.sbVirtual) return;
+        this.sbVirtual.rafId = null;
+        this.paintVirtualSidebarWindow();
+      });
+    }, { passive: true });
+    this.sidebarListEl.addEventListener('click', (ev) => {
+      const btn = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.sidebar-item[data-sb-idx]');
+      if (!btn || !this.sbVirtual) return;
+      const item = this.sbVirtual.items[parseInt(btn.dataset.sbIdx || '-1', 10)];
+      if (!item) return;
+      if (this.sbVirtual.kind === 'theorems') {
+        void (async () => {
+          if (item.filePath && item.filePath.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(item.filePath);
+          this.editor.jumpToLine(item.startLine, true);
+        })();
+      } else if (this.sbVirtual.kind === 'files') {
+        void this.openFileByPath(item.fullPath);
+      } else if (this.sbVirtual.kind === 'labels') {
+        this.editor.jumpToLine(item.line, true);
+      } else if (this.sbVirtual.kind === 'sections') {
+        const h = item.h;
+        void (async () => {
+          if (this.scopedHeading) this.setSectionScope(null);
+          if (h.isExternal && h.filePath) await this.openFileByPath(h.filePath);
+          this.editor.jumpToLine(h.line, true);
+        })();
+      }
+    });
+    this.sidebarListEl.addEventListener('contextmenu', (ev) => {
+      const btn = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.sidebar-item[data-sb-idx]');
+      if (!btn || !this.sbVirtual || this.sbVirtual.kind !== 'theorems') return;
+      const item = this.sbVirtual.items[parseInt(btn.dataset.sbIdx || '-1', 10)];
+      if (!item) return;
+      ev.preventDefault();
+      void this.pinTheoremObject(item);
+    });
   }
 
   public applyLanguageUi(): void {
@@ -801,6 +864,10 @@ class TeXEditorApp {
     this.editor.setTypewriterEnabled(this.settings.typewriterMode); this.editor.setAutoWrapEnabled(this.settings.autoWrapBrackets);
     this.editor.setMathDisplayConfig(this.settings.liveMathMode, this.settings.mathPreviewEnabled);
     this.editor.setCompletionMode(this.settings.completionMode); this.editor.setLanguage(this.lang);
+    if (this.settings.completionMode !== 'off' && this.completionSymbolsDirty) {
+      this.completionSymbolsDirty = false;
+      this.editor.refreshCompletionSymbols(this.lastBibTexts);
+    }
   }
 
   public saveSettings(): void {
@@ -813,6 +880,7 @@ class TeXEditorApp {
     const show = inBeamer ? !this.focusMode : (this.settings.showOutline && !this.focusMode);
     this.sidebarEl.classList.toggle('hidden', !show); this.sidebarBtn.classList.toggle('active', show);
     this.sidebarBtn.setAttribute('aria-pressed', String(show));
+    if (show && !inBeamer && this.sidebarDirty) { this.sidebarDirty = false; this.renderSidebar(); }
   }
 
   public setFocusMode(enable: boolean): void {
@@ -846,7 +914,11 @@ class TeXEditorApp {
     const svg = maximized ? ICONS.restore : ICONS.max, title = maximized ? (this.lang === 'en' ? 'Restore' : '还原') : (this.lang === 'en' ? 'Maximize' : '最大化');
     this.maxBtn.innerHTML = svg; this.maxBtn.title = title; this.focusMaxBtn.innerHTML = svg; this.focusMaxBtn.title = title;
   }
-  private updateDirtyUi(dirty: boolean): void { this.fileDirtyEl.style.display = dirty ? '' : 'none'; this.updateTitleUi(); this.renderBufferTabs(); }
+  private updateDirtyUi(dirty: boolean, force = false): void {
+    if (!force && this.lastDirtyUiState === dirty) return;
+    this.lastDirtyUiState = dirty;
+    this.fileDirtyEl.style.display = dirty ? '' : 'none'; this.updateTitleUi(); this.renderBufferTabs();
+  }
 
   private updateTitleUi(): void {
     const base = this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || tr(this.lang, 'untitled') : tr(this.lang, 'untitled');
@@ -874,73 +946,122 @@ class TeXEditorApp {
     if (next) { next.classList.add('active'); next.setAttribute('aria-current', 'location'); }
   }
 
-  private renderSidebar(): void {
+  public getSidebarDomStats(): { renderedButtons: number; totalItems: number; virtualized: boolean } {
+    return {
+      renderedButtons: this.sidebarListEl ? this.sidebarListEl.querySelectorAll('.sidebar-item').length : 0,
+      totalItems: this.sbVirtual?.items.length || 0,
+      virtualized: Boolean(this.sbVirtual && this.sbVirtual.sliceHost),
+    };
+  }
+
+  private buildSidebarRow(kind: 'sections' | 'theorems' | 'files' | 'labels', item: any, idx: number, l: Lang): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.sbIdx = String(idx);
+    if (kind === 'theorems') {
+      b.className = 'sidebar-item';
+      b.textContent = `${item.displayKind}${item.title ? ` · ${item.title}` : item.label ? ` (${item.label})` : ''}`;
+      b.title = `L${item.startLine}`;
+      return b;
+    }
+    if (kind === 'files') {
+      b.className = `sidebar-item${item.fullPath.toLowerCase() === this.currentFilePath.toLowerCase() ? ' active' : ''}`;
+      b.textContent = item.relPath; b.title = item.fullPath;
+      return b;
+    }
+    if (kind === 'labels') {
+      b.className = 'sidebar-item'; b.textContent = item.name; b.title = `L${item.line}`;
+      return b;
+    }
+    const { h, idx: numIdx } = item;
+    const isAct = Boolean(this.activeHeading?.line === h.line && !h.isExternal);
+    b.dataset.secKey = `${(h.filePath || this.currentFilePath).toLowerCase()}#${h.line}`;
+    b.className = `sidebar-item ol-sec level-${h.level}${h.isPreamble ? ' ol-preamble' : ''}${isAct ? ' active' : ''}`;
+    if (isAct) b.setAttribute('aria-current', 'location');
+    const rawTitle = h.isPreamble ? tr(l, 'preambleLabel') : h.title;
+    b.title = `${rawTitle} (L${h.line})`;
+    b.innerHTML = `<span class="ol-title">${escHtml(h.isExternal ? `${rawTitle} ↗` : rawTitle)}</span><span class="ol-folio" aria-hidden="true"><span class="ol-index">${numIdx}</span><span class="ol-line">L${h.line}</span></span>`;
+    return b;
+  }
+
+  private paintVirtualSidebarWindow(force = false): void {
+    const v = this.sbVirtual;
+    if (!v || !v.sliceHost || !v.topSpacer || !v.botSpacer) return;
+    const total = v.items.length, viewH = this.sidebarListEl.clientHeight || 600, top = this.sidebarListEl.scrollTop;
+    const overscan = 12;
+    const start = Math.max(0, Math.floor(top / v.rowH) - overscan);
+    const end = Math.min(total, Math.ceil((top + viewH) / v.rowH) + overscan);
+    if (!force && start === v.lastStart && end === v.lastEnd) return;
+    v.lastStart = start; v.lastEnd = end;
+    v.topSpacer.style.height = `${start * v.rowH}px`;
+    v.botSpacer.style.height = `${Math.max(0, total - end) * v.rowH}px`;
+    const frag = document.createDocumentFragment(), l = this.lang;
+    for (let i = start; i < end; i++) frag.appendChild(this.buildSidebarRow(v.kind, v.items[i], i, l));
+    v.sliceHost.innerHTML = '';
+    v.sliceHost.appendChild(frag);
+  }
+
+  public renderSidebar(): void {
     if (this.beamerCtrl?.isActive()) return;
+    if (!this.settings.showOutline || this.focusMode) { this.sidebarDirty = true; return; }
+    this.sidebarDirty = false;
+    if (this.sbVirtual?.rafId != null) { window.cancelAnimationFrame(this.sbVirtual.rafId); }
+    this.sbVirtual = null;
     const l = this.lang, q = (this.sidebarFilterInput?.value || '').trim().toLowerCase();
+    this.sidebarListEl.classList.remove('is-virtualized');
     this.sidebarListEl.innerHTML = '';
     const empty = (key: Parameters<typeof tr>[1]) => { this.sidebarListEl.innerHTML = `<div class="sidebar-empty"><span>${tr(l, key)}</span></div>`; };
 
-    if (this.settings.sidebarTab === 'theorems') {
-      const thms = (this.articleStruct?.theorems || []).filter((t) => !q || t.displayKind.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.label.toLowerCase().includes(q));
-      if (!thms.length) return empty('emptyTheorems');
-      for (const t of thms) {
-        const b = document.createElement('button'); b.className = 'sidebar-item';
-        b.textContent = `${t.displayKind}${t.title ? ` · ${t.title}` : t.label ? ` (${t.label})` : ''}`; b.title = `L${t.startLine}`;
-        b.addEventListener('click', async () => { if (t.filePath && t.filePath.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(t.filePath); this.editor.jumpToLine(t.startLine, true); });
-        b.addEventListener('contextmenu', (ev) => { ev.preventDefault(); void this.pinTheoremObject(t); });
-        this.sidebarListEl.appendChild(b);
+    let kind: 'sections' | 'theorems' | 'files' | 'labels' = this.settings.sidebarTab;
+    let items: any[] = [];
+    if (kind === 'theorems') {
+      items = (this.articleStruct?.theorems || []).filter((t) => !q || t.displayKind.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.label.toLowerCase().includes(q));
+      if (!items.length) return empty('emptyTheorems');
+    } else if (kind === 'files') {
+      items = this.projectEntries.filter((e) => !e.isDir && (!q || e.relPath.toLowerCase().includes(q)));
+      if (!items.length) return empty('emptyFiles');
+    } else if (kind === 'labels') {
+      items = this.cachedLabels.filter((x) => !q || x.name.toLowerCase().includes(q));
+      if (!items.length) return empty('emptyLabels');
+    } else {
+      const allSecs = this.articleStruct?.sections.length ? this.articleStruct.sections : this.cachedHeadings.map((h) => ({ ...h, filePath: this.currentFilePath, isExternal: false, isAbstract: false }));
+      let n1 = 0, n2 = 0, n3 = 0;
+      items = allSecs.map((h) => {
+        let idx = '';
+        if (!h.isPreamble && !h.isAbstract && !h.starred) {
+          if (h.level === 1) { n1++; n2 = 0; n3 = 0; idx = `${n1}`; }
+          else if (h.level === 2) { n1 ||= 1; n2++; n3 = 0; idx = `${n1}.${n2}`; }
+          else { n1 ||= 1; n2 ||= 1; n3++; idx = `${n1}.${n2}.${n3}`; }
+        }
+        return { h, idx };
+      }).filter(({ h }) => !q || h.title.toLowerCase().includes(q));
+      if (!items.length) {
+        if (!q) return empty('emptySections');
+        const div = document.createElement('div'); div.className = 'sidebar-empty';
+        div.innerHTML = `<span>${tr(l, 'emptySectionsFilter')}</span><button type="button" class="btn-link-muted" id="sb-clear-filter" style="padding:2px 0">${tr(l, 'clearFilter')}</button>`;
+        qs(div, '#sb-clear-filter').addEventListener('click', () => { this.sidebarFilterInput.value = ''; this.renderSidebar(); });
+        this.sidebarListEl.appendChild(div); return;
       }
-      return;
     }
-    if (this.settings.sidebarTab === 'files') {
-      const files = this.projectEntries.filter((e) => !e.isDir && (!q || e.relPath.toLowerCase().includes(q)));
-      if (!files.length) return empty('emptyFiles');
-      for (const f of files) {
-        const b = document.createElement('button'); b.className = `sidebar-item${f.fullPath.toLowerCase() === this.currentFilePath.toLowerCase() ? ' active' : ''}`;
-        b.textContent = f.relPath; b.title = f.fullPath; b.addEventListener('click', () => void this.openFileByPath(f.fullPath));
-        this.sidebarListEl.appendChild(b);
-      }
-      return;
-    }
-    if (this.settings.sidebarTab === 'labels') {
-      const lbls = this.cachedLabels.filter((x) => !q || x.name.toLowerCase().includes(q));
-      if (!lbls.length) return empty('emptyLabels');
-      for (const x of lbls) {
-        const b = document.createElement('button'); b.className = 'sidebar-item'; b.textContent = x.name; b.title = `L${x.line}`;
-        b.addEventListener('click', () => this.editor.jumpToLine(x.line, true)); this.sidebarListEl.appendChild(b);
-      }
+
+    if (items.length > 160) {
+      const topSpacer = document.createElement('div');
+      const sliceHost = document.createElement('div');
+      const botSpacer = document.createElement('div');
+      topSpacer.className = 'sb-virt-spacer';
+      sliceHost.className = 'sb-virt-slice';
+      botSpacer.className = 'sb-virt-spacer';
+      this.sidebarListEl.classList.add('is-virtualized');
+      this.sidebarListEl.append(topSpacer, sliceHost, botSpacer);
+      this.sbVirtual = { kind, items, rowH: 29, lastStart: -1, lastEnd: -1, rafId: null, topSpacer, botSpacer, sliceHost };
+      this.paintVirtualSidebarWindow(true);
       return;
     }
 
-    const allSecs = this.articleStruct?.sections.length ? this.articleStruct.sections : this.cachedHeadings.map((h) => ({ ...h, filePath: this.currentFilePath, isExternal: false, isAbstract: false }));
-    let n1 = 0, n2 = 0, n3 = 0;
-    const indexed = allSecs.map((h) => {
-      let idx = '';
-      if (!h.isPreamble && !h.isAbstract && !h.starred) {
-        if (h.level === 1) { n1++; n2 = 0; n3 = 0; idx = `${n1}`; }
-        else if (h.level === 2) { n1 ||= 1; n2++; n3 = 0; idx = `${n1}.${n2}`; }
-        else { n1 ||= 1; n2 ||= 1; n3++; idx = `${n1}.${n2}.${n3}`; }
-      }
-      return { h, idx };
-    }).filter(({ h }) => !q || h.title.toLowerCase().includes(q));
-    if (!indexed.length) {
-      if (!q) return empty('emptySections');
-      const div = document.createElement('div'); div.className = 'sidebar-empty';
-      div.innerHTML = `<span>${tr(l, 'emptySectionsFilter')}</span><button type="button" class="btn-link-muted" id="sb-clear-filter" style="padding:2px 0">${tr(l, 'clearFilter')}</button>`;
-      qs(div, '#sb-clear-filter').addEventListener('click', () => { this.sidebarFilterInput.value = ''; this.renderSidebar(); });
-      this.sidebarListEl.appendChild(div); return;
-    }
-    for (const { h, idx } of indexed) {
-      const b = document.createElement('button'), isAct = Boolean(this.activeHeading?.line === h.line && !h.isExternal);
-      b.dataset.secKey = `${(h.filePath || this.currentFilePath).toLowerCase()}#${h.line}`;
-      b.className = `sidebar-item ol-sec level-${h.level}${h.isPreamble ? ' ol-preamble' : ''}${isAct ? ' active' : ''}`;
-      if (isAct) b.setAttribute('aria-current', 'location');
-      const rawTitle = h.isPreamble ? tr(l, 'preambleLabel') : h.title;
-      b.title = `${rawTitle} (L${h.line})`;
-      b.innerHTML = `<span class="ol-title">${escHtml(h.isExternal ? `${rawTitle} ↗` : rawTitle)}</span><span class="ol-folio" aria-hidden="true"><span class="ol-index">${idx}</span><span class="ol-line">L${h.line}</span></span>`;
-      b.addEventListener('click', async () => { if (this.scopedHeading) this.setSectionScope(null); if (h.isExternal && h.filePath) await this.openFileByPath(h.filePath); this.editor.jumpToLine(h.line, true); });
-      this.sidebarListEl.appendChild(b);
-    }
+    this.sbVirtual = { kind, items, rowH: 29, lastStart: 0, lastEnd: items.length, rafId: null, topSpacer: null, botSpacer: null, sliceHost: null };
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < items.length; i++) frag.appendChild(this.buildSidebarRow(kind, items[i], i, l));
+    this.sidebarListEl.appendChild(frag);
   }
 
   public showToast(msg: string): void {
@@ -1039,7 +1160,7 @@ class TeXEditorApp {
       bridge.invoke('file.watch', { path: this.currentFilePath }).catch(() => {});
       bridge.invoke('window.notifyPdfStale', { stale: this.dirtySinceCompile && Boolean(this.currentPdfPath) }).catch(() => {});
     }
-    this.updateDirtyUi(this.editor.isDirty()); this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.renderBufferTabs();
+    this.updateDirtyUi(this.editor.isDirty(), true); this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.renderBufferTabs();
     void this.collabDrawer?.loadForCurrentProject();
     if (this.currentFilePath && bridge.isNative) {
       const entries = await bridge.invoke<ProjectEntry[]>('project.listFiles', { dir: this.getDocDir() }).catch(() => this.projectEntries);
@@ -1904,7 +2025,15 @@ class TeXEditorApp {
   // ---- Lazy Advanced Features ----
   private scheduleArticleAnalysis(): void {
     if (this.structTimer) window.clearTimeout(this.structTimer);
-    this.structTimer = window.setTimeout(() => void this.refreshArticleAndSymbols(), 260);
+    const lines = this.editor ? this.editor.getLineCount() : 0;
+    const delay = lines > 20000 ? 1200 : lines > 5000 ? 600 : 260;
+    this.structTimer = window.setTimeout(() => { this.structTimer = null; void this.refreshArticleAndSymbols(); }, delay);
+  }
+
+  public clearExternalCaches(): void {
+    this.externalReadCache.clear();
+    this.bibEntriesCache.clear();
+    this.lastBibTexts = [];
   }
 
   public async refreshArticleAndSymbols(): Promise<void> {
@@ -1914,26 +2043,60 @@ class TeXEditorApp {
     const isStale = () => this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || this.editor.getDocVersion() !== snapVer;
     const [{ analyzeArticleStructure }, { extractProjectMacros }] = await Promise.all([import('./features/article/articleManager'), import('./editor/macroExtractor')]);
     if (isStale()) return;
-    const readCache = new Map<string, string | null>();
-    const readCached = async (p: string): Promise<string | null> => {
+    const inFlightRead = new Map<string, Promise<string | null>>();
+    const readCached = (p: string): Promise<string | null> => {
       const k = p.toLowerCase();
-      if (readCache.has(k)) return readCache.get(k)!;
-      const c = bridge.isNative ? (await bridge.invoke<{ content: string }>('file.read', { path: p }).catch(() => null))?.content ?? null : null;
-      readCache.set(k, c); return c;
+      const pending = inFlightRead.get(k);
+      if (pending) return pending;
+      const prev = this.externalReadCache.get(k);
+      const job = (async () => {
+        if (!bridge.isNative) return null;
+        const st = await bridge.invoke<{ exists: boolean; mtimeMs?: number; size?: number }>('file.stat', { path: p }).catch(() => ({ exists: false, mtimeMs: 0, size: 0 }));
+        if (!st?.exists) { this.externalReadCache.delete(k); this.bibEntriesCache.delete(k); return null; }
+        const mtimeMs = st.mtimeMs || 0, size = st.size || 0;
+        if (prev && prev.mtimeMs === mtimeMs && prev.size === size) return prev.content;
+        const c = (await bridge.invoke<{ content: string }>('file.read', { path: p }).catch(() => null))?.content ?? null;
+        if (c === null) return null;
+        if (this.externalReadCache.size > 96) { this.externalReadCache.clear(); this.bibEntriesCache.clear(); }
+        this.externalReadCache.set(k, { mtimeMs, size, content: c });
+        return c;
+      })();
+      inFlightRead.set(k, job);
+      return job;
     };
-    const nextStruct = await analyzeArticleStructure(snapPath, text);
+    const nextStruct = await analyzeArticleStructure(snapPath, text, readCached);
     if (isStale()) return;
+    const bibFiles = snapEntries.filter((e) => e.fullPath.toLowerCase().endsWith('.bib'));
     const bibTexts: string[] = [];
-    for (const e of snapEntries) if (e.fullPath.toLowerCase().endsWith('.bib')) {
-      const c = await readCached(e.fullPath);
-      if (c) bibTexts.push(c);
-    }
+    const parsedBibAll: BibPeekEntry[] = [];
+    const bibContents = await Promise.all(bibFiles.map((e) => readCached(e.fullPath)));
     if (isStale()) return;
+    for (let i = 0; i < bibFiles.length; i++) {
+      const c = bibContents[i];
+      if (!c) continue;
+      bibTexts.push(c);
+      const k = bibFiles[i].fullPath.toLowerCase();
+      const meta = this.externalReadCache.get(k);
+      const cachedParsed = meta ? this.bibEntriesCache.get(k) : undefined;
+      if (cachedParsed && meta && cachedParsed.mtimeMs === meta.mtimeMs && cachedParsed.size === meta.size) {
+        for (const it of cachedParsed.entries) parsedBibAll.push(it);
+      } else {
+        const parsed = parseBibPeekEntries([c]);
+        if (meta) this.bibEntriesCache.set(k, { mtimeMs: meta.mtimeMs, size: meta.size, entries: parsed });
+        for (const it of parsed) parsedBibAll.push(it);
+      }
+    }
     const macros = await extractProjectMacros(text, snapPath, readCached);
     if (isStale()) return;
     this.articleStruct = nextStruct;
-    this.cachedBibEntries = parseBibPeekEntries(bibTexts);
-    this.editor.refreshCompletionSymbols(bibTexts);
+    this.cachedBibEntries = parsedBibAll;
+    this.lastBibTexts = bibTexts;
+    if (this.settings.completionMode === 'off') {
+      this.completionSymbolsDirty = true;
+    } else {
+      this.completionSymbolsDirty = false;
+      this.editor.refreshCompletionSymbols(bibTexts);
+    }
     const mRes = setDynamicKatexMacros(macros);
     if (mRes.changed) this.editor.bumpMathMacros(mRes.version);
     if (this.pinnedRef?.isOpen()) {

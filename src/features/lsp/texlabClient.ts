@@ -92,12 +92,17 @@ export class TexlabClient {
     this.notify('textDocument/didOpen', { textDocument: { uri, languageId: filePath.toLowerCase().endsWith('.bib') ? 'bibtex' : 'latex', version: 1, text } });
   }
 
-  public didChange(filePath: string, text: string): void {
+  public didChange(filePath: string, textOrGetter: string | (() => string)): void {
     if (!this.running || !filePath) return;
     const uri = filePathToLspUri(filePath);
     const prev = this.changeTimers.get(uri);
     if (prev) window.clearTimeout(prev);
-    this.changeTimers.set(uri, window.setTimeout(() => { this.changeTimers.delete(uri); this.didChangeImmediate(filePath, text); }, 220));
+    this.changeTimers.set(uri, window.setTimeout(() => {
+      this.changeTimers.delete(uri);
+      if (!this.running) return;
+      const text = typeof textOrGetter === 'function' ? textOrGetter() : textOrGetter;
+      this.didChangeImmediate(filePath, text);
+    }, 220));
   }
 
   private didChangeImmediate(filePath: string, text: string): void {

@@ -17,8 +17,275 @@ import type { TeXlineAppInstance } from './main';
 
 const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
 const joinWinPath = (dir: string, ...parts: string[]) => parts.reduce((acc, p) => `${acc}\\${p.replace(/^[\\/]+/, '')}`, dir.replace(/[\\/]+$/, ''));
+const pct = (arr: number[], p: number) => {
+  if (!arr.length) return 0;
+  const s = arr.slice().sort((a, b) => a - b);
+  return Math.round(s[Math.min(s.length - 1, Math.floor((s.length - 1) * p))] * 100) / 100;
+};
+const statsMs = (arr: number[]) => ({
+  count: arr.length,
+  p50Ms: pct(arr, 0.5),
+  p95Ms: pct(arr, 0.95),
+  maxMs: arr.length ? Math.round(Math.max(...arr) * 100) / 100 : 0,
+  avgMs: arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 100) / 100 : 0,
+});
+
+async function runBookScaleStressSuite(app: TeXlineAppInstance, verifyDir: string, cfg: Record<string, string>): Promise<void> {
+  const out: Record<string, any> = { dpi: window.devicePixelRatio, viewport: { width: window.innerWidth, height: window.innerHeight }, angles: {} };
+  await loadKatex();
+
+  // Angle 1: 50,000-line (~3.5 MB) Mega-Book Typing, Math & Scroll Stress
+  {
+    const tLoad0 = performance.now();
+    const opened = await app.openFileByPath(cfg.book50kTex);
+    const loadMs = Math.round((performance.now() - tLoad0) * 100) / 100;
+    const totalLines = app.editor.getLineCount();
+    const totalChars = app.editor.getDocLength();
+
+    // Jump to middle (line 25,000) and run 50 rapid prose keystrokes
+    const midLine = Math.min(totalLines, 25000);
+    app.editor.jumpToLine(midLine, false);
+    await sleep(80);
+    const proseTimes: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const pos = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: pos, to: pos, insert: i % 10 === 9 ? ' ' : 'a' }, selection: EditorSelection.cursor(pos + 1) });
+      proseTimes.push(performance.now() - t0);
+    }
+
+    // Move inside inline math on a middle line and run 30 rapid math keystrokes
+    const doc = app.editor.view.state.doc;
+    let mathPos = doc.line(midLine).from;
+    for (let ln = midLine; ln < Math.min(totalLines, midLine + 40); ln++) {
+      const txt = doc.line(ln).text;
+      const dIdx = txt.indexOf('$');
+      if (dIdx >= 0 && txt.indexOf('$', dIdx + 1) > dIdx + 1) { mathPos = doc.line(ln).from + dIdx + 2; break; }
+    }
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(mathPos) });
+    await sleep(60);
+    const mathTimes: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const pos = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: pos, to: pos, insert: '+x' }, selection: EditorSelection.cursor(pos + 2) });
+      mathTimes.push(performance.now() - t0);
+    }
+
+    // 50 rapid cursor + scroll traversals across the 50k-line book
+    const navTimes: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const targetLn = 1 + Math.floor(((i * 997) % Math.max(1, totalLines - 2)));
+      const t0 = performance.now();
+      const lf = app.editor.view.state.doc.line(targetLn).from;
+      app.editor.view.dispatch({ selection: EditorSelection.cursor(lf) });
+      app.editor.setScrollTop((i / 50) * Math.max(1000, app.editor.view.scrollDOM.scrollHeight - 700));
+      app.contextChips.update(app.editor.view, false);
+      navTimes.push(performance.now() - t0);
+    }
+    await sleep(80);
+    const proseStats = statsMs(proseTimes), mathStats = statsMs(mathTimes), navStats = statsMs(navTimes);
+    out.angles.angle1_megaBook50k = {
+      opened, totalLines, totalChars, loadMs,
+      proseKeystrokes: proseStats, mathKeystrokes: mathStats, cursorScrollTraversal: navStats,
+      pass: Boolean(opened && totalLines >= 48000 && proseStats.p95Ms < 16 && mathStats.p95Ms < 16 && navStats.p95Ms < 16),
+    };
+  }
+
+  // Angle 3: Book-Scale Virtualized Sidebar Stress (on the already-loaded 50k book)
+  {
+    const tRef0 = performance.now();
+    await app.refreshArticleAndSymbols();
+    const structMs = Math.round((performance.now() - tRef0) * 100) / 100;
+    const tabStats: Record<string, any> = {};
+    for (const tab of ['sections', 'theorems', 'labels'] as const) {
+      app.settings.sidebarTab = tab;
+      const t0 = performance.now();
+      app.renderSidebar();
+      const renderMs = Math.round((performance.now() - t0) * 100) / 100;
+      tabStats[tab] = { renderMs, ...app.getSidebarDomStats() };
+    }
+    // Verify virtualized sidebar scroll extent actually reaches the very last label (non-shrinking spacers)
+    const sbList = document.getElementById('sidebar-list');
+    let lastLabelReachableOk = false;
+    if (sbList) {
+      sbList.scrollTop = sbList.scrollHeight;
+      sbList.dispatchEvent(new Event('scroll'));
+      await sleep(60);
+      const renderedTexts = Array.from(sbList.querySelectorAll('.sidebar-item')).map((n) => n.textContent || '');
+      lastLabelReachableOk = sbList.scrollHeight >= tabStats.labels.totalItems * 28 && renderedTexts.some((t) => t.includes('eq:e1000'));
+      sbList.scrollTop = 0;
+      sbList.dispatchEvent(new Event('scroll'));
+      await sleep(30);
+    }
+    // Filter typing responsiveness on 3,000 labels
+    const filterInp = document.getElementById('sidebar-filter-input') as HTMLInputElement | null;
+    const filterTimes: number[] = [];
+    if (filterInp) {
+      for (const q of ['eq', 'eq:1', 'eq:12', 'thm', '']) {
+        const t0 = performance.now();
+        filterInp.value = q;
+        filterInp.dispatchEvent(new Event('input'));
+        filterTimes.push(performance.now() - t0);
+      }
+    }
+    app.settings.sidebarTab = 'sections';
+    app.renderSidebar();
+    const maxButtons = Math.max(tabStats.sections.renderedButtons, tabStats.theorems.renderedButtons, tabStats.labels.renderedButtons);
+    out.angles.angle3_virtualSidebar = {
+      structMs, tabStats, filterTyping: statsMs(filterTimes), maxLiveButtons: maxButtons, lastLabelReachableOk,
+      pass: Boolean(tabStats.labels.totalItems >= 2500 && tabStats.labels.virtualized && maxButtons <= 100 && tabStats.labels.renderMs < 20 && lastLabelReachableOk),
+    };
+  }
+
+  // Angle 5: 50,000-Line Find & Replace-All (1,000 Matches) + 1-Step Undo
+  {
+    await app.openFindBar(true);
+    await sleep(60);
+    const findInp = document.getElementById('tl-find-input') as HTMLInputElement | null;
+    const repInp = document.getElementById('tl-replace-input') as HTMLInputElement | null;
+    const repAllBtn = document.getElementById('tl-replace-all') as HTMLButtonElement | null;
+    const findTimes: number[] = [];
+    if (findInp && repInp && repAllBtn) {
+      for (const q of ['S', 'Sp', 'Spe', 'Spec', 'STRESS_TOKEN_ALPHA']) {
+        const t0 = performance.now();
+        findInp.value = q;
+        findInp.dispatchEvent(new Event('input'));
+        findTimes.push(performance.now() - t0);
+      }
+      await sleep(160);
+      repInp.value = 'STRESS_TOKEN_BETA';
+      repInp.dispatchEvent(new Event('input'));
+      const tRep0 = performance.now();
+      repAllBtn.click();
+      const replaceAllMs = Math.round((performance.now() - tRep0) * 100) / 100;
+      const tUndo0 = performance.now();
+      undo(app.editor.view);
+      const undoMs = Math.round((performance.now() - tUndo0) * 100) / 100;
+      const findStats = statsMs(findTimes);
+      out.angles.angle5_findReplace50k = {
+        findTyping: findStats, replaceAllMs, undoMs,
+        pass: Boolean(findStats.p95Ms < 30 && replaceAllMs < 500 && undoMs < 200),
+      };
+    }
+    app.findBar?.close();
+  }
+
+  // Angle 2: 20,000-Char Single Unwrapped Mega-Paragraph + Heavy Math
+  {
+    const opened2 = await app.openFileByPath(cfg.singleLine20kTex);
+    const lineLen = app.editor.view.state.doc.line(Math.min(app.editor.getLineCount(), 4)).length;
+    const midOff = app.editor.view.state.doc.line(Math.min(app.editor.getLineCount(), 4)).from + Math.floor(lineLen / 2);
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(midOff) });
+    await sleep(60);
+    const times2: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const p = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: p, to: p, insert: i % 5 === 0 ? '$y$' : 'z' }, selection: EditorSelection.cursor(p + (i % 5 === 0 ? 3 : 1)) });
+      times2.push(performance.now() - t0);
+    }
+    const s2 = statsMs(times2);
+    out.angles.angle2_singleLine20k = {
+      opened: opened2, lineLen, keystrokes: s2,
+      pass: Boolean(opened2 && lineLen >= 18000 && s2.p95Ms < 16),
+    };
+  }
+
+  // Angle 4: Multi-File Book (15 \input Chapters + 1,500-Entry .bib) Cold vs Warm Cache
+  {
+    const opened4 = await app.openFileByPath(cfg.multiBookTex);
+    app.clearExternalCaches();
+    const tCold0 = performance.now();
+    await app.refreshArticleAndSymbols();
+    const coldMs = Math.round((performance.now() - tCold0) * 100) / 100;
+    const tWarm0 = performance.now();
+    await app.refreshArticleAndSymbols();
+    const warmMs = Math.round((performance.now() - tWarm0) * 100) / 100;
+    out.angles.angle4_multiFileBookCache = {
+      opened: opened4,
+      scannedFiles: app.articleStruct?.files.length || 0,
+      sectionsCount: app.articleStruct?.sections.length || 0,
+      theoremsCount: app.articleStruct?.theorems.length || 0,
+      coldMs, warmMs,
+      pass: Boolean(opened4 && (app.articleStruct?.files.length || 0) >= 15 && warmMs < coldMs && warmMs < 25),
+    };
+  }
+
+  // Angle 6: 150-Page Real Compiled Book PDF Virtualization & LRU Canvas Pool
+  {
+    const pdfPath = cfg.book150pPdf;
+    const pendingPerf = new Map<string, (ev: any) => void>();
+    const unsub = bridge.on('pdf.stateChanged', (ev: any) => {
+      if (ev?.verifyKind === 'pdfPerf' && ev.reqId && pendingPerf.has(ev.reqId)) {
+        const fn = pendingPerf.get(ev.reqId)!; pendingPerf.delete(ev.reqId); fn(ev);
+      }
+    });
+    const sendPdfPerf = (cmd: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom', extra: Record<string, unknown> = {}) =>
+      new Promise<any>((resolve) => {
+        const reqId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const tm = window.setTimeout(() => { pendingPerf.delete(reqId); resolve({ timeout: true }); }, 20000);
+        pendingPerf.set(reqId, (ev) => { window.clearTimeout(tm); resolve(ev); });
+        void bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoPerfCmd: cmd, demoReqId: reqId, ...extra });
+      });
+
+    const tOpen0 = performance.now();
+    await bridge.invoke('window.openPdf', { pdfPath, title: 'book_150p.pdf', focus: false });
+    await sleep(900);
+    const stInit = await sendPdfPerf('stats');
+    const openToFirstPageMs = Math.round((performance.now() - tOpen0) * 100) / 100;
+    const stJump75 = await sendPdfPerf('jump', { demoGoPage: 75 });
+    const stJump150 = await sendPdfPerf('jump', { demoGoPage: 150 });
+    const stJump40 = await sendPdfPerf('jump', { demoGoPage: 40 });
+    const stJump110 = await sendPdfPerf('jump', { demoGoPage: 110 });
+    const stJump1 = await sendPdfPerf('jump', { demoGoPage: 1 });
+    const stZoom = await sendPdfPerf('zoom', { demoZoomScale: 1.35 });
+    const stOverlapZoom = await sendPdfPerf('overlapZoom');
+    const stReload = await sendPdfPerf('reload');
+    unsub();
+
+    const samples = [stInit, stJump75, stJump150, stJump40, stJump110, stJump1, stZoom, stOverlapZoom, stReload];
+    const peakCanvases = Math.max(...samples.map((s) => Number(s?.activeCanvases || 0)));
+    const totalPages = Number(stInit?.totalPages || 0);
+    const overlapZoomHydratedOk = Boolean(!stOverlapZoom?.timeout && !stOverlapZoom?.errMsg && Number(stOverlapZoom?.activeCanvases || 0) > 0);
+    out.angles.angle6_bookPdf150Pages = {
+      totalPages,
+      openToFirstPageMs,
+      jump75Ms: stJump75?.elapsedMs,
+      jump75Page: stJump75?.currentPage,
+      jump150Ms: stJump150?.elapsedMs,
+      jump150Page: stJump150?.currentPage,
+      jump1Ms: stJump1?.elapsedMs,
+      zoomMs: stZoom?.elapsedMs,
+      overlapZoomMs: stOverlapZoom?.elapsedMs,
+      overlapZoomHydratedOk,
+      doubleBufferReloadMs: stReload?.elapsedMs,
+      peakActiveCanvases: peakCanvases,
+      maxHydratedCap: stInit?.maxHydratedCap,
+      finalActiveCanvases: stReload?.activeCanvases,
+      pass: Boolean(
+        totalPages >= 140 && !samples.some((s) => s?.timeout || s?.errMsg)
+        && stJump75?.currentPage === 75 && stJump150?.currentPage === 150
+        && peakCanvases > 0 && peakCanvases <= 20 && overlapZoomHydratedOk
+      ),
+    };
+  }
+
+  out.allPassed = Object.values(out.angles).every((a: any) => Boolean(a?.pass));
+  await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'stress_report.json'), text: JSON.stringify(out, null, 2) });
+  await sleep(120);
+  await bridge.invoke('window.close');
+}
 
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const stressMarker = await bridge.invoke<{ content?: string }>('file.read', { path: joinWinPath(verifyDir, 'STRESS_MODE.json') }).catch(() => null);
+  if (stressMarker?.content) {
+    try {
+      const cfg = JSON.parse(stressMarker.content);
+      await runBookScaleStressSuite(app, verifyDir, cfg);
+      return;
+    } catch { /* fall through to normal verify */ }
+  }
   const report: Record<string, any> = { dpi: window.devicePixelRatio, viewport: { width: window.innerWidth, height: window.innerHeight }, tests: {} };
   const capture = async (rel: string, target: 'editor' | 'pdf' = 'editor', waitMs = 200) => {
     if (waitMs > 0) await sleep(waitMs);
@@ -636,7 +903,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     setSearch.value = ''; setSearch.dispatchEvent(new Event('input'));
   }
   app.settingsModal?.setTab('advanced'); await sleep(60);
-  settingsVersion27Ok = (document.getElementById('settings-page')?.textContent || '').includes('TeXline 2.7');
+  settingsVersion27Ok = /TeXline 2\.[78]/.test(document.getElementById('settings-page')?.textContent || '');
   app.closeSettings();
   // Verify modal Escape layering (Esc closes top modal ONLY, leaving underlying drawer open)
   const { mountModal } = await import('./ui/dom');
@@ -782,6 +1049,99 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     snippetSwitchDirtySafeOk,
     annCommentedCtexAndEndDocOk,
   };
+
+  // 21. v2.8.0 Compact Book-Scale Performance & Safety Regression Guard
+  {
+    const savedDoc = app.editor.getText();
+    const block20k: string[] = ['\\documentclass[11pt]{book}', '\\begin{document}'];
+    for (let i = 1; i <= 1500; i++) {
+      if (i % 10 === 1) block20k.push(`\\section{Book Section ${i}}`);
+      block20k.push(`\\begin{theorem}\\label{thm:perf_${i}} For $n=${i}$ we have $\\lambda_2(B) \\le \\sqrt{\\rho(B)}$.\\end{theorem}`);
+      for (let p = 0; p < 12; p++) {
+        block20k.push(`Prose line ${p + 1} for item ${i} discussing spectral gaps and resolvent bounds $f_${i}(x) = x^2 + ${p}$ in sparse random graphs.`);
+      }
+      block20k.push('');
+    }
+    block20k.push('\\end{document}');
+    app.editor.resetDocument(block20k.join('\n'), false);
+    await sleep(50);
+    const lines20k = app.editor.getLineCount();
+    const midOff = app.editor.view.state.doc.line(Math.floor(lines20k / 2)).from + 12;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(midOff) });
+    const ks20k: number[] = [];
+    for (let i = 0; i < 25; i++) {
+      const p = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: p, to: p, insert: 'k' }, selection: EditorSelection.cursor(p + 1) });
+      ks20k.push(performance.now() - t0);
+    }
+    const prevTab = app.settings.sidebarTab;
+    app.settings.sidebarTab = 'labels';
+    const tSb0 = performance.now();
+    app.renderSidebar();
+    const sbRenderMs = Math.round((performance.now() - tSb0) * 100) / 100;
+    const sbStats = app.getSidebarDomStats();
+    const sbListEl = document.getElementById('sidebar-list');
+    let sidebarScrollReachEndOk = false;
+    if (sbListEl) {
+      sbListEl.scrollTop = sbListEl.scrollHeight;
+      sbListEl.dispatchEvent(new Event('scroll'));
+      await sleep(50);
+      const texts = Array.from(sbListEl.querySelectorAll('.sidebar-item')).map((n) => n.textContent || '');
+      sidebarScrollReachEndOk = sbListEl.scrollHeight >= sbStats.totalItems * 28 && texts.includes('thm:perf_1500');
+      sbListEl.scrollTop = 0;
+    }
+    app.settings.sidebarTab = prevTab;
+
+    // 20k single unwrapped paragraph guard
+    const unit20k = 'Analyzing spectral gap bounds $\\ip{u}{v} = \\sum_{i=1}^n u_i v_i$ and $\\Spec(B)$ in sparse networks. ';
+    const hugeLine = unit20k.repeat(205);
+    app.editor.resetDocument(`\\documentclass{article}\n\\begin{document}\n${hugeLine}\n\\end{document}\n`, false);
+    await sleep(50);
+    const lp = app.editor.view.state.doc.line(3).from + 10000;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(lp) });
+    const ksSingle: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      const p = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: p, to: p, insert: 'q' }, selection: EditorSelection.cursor(p + 1) });
+      ksSingle.push(performance.now() - t0);
+    }
+
+    // Large-doc Unicode case-folding Replace All safety guard (U+0130 İ expands on toLowerCase)
+    app.editor.resetDocument(`İ abc! ${'z'.repeat(210000)}`, false);
+    await app.openFindBar(true);
+    const fInp = document.getElementById('tl-find-input') as HTMLInputElement | null;
+    const rInp = document.getElementById('tl-replace-input') as HTMLInputElement | null;
+    const rAll = document.getElementById('tl-replace-all') as HTMLButtonElement | null;
+    let replaceAllUnicodeSafeOk = false;
+    if (fInp && rInp && rAll) {
+      fInp.value = 'abc'; fInp.dispatchEvent(new Event('input'));
+      rInp.value = 'X'; rInp.dispatchEvent(new Event('input'));
+      rAll.click();
+      replaceAllUnicodeSafeOk = app.editor.view.state.doc.sliceString(0, 6) === 'İ X! z';
+    }
+    app.findBar?.close();
+
+    app.editor.resetDocument(savedDoc, false);
+    const ks20kStats = statsMs(ks20k), ksSingleStats = statsMs(ksSingle);
+    report.tests.v280BookScalePerf = {
+      lines20k,
+      keystroke20kP95Ms: ks20kStats.p95Ms,
+      singleLine20kP95Ms: ksSingleStats.p95Ms,
+      sidebarLabelsTotal: sbStats.totalItems,
+      sidebarLiveButtons: sbStats.renderedButtons,
+      sidebarVirtualized: sbStats.virtualized,
+      sidebarRenderMs: sbRenderMs,
+      sidebarScrollReachEndOk,
+      replaceAllUnicodeSafeOk,
+      allPerfGuardsOk: Boolean(
+        lines20k >= 20000 && ks20kStats.p95Ms < 16 && ksSingleStats.p95Ms < 16
+        && sbStats.virtualized && sbStats.renderedButtons <= 100 && sbRenderMs < 20
+        && sidebarScrollReachEndOk && replaceAllUnicodeSafeOk
+      ),
+    };
+  }
 
   await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'verify_report.json'), text: JSON.stringify(report, null, 2) });
   await sleep(120);

@@ -1,5 +1,29 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.8.0 书稿级超长文本全链路性能优化与 6 维度极限压力测试（已安装）
+
+面向 5 万行 / 8+ MB 书稿、2 万字未换行超长段落、数千章节/定理/标签、多章节 `\input` + 1500 条 `.bib` 与 150 页真实编译书稿 PDF 场景完成全链路性能优化，经 GPT（`gpt-6.2-astra` `high` 只读复审）排查出 3 项功能阻塞与 12 项边界缺陷并全部闭环修复（同步补齐后台遮挡防 `rAF` 挂起与同步队列微任务让出修复）：
+
+- **编辑热路径零整文拷贝与渐进调度（[mathPreview.ts](../src/editor/mathPreview.ts)、[contextChips.ts](../src/editor/contextChips.ts)、[delimiterCycle.ts](../src/editor/delimiterCycle.ts)、[latexLanguage.ts](../src/editor/latexLanguage.ts)、[manuscriptDecorations.ts](../src/editor/manuscriptDecorations.ts)、[latexEditor.ts](../src/editor/latexEditor.ts)、[texlabClient.ts](../src/features/lsp/texlabClient.ts)、[main.ts](../src/main.ts)）：**
+  - 光标公式检测（`findMathAtCursorInDoc`）、上下文浮钮检测（`detectContextBlockInDoc`）、括号尺寸循环升级（`cycleLatexDelimiterSize`）与行内/行间公式切换全面改为 CodeMirror `doc.sliceString()` 局部窗口读取，彻底消除每次敲击/移动光标对多兆文档调用 `doc.toString()` 的整文展平；上下文浮钮改由 `requestAnimationFrame` 合批并将块检测缓存与屏幕坐标重测解耦（缩放换行后坐标不漂移）；
+  - `latexLanguage` 按连续文本/数学变量整段批量推进 token（非数学区合并数字跳过单字正则），词法扫描显著提速且高亮着色零变化；导言区折叠仅在改动触及导言偏移范围（或未知时的前 400 行窗口）时重扫；`latexEditor` 合并大纲与标签为单趟 `doc.iterLines()` 扫描、使用 `O(log H)` 二分查找当前章节、将含 `endLine`/`cmd`/`starred`/`isPreamble` 的结构指纹用于变更跳过，并在 5k / 20k 行档位启用自适应防抖与 `requestIdleCallback`；
+  - `updateDirtyUi` 增加状态变化守卫消除每次按键的重复 `window.setTitle` IPC、标题宽度测量与标签条重绘；`texlab.didChange` 捕获不可变 CodeMirror `Text` 快照并在 220ms 防抖回调内按需转字符串（防快速切标签串文）；`beamerCtrl.refreshFrames` 防抖至 180ms；关闭补全时延迟符号扫描并在开启时复用已缓存 `.bib` 文本。
+- **侧栏虚拟滚动、跨文件元数据缓存与极速全部替换（[main.ts](../src/main.ts)、[theme.css](../src/styles/theme.css)、[articleManager.ts](../src/features/article/articleManager.ts)、[macroExtractor.ts](../src/editor/macroExtractor.ts)、[findBar.ts](../src/ui/findBar.ts)）：**
+  - 侧栏条目超过 160 条自动启用等高虚拟窗口渲染（可见区 ±12 行，统一 `29px` 盒模型、`flex: 0 0 auto` 非收缩撑高占位块与委托事件，收起或专注模式推迟渲染），2500 条标签常驻 DOM 恒定 35 个按钮且滚到底部末尾项精确可达；
+  - `\input`/`\include` 子文件与 `.bib` 解析共享按 `(mtimeMs, size)` 校验的跨刷新内容缓存与条目缓存（单次刷新内并发去重、只缓存成功读盘、文件删除即同步清除条目），`articleManager` 去注释扫描导言 `\documentclass`/`\newtheorem` 移除 60 行截断；`macroExtractor` 保留无声明快跳过并对大文档保留完整注释/verbatim 剥离与多行宏语义；
+  - `findBar` 对 3000 行以上文档防抖匹配计数（90ms），对 20 万字符以上普通文本全量替换在确认 UTF-16 大小写折叠等长且无整词/反斜杠转义时走单趟原生 `indexOf` 批改并标记 `userEvent: 'input.replace.all'`（其余边界自动安全回退 CodeMirror `replaceAll`），5 万行 1000 处全部替换由 `869.5ms` 降至 `23.7ms`。
+- **书稿级虚拟化 PDF 引擎与 LRU 画布池（[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)）：**
+  - 打开长 PDF 仅创建轻量化占位外框并按可见窗口 ±2 页以中心优先水合，远端页面按 LRU 严格封顶 `MAX_HYDRATED_PAGES = 16`（页对象缓存 `MAX_PAGE_CACHE = 36`）回收 GPU 画布位图与链接层（若跨页选中文字覆盖该页文本层则钉住文本层防截断复制），并保持 100% 原样 TeX 字体保真；
+  - 修复双缓冲重编与并发缩放/后台遮挡竞态：单队列微任务让出 + 单调序号 `hydrateReqSeq/hydrateDoneSeq` 保证连续缩放必排空最新代次，移除离屏位图提交与页面挂载中会被后台遮挡暂停的 `rAF` 门控，重编时即刻禁用可见页旧链接点击并清理离屏旧交互层；补齐目标页真实尺寸预解析、批注徽标尺寸变更重锚、SyncTeX 水合后再计时高亮及 PDF 查找关闭/切文档代次校验。
+- **6 维度极限压测（[stress_bench.py](../tools/stress_bench.py)）与全量回归实测：**
+  - **维度 1（49,531 行 / 8.18 MB 巨型书稿）：** 打开 `335.5ms`，正文敲击 `p50 = 3.1ms / p95 = 5.4ms`，行内公式内敲击 `p50 = 1.1ms / p95 = 1.4ms`，光标/滚动穿越 `p95 = 3.3ms`；
+  - **维度 2（21,000 字符未换行重公式单段）：** 敲击 `p50 = 1.7ms / p95 = 2.6ms`；
+  - **维度 3（虚拟化侧栏 521 节 / 1000 定理 / 2500 标签）：** 切换渲染 `0.9–1.0ms`，常驻按钮峰值 `35`，实时筛选 `p95 = 0.8ms`，滚到底部末尾标签可达验证通过；
+  - **维度 4（15 章 `\input` + 1500 条 `.bib`，16 文件）：** 冷扫描 `40.4ms` → 温缓存（含新鲜 `stat` 校验）`15.5ms`；
+  - **维度 5（5 万行查找与 1000 处全部替换 + 一步撤销）：** 查找输入 `p95 = 0.2ms`，全部替换 `23.7ms`，一步撤销 `6.4ms`；
+  - **维度 6（150 页真实 `pdflatex` 书稿 PDF）：** 跳 75 页 `93.6ms`、跳 150 页 `58.1ms`、跳回 1 页 `34.3ms`、缩放 `1.35×` `39.5ms`、并发重叠缩放 `43.6ms`（`overlapZoomHydratedOk = true`）、双缓冲重载 `121.0ms`，活跃画布峰值恒定封顶 **16 页**（落稳后 3 页）。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,590,264 字节，SHA-256 `978E21F78EFEB8CE371B9747BDC632FB9004029DCCD5FC035C5159D828A2C5F9`，309 份 `dist/` 资源全一致，前后端编译零警告，新增中文 UI 零句号）在 150% DPI 隔离隐藏桌面同时通过 6 维度压测（`allPassed = true`，耗时 5.5s）与全部 21 组常规回归断言（含 `v280BookScalePerf`：21,153 行敲击 `p95 = 2.3ms`、2 万字重公式单行 `p95 = 9.1ms`、`sidebarScrollReachEndOk = true`、`replaceAllUnicodeSafeOk = true`）及源码/PDF 窗截屏目检（隐藏桌面未替代物理滚轮/触控板惯性滚动、真实中文输入法在 5 万行书稿下的高频打字、前台 DWM 合成与双屏长时阅读体验）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v280-20261211-071212\installed-before`，未新增快捷方式）；项目目录实测 **0.182 GB**。
+
 ## 2026-12-11 2.7.7 GPT 只读审计筛选修复与 PDF 顶栏 `← 源码` 按钮精修（已安装）
 
 经 GPT（`gpt-6.2-astra` `xhigh` 只读全栈审计）输出 29 项发现后，逐条对照源码核实并剔除 8 项过度设计/理论挑刺项，落地 18 项高价值实锤修复与 PDF 顶栏 `← 源码` 视觉修复：

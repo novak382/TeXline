@@ -15,6 +15,7 @@ export class CustomFindBarController {
   private regexp = false;
   private replaceExpanded = false;
   private visible = false;
+  private countTimer: number | null = null;
 
   constructor(host: HTMLElement, private view: EditorView, private getLang: () => Lang) {
     this.el = document.createElement('div');
@@ -80,8 +81,8 @@ export class CustomFindBarController {
     $('#tl-find-prev').onclick = () => { findPrevious(this.view); this.updateCount(); };
     $('#tl-find-next').onclick = () => { findNext(this.view); this.updateCount(); };
     $('#tl-find-close').onclick = () => this.close();
-    $('#tl-replace-one').onclick = () => { replaceNext(this.view); this.updateCount(); };
-    $('#tl-replace-all').onclick = () => { replaceAll(this.view); this.updateCount(); };
+    $('#tl-replace-one').onclick = () => { replaceNext(this.view); this.scheduleCountUpdate(); };
+    $('#tl-replace-all').onclick = () => { this.runReplaceAll(); this.scheduleCountUpdate(); };
   }
 
   public open(withReplace = false): void {
@@ -97,14 +98,55 @@ export class CustomFindBarController {
 
   public close(): void {
     this.visible = false; this.el.classList.remove('visible');
+    if (this.countTimer !== null) { window.clearTimeout(this.countTimer); this.countTimer = null; }
     this.view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: '' })) });
     this.view.focus();
+  }
+
+  private runReplaceAll(): void {
+    const needle = this.findInput.value;
+    if (!needle) return;
+    const rep = this.replaceInput.value;
+    if (this.regexp || this.wholeWord || rep.includes('\\') || this.view.state.doc.length <= 200000) {
+      replaceAll(this.view);
+      return;
+    }
+    const raw = this.view.state.doc.toString();
+    const hay = this.matchCase ? raw : raw.toLowerCase();
+    const sub = this.matchCase ? needle : needle.toLowerCase();
+    // Bail out to CodeMirror replaceAll if case folding changed UTF-16 code-unit lengths (e.g. U+0130 İ -> i\u0307)
+    if (hay.length !== raw.length || sub.length !== needle.length) {
+      replaceAll(this.view);
+      return;
+    }
+    const changes: { from: number; to: number; insert: string }[] = [];
+    for (let pos = 0; ;) {
+      const idx = hay.indexOf(sub, pos);
+      if (idx === -1) break;
+      const end = idx + sub.length;
+      changes.push({ from: idx, to: end, insert: rep });
+      pos = end;
+    }
+    if (changes.length) {
+      this.view.dispatch({ changes, userEvent: 'input.replace.all' });
+    }
   }
 
   private buildQuery() {
     return new SearchQuery({ search: this.findInput.value, replace: this.replaceInput.value, caseSensitive: this.matchCase, wholeWord: this.wholeWord, regexp: this.regexp });
   }
-  private syncQuery(): void { this.view.dispatch({ effects: setSearchQuery.of(this.buildQuery()) }); this.updateCount(); }
+  private syncQuery(): void {
+    this.view.dispatch({ effects: setSearchQuery.of(this.buildQuery()) });
+    this.scheduleCountUpdate();
+  }
+  private scheduleCountUpdate(): void {
+    if (this.countTimer !== null) { window.clearTimeout(this.countTimer); this.countTimer = null; }
+    if (this.view.state.doc.lines > 3000) {
+      this.countTimer = window.setTimeout(() => { this.countTimer = null; this.updateCount(); }, 90);
+    } else {
+      this.updateCount();
+    }
+  }
 
   private updateCount(): void {
     if (!this.findInput.value) { this.countEl.textContent = ''; return; }
