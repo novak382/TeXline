@@ -41,7 +41,7 @@ export const diagnosticsField = StateField.define<DiagState>({
 });
 
 export function createInlineDiagnosticsExtension(getLang: () => Lang): Extension {
-  const diagGutter = gutter({ class: 'cm-diag-gutter', markers: (v) => v.state.field(diagnosticsField).gutterMarkers, initialSpacer: () => errDot });
+  const diagGutter = gutter({ class: 'cm-diag-gutter', markers: (v) => v.state.field(diagnosticsField).gutterMarkers });
   const diagHover = hoverTooltip((view: EditorView, pos: number): Tooltip | null => {
     const st = view.state.field(diagnosticsField, false);
     if (!st?.byLine.size) return null;

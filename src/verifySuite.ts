@@ -39,10 +39,14 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   await capture('v2_editor_normal.png', 'editor', 260);
   const headingSpan = document.querySelector('.tl-tok-heading') as HTMLElement | null;
   const editorLine = document.querySelector('#editor-host .cm-line') as HTMLElement | null;
+  const edHostRect = document.getElementById('editor-host')?.getBoundingClientRect();
+  const lnEl = document.querySelector('#editor-host .cm-lineNumbers .cm-gutterElement') as HTMLElement | null;
+  const gutterLeftOffsetPx = (edHostRect && lnEl) ? Math.round(lnEl.getBoundingClientRect().left - edHostRect.left) : 999;
   const uniformFontSizeOk = Boolean(headingSpan && editorLine && getComputedStyle(headingSpan).fontSize === getComputedStyle(editorLine).fontSize);
   const btnEmpty = (id: string) => (document.getElementById(id)?.textContent || '').trim() === '';
   report.tests.manuscriptUi = {
     pureUniformCodeMode: document.querySelectorAll('.ms-sec-shell, .ms-h1-promoted, .ms-h2-promoted, .ms-math, .ms-rail-thm, .ms-ref-pill').length === 0 && uniformFontSizeOk && app.settings.editorFontFamily === 'geist-mono',
+    gutterLeftOffsetPx, tightGutterLeftOk: gutterLeftOffsetPx <= 6,
     preambleExpandedOnOpen: !app.editor.isPreambleFolded(),
     liveMathDefaultOff: !app.settings.liveMathMode && document.querySelectorAll('.cm-live-math-block').length === 0,
     option2PureIconHeader: btnEmpty('btn-compile-main') && btnEmpty('btn-pdf-window') && btnEmpty('btn-main-menu'),

@@ -1,5 +1,11 @@
 # 最近版本与验证基线
 
+## 2026-12-10 2.6.4 编辑区左侧槽距收紧与冷银白钴蓝主色调图标统一（已安装）
+
+- **编辑区左侧冗余留白消除：** 在 [diagnostics.ts](../src/editor/diagnostics.ts) 移除 `initialSpacer`，并在 [theme.css](../src/styles/theme.css) 通过 `:has(.tl-diag-dot)` / `:has(.cm-rev-tick)` 让诊断槽与审阅槽在无报错、无审阅时自动收缩为 `0px`，同步收紧 `.cm-gutters`、`.cm-lineNumbers`、`.cm-foldGutter` 与 `--ms-inset` 间距，编辑区行号距左边界由约 `36px` 收紧至 `2px`（`tightGutterLeftOk = true`），出现编译报错或审阅修订时再自动展开对应指示槽。
+- **冷色调现代应用图标与欢迎页徽标统一：** 在 [generate_icon.py](../tools/generate_icon.py) 同步切换为冷银白渐变底（`#ffffff` → `#f7f9fc` → `#e8eef6`）、冷灰描边 `#d2dae6`、碳黑 `#0d0f12` 字母 `T` 与钴蓝 `#2563eb` 下划线 `_`，并内置微软规范写入器生成 `16–128px` 未压缩 32 位 DIB + `256px` PNG 的 [texline.ico](../native/src/texline.ico)；同步更新 [icon.svg](../public/icon.svg) 与欢迎页 [welcomeView.ts](../src/ui/welcomeView.ts) 徽标。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,536,638 字节，SHA-256 `8BBE41D19EA3AACA7782C90B5B42A07B745578A602D9F5CC52BBF29FB8BB1D65`，308 份 `dist/` 资源全一致）在 150% DPI 隔离隐藏桌面通过自动化断言（`gutterLeftOffsetPx = 2`、`tightGutterLeftOk = true`、`inlineDiagnostics.diagDotPresent = true`、`detectedClis = ["codex:ready", "gemini:unknown"]`）及编辑区、欢迎页、AI 账号页截屏目检（隐藏桌面未替代物理鼠标、真实输入法候选窗、前台 DWM 与资源管理器图标缓存刷新）。已原子安装至 `D:\TeXworks-Research\TeXline.exe` 并发送 `SHChangeNotify` 刷新图标关联（回退保留于 `D:\TeXworks-Research\validation\v264-20261210-152711\installed-before`，未新增快捷方式）；项目目录实测 **0.167 GB**。
+
 ## 2026-12-10 2.6.3 零配置套餐联动模型/强度/档位、极简菜单几何勾、PDF 全屏保持与液态玻璃阅读舱重构（已安装）
 
 围绕全用户开箱即用的 AI 套餐能力感知与现代 PDF 阅读体验完成五项核心升级：

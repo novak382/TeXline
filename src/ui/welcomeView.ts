@@ -6,7 +6,7 @@ export interface WelcomeActions {
   onNewBlank: () => void; onOpenFile: () => void; onFromTemplate: () => void; onOpenRecent: (path: string) => void;
 }
 
-const EMBLEM_SVG = `<svg class="welcome-emblem" viewBox="0 0 256 256" width="42" height="42" aria-hidden="true"><defs><path id="tl-w-paper" d="M68 8H188C236 8 248 20 248 68V188C248 236 236 248 188 248H68C20 248 8 236 8 188V68C8 20 20 8 68 8Z"/><linearGradient id="tl-w-wash" x2="0" y2="1"><stop stop-color="#fdfcf9"/><stop offset=".52" stop-color="#fcfaf6"/><stop offset="1" stop-color="#f4f1e8"/></linearGradient></defs><use href="#tl-w-paper" fill="#e0ded6"/><use href="#tl-w-paper" transform="translate(1.6 1.6) scale(.9875)" fill="url(#tl-w-wash) #fcfaf6"/><path fill="#18181b" d="M48 64H176V88H128V176H96V88H48Z"/><path fill="#c2410c" d="M144 176H208V192H144V176Z"/></svg>`;
+const EMBLEM_SVG = `<svg class="welcome-emblem" viewBox="0 0 256 256" width="42" height="42" aria-hidden="true"><defs><path id="tl-w-paper" d="M68 8H188C236 8 248 20 248 68V188C248 236 236 248 188 248H68C20 248 8 236 8 188V68C8 20 20 8 68 8Z"/><linearGradient id="tl-w-wash" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset=".52" stop-color="#f7f9fc"/><stop offset="1" stop-color="#e8eef6"/></linearGradient></defs><use href="#tl-w-paper" fill="#d2dae6"/><use href="#tl-w-paper" transform="translate(1.6 1.6) scale(.9875)" fill="url(#tl-w-wash) #f7f9fc"/><path fill="#0d0f12" d="M48 64H176V88H128V176H96V88H48Z"/><path fill="#2563eb" d="M144 176H208V192H144V176Z"/></svg>`;
 
 export class WelcomeViewController {
   private el: HTMLElement;
