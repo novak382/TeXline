@@ -7,6 +7,7 @@ import { AmbientContextChipController, ContextActionKind } from './editor/contex
 import { parseBibPeekEntries, BibPeekEntry, resolveLabelInText, ResolvedLabelTarget } from './editor/hoverPeek';
 import { findMathAtCursorInDoc, setDynamicKatexMacros } from './editor/mathPreview';
 import { escHtml, mountModal, qs } from './ui/dom';
+import { applyAppearanceToDocument } from './ui/appearanceRuntime';
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
 import { Lang, tr, explainTexDiagnostic } from './ui/i18n';
 
@@ -146,6 +147,7 @@ class TeXEditorApp {
   private statusWordCountBtn!: HTMLButtonElement; private statusSepLeft!: HTMLElement;
   private statusMsgEl!: HTMLElement; private statusEngineBtn!: HTMLButtonElement; private statusPosEl!: HTMLElement;
   private wordCountTimer: number | null = null;
+  private snippetPackSyncSeq = 0;
   private projectProfilesByDir = new Map<string, { name: string; rootPath: string; engine: AppSettings['preferredEngine'] } | null>();
   private profileLoadPromises = new Map<string, Promise<void>>();
   private layoutActionSeq = 0;
@@ -174,7 +176,7 @@ class TeXEditorApp {
 
   async boot(init: AppInitPayload | null): Promise<void> {
     this.verifyMode = Boolean(init?.verifyDir);
-    let migrated = false;
+    let migratedPatch: Partial<AppSettings> | null = null;
     if (init?.settings) {
       this.settings = {
         ...DEFAULT_SETTINGS,
@@ -182,12 +184,29 @@ class TeXEditorApp {
         enabledExtensions: { ...(init.settings.enabledExtensions || {}) },
         customCommands: Array.isArray(init.settings.customCommands) ? init.settings.customCommands : [],
       };
-      if ((init.settings.settingsSchemaVersion ?? 1) < 2) {
-        if (this.settings.editorFontFamily === 'editorial-sans') this.settings.editorFontFamily = 'geist-mono';
-        if (this.settings.editorFontSize === 15) this.settings.editorFontSize = 14;
-        if (this.settings.editorLineHeight === 1.72) this.settings.editorLineHeight = 1.65;
-        this.settings.autoFoldPreamble = false; this.settings.liveMathMode = false; this.settings.settingsSchemaVersion = 3;
-        migrated = true;
+      const prevSchema = init.settings.settingsSchemaVersion ?? 1;
+      if (prevSchema < 4) {
+        const patch: Partial<AppSettings> = { settingsSchemaVersion: 4 };
+        if (prevSchema < 2) {
+          if (this.settings.editorFontFamily === 'editorial-sans') { this.settings.editorFontFamily = 'geist-mono'; patch.editorFontFamily = 'geist-mono'; }
+          if (this.settings.editorFontSize === 15) { this.settings.editorFontSize = 14; patch.editorFontSize = 14; }
+          if (this.settings.editorLineHeight === 1.72) { this.settings.editorLineHeight = 1.65; patch.editorLineHeight = 1.65; }
+          this.settings.autoFoldPreamble = false; patch.autoFoldPreamble = false;
+          this.settings.liveMathMode = false; patch.liveMathMode = false;
+        }
+        // Migrate to v2.0.0 schema 4: keep AI & Beamer auto-slides ON by default, quiet math preview & chips OFF
+        this.settings.autoDetectSlides = true; patch.autoDetectSlides = true;
+        this.settings.showStatusAi = true; patch.showStatusAi = true;
+        this.settings.mathPreviewEnabled = false; patch.mathPreviewEnabled = false;
+        this.settings.contextChipsEnabled = false; patch.contextChipsEnabled = false;
+        if (this.settings.darkTheme && init.settings.enabledExtensions?.appearanceThemes === undefined) {
+          this.settings.enabledExtensions = { ...this.settings.enabledExtensions, appearanceThemes: true };
+          if (!this.settings.themePalette || this.settings.themePalette === 'light-classic') this.settings.themePalette = 'dark-obsidian';
+          patch.enabledExtensions = this.settings.enabledExtensions;
+          patch.themePalette = this.settings.themePalette;
+        }
+        this.settings.settingsSchemaVersion = 4;
+        migratedPatch = patch;
       }
     }
 
@@ -277,7 +296,7 @@ class TeXEditorApp {
     this.bindNativeEvents();
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       this.startupMetrics.firstEditorPaintMs = Math.round(performance.now());
-      window.setTimeout(() => void this.hydratePostPaint(init, migrated, coldBufId, coldGen), 0);
+      window.setTimeout(() => void this.hydratePostPaint(init, migratedPatch, coldBufId, coldGen), 0);
     }));
   }
 
@@ -287,13 +306,13 @@ class TeXEditorApp {
     if (rd.hasBom !== undefined) this.lastKnownHasBom = Boolean(rd.hasBom);
   }
 
-  private async hydratePostPaint(init: AppInitPayload | null, migrated: boolean, coldBufId: string, coldGen: number): Promise<void> {
+  private async hydratePostPaint(init: AppInitPayload | null, migratedPatch: Partial<AppSettings> | null, coldBufId: string, coldGen: number): Promise<void> {
     void import('./ui/liquidGlass').then((m) => m.initLiquidGlassMotion()).catch(() => {});
     if (bridge.isNative) {
       const { WorkspaceMemoryManager } = await import('./features/collaboration/workspaceMemory');
       this.workspaceMemory = new WorkspaceMemoryManager(bridge);
       await this.workspaceMemory.load();
-      if (migrated && !this.verifyMode) this.saveSettings();
+      if (migratedPatch && !this.verifyMode) this.saveSettings(migratedPatch);
     }
     if (init?.initialDoc?.path) {
       if (this.activeBufferId === coldBufId && this.docGeneration === coldGen) {
@@ -881,10 +900,29 @@ class TeXEditorApp {
     this.shellEl.classList.toggle('no-hl-line', !this.settings.highlightCurrentLine);
     this.shellEl.classList.toggle('reduce-motion', this.settings.reduceMotion);
     root.classList.toggle('reduce-motion', this.settings.reduceMotion);
-    this.shellEl.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
-    root.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
+    applyAppearanceToDocument(this.settings, this.shellEl);
     if (this.statusEngineBtn) this.statusEngineBtn.textContent = formatEngineLabel(this.settings.preferredEngine, this.lang);
     this.syncStatusChromeVisibility();
+  }
+
+  public async syncSnippetPacksForActiveDoc(): Promise<void> {
+    const seq = ++this.snippetPackSyncSeq;
+    if (!this.editor) return;
+    if (!this.isExtEnabled('snippetPacks')) {
+      this.editor.completion.setPackSnippets([]);
+      return;
+    }
+    const docDir = this.getDocDir();
+    try {
+      const { loadSnippetPackStore, loadProjectLocalSnippetPacks, resolveActivePackSnippets } = await import('./features/extensions/snippetPacks');
+      if (seq !== this.snippetPackSyncSeq || !this.isExtEnabled('snippetPacks')) return;
+      const [storeRes, localPacks] = await Promise.all([loadSnippetPackStore(), loadProjectLocalSnippetPacks(docDir)]);
+      if (seq !== this.snippetPackSyncSeq || !this.isExtEnabled('snippetPacks')) return;
+      const active = storeRes.ok
+        ? resolveActivePackSnippets(storeRes.data, docDir, localPacks)
+        : resolveActivePackSnippets({ version: 1, packs: [], projectOverrides: {} }, docDir, localPacks);
+      this.editor.completion.setPackSnippets(active);
+    } catch { /* ignore */ }
   }
 
   public isExtEnabled(id: string): boolean {
@@ -954,6 +992,7 @@ class TeXEditorApp {
       this.editor.refreshCompletionSymbols(this.lastBibTexts);
     }
     this.syncStatusChromeVisibility();
+    void this.syncSnippetPacksForActiveDoc();
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
     else if (this.wordCountTimer !== null) { window.clearTimeout(this.wordCountTimer); this.wordCountTimer = null; }
   }
@@ -1263,6 +1302,9 @@ class TeXEditorApp {
     }
     this.updateDirtyUi(this.editor.isDirty(), true); this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.renderBufferTabs();
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
+    this.snippetPackSyncSeq++;
+    this.editor.completion.setPackSnippets([]);
+    void this.syncSnippetPacksForActiveDoc();
     void this.collabDrawer?.loadForCurrentProject();
     if (this.currentFilePath && bridge.isNative) {
       if (this.isExtEnabled('projectProfiles')) void this.ensureProjectProfileLoaded(this.getDocDir());
@@ -1369,6 +1411,9 @@ class TeXEditorApp {
     this.statusDiffBtn.style.display = 'none'; this.externalBannerEl.classList.remove('visible');
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.pdfBtn.classList.remove('is-stale');
     this.setSectionScope(null); this.editor.resetDocument('', false); this.syncActiveBufferMeta(false);
+    this.snippetPackSyncSeq++;
+    this.editor.completion.setPackSnippets([]);
+    void this.syncSnippetPacksForActiveDoc();
     void this.collabDrawer?.loadForCurrentProject();
     this.updateTitleUi(); this.renderBufferTabs(); this.statusMsgEl.textContent = tr(this.lang, 'ready');
     if (showWelcome) void this.showWelcome(); else { this.welcomeView?.hide(); this.editor.focus(); }
@@ -1459,6 +1504,7 @@ class TeXEditorApp {
     if (gen !== this.docGeneration) return;
     this.updateTitleUi(); bridge.invoke('window.notifyPdfStale', { stale: false }).catch(() => {});
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
+    if (this.isExtEnabled('snippetPacks')) void this.syncSnippetPacksForActiveDoc();
     if (this.isExtEnabled('projectProfiles')) void this.ensureProjectProfileLoaded(filePath.replace(/[\\/][^\\/]+$/, ''));
 
     const saved = !this.verifyMode && this.settings.rememberWorkspaceLayout ? this.workspaceMemory?.get(filePath) : null;
@@ -1511,6 +1557,8 @@ class TeXEditorApp {
       this.welcomeView?.hide();
       this.animateEditorEntrance();
       this.currentFilePath = res.path; this.currentPdfPath = res.existingPdf || ''; this.lastKnownMtime = 0; this.lastKnownSha256 = ''; this.lastKnownHasBom = false; this.applyDiskMeta(res);
+      this.snippetPackSyncSeq++;
+      this.editor.completion.setPackSnippets([]);
       this.diagnostics = []; this.lspDiagnostics = []; this.lastCompileResult = null; this.lastExternalSyncSnapshot = null;
       this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.statusDiffBtn.style.display = 'none';
       this.externalBannerEl.classList.remove('visible'); this.setSectionScope(null);
@@ -1599,6 +1647,7 @@ class TeXEditorApp {
       }
       this.currentFilePath = picked.path; this.currentPdfPath = ''; this.lastKnownMtime = wr.stat?.mtimeMs || Date.now(); this.lastKnownSha256 = wr.sha256 || '';
       if (this.isExtEnabled('projectProfiles')) void this.ensureProjectProfileLoaded(this.getDocDir());
+      if (this.isExtEnabled('snippetPacks')) void this.syncSnippetPacksForActiveDoc();
       this.editor.markSavedVersion(saveVer); this.externalBannerEl.classList.remove('visible');
       this.openBuffers = this.openBuffers.filter((b) => b.id === this.activeBufferId || b.filePath.toLowerCase() !== picked.path.toLowerCase());
       this.syncActiveBufferMeta(false); this.renderBufferTabs();
@@ -2128,6 +2177,8 @@ class TeXEditorApp {
       c('snips', tr(l, 'menuSnippets'), 'snippets 片段', () => void this.openSnippetManager()),
       c('env', tr(l, 'menuEnvDiag'), 'environment diagnose 环境 诊断', () => void this.openEnvDiagnostics()),
       c('ext-settings', l === 'en' ? 'Extensions & Optional Features' : '扩展与可选功能…', 'extension plugin optional dark theme 扩展 可选 暗色', () => void this.openSettings('extensions')),
+      ...(this.isExtEnabled('appearanceThemes') ? [c('ext-themes', l === 'en' ? 'Appearance Themes & Custom CSS…' : '外观主题与自定义 CSS…', 'theme dark palette css nord sepia slate 暗色 主题 色板 自定义', () => void this.openAppearanceThemes())] : []),
+      ...(this.isExtEnabled('snippetPacks') ? [c('ext-snip-packs', l === 'en' ? 'Snippet Packs (Global & Project)…' : '管理代码片段包…', 'snippet pack import project json 片段 片段包 导入', () => void this.openSnippetPacks())] : []),
       ...(this.isExtEnabled('wordCount') ? [c('ext-wc', l === 'en' ? 'Word & Character Count' : '字数与篇幅统计', 'word count stats 字数 词数 统计', () => void this.openWordCountModal())] : []),
       ...(this.isExtEnabled('patchImport') ? [c('ext-patch', l === 'en' ? 'Import Unified Diff (.patch)' : '导入外部补丁 (.patch)', 'patch diff import review 补丁 导入 审阅', () => void this.openPatchImport())] : []),
       ...(this.isExtEnabled('labelRefactor') ? [c('ext-label', l === 'en' ? 'Rename Label Across Project' : '跨文件重命名标签', 'label ref cref rename refactor 标签 重命名', () => void this.openLabelRefactor(), 'F2')] : []),
@@ -2203,11 +2254,11 @@ class TeXEditorApp {
           if (!patchKeys.length) return;
           const prevLang = this.settings.language;
           const prevAutoSlides = this.settings.autoDetectSlides;
-          const mergedExt = patch.enabledExtensions
-            ? { ...(this.settings.enabledExtensions || {}), ...patch.enabledExtensions }
-            : this.settings.enabledExtensions;
-          Object.assign(this.settings, patch);
-          if (mergedExt) this.settings.enabledExtensions = mergedExt;
+          if (patch.enabledExtensions) {
+            this.settings.enabledExtensions = { ...patch.enabledExtensions };
+          }
+          const { enabledExtensions: _ext, ...restPatch } = patch;
+          Object.assign(this.settings, restPatch);
           this.applySettingsToDom();
           this.syncEditorSettings();
           if (this.settings.language !== prevLang) this.applyLanguageUi();
@@ -2233,10 +2284,45 @@ class TeXEditorApp {
   public closeSettings(): void { this.settingsModal?.close(); }
 
   private async openExtensionConfig(extId: string): Promise<void> {
-    if (extId === 'customCommands') await this.openCustomCommands();
+    if (extId === 'appearanceThemes') await this.openAppearanceThemes();
+    else if (extId === 'snippetPacks') await this.openSnippetPacks();
+    else if (extId === 'customCommands') await this.openCustomCommands();
     else if (extId === 'projectProfiles') await this.openProjectProfiles();
     else if (extId === 'patchImport') await this.openPatchImport();
     else if (extId === 'submissionBundle') await this.openSubmissionBundle();
+  }
+
+  public async openAppearanceThemes(): Promise<void> {
+    const { openAppearanceThemesModal } = await import('./features/extensions/appearanceThemes');
+    openAppearanceThemesModal({
+      lang: this.lang,
+      settings: this.settings,
+      shellEl: this.shellEl,
+      onSave: (patch) => {
+        Object.assign(this.settings, patch);
+        if (patch.enabledExtensions) this.settings.enabledExtensions = { ...patch.enabledExtensions };
+        this.applySettingsToDom();
+        this.saveSettings(patch);
+      },
+      onToast: (m) => this.showToast(m),
+    });
+  }
+
+  public async openSnippetPacks(): Promise<void> {
+    const { openSnippetPacksModal } = await import('./features/extensions/snippetPacks');
+    openSnippetPacksModal({
+      lang: this.lang,
+      docDir: this.getDocDir(),
+      completionMode: this.settings.completionMode,
+      onEnableManualCompletion: () => {
+        this.settings.completionMode = 'manual';
+        this.editor.setCompletionMode('manual');
+        this.saveSettings({ completionMode: 'manual' });
+        this.showToast(this.lang === 'en' ? 'Switched completion to Manual (Alt+/)' : '已切换为手动补全 (Alt+/)');
+      },
+      onChanged: () => { void this.syncSnippetPacksForActiveDoc(); },
+      onToast: (m) => this.showToast(m),
+    });
   }
 
   public async openWordCountModal(): Promise<void> {
@@ -2416,25 +2502,37 @@ class TeXEditorApp {
   }
 
   public async runCustomCommand(spec: CustomCommandSpec): Promise<boolean> {
-    const { runCustomCommandSpec } = await import('./features/extensions/customCommandsModal');
+    if (!this.isExtEnabled('customCommands')) {
+      this.showToast(this.lang === 'en' ? 'Custom commands extension is disabled' : '自定义外部命令扩展未启用');
+      return false;
+    }
     const origBufId = this.activeBufferId, origGen = this.docGeneration, origVer = this.editor.getDocVersion();
     const sel = this.editor.view.state.selection.main;
     const selFrom = sel.from, selTo = sel.to;
     const selText = this.editor.view.state.doc.sliceString(selFrom, selTo);
-    const guardSameDoc = (): boolean => {
+    const snapFilePath = this.currentFilePath, snapDocDir = this.getDocDir(), snapDocText = this.editor.getText();
+    const { runCustomCommandSpec } = await import('./features/extensions/customCommandsModal');
+    const guardSameDoc = (checkSelection: boolean): boolean => {
       if (this.activeBufferId !== origBufId || this.docGeneration !== origGen || this.editor.getDocVersion() !== origVer) {
         this.showToast(this.lang === 'en' ? 'Document changed while command ran; replacement skipped' : '命令运行期间文档已变化，已跳过写回');
         return false;
       }
+      if (checkSelection) {
+        const curSel = this.editor.view.state.selection.main;
+        if (curSel.from !== selFrom || curSel.to !== selTo) {
+          this.showToast(this.lang === 'en' ? 'Selection changed while command ran; replacement skipped' : '命令运行期间选区已移动，已跳过写回');
+          return false;
+        }
+      }
       return true;
     };
     return runCustomCommandSpec(spec, {
-      filePath: this.currentFilePath,
-      docDir: this.getDocDir(),
+      filePath: snapFilePath,
+      docDir: snapDocDir,
       selectionText: selText,
-      docText: this.editor.getText(),
-      onReplaceSelection: (txt) => { if (!guardSameDoc()) return false; this.editor.replaceRangeAtomic(selFrom, selTo, txt); return true; },
-      onReplaceDocument: (txt) => { if (!guardSameDoc()) return false; this.editor.replaceRangeAtomic(0, this.editor.getDocLength(), txt); return true; },
+      docText: snapDocText,
+      onReplaceSelection: (txt) => { if (!guardSameDoc(true)) return false; this.editor.replaceRangeAtomic(selFrom, selTo, txt); return true; },
+      onReplaceDocument: (txt) => { if (!guardSameDoc(false)) return false; this.editor.replaceRangeAtomic(0, this.editor.getDocLength(), txt); return true; },
       onToast: (m) => this.showToast(m),
       lang: this.lang,
     });

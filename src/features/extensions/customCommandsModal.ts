@@ -16,10 +16,8 @@ export interface CustomCommandRunContext {
 export async function runCustomCommandSpec(spec: CustomCommandSpec, ctx: CustomCommandRunContext): Promise<boolean> {
   const en = ctx.lang === 'en';
   if (!bridge.isNative) return false;
-  const sub = (a: string) => a
-    .replace(/\{file\}/g, ctx.filePath || '')
-    .replace(/\{dir\}/g, ctx.docDir || '')
-    .replace(/\{root\}/g, ctx.filePath || '');
+  const sub = (a: string) => a.replace(/\{(file|dir|root)\}/g, (_, k: string) =>
+    k === 'dir' ? (ctx.docDir || '') : (ctx.filePath || ''));
   const args = (spec.args || []).map(sub);
   const stdin = spec.scope === 'selection' ? ctx.selectionText : spec.scope === 'document' ? ctx.docText : '';
   if (spec.scope === 'selection' && !ctx.selectionText) {
@@ -52,7 +50,8 @@ export async function runCustomCommandSpec(spec: CustomCommandSpec, ctx: CustomC
     if (applied === false) return false;
     ctx.onToast(en ? `Applied: ${spec.name}` : `已应用：${spec.name}`);
   } else {
-    ctx.onToast(en ? `Finished: ${spec.name}` : `已完成：${spec.name}`);
+    const outPreview = (res.stdout || '').trim().split(/\r?\n/).find((l) => l.trim().length > 0)?.slice(0, 96);
+    ctx.onToast(outPreview ? `${spec.name}：${outPreview}` : (en ? `Finished: ${spec.name}` : `已完成：${spec.name}`));
   }
   return true;
 }
@@ -85,8 +84,10 @@ export function openCustomCommandsModal(opts: {
         <button type="button" class="btn-subtle" id="cc-add">${en ? 'Add' : '添加'}</button>
       </div>
       <label class="toggle-row" style="font-size:12.2px"><span>${en ? 'Replace source with stdout (1-step undo)' : '用标准输出替换源码（支持一步撤销）'}</span><input type="checkbox" id="cc-replace" /></label>
+      <div id="cc-err" style="font-size:12px;color:var(--accent-danger);margin-top:6px;min-height:16px"></div>
     `,
     footerHtml: `
+      <button type="button" class="btn-subtle" id="cc-preset" style="margin-right:auto">${en ? 'Add Examples' : '填入常用示例'}</button>
       <button type="button" class="btn-subtle" data-close>${en ? 'Cancel' : '取消'}</button>
       <button type="button" class="btn-save" id="cc-save">${en ? 'Save' : '保存'}</button>
     `,
@@ -126,9 +127,9 @@ export function openCustomCommandsModal(opts: {
     }));
   };
 
-  const splitQuotedArgs = (raw: string): string[] => {
+  const splitQuotedArgs = (raw: string): { ok: boolean; args: string[]; error?: string } => {
     const out: string[] = [];
-    let cur = '', quote: '"' | "'" | '' = '';
+    let cur = '', quote: '"' | "'" | '' = '', started = false;
     for (let i = 0; i < raw.length; i++) {
       const ch = raw[i];
       if (quote) {
@@ -136,21 +137,26 @@ export function openCustomCommandsModal(opts: {
         else if (ch === '\\' && quote === '"' && i + 1 < raw.length && raw[i + 1] === '"') { cur += '"'; i++; }
         else cur += ch;
       } else if (ch === '"' || ch === "'") {
-        quote = ch;
+        quote = ch; started = true;
       } else if (/\s/.test(ch)) {
-        if (cur.length) { out.push(cur); cur = ''; }
+        if (started) { out.push(cur); cur = ''; started = false; }
       } else {
-        cur += ch;
+        cur += ch; started = true;
       }
     }
-    if (cur.length) out.push(cur);
-    return out;
+    if (quote) return { ok: false, args: [], error: en ? 'Unclosed quote in arguments' : '参数中存在未闭合的引号' };
+    if (started) out.push(cur);
+    return { ok: true, args: out };
   };
 
+  const errEl = body.querySelector<HTMLElement>('#cc-err')!;
   body.querySelector('#cc-add')!.addEventListener('click', () => {
+    errEl.textContent = '';
     const name = nameInp.value.trim(), executable = exeInp.value.trim();
     if (!name || !executable) return;
-    const args = splitQuotedArgs(argsInp.value.trim());
+    const parsedArgs = splitQuotedArgs(argsInp.value.trim());
+    if (!parsedArgs.ok) { errEl.textContent = parsedArgs.error || ''; return; }
+    const args = parsedArgs.args;
     items.push({
       id: `cmd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name, executable, args,
@@ -158,6 +164,30 @@ export function openCustomCommandsModal(opts: {
       replaceOutput: repChk.checked,
     });
     nameInp.value = ''; exeInp.value = ''; argsInp.value = ''; repChk.checked = false;
+    render();
+  });
+
+  footer.querySelector('#cc-preset')!.addEventListener('click', () => {
+    const samples: CustomCommandSpec[] = [
+      {
+        id: 'preset-trim-ws',
+        name: en ? 'Trim trailing spaces (Selection)' : '去除选区行尾空格',
+        executable: 'python',
+        args: ['-X', 'utf8', '-c', 'import re, sys; sys.stdin.reconfigure(encoding="utf-8", newline=""); sys.stdout.reconfigure(encoding="utf-8", newline=""); sys.stdout.write(re.sub(r"[ \\t]+(?=\\r?\\n|$)", "", sys.stdin.read()))'],
+        scope: 'selection',
+        replaceOutput: true,
+      },
+      {
+        id: 'preset-texcount',
+        name: en ? 'Run texcount on file' : '用 texcount 统计当前文件',
+        executable: 'texcount',
+        args: ['-brief', '{file}'],
+        scope: 'file',
+        replaceOutput: false,
+      },
+    ];
+    const names = new Set(items.map((x) => x.name));
+    for (const s of samples) if (!names.has(s.name)) items.push(s);
     render();
   });
 

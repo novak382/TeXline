@@ -2269,7 +2269,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   border-radius: 8px; border: 1px solid var(--border); background: var(--bg-canvas);
 }
 
-:root.theme-dark, .shell.theme-dark {
+:root:where(.theme-dark) {
   color-scheme: dark;
   --bg-canvas: #111317;
   --bg-chrome: #16191f;
@@ -2301,6 +2301,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   --compile-surface: #1d222c;
   --rim: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   --lg-surface-fill: rgba(22, 26, 34, 0.78);
+  --lg-clear-fill: linear-gradient(180deg, rgba(28, 34, 46, 0.84) 0%, rgba(20, 24, 34, 0.72) 100%);
+  --lg-dock-fill: linear-gradient(180deg, rgba(28, 34, 46, 0.88) 0%, rgba(19, 23, 32, 0.80) 100%);
   --lg-bar-fill: linear-gradient(180deg, rgba(22, 26, 34, 0.88) 0%, rgba(18, 22, 29, 0.78) 100%);
   --lg-menu-fill: linear-gradient(180deg, rgba(26, 31, 41, 0.90) 0%, rgba(19, 23, 31, 0.84) 100%);
   --lg-modal-fill: linear-gradient(180deg, rgba(24, 28, 37, 0.92) 0%, rgba(18, 22, 30, 0.88) 100%);
@@ -2401,4 +2403,62 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 :root.theme-dark .shell.focus-mode.focus-warm .cm-inflow-math-preview,
 :root.theme-dark .shell.focus-mode.focus-warm .cm-live-math-block {
   background: #211d18; border-color: rgba(234, 227, 216, 0.12);
+}
+
+/* === v2.0.0 OPT-IN PALETTE EXTENSIONS (APPEARANCE THEMES) === */
+.at-palette-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.at-swatch-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 7px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--bg-canvas); cursor: pointer; text-align: left;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+.at-swatch-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.at-swatch-card.selected { border-color: var(--accent-cool); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 20%, transparent); }
+.at-swatch-preview {
+  display: flex; height: 42px; border-radius: 6px; overflow: hidden; border: 1px solid rgba(15, 23, 42, 0.10);
+}
+.at-swatch-bar { flex: 0 0 26%; height: 100%; border-right: 1px solid rgba(128, 128, 128, 0.14); }
+.at-swatch-lines { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 7px 8px; }
+.at-swatch-lines > span { display: block; height: 3.5px; border-radius: 2px; }
+.at-swatch-name { font-size: 12px; font-weight: 500; color: var(--ink-primary); padding: 0 2px; }
+
+:root:where(.theme-dark.palette-nord-frost) {
+  --bg-canvas: #1b212c; --bg-chrome: #212836; --bg-subtle: #283142;
+  --accent-cool: #88c0d0; --tex-delimiter: #88c0d0; --tex-delimiter-tint: rgba(136, 192, 208, 0.14);
+  --tex-section: #81a1c1; --tex-env: #a3be8c; --tex-macro: #8fbcbb; --tex-ref: #b48ead;
+  --lg-bar-fill: linear-gradient(180deg, rgba(33, 40, 54, 0.90) 0%, rgba(27, 33, 44, 0.80) 100%);
+  --lg-dock-fill: linear-gradient(180deg, rgba(36, 44, 60, 0.90) 0%, rgba(26, 32, 44, 0.84) 100%);
+  --lg-menu-fill: linear-gradient(180deg, rgba(38, 46, 62, 0.92) 0%, rgba(29, 36, 48, 0.86) 100%);
+  --lg-modal-fill: linear-gradient(180deg, rgba(34, 41, 56, 0.94) 0%, rgba(27, 33, 44, 0.90) 100%);
+}
+:root:where(.theme-dark.palette-slate-ink) {
+  --bg-canvas: #141923; --bg-chrome: #1a202d; --bg-subtle: #222a3a;
+  --accent-cool: #818cf8; --tex-delimiter: #818cf8; --tex-delimiter-tint: rgba(129, 140, 248, 0.14);
+  --tex-section: #a5b4fc; --tex-env: #67e8f9; --tex-macro: #7dd3fc; --tex-ref: #c4b5fd;
+  --lg-bar-fill: linear-gradient(180deg, rgba(26, 32, 45, 0.90) 0%, rgba(20, 25, 35, 0.80) 100%);
+  --lg-dock-fill: linear-gradient(180deg, rgba(28, 35, 50, 0.90) 0%, rgba(20, 25, 36, 0.84) 100%);
+  --lg-menu-fill: linear-gradient(180deg, rgba(30, 38, 54, 0.92) 0%, rgba(22, 28, 40, 0.86) 100%);
+  --lg-modal-fill: linear-gradient(180deg, rgba(27, 34, 48, 0.94) 0%, rgba(20, 25, 35, 0.90) 100%);
+}
+:root:where(.theme-dark.palette-forest-night) {
+  --bg-canvas: #121917; --bg-chrome: #17201d; --bg-subtle: #1e2a26;
+  --accent-cool: #34d399; --tex-delimiter: #34d399; --tex-delimiter-tint: rgba(52, 211, 153, 0.14);
+  --tex-section: #6ee7b7; --tex-env: #5eead4; --tex-macro: #a7f3d0; --tex-ref: #93c5fd;
+  --lg-bar-fill: linear-gradient(180deg, rgba(23, 32, 29, 0.90) 0%, rgba(18, 25, 23, 0.80) 100%);
+  --lg-dock-fill: linear-gradient(180deg, rgba(26, 36, 32, 0.90) 0%, rgba(18, 25, 22, 0.84) 100%);
+  --lg-menu-fill: linear-gradient(180deg, rgba(28, 39, 35, 0.92) 0%, rgba(20, 28, 25, 0.86) 100%);
+  --lg-modal-fill: linear-gradient(180deg, rgba(24, 34, 31, 0.94) 0%, rgba(18, 25, 23, 0.90) 100%);
+}
+:root:where(.palette-paper-sepia) {
+  --bg-canvas: #f7f3ea; --bg-chrome: #f0eadc; --bg-subtle: #e9e1cf;
+  --ink-primary: #231e18; --ink-secondary: #5a5045; --ink-muted: #887c6e;
+  --border: rgba(58, 44, 28, 0.10); --border-strong: rgba(58, 44, 28, 0.18);
+  --accent-cool: #9a5b25; --tex-prose: #231e18; --tex-comment: #8b7f70;
+  --tex-delimiter: #a14d1c; --tex-delimiter-tint: rgba(161, 77, 28, 0.09);
+  --tex-section: #275377; --tex-env: #2b6b53; --tex-macro: #275377; --tex-ref: #664982;
+  --selection-tint: rgba(154, 91, 37, 0.16);
+  --lg-bar-fill: linear-gradient(180deg, rgba(244, 239, 228, 0.86) 0%, rgba(238, 231, 217, 0.72) 100%);
+  --lg-dock-fill: linear-gradient(180deg, rgba(248, 243, 233, 0.88) 0%, rgba(240, 234, 220, 0.78) 100%);
+  --lg-menu-fill: linear-gradient(180deg, rgba(249, 245, 236, 0.92) 0%, rgba(242, 236, 224, 0.84) 100%);
+  --lg-modal-fill: linear-gradient(180deg, rgba(250, 246, 238, 0.94) 0%, rgba(243, 238, 227, 0.88) 100%);
 }

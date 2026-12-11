@@ -1,5 +1,23 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.0.0 正式版（平衡默认 + 三项按需扩展 + GPT 审计验收，已安装）
+
+在 2.0.0 流体动效与按需扩展架构基础上，回调过度精简的默认开关、补齐三项默认关闭的可拓展模块，并完成 GPT（`gpt-6.2-astra` `xhigh` 只读审计）与实拍目检全量收口：
+
+- **默认开关回调与迁移（[nativeBridge.ts](../src/bridge/nativeBridge.ts)、[extensionCatalog.ts](../src/features/extensions/extensionCatalog.ts)、[main.ts](../src/main.ts)）：**
+  - 恢复状态栏 `AI` 入口（`showStatusAi: true`）与 Beamer 自动幻灯片模式（`autoDetectSlides: true`）为默认开启，同步涵盖新配置、旧配置 `settingsSchemaVersion < 4` 增量迁移与 `恢复极简默认` 预设；其余低频辅助项继续保持默认关闭、零常驻开销。
+- **三项默认关闭按需扩展（[customCommandsModal.ts](../src/features/extensions/customCommandsModal.ts)、[snippetPacks.ts](../src/features/extensions/snippetPacks.ts)、[appearanceThemes.ts](../src/features/extensions/appearanceThemes.ts)、[appearanceRuntime.ts](../src/ui/appearanceRuntime.ts)、[theme.css](../src/styles/theme.css)、[main.cpp](../native/src/main.cpp)、[extra_ops.cpp](../native/src/extra_ops.cpp)）：**
+  - **自定义外部命令与文本滤镜（`customCommands`，默认关闭）：** 新增 `填入常用示例`（去除选区行尾空格 + `texcount`），使用单趟占位符替换、`sys.stdin/stdout.reconfigure(encoding="utf-8", newline="")` 保留精确换行、引号参数严格校验、非替换命令标准输出预览、8 MiB 管道上限与无扩展名 `.exe` 自动解析；
+  - **可导入 / 按项目启用代码片段包（`snippetPacks`，默认关闭）：** 内置数学 / 物理 / 插图 3 套示例包，兼容 TeXline JSON 与 VS Code `.code-snippets`（支持 JSONC 注释与尾逗号），支持全局开关、按项目 `继承 / 启用 / 禁用` 覆盖以及项目目录共享 `.texline-snippets.json`（原生 `project.readLocalSnippets` 防重解析点逃逸 + 512 KiB 校验），切换文档或关闭扩展时立即清空并收起旧补全弹窗；
+  - **外观主题与自定义 CSS 注入（`appearanceThemes`，默认关闭）：** 扩展为 6 套预设色板（冷白极简、典藏手稿纸、冷调暗色、极地冰蓝、暮色石青、松墨夜色），同步编辑器与独立 PDF 窗外观及 Win32 DWM 标题栏深浅/配色；支持 `.css` 导入、实时预览与取消回滚，自动过滤 `@import` 与外链 `url(...)` 并限制 64 KB；主题色板改用 `:root:where(...)` 等权声明，确保自定义 `:root` 变量生效且关闭扩展时彻底清理 DOM 与 `<style>` 标签。
+- **GPT 审计与实拍目检收口（[dom.ts](../src/ui/dom.ts)、[beamerMode.ts](../src/features/beamer/beamerMode.ts)、[completionEngine.ts](../src/features/completion/completionEngine.ts)、[main.cpp](../native/src/main.cpp)）：**
+  - 收口全部 7 项 P0 与实锤 P1：修复 Beamer 退出未清空讲者备注草稿、`store.readJson`/`writeJson` 区分缺失与读错并加 SHA 乐观锁、`file.write` `ReplaceFileW` 回滚失败闭环、暗色液态玻璃底色变量缺失、导入片段包重名 ID 碰撞、`Ctrl+N` 清空上个项目片段包、`cases` 片段嵌套花括号以及未启用自定义命令执行拦截；
+  - 实拍目检捕获并修复 `createModalShell` 继承 `.workbench-body` 横向 Flex 与固定高度导致 8 个扩展弹窗被挤压成竖条的问题，以及 Windows Python 文本滤镜把 `\n` 误转为 `\r\n` 的问题。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,631,814 字节，SHA-256 `5A91DDA8BD42E2345E98255B34230D0746C5561FF95FF521187A1205C1EA1F2F`，319 份 `dist/` 资源逐文件 SHA-256 一致，前后端编译零警告，新增/改动中文 UI 零句号）在 150% DPI 隔离隐藏桌面通过：
+  - **6 维度书稿级压测（`allPassed = true`，耗时 5.6s）：** 49,531 行 / 8.18 MB 书稿加载 `313.5ms`、正文敲击 `p95 = 3.7ms`、公式内敲击 `p95 = 0.6ms`；2.1 万字单行 `p95 = 3.1ms`；虚拟侧栏 2500 标签渲染 `1.2ms`（活跃按钮恒定 35）；16 文件书稿温扫描 `24.8ms`；5 万行全部替换 `25.6ms` / 撤销 `8.4ms`；150 页独立 PDF 窗跳 150 页 `56.9ms`、缩放 `53.9ms`、双缓冲重载 `144.1ms`、活跃画布封顶 16 页（落稳 3 页）；
+  - **22 项隐藏桌面全量回归：** `v200ReleaseMotionAndExtensions` 全部 11 项断言通过（`allV200Ok = true`、`defaultsBalancedOk = true`、`appearanceThemesOk = true`、`snippetPacksOk = true`、`customCommandNativeRunOk = true`、`smoothWindowGlideOk = true`），`pdfLinkJumpAndBackOk = true`、`allPerfGuardsOk = true`，并完成主界面、扩展页、三项新弹窗、冷调暗色、极地冰蓝与独立 PDF 窗实拍目检（隐藏桌面未替代物理显示器刷新率观感、前台 DWM 标题栏合成、物理鼠标/触控板、真实输入法及双屏实测）。
+  - 已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v200-r2-20261211-115155\installed-before`，未新增快捷方式）；项目目录实测 **0.183 GB**。
+
 ## 2026-12-11 2.0.0 正式版：流体动效、极简默认精简、按需扩展中心与全栈深度 Debug（已安装）
 
 将版本号统一锁定为正式发布版 **TeXline 2.0.0**，完成四大方向升级，并经 GPT（`gpt-6.2-astra` `xhigh` 只读全量源码审计）系统筛查与全量收口修复：

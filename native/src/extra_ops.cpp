@@ -32,11 +32,17 @@ static std::wstring quoteWinArg(const std::wstring& arg) {
 
 static std::wstring findBinary(const std::wstring& name, const std::wstring& extraDir = L"") {
     wchar_t buf[MAX_PATH * 4]{};
-    DWORD n = SearchPathW(nullptr, name.c_str(), nullptr, (DWORD)std::size(buf), buf, nullptr);
+    const wchar_t* defExt = (name.find(L'.') == std::wstring::npos) ? L".exe" : nullptr;
+    DWORD n = SearchPathW(nullptr, name.c_str(), defExt, (DWORD)std::size(buf), buf, nullptr);
     if (n > 0 && n < std::size(buf)) return std::wstring(buf, n);
     if (!extraDir.empty()) {
-        std::error_code ec; fs::path p = fs::path(extraDir) / name;
+        std::error_code ec;
+        fs::path p = fs::path(extraDir) / name;
         if (fs::is_regular_file(p, ec)) return p.wstring();
+        if (defExt) {
+            fs::path pExe = fs::path(extraDir) / (name + defExt);
+            if (fs::is_regular_file(pExe, ec)) return pExe.wstring();
+        }
     }
     return {};
 }

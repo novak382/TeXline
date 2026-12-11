@@ -15,7 +15,8 @@ export interface ExtensionItemMeta {
 
 export const EXTENSION_CATALOG: ExtensionItemMeta[] = [
   // Writing
-  { id: 'darkTheme', category: 'writing', nameZh: '冷调暗色外观', nameEn: 'Cool Dark Theme', keywords: 'dark theme night 暗色 暗黑 深色 外观', settingKey: 'darkTheme' },
+  { id: 'appearanceThemes', category: 'writing', nameZh: '外观主题与自定义 CSS（暗色 / 色板）', nameEn: 'Appearance Themes & Custom CSS', keywords: 'theme dark palette css nord sepia slate forest 暗色 暗黑 色板 主题 外观 自定义', extensionKey: 'appearanceThemes', hasConfig: true },
+  { id: 'snippetPacks', category: 'writing', nameZh: '可导入 / 按项目启用代码片段包', nameEn: 'Importable & Per-Project Snippet Packs', keywords: 'snippet pack import project json vscode 片段 代码 片段包 导入 按项目', extensionKey: 'snippetPacks', hasConfig: true },
   { id: 'mathPreview', category: 'writing', nameZh: '光标行下公式预览', nameEn: 'In-Flow Math Preview', keywords: 'math katex preview 公式 预览 实时', settingKey: 'mathPreviewEnabled' },
   { id: 'contextChips', category: 'writing', nameZh: '光标上下文浮钮', nameEn: 'Ambient Context Chips', keywords: 'chip float tikz table 浮钮 快捷 上下文', settingKey: 'contextChipsEnabled' },
   { id: 'wordCount', category: 'writing', nameZh: '字数与篇幅统计', nameEn: 'Word & Character Count', keywords: 'word count stats 字数 词数 篇幅 统计', extensionKey: 'wordCount' },
@@ -55,11 +56,13 @@ export function setExtensionItemEnabled(settings: AppSettings, item: ExtensionIt
 export const MINIMAL_RESET_PATCH: Partial<AppSettings> = {
   mathPreviewEnabled: false,
   contextChipsEnabled: false,
-  autoDetectSlides: false,
+  autoDetectSlides: true,
   texlabEnabled: false,
   showStatusReview: false,
-  showStatusAi: false,
+  showStatusAi: true,
   darkTheme: false,
+  themePalette: 'light-classic',
+  customCss: '',
   completionMode: 'off',
   enabledExtensions: {},
 };

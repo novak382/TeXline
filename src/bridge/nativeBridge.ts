@@ -32,6 +32,8 @@ export type PdfFitMode = 'fitContent' | 'fitWidth' | 'fitPage' | 'actual';
 export type AutoCompileMode = 'manual' | 'onSave' | 'onPause';
 export type EditorFontStyle = 'editorial-sans' | 'editorial-serif' | 'geist-mono' | 'jetbrains-mono' | 'consolas';
 
+export type ThemePaletteId = 'light-classic' | 'dark-obsidian' | 'nord-frost' | 'slate-ink' | 'forest-night' | 'paper-sepia';
+
 export interface CustomCommandSpec {
   id: string;
   name: string;
@@ -54,6 +56,8 @@ export interface AppSettings {
   language: 'zh' | 'en';
   reduceMotion: boolean;
   darkTheme: boolean;
+  themePalette: ThemePaletteId;
+  customCss: string;
   autoDetectSlides: boolean;
   startupAction: 'blank' | 'template' | 'open';
   openPdfOnStart: boolean;
@@ -96,14 +100,15 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  settingsSchemaVersion: 3, onboardingCompleted: false, language: 'zh', reduceMotion: false, darkTheme: false,
-  autoDetectSlides: false, startupAction: 'blank', openPdfOnStart: false, showRecentOnBlank: true, recentFiles: [],
+  settingsSchemaVersion: 4, onboardingCompleted: false, language: 'zh', reduceMotion: false,
+  darkTheme: false, themePalette: 'light-classic', customCss: '',
+  autoDetectSlides: true, startupAction: 'blank', openPdfOnStart: false, showRecentOnBlank: true, recentFiles: [],
   editorFontFamily: 'geist-mono', editorFontSize: 14, editorLineHeight: 1.65,
   showLineNumbers: true, wordWrap: true, autoIndent: true, indentWidth: 2, highlightCurrentLine: true,
   focusShowLineNumbers: false, focusPaperWarm: true, focusMaxWidth: 760, spotlightEnabled: false,
   typewriterMode: false, autoWrapBrackets: true, mathPreviewEnabled: false, contextChipsEnabled: false,
   editorHoverPeekEnabled: true, pdfHoverPreviewEnabled: true, texlabEnabled: false,
-  showStatusReview: false, showStatusAi: false, liveMathMode: false,
+  showStatusReview: false, showStatusAi: true, liveMathMode: false,
   autoFoldPreamble: false, completionMode: 'off',
   pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
   showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',

@@ -334,20 +334,23 @@ static bool writeFileUtf8Atomic(const std::wstring& path, const std::string& con
             return false;
         }
         std::wstring bak = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".bak";
-        if (ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
-            std::string bakDisk, bakErr, bakSha;
-            bool bakOk = readFileUtf8(bak, bakDisk, bakErr, nullptr, &bakSha);
-            if (!bakOk || bakSha != verifyExpectedSha) {
-                MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-                if (outExistsConflict) *outExistsConflict = true;
-                if (outActualSha) *outActualSha = bakOk ? std::move(bakSha) : std::string();
-                err = "Target file changed concurrently during replace";
-                return false;
-            }
+        if (!ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+            DeleteFileW(tmp.c_str());
             DeleteFileW(bak.c_str());
-            return true;
+            err = "Verified atomic replace failed";
+            return false;
+        }
+        std::string bakDisk, bakErr, bakSha;
+        bool bakOk = readFileUtf8(bak, bakDisk, bakErr, nullptr, &bakSha);
+        if (!bakOk || bakSha != verifyExpectedSha) {
+            bool restored = MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+            if (outExistsConflict) *outExistsConflict = true;
+            if (outActualSha) *outActualSha = bakOk ? std::move(bakSha) : std::string();
+            err = restored ? "Target file changed concurrently during replace" : ("Target changed concurrently and rollback failed; backup preserved at " + wideToUtf8(bak));
+            return false;
         }
         DeleteFileW(bak.c_str());
+        return true;
     }
     if (!MoveFileExW(tmp.c_str(), path.c_str(), failIfExists ? MOVEFILE_WRITE_THROUGH : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))) {
         DWORD le = GetLastError(); DeleteFileW(tmp.c_str());
@@ -490,12 +493,27 @@ static bool isReduceMotionActive() {
     return false;
 }
 
-static void applyWindowThemeChrome(HWND hwnd, bool dark) {
+static void applyWindowThemeChrome(HWND hwnd, bool dark, COLORREF captionColor = RGB(247, 248, 250)) {
     if (!hwnd || !IsWindow(hwnd)) return;
     BOOL useDark = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, DWMWA_IMMERSIVE_DARK_VAL, &useDark, sizeof(useDark));
-    COLORREF cc = dark ? RGB(17, 19, 23) : RGB(247, 248, 250);
-    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR_VAL, &cc, sizeof(cc));
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR_VAL, &captionColor, sizeof(captionColor));
+}
+
+static void resolveThemeChromeFromSettings(const Json& settings, bool& outDark, COLORREF& outCaption) {
+    outDark = false;
+    outCaption = RGB(247, 248, 250);
+    const Json* exts = settings.get("enabledExtensions");
+    bool themeExtOn = exts && exts->type == Json::Object && exts->get("appearanceThemes") && exts->get("appearanceThemes")->asBool(false);
+    if (!themeExtOn) return;
+    std::string pal = (settings.get("themePalette") && settings.get("themePalette")->type == Json::String)
+        ? settings.get("themePalette")->asString()
+        : ((settings.get("darkTheme") && settings.get("darkTheme")->asBool(false)) ? "dark-obsidian" : "light-classic");
+    if (pal == "dark-obsidian") { outDark = true; outCaption = RGB(17, 19, 23); }
+    else if (pal == "nord-frost") { outDark = true; outCaption = RGB(27, 33, 44); }
+    else if (pal == "slate-ink") { outDark = true; outCaption = RGB(20, 25, 35); }
+    else if (pal == "forest-night") { outDark = true; outCaption = RGB(18, 25, 23); }
+    else if (pal == "paper-sepia") { outDark = false; outCaption = RGB(247, 243, 234); }
 }
 
 static UINT getMonitorDpiSafe(HMONITOR hm, HWND fallbackHwnd) {
@@ -635,14 +653,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         res["dpiScale"] = (double)GetDpiForWindow(slot.hwnd) / 96.0;
         res["allowCapture"] = g_app.allowCapture; res["verifyDir"] = (slot.role == "editor") ? wideToUtf8(g_app.verifyDir) : "";
         { std::lock_guard<std::mutex> lk(g_app.toolsMutex); res["texTools"] = texToolsFlagsJson(g_app.texTools); }
-        bool initDark = false;
+        bool initDark = false; COLORREF initCaption = RGB(247, 248, 250);
         {
             std::lock_guard<std::mutex> lk(g_settingsMu);
             res["settings"] = g_app.preloadCached.settings;
-            if (const Json* dk = g_app.preloadCached.settings.get("darkTheme")) initDark = dk->asBool(false);
+            resolveThemeChromeFromSettings(g_app.preloadCached.settings, initDark, initCaption);
         }
-        applyWindowThemeChrome(g_app.editorWin.hwnd, initDark);
-        applyWindowThemeChrome(g_app.pdfWin.hwnd, initDark);
+        applyWindowThemeChrome(g_app.editorWin.hwnd, initDark, initCaption);
+        applyWindowThemeChrome(g_app.pdfWin.hwnd, initDark, initCaption);
         reply(res);
         if (slot.role == "editor" && !g_app.pendingOpenFiles.empty()) {
             for (const auto& it : g_app.pendingOpenFiles) { Json ev = Json::object(); ev["path"] = it.first; ev["forwardedAtTick"] = it.second; emitEvent(slot, "app.openFile", ev); }
@@ -799,9 +817,10 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             }
             g_app.preloadCached.settings = merged;
         }
-        bool darkMode = merged.get("darkTheme") ? merged.get("darkTheme")->asBool(false) : false;
-        applyWindowThemeChrome(g_app.editorWin.hwnd, darkMode);
-        applyWindowThemeChrome(g_app.pdfWin.hwnd, darkMode);
+        bool darkMode = false; COLORREF capColor = RGB(247, 248, 250);
+        resolveThemeChromeFromSettings(merged, darkMode, capColor);
+        applyWindowThemeChrome(g_app.editorWin.hwnd, darkMode, capColor);
+        applyWindowThemeChrome(g_app.pdfWin.hwnd, darkMode, capColor);
         WindowSlot& other = (slot.role == "editor") ? g_app.pdfWin : g_app.editorWin;
         if (other.hwnd && other.ready) emitEvent(other, "settings.updated", merged);
         return reply(merged);
@@ -835,24 +854,98 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         if (p && p->get("args") && p->get("args")->type == Json::Array) {
             for (const auto& it : p->get("args")->arr) args.push_back(utf8ToWide(it.asString()));
         }
+        std::string stdinStr = sArg(p, "stdin");
+        if (stdinStr.size() > 8 * 1024 * 1024) return sendError(slot, id, "Command stdin exceeds 8 MB limit");
+        // Reject invalid UTF-8 stdin (e.g. unpaired surrogates)
+        if (!stdinStr.empty()) {
+            size_t i = 0, n = stdinStr.size();
+            while (i < n) {
+                unsigned char c = (unsigned char)stdinStr[i];
+                if (c < 0x80) { i++; continue; }
+                size_t need = ((c & 0xE0) == 0xC0) ? 1 : ((c & 0xF0) == 0xE0) ? 2 : ((c & 0xF8) == 0xF0) ? 3 : 9;
+                if (need == 9 || i + need >= n) return sendError(slot, id, "Command stdin is not valid UTF-8");
+                uint32_t cp = c & (need == 1 ? 0x1F : need == 2 ? 0x0F : 0x07);
+                for (size_t k = 1; k <= need; k++) {
+                    unsigned char b = (unsigned char)stdinStr[i + k];
+                    if ((b & 0xC0) != 0x80) return sendError(slot, id, "Command stdin is not valid UTF-8");
+                    cp = (cp << 6) | (b & 0x3F);
+                }
+                if ((need == 1 && cp < 0x80) || (need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) {
+                    return sendError(slot, id, "Command stdin is not valid UTF-8");
+                }
+                i += need + 1;
+            }
+        }
         DWORD timeoutMs = (DWORD)std::max(1000, std::min(60000, iArg(p, "timeoutMs", 20000)));
-        return runAsyncRpc(slot, id, [exeW = std::move(exeW), args = std::move(args), wd = std::move(wd), in = sArg(p, "stdin"), timeoutMs]() {
+        return runAsyncRpc(slot, id, [exeW = std::move(exeW), args = std::move(args), wd = std::move(wd), in = std::move(stdinStr), timeoutMs]() {
             return runProcessArgs(exeW, args, wd, in, timeoutMs);
         });
     }
+    if (m == "project.readLocalSnippets") {
+        std::wstring docDir = wArg(p, "docDir");
+        Json r = Json::object(); r["exists"] = false; r["ok"] = true; r["content"] = "";
+        if (docDir.empty()) return reply(r);
+        std::error_code ec;
+        fs::path dirP(docDir);
+        if (!fs::is_directory(dirP, ec)) return reply(r);
+        DWORD da = GetFileAttributesW(dirP.c_str());
+        if (da != INVALID_FILE_ATTRIBUTES && (da & FILE_ATTRIBUTE_REPARSE_POINT)) { r["ok"] = false; r["error"] = "Refused symlink project directory"; return reply(r); }
+        fs::path snipP = dirP / L".texline-snippets.json";
+        if (!fs::exists(snipP, ec)) return reply(r);
+        DWORD fa = GetFileAttributesW(snipP.c_str());
+        if (fa == INVALID_FILE_ATTRIBUTES || (fa & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) { r["ok"] = false; r["error"] = "Refused non-regular or symlink snippet pack"; return reply(r); }
+        auto fsz = fs::file_size(snipP, ec);
+        if (ec || fsz > 512 * 1024) { r["exists"] = true; r["ok"] = false; r["error"] = "Project snippet pack exceeds 512 KB"; return reply(r); }
+        std::string content, err;
+        if (!readFileUtf8(snipP.wstring(), content, err)) { r["exists"] = true; r["ok"] = false; r["error"] = err; return reply(r); }
+        // Validate strict UTF-8
+        bool utf8Ok = true;
+        for (size_t i = 0; i < content.size(); ) {
+            unsigned char c = (unsigned char)content[i];
+            if (c < 0x80) { i++; continue; }
+            size_t need = ((c & 0xE0) == 0xC0) ? 1 : ((c & 0xF0) == 0xE0) ? 2 : ((c & 0xF8) == 0xF0) ? 3 : 9;
+            if (need == 9 || i + need >= content.size()) { utf8Ok = false; break; }
+            uint32_t cp = c & (need == 1 ? 0x1F : need == 2 ? 0x0F : 0x07);
+            for (size_t k = 1; k <= need; k++) {
+                unsigned char b = (unsigned char)content[i + k];
+                if ((b & 0xC0) != 0x80) { utf8Ok = false; break; }
+                cp = (cp << 6) | (b & 0x3F);
+            }
+            if (!utf8Ok || (need == 1 && cp < 0x80) || (need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) { utf8Ok = false; break; }
+            i += need + 1;
+        }
+        if (!utf8Ok) { r["exists"] = true; r["ok"] = false; r["error"] = "Project snippet pack is not valid UTF-8"; return reply(r); }
+        r["exists"] = true; r["ok"] = true; r["content"] = std::move(content);
+        return reply(r);
+    }
     if (m == "store.readJson") {
         fs::path full; if (!resolveSafeStorePath(g_app.userDataDir, sArg(p, "relPath"), full)) return sendError(slot, id, "Invalid store path");
-        std::string c, err; Json r = Json::object(), parsed;
-        if (!readFileUtf8(full.wstring(), c, err)) { r["exists"] = false; r["data"] = Json(nullptr); }
-        else { r["exists"] = true; r["data"] = Json::parse(c, parsed) ? std::move(parsed) : Json(nullptr); }
+        std::string c, err, sha; Json r = Json::object(), parsed; std::error_code ec;
+        if (!fs::exists(full, ec)) {
+            r["exists"] = false; r["status"] = "missing"; r["data"] = Json(nullptr);
+        } else if (!readFileUtf8(full.wstring(), c, err, nullptr, &sha)) {
+            r["exists"] = true; r["status"] = "io_error"; r["error"] = err; r["data"] = Json(nullptr);
+        } else if (!Json::parse(c, parsed)) {
+            r["exists"] = true; r["status"] = "parse_error"; r["error"] = "Invalid JSON"; r["data"] = Json(nullptr);
+        } else {
+            r["exists"] = true; r["status"] = "ok"; r["sha256"] = std::move(sha); r["data"] = std::move(parsed);
+        }
         return reply(r);
     }
     if (m == "store.writeJson") {
         fs::path full; if (!resolveSafeStorePath(g_app.userDataDir, sArg(p, "relPath"), full)) return sendError(slot, id, "Invalid store path");
         std::error_code ec; fs::create_directories(full.parent_path(), ec);
         if (!resolveSafeStorePath(g_app.userDataDir, sArg(p, "relPath"), full)) return sendError(slot, id, "Unsafe store path");
-        std::string err; const Json* data = p ? p->get("data") : nullptr;
-        return writeFileUtf8Atomic(full.wstring(), data ? data->dump() : "null", err) ? ok() : sendError(slot, id, err);
+        const Json* data = p ? p->get("data") : nullptr;
+        std::string dumped = data ? data->dump() : "null";
+        if (dumped.size() > 2 * 1024 * 1024) return sendError(slot, id, "Store JSON payload exceeds 2 MB limit");
+        std::string expSha = sArg(p, "expectedSha256");
+        bool failEx = (expSha == "__ABSENT__");
+        std::string err, actualSha; bool exConf = false;
+        if (!writeFileUtf8Atomic(full.wstring(), dumped, err, false, failEx, &exConf, failEx ? "" : expSha, &actualSha)) {
+            return sendError(slot, id, exConf ? "Store file changed concurrently" : err);
+        }
+        return ok();
     }
 
     if (m == "tex.compile") {
@@ -1075,9 +1168,9 @@ static HWND createNativeWindow(WindowSlot& slot, const wchar_t* title, int x, in
     if (g_app.hIconBig) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(g_app.hIconBig));
     if (g_app.hIconSmall) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_app.hIconSmall));
     DWORD cp = DWMWCP_ROUND_VAL; DwmSetWindowAttribute(hwnd, DWMWA_CORNER_PREF, &cp, sizeof(cp));
-    bool darkMode = false;
-    { std::lock_guard<std::mutex> lk(g_settingsMu); if (const Json* dt = g_app.preloadCached.settings.get("darkTheme")) darkMode = dt->asBool(false); }
-    applyWindowThemeChrome(hwnd, darkMode);
+    bool darkMode = false; COLORREF capColor = RGB(247, 248, 250);
+    { std::lock_guard<std::mutex> lk(g_settingsMu); resolveThemeChromeFromSettings(g_app.preloadCached.settings, darkMode, capColor); }
+    applyWindowThemeChrome(hwnd, darkMode, capColor);
     MARGINS m{0, 0, 1, 0}; DwmExtendFrameIntoClientArea(hwnd, &m);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
     ShowWindow(hwnd, showCmd); UpdateWindow(hwnd);

@@ -1155,15 +1155,17 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     };
   }
 
-  // 22. TeXline 2.0.0 Declutter Defaults, Extensions Center, Smooth Window Glide & R4 Debug Fixes
+  // 22. TeXline 2.0.0 Defaults (AI & Beamer Default-ON; Custom Commands, Snippet Packs & Appearance Themes Default-OFF), Motion & Debug Guards
   {
     const mathDefaultOff = app.settings.mathPreviewEnabled === false;
     const chipsDefaultOff = app.settings.contextChipsEnabled === false;
-    const autoSlidesDefaultOff = app.settings.autoDetectSlides === false;
+    const autoSlidesDefaultOn = app.settings.autoDetectSlides === true;
     const texlabDefaultOff = app.settings.texlabEnabled === false;
-    const statusAiHiddenDefault = document.getElementById('status-agent-btn')?.style.display === 'none';
+    const aiBtnEl = document.getElementById('status-agent-btn');
+    const statusAiDefaultOn = app.settings.showStatusAi === true && Boolean(aiBtnEl) && getComputedStyle(aiBtnEl!).display !== 'none';
+    const newExtsDefaultOff = !app.isExtEnabled('customCommands') && !app.isExtEnabled('snippetPacks') && !app.isExtEnabled('appearanceThemes');
 
-    // Settings -> Extensions tab & global search for disabled extension
+    // Settings -> Extensions tab & global search for disabled extensions
     await app.openSettings('extensions');
     await sleep(160);
     await capture('v2_settings_extensions.png', 'editor', 160);
@@ -1171,22 +1173,106 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     const sInp = document.getElementById('settings-search') as HTMLInputElement | null;
     let searchDisabledExtOk = false;
     if (sInp) {
-      sInp.value = '补丁'; sInp.dispatchEvent(new Event('input')); await sleep(60);
-      searchDisabledExtOk = (document.getElementById('settings-page')?.textContent || '').includes('补丁');
+      sInp.value = '片段包'; sInp.dispatchEvent(new Event('input')); await sleep(60);
+      searchDisabledExtOk = (document.getElementById('settings-page')?.textContent || '').includes('片段包');
       sInp.value = ''; sInp.dispatchEvent(new Event('input'));
     }
     app.closeSettings();
 
-    // Opt-in cool dark theme visual capture + restore
+    // Capture the 3 new extension configuration modals cleanly for visual QA
+    await app.openAppearanceThemes();
+    await sleep(180);
+    await capture('v2_modal_appearance.png', 'editor', 160);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+
+    await app.openSnippetPacks();
+    await sleep(220);
+    await capture('v2_modal_snippets.png', 'editor', 160);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+
+    await app.openCustomCommands();
+    await sleep(180);
+    document.querySelector<HTMLButtonElement>('#cc-preset')?.click();
+    await sleep(80);
+    await capture('v2_modal_commands.png', 'editor', 160);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+
+    // Opt-in Appearance Themes (Obsidian Dark + Nord Frost clean captures, then @import block + real :root --accent-cool override + full OFF cleanup)
+    app.settings.enabledExtensions = { ...app.settings.enabledExtensions, appearanceThemes: true };
+    app.settings.themePalette = 'dark-obsidian';
     app.settings.darkTheme = true;
+    app.settings.customCss = '';
     app.applySettingsToDom();
     await capture('v2_editor_dark.png', 'editor', 180);
     const darkBg = getComputedStyle(document.getElementById('shell')!).backgroundColor;
-    const darkThemeToggleOk = darkBg === 'rgb(22, 25, 31)';
-    app.settings.darkTheme = false;
-    app.applySettingsToDom();
 
-    // Verify all 6 extension engines + GPT-audit edge-case guards
+    app.settings.themePalette = 'nord-frost';
+    app.applySettingsToDom();
+    await capture('v2_theme_nord.png', 'editor', 160);
+    const nordBg = getComputedStyle(document.getElementById('shell')!).backgroundColor;
+
+    app.settings.customCss = '@import url("//blocked.example.com/x.css");\n:root { --accent-cool: rgb(234, 88, 12); }\n';
+    app.applySettingsToDom();
+    const cssTagText = document.getElementById('texline-custom-css')?.textContent || '';
+    const externalImportBlocked = !cssTagText.includes('blocked.example.com');
+    const overriddenAccent = getComputedStyle(document.getElementById('shell')!).getPropertyValue('--accent-cool').trim();
+    const customCssOverridesPaletteOk = overriddenAccent === 'rgb(234, 88, 12)';
+
+    // Turning appearanceThemes OFF must remove theme-dark, palette-* and #texline-custom-css cleanly
+    app.settings.enabledExtensions = { ...app.settings.enabledExtensions, appearanceThemes: false };
+    app.applySettingsToDom();
+    const cleanedOffOk = !document.documentElement.classList.contains('theme-dark')
+      && !document.documentElement.classList.contains('palette-nord-frost')
+      && !document.getElementById('texline-custom-css');
+    app.settings.themePalette = 'light-classic';
+    app.settings.darkTheme = false;
+    app.settings.customCss = '';
+    const appearanceThemesOk = darkBg === 'rgb(22, 25, 31)' && nordBg === 'rgb(33, 40, 54)'
+      && customCssOverridesPaletteOk && externalImportBlocked && cleanedOffOk;
+
+    // Importable & Per-Project Snippet Packs (VS Code JSONC with comments + cases brace safety + per-project overrides + live popup close on OFF)
+    const { parseImportedSnippetPackJson, resolveActivePackSnippets, BUILTIN_SNIPPET_PACKS } = await import('./features/extensions/snippetPacks');
+    const vscodeJsonc = `{\n  // VS Code snippet comment\n  "Hilbert Norm": { "prefix": ["hnorm", "hn"], "body": ["\\\\|\${1:x}\\\\|_{H}\$0"], "description": "Hilbert 范数", },\n}`;
+    const parsedVsc = parseImportedSnippetPackJson(vscodeJsonc, 'VSCodePack');
+    const casesSnip = BUILTIN_SNIPPET_PACKS[0].snippets.find((s) => s.prefix === 'cases');
+    const casesNoNestedBraceOk = Boolean(casesSnip && !/\$\{\d+:[^}]*\{/.test(casesSnip.body));
+    const storeMock = {
+      version: 1 as const,
+      packs: [
+        { ...BUILTIN_SNIPPET_PACKS[0], enabledGlobal: false },
+        ...(parsedVsc.packs.map((p) => ({ ...p, enabledGlobal: true }))),
+      ],
+      projectOverrides: {
+        'c:\\proj\\alpha': { [BUILTIN_SNIPPET_PACKS[0].id]: 'enable' as const },
+        'c:\\proj\\beta': { [parsedVsc.packs[0]?.id || '']: 'disable' as const },
+      },
+    };
+    const alphaSnips = resolveActivePackSnippets(storeMock, 'C:/Proj/Alpha/');
+    const betaSnips = resolveActivePackSnippets(storeMock, 'C:\\proj\\beta');
+    const alphaHasThm = alphaSnips.some((s) => s.prefix === 'thm') && alphaSnips.some((s) => s.prefix === 'hnorm');
+    const betaDisabledVsc = !betaSnips.some((s) => s.prefix === 'hnorm') && !betaSnips.some((s) => s.prefix === 'thm');
+    // Verify CompletionController integration + live popup auto-close when packs are cleared
+    app.editor.completion.setPackSnippets(alphaSnips);
+    const prevCompMode = app.editor.completion.getMode();
+    app.editor.completion.setMode('manual');
+    const origTextForSp = app.editor.getText();
+    app.editor.view.dispatch({ changes: { from: 0, to: origTextForSp.length, insert: 'hnorm' }, selection: EditorSelection.cursor(5) });
+    app.editor.completion.trigger(true);
+    const packPopupShown = app.editor.completion.isPopupVisible();
+    // Clearing packs while popup is visible must immediately close the stale popup
+    app.editor.completion.setPackSnippets([]);
+    const packAutoClosedPopupOk = !app.editor.completion.isPopupVisible();
+    app.editor.completion.trigger(true);
+    const packClearedOff = !app.editor.completion.isPopupVisible();
+    app.editor.completion.setMode(prevCompMode);
+    app.editor.view.dispatch({ changes: { from: 0, to: 5, insert: origTextForSp }, selection: EditorSelection.cursor(0) });
+    const snippetPacksOk = parsedVsc.ok && parsedVsc.packs[0]?.snippets.length === 2 && casesNoNestedBraceOk
+      && alphaHasThm && betaDisabledVsc && packPopupShown && packAutoClosedPopupOk && packClearedOff;
+
+    // Verify all other extension engines + GPT-audit edge-case guards
     const { computeLatexWordCount } = await import('./features/extensions/wordCount');
     const wcRes = computeLatexWordCount('\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nHello world \\(a+b\\) $x+y=z$ 测试字数𠀀 % ignored\n\\end{document}');
     const wordCountEngineOk = wcRes.words === 3 && wcRes.cjkChars === 5 && wcRes.sections.length === 1;
@@ -1217,12 +1303,16 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
       && safeStrip.includes('\\url{https://a.org/x%20y}') && safeStrip.includes('\\verb|50%|')
       && safeStrip.includes('foo%\nbar') && !safeStrip.includes('real comment') && !safeStrip.includes('full comment');
 
-    // Native tool.runCustomCommand + settings.save partial patch merge + smooth window glide
-    type CmdRes = { ok?: boolean; exitCode?: number; stdout?: string };
+    // Native tool.runCustomCommand: test extensionless `python` trim preset with stdin & preserved trailing newline!
+    type CmdRes = { ok?: boolean; exitCode?: number; stdout?: string; stdoutUtf8Valid?: boolean };
     const cmdRes: CmdRes = await bridge.invoke<CmdRes>('tool.runCustomCommand', {
-      executable: 'cmd.exe', args: ['/c', 'echo', 'TEXLINE200'], workDir: '', stdin: '', timeoutMs: 8000,
+      executable: 'python',
+      args: ['-X', 'utf8', '-c', 'import re, sys; sys.stdin.reconfigure(encoding="utf-8", newline=""); sys.stdout.reconfigure(encoding="utf-8", newline=""); sys.stdout.write(re.sub(r"[ \\t]+(?=\\r?\\n|$)", "", sys.stdin.read()))'],
+      workDir: '',
+      stdin: 'alpha   \n中文\t\n',
+      timeoutMs: 8000,
     }).catch((): CmdRes => ({ ok: false }));
-    const customCommandNativeRunOk = Boolean(cmdRes?.ok && cmdRes.exitCode === 0 && (cmdRes.stdout || '').includes('TEXLINE200'));
+    const customCommandNativeRunOk = Boolean(cmdRes?.ok && cmdRes.exitCode === 0 && cmdRes.stdoutUtf8Valid !== false && cmdRes.stdout === 'alpha\n中文\n');
 
     const origBounds = await bridge.invoke<any>('window.getBounds', { target: 'editor' }).catch(() => null);
     let smoothWindowGlideOk = false;
@@ -1240,9 +1330,10 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     await bridge.invoke('settings.save', { __patch: { pdfPaperColor: 'white', pdfFitMode: 'fitWidth' } }).catch(() => {});
 
     report.tests.v200ReleaseMotionAndExtensions = {
-      declutterDefaultsOk: Boolean(mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOff && texlabDefaultOff && statusAiHiddenDefault),
-      extensionsTabRenderedOk: extRowsCount >= 12 && searchDisabledExtOk,
-      darkThemeToggleOk,
+      defaultsBalancedOk: Boolean(mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOn && texlabDefaultOff && statusAiDefaultOn && newExtsDefaultOff),
+      extensionsTabRenderedOk: extRowsCount >= 14 && searchDisabledExtOk,
+      appearanceThemesOk,
+      snippetPacksOk,
       wordCountEngineOk,
       patchImportParseMatchOk,
       labelRefactorMultiKeyOk,
@@ -1251,8 +1342,8 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
       smoothWindowGlideOk,
       settingsPatchMergeOk,
       allV200Ok: Boolean(
-        mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOff && texlabDefaultOff && statusAiHiddenDefault
-        && extRowsCount >= 12 && searchDisabledExtOk && darkThemeToggleOk
+        mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOn && texlabDefaultOff && statusAiDefaultOn && newExtsDefaultOff
+        && extRowsCount >= 14 && searchDisabledExtOk && appearanceThemesOk && snippetPacksOk
         && wordCountEngineOk && patchImportParseMatchOk && labelRefactorMultiKeyOk
         && submissionDepCollectOk && customCommandNativeRunOk && smoothWindowGlideOk && settingsPatchMergeOk
       ),

@@ -66,6 +66,7 @@ export class BeamerModeController {
     if (!this.active) return;
     if (commitNotes) this.commitNotesDraftIfNeeded();
     this.active = false; this.expandedPreview = false;
+    this.notesOpen = false; this.notesDraft = ''; this.activeFrameIdx = -1; this.frames = [];
     this.sidebarEl.classList.remove('beamer-active'); this.previewEl.classList.remove('visible', 'expanded');
     this.hooks.setScopeLines(null);
     this.pdfLoadToken++;

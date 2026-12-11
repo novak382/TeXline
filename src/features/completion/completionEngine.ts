@@ -128,6 +128,7 @@ export class CompletionController {
   private visible = false;
   private autoTimer: number | null = null;
   private userSnippets: UserSnippet[] = [];
+  private packSnippets: UserSnippet[] = [];
   private usageCounts = new Map<string, number>();
   private projectMacros: { cmd: string; args: number }[] = [];
   private projectEnvs: string[] = [];
@@ -157,7 +158,8 @@ export class CompletionController {
     this.snippetsLoadPromise = (async () => {
       if (!bridge.isNative) { this.snippetsLoaded = true; return { ok: true, snippets: [...this.userSnippets] }; }
       try {
-        const res = await bridge.invoke<{ exists: boolean; data: UserSnippet[] }>('store.readJson', { relPath: 'snippets.json' });
+        const res = await bridge.invoke<{ exists: boolean; status?: string; data: UserSnippet[] }>('store.readJson', { relPath: 'snippets.json' });
+        if (res?.status === 'io_error' || res?.status === 'parse_error') return { ok: false, snippets: [...this.userSnippets] };
         if (res?.exists && Array.isArray(res.data)) this.userSnippets = res.data;
         this.snippetsLoaded = true;
         return { ok: true, snippets: [...this.userSnippets] };
@@ -175,6 +177,19 @@ export class CompletionController {
     this.snippetsLoaded = true;
     this.userSnippets = list.slice(0, 128);
     if (bridge.isNative) await bridge.invoke('store.writeJson', { relPath: 'snippets.json', data: this.userSnippets });
+  }
+  public setPackSnippets(list: UserSnippet[]): void {
+    this.packSnippets = list.slice(0, 1024);
+    if (this.visible) this.closePopup();
+  }
+  private getEffectiveSnippets(): UserSnippet[] {
+    if (!this.packSnippets.length) return this.userSnippets;
+    const seen = new Set(this.userSnippets.map((s) => s.prefix));
+    const merged = [...this.userSnippets];
+    for (const s of this.packSnippets) {
+      if (!seen.has(s.prefix)) { seen.add(s.prefix); merged.push(s); }
+    }
+    return merged;
   }
   getSnippets(): UserSnippet[] { return [...this.userSnippets]; }
   getMode(): CompletionMode { return this.mode; }
@@ -252,7 +267,7 @@ export class CompletionController {
     const { state } = this.view, sel = state.selection.main;
     if (!sel.empty) {
       if (!manual) { this.closePopup(); return; }
-      const snips = this.userSnippets.filter((s) => s.body.includes('TM_SELECTED_TEXT')).map((s): CompletionItem =>
+      const snips = this.getEffectiveSnippets().filter((s) => s.body.includes('TM_SELECTED_TEXT')).map((s): CompletionItem =>
         ({ label: s.prefix, detail: s.description || '选区片段', insertText: s.body, isSnippet: true, kind: 'snippet', usesSelection: true, sortKey: 0 }));
       this.presentCandidates(sel.from, sel.to, snips); return;
     }
@@ -283,7 +298,7 @@ export class CompletionController {
     const cmdM = /(\\[a-zA-Z@*]*)$/.exec(before);
     if (cmdM && (manual || cmdM[1].length >= 2)) {
       const q = cmdM[1], qLow = q.toLowerCase(), cands: CompletionItem[] = [];
-      for (const s of this.userSnippets) if (s.prefix.startsWith('\\') && s.prefix.toLowerCase().startsWith(qLow))
+      for (const s of this.getEffectiveSnippets()) if (s.prefix.startsWith('\\') && s.prefix.toLowerCase().startsWith(qLow))
         cands.push({ label: s.prefix, detail: s.description || '片段', insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? -10 : 0 });
       for (const pm of this.projectMacros) if (pm.cmd.toLowerCase().startsWith(qLow))
         cands.push({ label: pm.args > 0 ? `${pm.cmd}{…}` : pm.cmd, detail: '项目宏', insertText: pm.args > 0 ? pm.cmd + Array.from({ length: pm.args }, (_, i) => `{\${${i + 1}}}`).join('') + '$0' : pm.cmd, isSnippet: pm.args > 0, kind: 'macro', sortKey: pm.cmd === q ? -5 : pm.args > 0 ? 1 : 2 });
@@ -297,7 +312,7 @@ export class CompletionController {
     const wordM = /([a-zA-Z0-9_]{1,24})$/.exec(before);
     if (wordM) {
       const q = wordM[1];
-      const matched = this.userSnippets.filter((s) => !s.prefix.startsWith('\\') && !s.body.includes('TM_SELECTED_TEXT') && (manual ? s.prefix.startsWith(q) : s.prefix === q))
+      const matched = this.getEffectiveSnippets().filter((s) => !s.prefix.startsWith('\\') && !s.body.includes('TM_SELECTED_TEXT') && (manual ? s.prefix.startsWith(q) : s.prefix === q))
         .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || '缩写片段', insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
       if (matched.length) { this.presentCandidates(pos - q.length, pos, matched); return; }
     }

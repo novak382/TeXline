@@ -3,6 +3,7 @@ import { PdfViewerController } from '../pdf/pdfViewer';
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './icons';
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
 import { Lang, tr } from './i18n';
+import { applyAppearanceToDocument } from './appearanceRuntime';
 
 const PDF_ICONS = {
   doc: monoIcon('doc', 'doc-icon'), back: monoIcon('back'), next: monoIcon('chevronRight'),
@@ -87,8 +88,7 @@ export class PdfWindowApp {
     this.applyLanguageUi();
     this.shellEl.classList.toggle('reduce-motion', this.settings.reduceMotion);
     document.documentElement.classList.toggle('reduce-motion', this.settings.reduceMotion);
-    this.shellEl.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
-    document.documentElement.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
+    applyAppearanceToDocument(this.settings, this.shellEl);
 
     this.viewer = new PdfViewerController(this.bodyEl, document.getElementById('pdf-scroll')!, {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
@@ -264,8 +264,7 @@ export class PdfWindowApp {
       this.applyPaperColor(this.settings.pdfPaperColor || 'white');
       this.shellEl.classList.toggle('reduce-motion', this.settings.reduceMotion);
       document.documentElement.classList.toggle('reduce-motion', this.settings.reduceMotion);
-      this.shellEl.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
-      document.documentElement.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
+      applyAppearanceToDocument(this.settings, this.shellEl);
       if (this.settings.pdfHoverPreviewEnabled === false) this.viewer.hideLinkPreview();
       if (next.pdfFitMode && next.pdfFitMode !== prevFit) void this.viewer.setFitMode(next.pdfFitMode);
       if (prevLang !== this.settings.language) this.applyLanguageUi();
