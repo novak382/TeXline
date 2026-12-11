@@ -34,9 +34,8 @@ export interface CollabDrawerHost {
   setSuggestingMode: (enabled: boolean) => void;
   isSuggestingMode: () => boolean;
   acceptSuggestion: (id: string) => { ok: boolean; error?: string };
-  rejectSuggestion: (id: string) => { ok: boolean };
   acceptAllSuggestions: () => { ok: boolean; count: number; ids: string[]; error?: string };
-  rejectAllSuggestions: () => { ok: boolean; count: number; ids: string[] };
+  rejectSuggestions: (ids: string[]) => { ok: boolean; count: number; ids: string[] };
   restoreFileAtomic: (content: string) => void;
   openDiffPreview: (title: string, oldText: string, newText: string, onApply: (merged: string) => void) => void;
   openPdfFile: (pdfPath: string, title: string) => Promise<void>;
@@ -232,7 +231,27 @@ export class CollabDrawerController {
     }
   }
 
-  public syncDecorations(): void {
+  private async finishSuggestionTransition(ids: string[], status: 'accepted' | 'rejected'): Promise<boolean> {
+    const suggestions = this.store.suggestions;
+    const selected = new Set(ids);
+    const now = new Date().toISOString();
+    for (const item of suggestions) {
+      if (selected.has(item.id)) { item.status = status; item.updatedAt = now; }
+    }
+    this.lastTypedSuggestionId = null;
+    this.syncDecorations();
+    this.render();
+
+    const docGen = this.host.getDocGen();
+    const saved = await this.persistSuggestions();
+    if (docGen === this.host.getDocGen() && suggestions !== this.store.suggestions) {
+      this.syncDecorations();
+      if (this.visible) this.render();
+    }
+    return saved.ok;
+  }
+
+  public syncDecorations(): number {
     const docText = this.host.getText();
     const rel = this.host.getDocRelPath();
     const activeSug: ActiveSuggestionItem[] = [];
@@ -254,6 +273,7 @@ export class CollabDrawerController {
     }
     this.host.setReviewDecorations(activeSug, activeCmt, this.activeId);
     this.emitCounts();
+    return activeSug.length;
   }
 
   private emitCounts(): void {
@@ -447,17 +467,15 @@ export class CollabDrawerController {
     });
 
     const bulkApply = async (accept: boolean) => {
-      this.lastTypedSuggestionId = null;
-      if (accept) this.syncDecorations();
-      const r = accept ? this.host.acceptAllSuggestions() : this.host.rejectAllSuggestions();
+      const ids = pending.filter((s) => s.status === 'pending').map((s) => s.id);
+      if (accept && this.syncDecorations() !== ids.length) {
+        this.host.showToast(en ? 'Some suggestions no longer match the source text. Review them individually' : '部分修订已无法定位到当前正文，请逐条处理');
+        return;
+      }
+      const r = accept ? this.host.acceptAllSuggestions() : this.host.rejectSuggestions(ids);
       if (!r.ok) { this.host.showToast((r as { error?: string }).error || (en ? 'Could not accept all changes' : '部分修订已与正文冲突，请逐条处理')); return; }
-      const ids = new Set(r.ids);
-      const now = new Date().toISOString();
-      for (const s of this.store.suggestions) if (ids.has(s.id)) { s.status = accept ? 'accepted' : 'rejected'; s.updatedAt = now; }
-      const saved = await this.persistSuggestions();
-      this.syncDecorations();
-      this.render();
-      if (saved.ok) {
+      if (!r.count) return;
+      if (await this.finishSuggestionTransition(r.ids, accept ? 'accepted' : 'rejected')) {
         this.host.showToast(accept ? (en ? `Accepted ${r.count} edit(s) · Ctrl+Z to undo` : `已接受 ${r.count} 处修订 · 可按 Ctrl+Z 一步撤销`) : (en ? `Rejected ${r.count} edit(s)` : `已拒绝 ${r.count} 处修订`));
       }
     };
@@ -465,7 +483,7 @@ export class CollabDrawerController {
     body.querySelector('#cl-reject-all')?.addEventListener('click', () => void bulkApply(false));
 
     body.querySelectorAll<HTMLButtonElement>('[data-cact]').forEach((b) => b.addEventListener('click', async () => {
-      const item = this.store.suggestions.find((x) => x.id === b.dataset.sid);
+      const item = this.store.suggestions.find((x) => x.id === b.dataset.sid && x.status === 'pending');
       if (!item) return;
       if (b.dataset.cact === 'jump') {
         this.activeId = item.id;
@@ -480,14 +498,10 @@ export class CollabDrawerController {
         this.syncDecorations();
         const r = this.host.acceptSuggestion(item.id);
         if (!r.ok) { this.host.showToast(r.error || (en ? 'Source text changed' : '对应源码已改动，无法直接应用')); return; }
-        item.status = 'accepted'; item.updatedAt = new Date().toISOString();
-        await this.persistSuggestions();
-        this.syncDecorations(); this.render();
+        await this.finishSuggestionTransition([item.id], 'accepted');
       } else if (b.dataset.cact === 'reject') {
-        this.host.rejectSuggestion(item.id);
-        item.status = 'rejected'; item.updatedAt = new Date().toISOString();
-        await this.persistSuggestions();
-        this.syncDecorations(); this.render();
+        this.host.rejectSuggestions([item.id]);
+        await this.finishSuggestionTransition([item.id], 'rejected');
       }
     }));
   }

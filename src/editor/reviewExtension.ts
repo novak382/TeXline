@@ -219,16 +219,6 @@ export function acceptSingleSuggestion(view: EditorView, id: string): { ok: bool
   return { ok: true };
 }
 
-export function rejectSingleSuggestion(view: EditorView, id: string): { ok: boolean } {
-  const item = view.state.field(reviewStateField, false)?.suggestions.find((s) => s.id === id);
-  if (!item) return { ok: false };
-  view.dispatch({
-    effects: [transitionSuggestionsEffect.of({ ids: [id], prevStatus: 'pending', nextStatus: 'rejected', items: [item] })],
-    annotations: [isolateHistory.of('full'), Transaction.userEvent.of('review.reject')],
-  });
-  return { ok: true };
-}
-
 export function acceptAllSuggestionsAtomic(view: EditorView): { ok: boolean; count: number; ids: string[]; error?: string } {
   const items = (view.state.field(reviewStateField, false)?.suggestions || []).slice().sort((a, b) => a.from - b.from || a.to - b.to);
   if (!items.length) return { ok: true, count: 0, ids: [] };
@@ -253,13 +243,16 @@ export function acceptAllSuggestionsAtomic(view: EditorView): { ok: boolean; cou
   return { ok: true, count: items.length, ids };
 }
 
-export function rejectAllSuggestionsAtomic(view: EditorView): { ok: boolean; count: number; ids: string[] } {
-  const items = view.state.field(reviewStateField, false)?.suggestions || [];
-  if (!items.length) return { ok: true, count: 0, ids: [] };
-  const ids = items.map((s) => s.id);
+export function rejectSuggestionsAtomic(view: EditorView, ids?: string[]): { ok: boolean; count: number; ids: string[] } {
+  const active = view.state.field(reviewStateField, false)?.suggestions || [];
+  const rejectedIds = ids ?? active.map((s) => s.id);
+  if (!rejectedIds.length) return { ok: true, count: 0, ids: [] };
+  // Detached suggestions have a ledger ID, but no range to restore into the editor.
+  const rejected = new Set(rejectedIds);
+  const items = active.filter((s) => rejected.has(s.id));
   view.dispatch({
-    effects: [transitionSuggestionsEffect.of({ ids, prevStatus: 'pending', nextStatus: 'rejected', items })],
+    effects: [transitionSuggestionsEffect.of({ ids: rejectedIds, prevStatus: 'pending', nextStatus: 'rejected', items })],
     annotations: [isolateHistory.of('full'), Transaction.userEvent.of('review.reject')],
   });
-  return { ok: true, count: items.length, ids };
+  return { ok: true, count: rejectedIds.length, ids: rejectedIds };
 }

@@ -15,12 +15,12 @@
       "filename": "TeXline-2.0.0-Portable-x64.zip",
       "url": "/downloads/TeXline-2.0.0-Portable-x64.zip",
       "size": "26.3 MB",
-      "sha256": "D6D00720334E8CA1044A4C55E9F9EC9B78765F7A2E2546016730F09AE38A233C"
+      "sha256": "D66DD969316FA0EC9BD2532C918F5CD5994A9AA2FB619F99998663F625EBA617"
     },
     "coreBinary": {
       "filename": "TeXline.exe (v2.0.0 native host)",
       "size": "5,812,101 bytes",
-      "sha256": "F01E48C09AC70A1A9D10C0E4EB0077E2BC98E9382BC3FE9C3566529EB388A5EA"
+      "sha256": "6C5D99E939811789E54C64D905A38A359029B08CB453D2E28B6F707597DD32BD"
     }
   },
   "benchmarks": [

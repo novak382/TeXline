@@ -24,8 +24,8 @@ import { L } from '../ui/i18n';
 import { CompletionController, CompletionMode, snippetHighlightField } from '../features/completion/completionEngine';
 import {
   ActiveCommentMarker, ActiveSuggestionItem, CapturedSuggestChange, ReviewExtensionHost,
-  acceptAllSuggestionsAtomic, acceptSingleSuggestion, rejectAllSuggestionsAtomic,
-  rejectSingleSuggestion, reviewStateField, setReviewItemsEffect, setSuggestingModeEffect,
+  acceptAllSuggestionsAtomic, acceptSingleSuggestion, rejectSuggestionsAtomic,
+  reviewStateField, setReviewItemsEffect, setSuggestingModeEffect,
 } from './reviewExtension';
 import type { Diagnostic } from '../bridge/nativeBridge';
 import type { Lang } from '../ui/i18n';
@@ -519,9 +519,8 @@ export class LatexEditorController {
   setSuggestingMode(enabled: boolean): void { this.view.dispatch({ effects: setSuggestingModeEffect.of(enabled) }); }
   isSuggestingMode(): boolean { return Boolean(this.view.state.field(reviewStateField, false)?.suggestingMode); }
   acceptSuggestion(id: string) { return acceptSingleSuggestion(this.view, id); }
-  rejectSuggestion(id: string) { return rejectSingleSuggestion(this.view, id); }
   acceptAllSuggestions() { return acceptAllSuggestionsAtomic(this.view); }
-  rejectAllSuggestions() { return rejectAllSuggestionsAtomic(this.view); }
+  rejectAllSuggestions(ids?: string[]) { return rejectSuggestionsAtomic(this.view, ids); }
   refreshCompletionSymbols(bibTexts: string[] = []): void { this.completion.scanDocumentSymbols(this.getText(), bibTexts); }
   getText(): string { return this.view.state.doc.toString(); }
   getDocLength(): number { return this.view.state.doc.length; }

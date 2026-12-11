@@ -543,8 +543,8 @@ class TeXEditorApp {
         getPreferredEngine: () => this.settings.preferredEngine, jumpToOffset: (f, t) => this.editor.jumpToOffset(f, t),
         setReviewDecorations: (sug, cmt, act) => this.editor.setReviewItems(sug, cmt, act),
         setSuggestingMode: (en) => this.editor.setSuggestingMode(en), isSuggestingMode: () => this.editor.isSuggestingMode(),
-        acceptSuggestion: (id) => this.editor.acceptSuggestion(id), rejectSuggestion: (id) => this.editor.rejectSuggestion(id),
-        acceptAllSuggestions: () => this.editor.acceptAllSuggestions(), rejectAllSuggestions: () => this.editor.rejectAllSuggestions(),
+        acceptSuggestion: (id) => this.editor.acceptSuggestion(id),
+        acceptAllSuggestions: () => this.editor.acceptAllSuggestions(), rejectSuggestions: (ids) => this.editor.rejectAllSuggestions(ids),
         restoreFileAtomic: (c) => this.editor.replaceRangeAtomic(0, this.editor.getText().length, c),
         openDiffPreview: async (title, oldText, newText, onApply) => {
           const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
@@ -1982,10 +1982,17 @@ class TeXEditorApp {
       this.lastExternalSyncSnapshot = null; this.statusDiffBtn.style.display = 'none'; return;
     }
     const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
+    if (this.lastExternalSyncSnapshot !== snap) return;
     openExternalMergeModal({
       fileName: snap.filePath.split(/[\\/]/).pop() || snap.filePath, currentText: snap.prevText, diskText: snap.nextText, mode: 'review-synced',
       onJumpToLine: (ln) => this.editor.jumpToLine(ln, true),
-      onApplyMerged: (merged) => { if (snap.filePath === this.currentFilePath && this.editor.getDocVersion() === snap.syncVersion && merged !== this.editor.getText()) this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged); },
+      onApplyMerged: (merged) => {
+        if (this.lastExternalSyncSnapshot !== snap || snap.filePath !== this.currentFilePath || this.editor.getDocVersion() !== snap.syncVersion) return;
+        const text = this.editor.getText();
+        if (merged !== text) this.editor.replaceRangeAtomic(0, text.length, merged);
+        this.lastExternalSyncSnapshot = null;
+        this.statusDiffBtn.style.display = 'none';
+      },
     });
   }
 
