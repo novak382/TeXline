@@ -48,8 +48,7 @@ static std::wstring findBinary(const std::wstring& name, const std::wstring& ext
 }
 
 static bool isReparsePoint(const fs::path& p) {
-    DWORD a = GetFileAttributesW(p.c_str());
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    return isRedirectingReparsePointW(p.wstring());
 }
 
 static bool hasNoReparseInAncestors(const fs::path& root) {
@@ -286,7 +285,8 @@ Json diagnoseEnvironment(const TexToolchain& tc) {
 }
 
 Json compileTempTexToPdf(const TexToolchain& tc, const std::wstring& workDir, const std::string& texSource,
-                         const std::string& engine, const std::string& jobTag, const std::string& baseName) {
+                         const std::string& engine, const std::string& jobTag, const std::string& baseName,
+                         const std::wstring& userDataDir, bool isolateCache) {
     std::string eng = (engine.empty() || engine == "auto") ? "xelatex" : engine;
     std::wstring exe = (eng == "pdflatex") ? tc.pdflatex : (eng == "lualatex") ? tc.lualatex : (eng == "latexmk") ? tc.latexmk : tc.xelatex;
     if (exe.empty()) exe = !tc.xelatex.empty() ? tc.xelatex : tc.pdflatex;
@@ -295,8 +295,10 @@ Json compileTempTexToPdf(const TexToolchain& tc, const std::wstring& workDir, co
     std::error_code ec;
     fs::path baseDir = workDir.empty() ? fs::temp_directory_path(ec) : fs::path(workDir);
     std::string safeTag = sanitizePathToken(jobTag, "snippet"), safeBase = sanitizePathToken(baseName, "preview");
-    fs::path cacheRoot = baseDir / L".texline-cache", outDir = cacheRoot / utf8ToWide(safeTag);
-    if ((fs::exists(cacheRoot, ec) && isReparsePoint(cacheRoot)) || (fs::exists(outDir, ec) && isReparsePoint(outDir)))
+    bool usePrivate = isolateCache && !userDataDir.empty() && !workDir.empty();
+    fs::path cacheRoot = usePrivate ? fs::path(resolveBuildCacheDirW(baseDir.wstring(), userDataDir, true)) : (baseDir / L".texline-cache");
+    fs::path outDir = cacheRoot / utf8ToWide(safeTag);
+    if (!hasNoReparseInAncestors(cacheRoot) || (fs::exists(cacheRoot, ec) && isReparsePoint(cacheRoot)) || (fs::exists(outDir, ec) && isReparsePoint(outDir)))
         return errJson("Refusing to compile into symlinked cache directory");
     fs::create_directories(outDir, ec);
     std::wstring wBase = utf8ToWide(safeBase);
@@ -304,10 +306,14 @@ Json compileTempTexToPdf(const TexToolchain& tc, const std::wstring& workDir, co
     if (fs::exists(texFile, ec) && isReparsePoint(texFile)) return errJson("Refusing to overwrite symlinked TeX file");
     { std::ofstream ofs(texFile, std::ios::binary | std::ios::trunc); if (!ofs) return errJson("Failed to write temporary TeX file"); ofs.write(texSource.data(), (std::streamsize)texSource.size()); }
 
-    std::wstring relOut = L".texline-cache/" + utf8ToWide(safeTag), relTex = relOut + L"/" + wBase + L".tex";
+    std::wstring outArg = usePrivate ? outDir.wstring() : (L".texline-cache/" + utf8ToWide(safeTag));
+    std::wstring texArg = usePrivate ? texFile.wstring() : (outArg + L"/" + wBase + L".tex");
+    // TeX parses backslashes as control sequences (e.g. \.gemini -> dot accent macro), so always use forward slashes
+    std::replace(outArg.begin(), outArg.end(), L'\\', L'/');
+    std::replace(texArg.begin(), texArg.end(), L'\\', L'/');
     std::vector<std::wstring> args = (eng == "latexmk")
-        ? std::vector<std::wstring>{L"-pdf", L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-outdir=" + relOut, relTex}
-        : std::vector<std::wstring>{L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-output-directory=" + relOut, relTex};
+        ? std::vector<std::wstring>{L"-pdf", L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-outdir=" + outArg, texArg}
+        : std::vector<std::wstring>{L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-output-directory=" + outArg, texArg};
 
     auto t0 = std::chrono::steady_clock::now();
     Json proc = runProcessArgs(exe, args, baseDir.wstring(), "", 45000);
@@ -477,21 +483,37 @@ static bool removeTreeNoReparse(const fs::path& dir, int depth) {
     return ok;
 }
 
-Json cleanTexCache(const std::wstring& docDir) {
+Json cleanTexCache(const std::wstring& docDir, const std::wstring& userDataDir) {
     Json res = errJson(""); res["removed"] = false;
     if (docDir.empty()) { res["error"] = "Document directory is empty"; return res; }
     std::error_code ec; fs::path base = fs::weakly_canonical(fs::path(docDir), ec);
     if (ec || !fs::is_directory(base, ec)) { res["error"] = "Invalid document directory"; return res; }
+    bool anyRemoved = false;
     fs::path cache = base / L".texline-cache";
-    if (!fs::exists(cache, ec)) { res["ok"] = true; return res; }
-    if (isReparsePoint(cache)) { res["error"] = "Refusing to remove symlink or junction cache directory"; return res; }
-    fs::path canon = fs::weakly_canonical(cache, ec);
-    if (ec || canon.filename() != L".texline-cache" || canon.parent_path() != base) { res["error"] = "Safety check rejected cache path"; return res; }
-    if (!removeTreeNoReparse(cache, 0)) { res["error"] = "Failed removing cache directory (files may be in use)"; return res; }
-    res["ok"] = true; res["removed"] = true; return res;
+    if (fs::exists(cache, ec)) {
+        if (isReparsePoint(cache)) { res["error"] = "Refusing to remove symlink or junction cache directory"; return res; }
+        fs::path canon = fs::weakly_canonical(cache, ec);
+        if (ec || canon.filename() != L".texline-cache" || canon.parent_path() != base) { res["error"] = "Safety check rejected cache path"; return res; }
+        if (!removeTreeNoReparse(cache, 0)) { res["error"] = "Failed removing cache directory (files may be in use)"; return res; }
+        anyRemoved = true;
+    }
+    if (!userDataDir.empty()) {
+        fs::path privCache(resolveBuildCacheDirW(base.wstring(), userDataDir, true));
+        fs::path privRoot = fs::weakly_canonical(fs::path(userDataDir) / L"build-cache", ec);
+        if (!ec && fs::exists(privCache, ec)) {
+            if (isReparsePoint(privCache)) { res["error"] = "Refusing to remove symlinked private cache directory"; return res; }
+            fs::path pc = fs::weakly_canonical(privCache, ec);
+            if (!ec && pc.parent_path() == privRoot) {
+                if (!removeTreeNoReparse(privCache, 0)) { res["error"] = "Failed removing private cache directory (files may be in use)"; return res; }
+                anyRemoved = true;
+            }
+        }
+    }
+    res["ok"] = true; res["removed"] = anyRemoved; return res;
 }
 
-Json formatLatexDocument(const TexToolchain& tc, const std::wstring& workDir, const std::string& content, int indentWidth) {
+Json formatLatexDocument(const TexToolchain& tc, const std::wstring& workDir, const std::string& content, int indentWidth,
+                         const std::wstring& userDataDir, bool isolateCache) {
     Json res = Json::object(); res["ok"] = false; res["available"] = false; res["usedExternal"] = false;
     std::wstring exe = findBinary(L"latexindent.exe", tc.binDir);
     if (exe.empty()) { res["error"] = "latexindent not found"; return res; }
@@ -503,7 +525,10 @@ Json formatLatexDocument(const TexToolchain& tc, const std::wstring& workDir, co
     if (!workDir.empty()) {
         fs::path c = fs::weakly_canonical(fs::path(workDir), ec);
         if (!ec && fs::is_directory(c, ec) && !isReparsePoint(c)) {
-            projDir = c; fs::path cd = c / L".texline-cache";
+            projDir = c;
+            fs::path cd = (isolateCache && !userDataDir.empty())
+                ? fs::path(resolveBuildCacheDirW(c.wstring(), userDataDir, true))
+                : (c / L".texline-cache");
             if (!fs::exists(cd, ec) || !isReparsePoint(cd)) tmpDir = cd / tag;
         }
     }
@@ -550,7 +575,8 @@ static bool isSafeGitRef(const std::string& ref) {
 
 static Json runLatexdiffPipeline(const TexToolchain& tc, const std::wstring& diffExe, const std::wstring& workDir,
                                  const std::wstring& oldFile, const std::wstring& newFile, const std::vector<std::wstring>& extraFlags,
-                                 const std::string& runTag, const std::string& baseName, const std::string& engine, bool tryFlatten) {
+                                 const std::string& runTag, const std::string& baseName, const std::string& engine, bool tryFlatten,
+                                 const std::wstring& userDataDir = L"", bool isolateCache = false) {
     auto t0 = std::chrono::steady_clock::now();
     auto invokeDiff = [&](bool flatten) {
         std::vector<std::wstring> args = {L"--encoding=utf8"};
@@ -572,10 +598,10 @@ static Json runLatexdiffPipeline(const TexToolchain& tc, const std::wstring& dif
         bool cjk = diffTex.find("ctex") != std::string::npos || diffTex.find("xeCJK") != std::string::npos || diffTex.find("fontspec") != std::string::npos;
         eng = cjk ? "xelatex" : "pdflatex";
     }
-    Json c1 = compileTempTexToPdf(tc, workDir, diffTex, eng, runTag, baseName);
+    Json c1 = compileTempTexToPdf(tc, workDir, diffTex, eng, runTag, baseName, userDataDir, isolateCache);
     std::string log1 = c1.get("log") ? c1.get("log")->asString() : "";
     if (c1.get("ok")->asBool() && (log1.find("Rerun") != std::string::npos || log1.find("rerun") != std::string::npos)) {
-        c1 = compileTempTexToPdf(tc, workDir, diffTex, eng, runTag, baseName);
+        c1 = compileTempTexToPdf(tc, workDir, diffTex, eng, runTag, baseName, userDataDir, isolateCache);
     }
     int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     Json res = Json::object();
@@ -588,12 +614,15 @@ static Json runLatexdiffPipeline(const TexToolchain& tc, const std::wstring& dif
 }
 
 Json runLatexDiffBuild(const TexToolchain& tc, const std::wstring& workDir, const std::wstring& newPath,
-                       const std::wstring& oldPath, const std::string& gitRef, const std::string& engine) {
+                       const std::wstring& oldPath, const std::string& gitRef, const std::string& engine,
+                       const std::wstring& userDataDir, bool isolateCache) {
     std::wstring diffExe = findBinary(L"latexdiff.exe", tc.binDir);
     if (diffExe.empty()) return errJson("未找到 latexdiff.exe");
     if (newPath.empty()) return errJson("当前文件尚未保存");
     std::error_code ec;
-    fs::path wDir = workDir.empty() ? fs::path(newPath).parent_path() : fs::path(workDir), cacheRoot = wDir / L".texline-cache";
+    fs::path wDir = workDir.empty() ? fs::path(newPath).parent_path() : fs::path(workDir);
+    bool usePrivate = isolateCache && !userDataDir.empty();
+    fs::path cacheRoot = usePrivate ? fs::path(resolveBuildCacheDirW(wDir.wstring(), userDataDir, true)) : (wDir / L".texline-cache");
     if (fs::exists(cacheRoot, ec) && isReparsePoint(cacheRoot)) return errJson("缓存目录安全校验未通过");
     static std::atomic<uint32_t> diffSeq{0};
     std::string runTag = "latexdiff-" + std::to_string(GetTickCount64()) + "-" + std::to_string(++diffSeq);
@@ -620,7 +649,7 @@ Json runLatexDiffBuild(const TexToolchain& tc, const std::wstring& workDir, cons
         resolvedOld = fs::path(oldPath);
         if (oldPath.empty() || !fs::is_regular_file(resolvedOld, ec)) return errJson("指定的旧版 .tex 文件不存在");
     }
-    Json res = runLatexdiffPipeline(tc, diffExe, wDir.wstring(), resolvedOld.wstring(), newPath, {}, runTag, "revision_diff", engine, gitRef.empty());
+    Json res = runLatexdiffPipeline(tc, diffExe, wDir.wstring(), resolvedOld.wstring(), newPath, {}, runTag, "revision_diff", engine, gitRef.empty(), userDataDir, usePrivate);
     std::string texOut = wideToUtf8((diffDir / L"revision_diff.tex").wstring());
     res["texPath"] = texOut; res["diffTexPath"] = texOut;
     return res;
@@ -735,9 +764,684 @@ Json copyExportFile(const std::wstring& srcPath, const std::wstring& dstPath, bo
     Json res = Json::object(); res["ok"] = true; res["path"] = wideToUtf8(dst.wstring()); return res;
 }
 
+static std::wstring normalizeDirForMatch(const std::wstring& p) {
+    if (p.empty()) return {};
+    std::error_code ec;
+    fs::path cp = fs::weakly_canonical(fs::path(p), ec);
+    std::wstring s = (ec ? fs::path(p).lexically_normal() : cp).wstring();
+    std::replace(s.begin(), s.end(), L'/', L'\\');
+    std::transform(s.begin(), s.end(), s.begin(), ::towlower);
+    while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+    return s;
+}
+
+static bool isPathUnderDir(const std::wstring& normPath, const std::wstring& normRoot) {
+    if (normRoot.empty() || normPath.size() < normRoot.size()) return false;
+    if (normPath.rfind(normRoot, 0) != 0) return false;
+    return normPath.size() == normRoot.size() || normPath[normRoot.size()] == L'\\' || normRoot.back() == L'\\';
+}
+
+static std::wstring getEnvWide(const wchar_t* name) {
+    wchar_t buf[32768];
+    DWORD n = GetEnvironmentVariableW(name, buf, (DWORD)std::size(buf));
+    return (n > 0 && n < std::size(buf)) ? std::wstring(buf, n) : std::wstring();
+}
+
+Json detectSyncFolderInfo(const std::wstring& path, const std::vector<std::wstring>& customDirs) {
+    Json res = Json::object();
+    res["isDropbox"] = false; res["isSync"] = false; res["provider"] = ""; res["rootDir"] = "";
+    if (path.empty()) return res;
+    std::wstring normP = normalizeDirForMatch(path);
+
+    // 1. Manual user-marked custom sync roots
+    for (const auto& cd : customDirs) {
+        std::wstring nr = normalizeDirForMatch(cd);
+        if (!nr.empty() && isPathUnderDir(normP, nr)) {
+            res["isDropbox"] = true; res["isSync"] = true; res["provider"] = "custom"; res["rootDir"] = wideToUtf8(cd);
+            return res;
+        }
+    }
+
+    // 2. Real Dropbox desktop config (%LOCALAPPDATA%\Dropbox\info.json and %APPDATA%\Dropbox\info.json)
+    for (const wchar_t* envName : {L"LOCALAPPDATA", L"APPDATA"}) {
+        std::wstring base = getEnvWide(envName);
+        if (base.empty()) continue;
+        fs::path infoP = fs::path(base) / L"Dropbox" / L"info.json";
+        std::string raw;
+        if (!readAllBytes(infoP, raw, 256 * 1024)) continue;
+        Json parsed;
+        if (!Json::parse(raw, parsed) || parsed.type != Json::Object) continue;
+        for (const char* acct : {"personal", "business"}) {
+            const Json* obj = parsed.get(acct);
+            const Json* pNode = (obj && obj->type == Json::Object) ? obj->get("path") : nullptr;
+            if (pNode && pNode->type == Json::String && !pNode->str.empty()) {
+                std::wstring dbRoot = utf8ToWide(pNode->str);
+                std::wstring nr = normalizeDirForMatch(dbRoot);
+                if (!nr.empty() && isPathUnderDir(normP, nr)) {
+                    res["isDropbox"] = true; res["isSync"] = true; res["provider"] = "dropbox"; res["rootDir"] = pNode->str;
+                    return res;
+                }
+            }
+        }
+    }
+
+    // 3. OneDrive Windows environment roots
+    for (const wchar_t* envName : {L"OneDriveCommercial", L"OneDriveConsumer", L"OneDrive"}) {
+        std::wstring od = getEnvWide(envName);
+        std::wstring nr = normalizeDirForMatch(od);
+        if (!nr.empty() && isPathUnderDir(normP, nr)) {
+            res["isDropbox"] = true; res["isSync"] = true; res["provider"] = "onedrive"; res["rootDir"] = wideToUtf8(od);
+            return res;
+        }
+    }
+
+    // 4. Normalized path-segment cloud markers (exact directory segment matching)
+    struct Marker { const wchar_t* seg; const char* prov; bool prefix; };
+    static const Marker kMarkers[] = {
+        {L"dropbox", "dropbox", false},
+        {L"onedrive", "onedrive", false},
+        {L"onedrive - ", "onedrive", true},
+        {L"icloud drive", "icloud", false},
+        {L"iclouddrive", "icloud", false},
+        {L"google drive", "gdrive", false},
+        {L"my drive", "gdrive", false},
+        {L"nutstore", "nutstore", false},
+        {L"\x575a\x679c\x4e91", "nutstore", false},
+        {L"box", "box", false},
+        {L"syncthing", "syncthing", false},
+    };
+    fs::path cur;
+    for (const auto& part : fs::path(normP)) {
+        cur /= part;
+        std::wstring seg = part.wstring();
+        for (const auto& mk : kMarkers) {
+            bool hit = mk.prefix ? (seg.rfind(mk.seg, 0) == 0) : (seg == mk.seg);
+            if (hit) {
+                res["isDropbox"] = true; res["isSync"] = true; res["provider"] = mk.prov; res["rootDir"] = wideToUtf8(cur.wstring());
+                return res;
+            }
+        }
+    }
+    return res;
+}
+
 bool isDropboxPath(const std::wstring& path) {
-    std::wstring low = path; std::transform(low.begin(), low.end(), low.begin(), ::towlower);
-    return low.find(L"\\dropbox\\") != std::wstring::npos || low.find(L"/dropbox/") != std::wstring::npos || low.find(L"\\onedrive\\") != std::wstring::npos;
+    Json info = detectSyncFolderInfo(path, {});
+    return info.get("isSync") && info.get("isSync")->asBool();
+}
+
+bool isConflictCopyForStem(const std::wstring& candidateName, const std::wstring& stem, const std::wstring& ext) {
+    if (candidateName.empty() || stem.empty()) return false;
+    std::wstring low = candidateName, lowStem = stem, lowExt = ext;
+    std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+    std::transform(lowStem.begin(), lowStem.end(), lowStem.begin(), ::towlower);
+    std::transform(lowExt.begin(), lowExt.end(), lowExt.begin(), ::towlower);
+    if (!lowExt.empty()) {
+        if (low.size() <= lowExt.size() || low.compare(low.size() - lowExt.size(), lowExt.size(), lowExt) != 0) return false;
+        low.erase(low.size() - lowExt.size());
+    }
+    if (low.size() <= lowStem.size() || low.rfind(lowStem, 0) != 0) return false;
+    std::wstring tail = low.substr(lowStem.size());
+    // Syncthing standard format: <stem>.sync-conflict-YYYYMMDD-HHMMSS-<device><ext>
+    if (tail.rfind(L".sync-conflict-", 0) == 0) return true;
+    wchar_t nextCh = tail[0];
+    if (nextCh != L' ' && nextCh != L'(' && nextCh != L'-' && nextCh != L'_') return false;
+    static const wchar_t* kTags[] = {
+        L"conflicted copy",
+        L"\x51b2\x7a81\x526f\x672c",
+        L"sync-conflict-",
+        L"sync conflict",
+        L"conflict copy",
+    };
+    for (const wchar_t* tag : kTags) {
+        if (tail.find(tag) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+Json listConflictCopies(const std::wstring& texPath) {
+    Json res = Json::object(); res["ok"] = true; Json arr = Json::array();
+    if (texPath.empty()) { res["files"] = std::move(arr); return res; }
+    std::error_code ec;
+    fs::path fp(texPath), dir = fp.parent_path();
+    std::wstring stem = fp.stem().wstring(), ext = fp.extension().wstring();
+    if (dir.empty() || stem.empty() || !fs::is_directory(dir, ec) || isReparsePoint(dir)) {
+        res["files"] = std::move(arr); return res;
+    }
+    for (const auto& entry : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec) || isReparsePoint(entry.path())) continue;
+        std::wstring name = entry.path().filename().wstring();
+        if (!isConflictCopyForStem(name, stem, ext)) continue;
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        double mtimeMs = 0, sz = 0;
+        if (GetFileAttributesExW(entry.path().c_str(), GetFileExInfoStandard, &fad)) {
+            ULARGE_INTEGER ft{{fad.ftLastWriteTime.dwLowDateTime, fad.ftLastWriteTime.dwHighDateTime}}, fsz{{fad.nFileSizeLow, fad.nFileSizeHigh}};
+            mtimeMs = (double)((int64_t)((ft.QuadPart - 116444736000000000ULL) / 10000ULL));
+            sz = (double)fsz.QuadPart;
+        }
+        Json it = Json::object();
+        it["name"] = wideToUtf8(name);
+        it["path"] = wideToUtf8(entry.path().wstring());
+        it["mtimeMs"] = mtimeMs;
+        it["size"] = sz;
+        arr.push(std::move(it));
+        if (arr.arr.size() >= 16) break;
+    }
+    res["files"] = std::move(arr);
+    return res;
+}
+
+Json archiveConflictCopy(const std::wstring& conflictPath, const std::wstring& workDir, const std::wstring& userDataDir,
+                         const std::wstring& activeTexPath, const std::string& expectedSha256) {
+    if (conflictPath.empty() || workDir.empty()) return errJson("Missing conflict copy path");
+    std::error_code ec;
+    fs::path cp(conflictPath), wd(workDir);
+    if (!fs::is_regular_file(cp, ec) || isReparsePoint(cp) || !fs::is_directory(wd, ec) || isReparsePoint(wd)) {
+        return errJson("Conflict copy is not a regular file");
+    }
+    fs::path cpCanon = fs::weakly_canonical(cp, ec), wdCanon = fs::weakly_canonical(wd, ec);
+    if (ec || cpCanon.parent_path() != wdCanon) return errJson("Conflict copy must reside in document directory");
+    if (!activeTexPath.empty()) {
+        fs::path ap(activeTexPath);
+        if (!isConflictCopyForStem(cpCanon.filename().wstring(), ap.stem().wstring(), ap.extension().wstring())) {
+            return errJson("Conflict copy does not match active document stem");
+        }
+    } else {
+        std::wstring lowName = cpCanon.filename().wstring();
+        std::transform(lowName.begin(), lowName.end(), lowName.begin(), ::towlower);
+        bool looksConflict = lowName.find(L"conflicted copy") != std::wstring::npos ||
+                             lowName.find(L"\x51b2\x7a81\x526f\x672c") != std::wstring::npos ||
+                             lowName.find(L".sync-conflict-") != std::wstring::npos ||
+                             lowName.find(L"sync conflict") != std::wstring::npos ||
+                             lowName.find(L"conflict copy") != std::wstring::npos;
+        if (!looksConflict) return errJson("Refused archiving non-conflict file");
+    }
+
+    // Read verified bytes from the conflict copy first so archive + delete never lose an unseen sync update
+    std::string rawBytes;
+    if (!readAllBytes(cpCanon, rawBytes, 32ULL * 1024ULL * 1024ULL)) {
+        return errJson("Failed reading conflict copy before archiving");
+    }
+    std::string preSha = sha256Hex(rawBytes);
+    if (!expectedSha256.empty() && preSha != expectedSha256) {
+        return errJson("Conflict copy changed since review; reopen merge before removing");
+    }
+
+    // Store archived conflicts in durable sync-history (never deleted by Clean Cache)
+    fs::path histRoot(resolveSyncHistoryDirW(wdCanon.wstring(), userDataDir));
+    fs::path archDir = histRoot / L"archived-conflicts";
+    if (!hasNoReparseInAncestors(histRoot) || (fs::exists(archDir, ec) && isReparsePoint(archDir))) {
+        return errJson("Unsafe conflict archive directory");
+    }
+    fs::create_directories(archDir, ec);
+    if (ec || isReparsePoint(archDir)) return errJson("Cannot create conflict archive directory");
+    fs::path dst = archDir / (std::to_wstring(GetTickCount64()) + L"_" + cpCanon.filename().wstring());
+    std::string wrErr;
+    if (!writeBytesAtomicUnique(dst, rawBytes, wrErr)) {
+        return errJson("Failed archiving conflict copy: " + wrErr);
+    }
+    // Re-verify conflict file wasn't modified between read and delete
+    std::string checkBytes;
+    if (!readAllBytes(cpCanon, checkBytes, 32ULL * 1024ULL * 1024ULL) || sha256Hex(checkBytes) != preSha) {
+        return errJson("Conflict copy updated concurrently; archived backup preserved without deleting source");
+    }
+    if (!DeleteFileW(cpCanon.c_str())) {
+        return errJson("Archived backup created, but failed deleting conflict copy");
+    }
+    Json res = Json::object();
+    res["ok"] = true;
+    res["archivedPath"] = wideToUtf8(dst.wstring());
+    return res;
+}
+
+Json publishLocalPdfToSyncDir(const std::wstring& localPdfPath, const std::wstring& rootTexPath, const std::wstring& userDataDir,
+                              bool includeSynctex, bool isolateCache) {
+    if (localPdfPath.empty() || rootTexPath.empty()) return errJson("No compiled PDF available to publish");
+    std::error_code ec;
+    fs::path lp(localPdfPath), rt(rootTexPath);
+    if (!fs::is_regular_file(lp, ec) || isReparsePoint(lp)) return errJson("Compiled local PDF does not exist");
+    if (!fs::is_regular_file(rt, ec) || isReparsePoint(rt)) return errJson("Root .tex file does not exist");
+    std::wstring lpExt = lp.extension().wstring(), rtExt = rt.extension().wstring();
+    std::transform(lpExt.begin(), lpExt.end(), lpExt.begin(), ::towlower);
+    std::transform(rtExt.begin(), rtExt.end(), rtExt.begin(), ::towlower);
+    if (lpExt != L".pdf" || rtExt != L".tex") return errJson("Invalid publish source or target extension");
+
+    fs::path workDir = rt.parent_path();
+    std::wstring stem = rt.stem().wstring();
+    fs::path targetPdf = workDir / (stem + L".pdf");
+    if (fs::exists(targetPdf, ec) && isReparsePoint(targetPdf)) return errJson("Refused overwriting symlinked target PDF");
+    std::string cpErr;
+    if (!copyFileAtomicWithRetry(lp.wstring(), targetPdf.wstring(), &cpErr)) {
+        return errJson(cpErr.empty() ? "Failed publishing PDF to sync folder" : cpErr);
+    }
+    bool copiedSync = false;
+    if (includeSynctex) {
+        fs::path srcSync = lp.parent_path() / (lp.stem().wstring() + L".synctex.gz");
+        fs::path dstSync = workDir / (stem + L".synctex.gz");
+        if (fs::is_regular_file(srcSync, ec) && !isReparsePoint(srcSync)) {
+            copiedSync = copyFileAtomicWithRetry(srcSync.wstring(), dstSync.wstring());
+        }
+    }
+
+    // Store durable last-published snapshot outside disposable build-cache; prefer build-time source snapshot
+    fs::path cacheDir(resolveBuildCacheDirW(workDir.wstring(), userDataDir, isolateCache));
+    fs::path builtSrc = cacheDir / (stem + L".built-source.tex");
+    fs::path snapSource = (fs::is_regular_file(builtSrc, ec) && !isReparsePoint(builtSrc)) ? builtSrc : rt;
+    fs::path histDir(resolveSyncHistoryDirW(workDir.wstring(), userDataDir));
+    fs::path snapDir = histDir / L"last-published";
+    bool snapshotOk = false;
+    double nowMs = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::string texSha, pdfSha;
+    fs::path snapTex = snapDir / (stem + L".tex");
+    if (hasNoReparseInAncestors(histDir) && (!fs::exists(snapDir, ec) || !isReparsePoint(snapDir))) {
+        fs::create_directories(snapDir, ec);
+        std::string texBytes, pdfBytes, wrErr;
+        if (readAllBytes(snapSource, texBytes, 32ULL * 1024ULL * 1024ULL)) {
+            texSha = sha256Hex(texBytes);
+            if (readAllBytes(targetPdf, pdfBytes, 128ULL * 1024ULL * 1024ULL)) pdfSha = sha256Hex(pdfBytes);
+            bool texWrote = writeBytesAtomicUnique(snapTex, texBytes, wrErr);
+            Json meta = Json::object();
+            meta["publishedAt"] = nowMs;
+            meta["rootPath"] = wideToUtf8(rt.wstring());
+            meta["texSha256"] = texSha;
+            meta["pdfSha256"] = pdfSha;
+            bool metaWrote = writeBytesAtomicUnique(snapDir / (stem + L".meta.json"), meta.dump(), wrErr);
+            snapshotOk = texWrote && metaWrote;
+        }
+    }
+
+    Json res = Json::object();
+    res["ok"] = true;
+    res["syncPdfPath"] = wideToUtf8(targetPdf.wstring());
+    res["synctexCopied"] = copiedSync;
+    res["snapshotOk"] = snapshotOk;
+    res["snapshotPath"] = snapshotOk ? wideToUtf8(snapTex.wstring()) : "";
+    res["publishedAt"] = nowMs;
+    res["texSha256"] = texSha;
+    return res;
+}
+
+Json getLastPublishedSnapshot(const std::wstring& rootTexPath, const std::wstring& userDataDir, bool isolateCache) {
+    Json res = Json::object(); res["exists"] = false; res["snapshotPath"] = ""; res["publishedAt"] = 0.0; res["texSha256"] = "";
+    if (rootTexPath.empty()) return res;
+    std::error_code ec;
+    fs::path rt(rootTexPath), workDir = rt.parent_path();
+    std::wstring stem = rt.stem().wstring();
+    auto checkDir = [&](const fs::path& baseDir) -> bool {
+        fs::path snapTex = baseDir / L"last-published" / (stem + L".tex");
+        if (!fs::is_regular_file(snapTex, ec) || isReparsePoint(snapTex)) return false;
+        res["exists"] = true;
+        res["snapshotPath"] = wideToUtf8(snapTex.wstring());
+        std::string rawMeta;
+        if (readAllBytes(baseDir / L"last-published" / (stem + L".meta.json"), rawMeta, 64 * 1024)) {
+            Json meta;
+            if (Json::parse(rawMeta, meta) && meta.type == Json::Object) {
+                if (meta.get("publishedAt")) res["publishedAt"] = meta.get("publishedAt")->asNumber(0.0);
+                if (meta.get("texSha256")) res["texSha256"] = meta.get("texSha256")->asString();
+            }
+        }
+        return true;
+    };
+    if (checkDir(fs::path(resolveSyncHistoryDirW(workDir.wstring(), userDataDir)))) return res;
+    if (isolateCache && !userDataDir.empty()) {
+        if (checkDir(fs::path(resolveBuildCacheDirW(workDir.wstring(), userDataDir, true)))) return res;
+    }
+    checkDir(workDir / L".texline-cache");
+    return res;
+}
+
+static bool isSafeSshHost(const std::string& host) {
+    if (host.empty() || host.size() > 253 || host[0] == '-') return false;
+    return std::all_of(host.begin(), host.end(), [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '.' || c == '_' || c == '-' || c == '@' || c == ':' || c == '[' || c == ']';
+    });
+}
+
+static bool isSafeRemoteRoot(const std::string& r) {
+    if (r.empty() || r.size() > 512) return false;
+    for (unsigned char c : r) {
+        if (c < 0x20 || c == 0x7F || c == '`' || c == '$' || c == ';' || c == '|' || c == '&' || c == '>' || c == '<') return false;
+    }
+    return true;
+}
+
+static bool isSafeRemoteEngine(const std::string& e) {
+    return e == "xelatex" || e == "pdflatex" || e == "lualatex" || e == "latexmk";
+}
+
+static std::string posixSingleQuote(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out.push_back(c);
+    }
+    out.push_back('\'');
+    return out;
+}
+
+static std::string remoteDirExpr(const std::string& remoteRoot) {
+    if (remoteRoot == "~") return "\"$HOME\"";
+    if (remoteRoot.rfind("~/", 0) == 0) return "\"$HOME\"/" + posixSingleQuote(remoteRoot.substr(2));
+    std::string safe = remoteRoot;
+    if (!safe.empty() && safe[0] == '-') safe = "./" + safe;
+    return posixSingleQuote(safe);
+}
+
+static std::wstring findTrustedSshExe() {
+    std::error_code ec;
+    std::wstring sysRoot = getEnvWide(L"SystemRoot");
+    if (!sysRoot.empty()) {
+        fs::path winSsh = fs::path(sysRoot) / L"System32" / L"OpenSSH" / L"ssh.exe";
+        if (fs::is_regular_file(winSsh, ec) && !isReparsePoint(winSsh)) return winSsh.wstring();
+    }
+    // Search PATH explicitly without searching current working directory
+    std::wstring pathEnv = getEnvWide(L"PATH");
+    size_t start = 0;
+    while (start <= pathEnv.size()) {
+        size_t semi = pathEnv.find(L';', start);
+        std::wstring seg = (semi == std::wstring::npos) ? pathEnv.substr(start) : pathEnv.substr(start, semi - start);
+        if (!seg.empty() && seg != L"." && seg.front() != L'.') {
+            fs::path cand = fs::path(seg) / L"ssh.exe";
+            if (cand.is_absolute() && fs::is_regular_file(cand, ec) && !isReparsePoint(cand)) return cand.wstring();
+        }
+        if (semi == std::wstring::npos) break;
+        start = semi + 1;
+    }
+    return {};
+}
+
+static std::mutex g_remoteJobMu;
+static HANDLE g_remoteActiveJob = nullptr;
+static std::atomic<bool> g_remoteCancelReq{false};
+
+void stopRemoteCompileSsh() {
+    g_remoteCancelReq.store(true);
+    std::lock_guard<std::mutex> lk(g_remoteJobMu);
+    if (g_remoteActiveJob) TerminateJobObject(g_remoteActiveJob, 1);
+}
+
+static Json runSshCancellable(const std::wstring& sshExe, const std::vector<std::wstring>& args,
+                              const std::string& stdinData, DWORD timeoutMs, size_t maxOutBytes = 64ULL * 1024ULL * 1024ULL) {
+    Json res = Json::object(); res["ok"] = false; res["exitCode"] = -1; res["stdout"] = ""; res["stderr"] = ""; res["cancelled"] = false;
+    if (g_remoteCancelReq.load()) { res["cancelled"] = true; return res; }
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE outR = nullptr, outW = nullptr, errR = nullptr, errW = nullptr, inR = nullptr, inW = nullptr;
+    if (!CreatePipe(&outR, &outW, &sa, 0) || !CreatePipe(&errR, &errW, &sa, 0) || !CreatePipe(&inR, &inW, &sa, 0)) {
+        for (HANDLE h : {outR, outW, errR, errW, inR, inW}) if (h) CloseHandle(h);
+        res["error"] = "Pipe creation failed"; return res;
+    }
+    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring cmd = quoteWinArg(sshExe);
+    for (const auto& a : args) { cmd.push_back(L' '); cmd += quoteWinArg(a); }
+    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = inR; si.hStdOutput = outW; si.hStdError = errW;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end()); cmdBuf.push_back(L'\0');
+    HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{}; jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+    BOOL ok = CreateProcessW(sshExe.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
+    CloseHandle(outW); CloseHandle(errW); CloseHandle(inR);
+    if (!ok) {
+        CloseHandle(outR); CloseHandle(errR); CloseHandle(inW); if (hJob) CloseHandle(hJob);
+        res["error"] = "Failed launching ssh.exe"; return res;
+    }
+    if (hJob) {
+        AssignProcessToJobObject(hJob, pi.hProcess);
+        std::lock_guard<std::mutex> lk(g_remoteJobMu);
+        g_remoteActiveJob = hJob;
+        if (g_remoteCancelReq.load()) TerminateJobObject(hJob, 1);
+    }
+    ResumeThread(pi.hThread);
+    std::thread tIn([inW, stdinData]() {
+        size_t off = 0;
+        while (off < stdinData.size()) {
+            DWORD wr = 0, ch = (DWORD)std::min<size_t>(stdinData.size() - off, 65536);
+            if (!WriteFile(inW, stdinData.data() + off, ch, &wr, nullptr) || wr == 0) break;
+            off += wr;
+        }
+        CloseHandle(inW);
+    });
+    std::string outStr, errStr;
+    auto drain = [maxOutBytes](HANDLE h, std::string& dst, size_t cap) {
+        char buf[16384]; DWORD n = 0;
+        while (ReadFile(h, buf, sizeof(buf), &n, nullptr) && n > 0) {
+            if (dst.size() < cap) dst.append(buf, std::min<size_t>(n, cap - dst.size()));
+        }
+        CloseHandle(h);
+    };
+    std::thread tOut(drain, outR, std::ref(outStr), maxOutBytes);
+    std::thread tErr(drain, errR, std::ref(errStr), 1024 * 1024);
+    DWORD wr = WaitForSingleObject(pi.hProcess, timeoutMs);
+    if (wr == WAIT_TIMEOUT) {
+        if (hJob) TerminateJobObject(hJob, 1); else TerminateProcess(pi.hProcess, 1);
+    }
+    DWORD ec = 1; GetExitCodeProcess(pi.hProcess, &ec);
+    if (hJob) {
+        std::lock_guard<std::mutex> lk(g_remoteJobMu);
+        if (g_remoteActiveJob == hJob) g_remoteActiveJob = nullptr;
+    }
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    if (hJob) CloseHandle(hJob);
+    tIn.join(); tOut.join(); tErr.join();
+    res["ok"] = (wr == WAIT_OBJECT_0 && ec == 0 && !g_remoteCancelReq.load());
+    res["exitCode"] = (int)ec;
+    res["cancelled"] = g_remoteCancelReq.load();
+    res["stdout"] = std::move(outStr);
+    res["stderr"] = std::move(errStr);
+    return res;
+}
+
+static Json makeRemoteCompileError(const std::string& msg, const std::string& rootPath = "", const std::string& engine = "ssh", bool cancelled = false) {
+    Json res = Json::object();
+    res["ok"] = false; res["cancelled"] = cancelled; res["exitCode"] = -1; res["durationMs"] = 0.0;
+    res["engine"] = engine; res["rootPath"] = rootPath; res["pdfPath"] = ""; res["localPdfPath"] = "";
+    res["syncPdfPath"] = ""; res["cacheDir"] = ""; res["wroteBack"] = false; res["passes"] = 0; res["bibTool"] = "";
+    res["log"] = msg; res["error"] = msg;
+    Json ds = Json::array();
+    if (!cancelled) {
+        Json d = Json::object(); d["file"] = rootPath; d["line"] = 0; d["severity"] = "error"; d["message"] = msg;
+        ds.push(std::move(d));
+    }
+    res["diagnostics"] = std::move(ds);
+    return res;
+}
+
+Json remoteTestSsh(const std::string& host, int port, const std::string& remoteRoot, const std::string& engine) {
+    if (!isSafeSshHost(host)) return errJson("Invalid SSH host name");
+    if (port < 1 || port > 65535) return errJson("Invalid SSH port");
+    if (!isSafeRemoteRoot(remoteRoot)) return errJson("Invalid remote directory path");
+    std::string eng = isSafeRemoteEngine(engine) ? engine : "xelatex";
+    std::wstring sshExe = findTrustedSshExe();
+    if (sshExe.empty()) return errJson("Trusted OpenSSH client (ssh.exe) not found");
+
+    std::string remoteCmd = "command -v " + eng + " >/dev/null 2>&1 && test -d " + remoteDirExpr(remoteRoot) + " && echo TEXLINE_SSH_OK";
+    std::vector<std::wstring> args = {
+        L"-o", L"BatchMode=yes",
+        L"-o", L"ConnectTimeout=8",
+        L"-o", L"StrictHostKeyChecking=accept-new",
+        L"-p", std::to_wstring(port),
+        L"--", utf8ToWide(host), utf8ToWide(remoteCmd),
+    };
+    g_remoteCancelReq.store(false);
+    Json p = runSshCancellable(sshExe, args, "", 15000, 256 * 1024);
+    std::string out = p.get("stdout") ? p.get("stdout")->asString() : "";
+    std::string err = p.get("stderr") ? p.get("stderr")->asString() : "";
+    bool ok = p.get("ok") && p.get("ok")->asBool() && out.find("TEXLINE_SSH_OK") != std::string::npos;
+    Json res = Json::object();
+    res["ok"] = ok;
+    res["stdout"] = out;
+    res["stderr"] = err;
+    if (!ok) res["error"] = !err.empty() ? err : "SSH connection or remote engine/directory check failed";
+    return res;
+}
+
+Json remoteCompileSsh(const std::wstring& activeFile, const std::wstring& userDataDir, const std::string& host, int port,
+                      const std::string& remoteRoot, const std::string& engine, const std::string& syncMode) {
+    auto t0 = std::chrono::steady_clock::now();
+    std::string eng = isSafeRemoteEngine(engine) ? engine : "xelatex";
+    std::string engTag = "ssh:" + eng;
+    if (!isSafeSshHost(host)) return makeRemoteCompileError("Invalid SSH host name", wideToUtf8(activeFile), engTag);
+    if (port < 1 || port > 65535) return makeRemoteCompileError("Invalid SSH port", wideToUtf8(activeFile), engTag);
+    if (!isSafeRemoteRoot(remoteRoot)) return makeRemoteCompileError("Invalid remote directory path", wideToUtf8(activeFile), engTag);
+    if (activeFile.empty()) return makeRemoteCompileError("Save document before remote compile", "", engTag);
+
+    std::error_code ec;
+    fs::path fp(activeFile);
+    if (!fs::is_regular_file(fp, ec) || isReparsePoint(fp)) return makeRemoteCompileError("Active TeX file does not exist", wideToUtf8(activeFile), engTag);
+    std::wstring sshExe = findTrustedSshExe();
+    if (sshExe.empty()) return makeRemoteCompileError("Trusted OpenSSH client (ssh.exe) not found", wideToUtf8(activeFile), engTag);
+
+    std::wstring rootFile; std::string detectedEng;
+    detectRootAndEngine(activeFile, eng, rootFile, detectedEng);
+    fs::path activeDir = fs::weakly_canonical(fp.parent_path(), ec);
+    fs::path rootP(rootFile);
+    fs::path rootCanon = fs::weakly_canonical(rootP, ec);
+    // Confine detected root within the active file's directory tree so % !TEX root cannot upload outside the project
+    fs::path relCheck = rootCanon.lexically_relative(activeDir);
+    if (relCheck.empty() || relCheck.is_absolute() || relCheck.wstring().rfind(L"..", 0) == 0) {
+        rootP = fp;
+        rootCanon = fs::weakly_canonical(fp, ec);
+    }
+    fs::path workDir = rootP.parent_path();
+    std::string fileNameUtf8 = wideToUtf8(rootP.filename().wstring());
+    std::string stemUtf8 = wideToUtf8(rootP.stem().wstring());
+    if (fileNameUtf8.empty() || fileNameUtf8.find('/') != std::string::npos || fileNameUtf8.find('\\') != std::string::npos || fileNameUtf8[0] == '-') {
+        return makeRemoteCompileError("Unsafe filename for remote compile", wideToUtf8(rootP.wstring()), engTag);
+    }
+
+    fs::path cacheDir(resolveBuildCacheDirW(workDir.wstring(), userDataDir, !userDataDir.empty()));
+    if (!hasNoReparseInAncestors(cacheDir) || (fs::exists(cacheDir, ec) && isReparsePoint(cacheDir))) {
+        return makeRemoteCompileError("Refused symlinked local build cache", wideToUtf8(rootP.wstring()), engTag);
+    }
+    fs::create_directories(cacheDir, ec);
+    if (ec || isReparsePoint(cacheDir)) return makeRemoteCompileError("Cannot create local private cache directory", wideToUtf8(rootP.wstring()), engTag);
+
+    g_remoteCancelReq.store(false);
+    auto baseSshArgs = [&](const std::string& remoteCmd) {
+        return std::vector<std::wstring>{
+            L"-o", L"BatchMode=yes", L"-o", L"ConnectTimeout=8", L"-o", L"StrictHostKeyChecking=accept-new",
+            L"-p", std::to_wstring(port), L"--", utf8ToWide(host), utf8ToWide(remoteCmd),
+        };
+    };
+
+    std::string dirExpr = remoteDirExpr(remoteRoot);
+    static std::atomic<uint32_t> jobSeq{0};
+    std::string jobId = "texline-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()) + "-" + std::to_string(++jobSeq);
+    std::string remoteOutDir = "/tmp/" + jobId + "-out";
+    std::string remoteWorkExpr = dirExpr;
+    std::string cleanupCmd = "rm -rf " + posixSingleQuote(remoteOutDir);
+
+    if (syncMode == "scp-upload") {
+        std::string remoteSrcDir = "/tmp/" + jobId + "-src";
+        cleanupCmd += " " + posixSingleQuote(remoteSrcDir);
+        Json mk = runSshCancellable(sshExe, baseSshArgs("mkdir -p " + posixSingleQuote(remoteSrcDir) + " " + posixSingleQuote(remoteOutDir)), "", 15000, 64 * 1024);
+        if (mk.get("cancelled")->asBool()) return makeRemoteCompileError("Remote compile cancelled", wideToUtf8(rootP.wstring()), engTag, true);
+        if (!mk.get("ok")->asBool()) return makeRemoteCompileError("Failed creating remote scratch dir: " + mk.get("stderr")->asString(), wideToUtf8(rootP.wstring()), engTag);
+
+        // Stream validated project text sources directly via ssh stdin (zero scp shell injection / globbing!)
+        std::vector<fs::path> uploadFiles = {rootP};
+        for (const auto& entry : fs::directory_iterator(workDir, fs::directory_options::skip_permission_denied, ec)) {
+            if (ec || uploadFiles.size() >= 64) break;
+            if (!entry.is_regular_file(ec) || isReparsePoint(entry.path()) || entry.path() == rootP) continue;
+            std::wstring ext = entry.path().extension().wstring();
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+            if (ext == L".tex" || ext == L".bib" || ext == L".sty" || ext == L".cls" || ext == L".bst") {
+                uploadFiles.push_back(entry.path());
+            }
+        }
+        for (const auto& uf : uploadFiles) {
+            std::string fbytes;
+            if (!readAllBytes(uf, fbytes, 16ULL * 1024ULL * 1024ULL)) continue;
+            std::string uName = wideToUtf8(uf.filename().wstring());
+            if (uName.find('/') != std::string::npos || uName.find('\\') != std::string::npos) continue;
+            Json up = runSshCancellable(sshExe, baseSshArgs("cat > " + posixSingleQuote(remoteSrcDir + "/" + uName)), fbytes, 30000, 64 * 1024);
+            if (up.get("cancelled")->asBool()) {
+                runSshCancellable(sshExe, baseSshArgs(cleanupCmd), "", 8000, 16 * 1024);
+                return makeRemoteCompileError("Remote compile cancelled", wideToUtf8(rootP.wstring()), engTag, true);
+            }
+            if (!up.get("ok")->asBool()) {
+                runSshCancellable(sshExe, baseSshArgs(cleanupCmd), "", 8000, 16 * 1024);
+                return makeRemoteCompileError("Failed uploading " + uName + ": " + up.get("stderr")->asString(), wideToUtf8(rootP.wstring()), engTag);
+            }
+        }
+        remoteWorkExpr = posixSingleQuote(remoteSrcDir);
+    }
+
+    // Never execute untrusted .latexmkrc (-norc) and always isolate output under /tmp (never polluting shared cloud dir!)
+    std::string buildCmd = (eng == "latexmk")
+        ? ("latexmk -norc -pdf -synctex=1 -interaction=nonstopmode -file-line-error -outdir=" + posixSingleQuote(remoteOutDir) + " " + posixSingleQuote(fileNameUtf8))
+        : (eng + " -synctex=1 -interaction=nonstopmode -file-line-error -output-directory=" + posixSingleQuote(remoteOutDir) + " " + posixSingleQuote(fileNameUtf8));
+    std::string fullRemote = "mkdir -p " + posixSingleQuote(remoteOutDir) + " && cd " + remoteWorkExpr + " && " + buildCmd;
+    Json proc = runSshCancellable(sshExe, baseSshArgs(fullRemote), "", 120000, 4ULL * 1024ULL * 1024ULL);
+    bool wasCancelled = proc.get("cancelled") && proc.get("cancelled")->asBool();
+    std::string logText = (proc.get("stdout") ? proc.get("stdout")->asString() : "") + "\n" + (proc.get("stderr") ? proc.get("stderr")->asString() : "");
+    int exitCode = proc.get("exitCode") ? proc.get("exitCode")->asInt(-1) : -1;
+
+    fs::path localPdf = cacheDir / (rootP.stem().wstring() + L".pdf");
+    fs::path localSync = cacheDir / (rootP.stem().wstring() + L".synctex.gz");
+    bool downloadedPdf = false;
+    if (!wasCancelled && exitCode == 0) {
+        Json dlPdf = runSshCancellable(sshExe, baseSshArgs("cat " + posixSingleQuote(remoteOutDir + "/" + stemUtf8 + ".pdf")), "", 45000, 64ULL * 1024ULL * 1024ULL);
+        std::string pdfBytes = dlPdf.get("stdout") ? dlPdf.get("stdout")->asString() : "";
+        if (dlPdf.get("ok")->asBool() && pdfBytes.size() >= 8 && pdfBytes.rfind("%PDF-", 0) == 0) {
+            std::string wrErr;
+            if (writeBytesAtomicUnique(localPdf, pdfBytes, wrErr)) {
+                downloadedPdf = true;
+                // Snapshot exact local source that matches this remote compile
+                copyFileAtomicWithRetry(rootP.wstring(), (cacheDir / (rootP.stem().wstring() + L".built-source.tex")).wstring());
+                Json dlSync = runSshCancellable(sshExe, baseSshArgs("cat " + posixSingleQuote(remoteOutDir + "/" + stemUtf8 + ".synctex.gz")), "", 20000, 32ULL * 1024ULL * 1024ULL);
+                std::string syncBytes = dlSync.get("stdout") ? dlSync.get("stdout")->asString() : "";
+                if (dlSync.get("ok")->asBool() && syncBytes.size() >= 10) {
+                    writeBytesAtomicUnique(localSync, syncBytes, wrErr);
+                } else {
+                    // Remove stale local synctex so old mappings never pair with new PDF
+                    DeleteFileW(localSync.c_str());
+                }
+            } else {
+                logText += "\n[local commit failed] " + wrErr;
+            }
+        } else {
+            logText += "\n[remote pdf download failed] " + (dlPdf.get("stderr") ? dlPdf.get("stderr")->asString() : "");
+        }
+    }
+    // Best-effort cleanup of remote /tmp job directories
+    if (!g_remoteCancelReq.load()) runSshCancellable(sshExe, baseSshArgs(cleanupCmd), "", 8000, 16 * 1024);
+
+    int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    auto diags = parseTexDiagnostics(logText, wideToUtf8(rootP.wstring()));
+    Json dArr = Json::array();
+    for (const auto& d : diags) {
+        Json it = Json::object();
+        it["file"] = d.file; it["line"] = d.line; it["severity"] = d.severity; it["message"] = d.message;
+        dArr.push(std::move(it));
+    }
+    Json res = Json::object();
+    res["ok"] = (!wasCancelled && exitCode == 0 && downloadedPdf);
+    res["cancelled"] = wasCancelled;
+    res["exitCode"] = exitCode;
+    res["durationMs"] = (double)ms;
+    res["engine"] = engTag;
+    res["rootPath"] = wideToUtf8(rootP.wstring());
+    res["pdfPath"] = downloadedPdf ? wideToUtf8(localPdf.wstring()) : "";
+    res["localPdfPath"] = downloadedPdf ? wideToUtf8(localPdf.wstring()) : "";
+    res["syncPdfPath"] = wideToUtf8((workDir / (rootP.stem().wstring() + L".pdf")).wstring());
+    res["cacheDir"] = wideToUtf8(cacheDir.wstring());
+    res["wroteBack"] = false;
+    res["passes"] = 1;
+    res["bibTool"] = "";
+    res["log"] = std::move(logText);
+    res["diagnostics"] = std::move(dArr);
+    if (!res["ok"].asBool()) res["error"] = wasCancelled ? "Remote compile cancelled" : "Remote SSH compile failed";
+    return res;
 }
 
 Json httpRequestJson(const std::wstring& host, int port, bool useHttps, const std::wstring& method,
@@ -921,13 +1625,16 @@ Json collabWriteFileBase64(const std::wstring& docDir, const std::string& relPat
 }
 
 Json collabRunSnapshotLatexdiff(const TexToolchain& tc, const std::wstring& workDir, const std::string& rootRelPath,
-                                const Json& oldFilesArr, const Json& newFilesArr, const std::string& engine) {
+                                const Json& oldFilesArr, const Json& newFilesArr, const std::string& engine,
+                                const std::wstring& userDataDir, bool isolateCache) {
     if (workDir.empty() || !isSafeProjectRelPath(rootRelPath)) return errJson("Invalid snapshot diff target");
     std::wstring diffExe = findBinary(L"latexdiff.exe", tc.binDir);
     if (diffExe.empty()) diffExe = findBinary(L"latexdiff.bat", tc.binDir);
     if (diffExe.empty()) return errJson("latexdiff executable not found in TeX Live");
-    std::error_code ec; fs::path wDir(workDir), cacheRoot = wDir / L".texline-cache";
-    if (!fs::is_directory(wDir, ec) || !hasNoReparseInAncestors(wDir) || !hasNoReparseInAncestors(cacheRoot)) return errJson("Invalid workspace or cache directory");
+    std::error_code ec; fs::path wDir(workDir);
+    bool usePrivate = isolateCache && !userDataDir.empty();
+    fs::path cacheRoot = usePrivate ? fs::path(resolveBuildCacheDirW(wDir.wstring(), userDataDir, true)) : (wDir / L".texline-cache");
+    if (!fs::is_directory(wDir, ec) || !hasNoReparseInAncestors(wDir) || (fs::exists(cacheRoot, ec) && !hasNoReparseInAncestors(cacheRoot))) return errJson("Invalid workspace or cache directory");
 
     static std::atomic<uint32_t> snapSeq{0};
     std::string tag = "snap-diff-" + std::to_string(GetTickCount64()) + "-" + std::to_string(++snapSeq);

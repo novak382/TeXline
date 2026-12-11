@@ -1,14 +1,14 @@
 import {
-  bridge, AppInitPayload, AppSettings, CustomCommandSpec, DEFAULT_SETTINGS,
-  CompileDoneEvent, Diagnostic, PreloadedDoc, ProjectEntry, WindowBounds,
+  bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS,
+  CompileDoneEvent, Diagnostic, PreloadedDoc, ProjectEntry, SyncFolderInfo, SyncProjectPolicy, WindowBounds,
 } from './bridge/nativeBridge';
 import { LatexEditorController, OutlineHeading, LabelAnchor, EditorBufferSnapshot } from './editor/latexEditor';
 import { AmbientContextChipController, ContextActionKind } from './editor/contextChips';
 import { parseBibPeekEntries, BibPeekEntry, resolveLabelInText, ResolvedLabelTarget } from './editor/hoverPeek';
 import { findMathAtCursorInDoc, setDynamicKatexMacros } from './editor/mathPreview';
-import { escHtml, mountModal, qs } from './ui/dom';
+import { createModalShell, escHtml, mountModal, qs } from './ui/dom';
 import { applyAppearanceToDocument } from './ui/appearanceRuntime';
-import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
+import { monoIcon, playCloudIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
 import { Lang, tr, explainTexDiagnostic } from './ui/i18n';
 
 import type { SettingsModalController, SettingsTabId } from './ui/settingsModal';
@@ -29,7 +29,7 @@ const formatEngineLabel = (eng: string, l: Lang): string =>
 const ICONS = {
   doc: monoIcon('doc', 'doc-icon'), sidebar: monoIcon('sidebar'), search: monoIcon('search'),
   chevron: monoIcon('chevron', 'tiny-chev'), dualPane: monoIcon('dualPane'), more: monoIcon('more'),
-  play: playIcon, stop: stopIcon,
+  play: playIcon, playCloud: playCloudIcon, stop: stopIcon,
   min: `<svg viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6"/></svg>`,
   max: `<svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="0.8"/></svg>`,
   restore: `<svg viewBox="0 0 12 12"><rect x="2" y="3.5" width="6.2" height="6.2" rx="0.7"/><path d="M4.2 3.5V2.2h5.6v5.6H8.5"/></svg>`,
@@ -63,7 +63,12 @@ export interface OpenBuffer {
   lastKnownMtime: number; lastKnownSha256: string; lastKnownHasBom: boolean;
   diagnostics: Diagnostic[]; lspDiagnostics: Diagnostic[]; currentPdfPath: string;
   dirtySinceCompile: boolean; lastExternalSyncSnapshot: ExternalSyncSnapshot | null;
-  scopedHeading: OutlineHeading | null; isDropboxDoc: boolean;
+  scopedHeading: OutlineHeading | null;
+  isDropboxDoc: boolean; syncProvider: string; dropboxWriteBack: boolean;
+  syncIncludeSynctex: boolean; followSyncPdf: boolean;
+  localBuiltPdfPath: string; syncedPdfPath: string; pendingPublish: boolean;
+  lastCompileRootPath: string; fullCompileLog: string;
+  dirtyExtState: { add: number; del: number } | null;
 }
 
 class TeXEditorApp {
@@ -104,7 +109,19 @@ class TeXEditorApp {
   private activeCompileVersion = -1;
   private beamerPausedByFocus = false;
   private isDropboxDoc = false;
+  private syncProvider = '';
   private dropboxWriteBack = false;
+  private syncIncludeSynctex = false;
+  private followSyncPdf = false;
+  private localBuiltPdfPath = '';
+  private syncedPdfPath = '';
+  private pendingPublish = false;
+  private lastCompileRootPath = '';
+  private dirtyExtState: { add: number; del: number } | null = null;
+  private conflictCopies: ConflictCopyEntry[] = [];
+  private activeConflictBanner: ConflictCopyEntry | null = null;
+  private conflictDismissedPaths = new Set<string>();
+  private externalBannerMode: 'dirty-ext' | 'conflict-copy' = 'dirty-ext';
   private dirtySinceCompile = false;
   private lastDirtyUiState: boolean | null = null;
   private sidebarDirty = false;
@@ -144,7 +161,7 @@ class TeXEditorApp {
   private menuTriggerBtn!: HTMLButtonElement; private maxBtn!: HTMLButtonElement; private focusMaxBtn!: HTMLButtonElement;
   private externalBannerEl!: HTMLElement; private statusDiffBtn!: HTMLButtonElement;
   private statusReviewBtn!: HTMLButtonElement; private statusAgentBtn!: HTMLButtonElement;
-  private statusWordCountBtn!: HTMLButtonElement; private statusSepLeft!: HTMLElement;
+  private statusWordCountBtn!: HTMLButtonElement; private statusPublishBtn!: HTMLButtonElement; private statusSepLeft!: HTMLElement;
   private statusMsgEl!: HTMLElement; private statusEngineBtn!: HTMLButtonElement; private statusPosEl!: HTMLElement;
   private wordCountTimer: number | null = null;
   private snippetPackSyncSeq = 0;
@@ -393,6 +410,32 @@ class TeXEditorApp {
       if (ev?.line) this.editor.jumpToLine(ev.line, true);
     });
     bridge.on('editor.requestCompile', () => void this.compileCurrentFile());
+    bridge.on('editor.requestPublishPdf', (ev?: { localPdfPath?: string }) => {
+      if (ev?.localPdfPath && this.localBuiltPdfPath && ev.localPdfPath.toLowerCase() !== this.localBuiltPdfPath.toLowerCase()) {
+        this.showToast(this.lang === 'en' ? 'Switch to the matching editor tab before publishing' : '请先切回对应源码标签页后再发布');
+        return;
+      }
+      void this.publishCurrentPdf();
+    });
+    bridge.on('editor.requestPdfSource', async (ev: { source?: 'local' | 'sync' }) => {
+      if (!ev?.source) return;
+      const target = ev.source === 'sync' ? this.syncedPdfPath : this.localBuiltPdfPath;
+      if (!target) {
+        this.showToast(ev.source === 'sync'
+          ? (this.lang === 'en' ? 'No synced PDF in folder yet' : '同步目录中尚无已发布 PDF')
+          : (this.lang === 'en' ? 'Compile locally first' : '请先在本机编译生成预览 PDF'));
+        return;
+      }
+      this.followSyncPdf = (ev.source === 'sync');
+      this.saveSyncPolicyForCurrentDir({ followSyncPdf: this.followSyncPdf });
+      this.currentPdfPath = target;
+      this.syncActiveBufferMeta(false);
+      await this.openSeparatePdfWindow(false);
+    });
+    bridge.on('file.conflictDetected', (ev: { path?: string; name?: string }) => {
+      if (!ev?.path || !this.currentFilePath) return;
+      void this.checkConflictCopiesForActiveDoc();
+    });
     bridge.on('editor.openSettings', (ev: { tab?: SettingsTabId }) => void this.openSettings(ev?.tab || 'general'));
     bridge.on('settings.updated', (next: Partial<AppSettings>) => {
       const langChanged = next.language && next.language !== this.settings.language;
@@ -445,7 +488,11 @@ class TeXEditorApp {
     return this.texlab;
   }
 
-  private getDocDir(): string { return this.currentFilePath ? this.currentFilePath.replace(/[\\/][^\\/]+$/, '') : ''; }
+  private getDocDir(): string {
+    if (!this.currentFilePath) return '';
+    const d = this.currentFilePath.replace(/[\\/][^\\/]+$/, '');
+    return /^[a-zA-Z]:$/.test(d) ? `${d}\\` : d;
+  }
   private getDocRelPath(): string {
     const dir = this.getDocDir();
     if (!this.currentFilePath) return 'untitled.tex';
@@ -563,6 +610,7 @@ class TeXEditorApp {
           <div class="status-group"><span id="status-msg">就绪</span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
           <div class="status-group">
             <button class="status-btn" id="status-wordcount-btn" style="display:none"></button>
+            <button class="status-btn" id="status-publish-btn" style="display:none">待发布</button>
             <button class="status-btn" id="status-review-btn">审阅</button><button class="status-btn" id="status-agent-btn">AI</button>
             <span class="status-sep" id="status-sep-left" aria-hidden="true"></span><button class="status-btn" id="status-engine-btn">自动</button>
             <span class="status-sep" aria-hidden="true"></span><span id="status-pos">行 1 / 1</span>
@@ -598,10 +646,11 @@ class TeXEditorApp {
     this.menuTriggerBtn = $('btn-main-menu'); this.maxBtn = $('win-max'); this.focusMaxBtn = $('focus-win-max');
     this.externalBannerEl = $('external-banner'); this.sidebarEl = $('sidebar'); this.bindNormalSidebarRefs();
     this.statusMsgEl = $('status-msg'); this.statusDiffBtn = $('status-diff-btn');
-    this.statusWordCountBtn = $('status-wordcount-btn'); this.statusSepLeft = $('status-sep-left');
+    this.statusWordCountBtn = $('status-wordcount-btn'); this.statusPublishBtn = $('status-publish-btn'); this.statusSepLeft = $('status-sep-left');
     this.statusReviewBtn = $('status-review-btn'); this.statusAgentBtn = $('status-agent-btn');
     this.statusEngineBtn = $('status-engine-btn'); this.statusPosEl = $('status-pos');
     this.statusWordCountBtn.addEventListener('click', () => void this.openWordCountModal());
+    this.statusPublishBtn.addEventListener('click', () => void this.publishCurrentPdf());
     this.diagDrawerEl = $('diag-drawer'); this.diagBodyEl = $('diag-body');
     this.focusTopbarEl = $('focus-topbar'); this.focusFileSlotEl = $('focus-file-slot');
     this.focusIslandDirtyEl = $('focus-island-dirty'); this.focusIslandSepEl = $('focus-island-sep');
@@ -696,6 +745,7 @@ class TeXEditorApp {
     setTip(document.getElementById('focus-menu-btn')!, tr(l, 'menuMoreTitle'), true);
     setTip(document.getElementById('focus-island-pill')!, tr(l, 'focusPillTitle'));
     for (const [id, k] of [['ext-banner-text', 'extBannerText'], ['btn-ext-merge', 'extMerge'], ['btn-ext-keep', 'extKeep'], ['btn-ext-reload', 'extReload'], ['btn-scope-reset', 'scopeReset'], ['diag-tab-issues', 'diagIssues'], ['diag-tab-log', 'diagLog'], ['diag-close', 'diagClose']] as const) setT(id, k);
+    this.renderExternalBanner();
     this.focusErrBtn.textContent = tr(l, 'focusErrHint');
     this.statusEngineBtn.textContent = formatEngineLabel(this.settings.preferredEngine, l);
     this.statusReviewBtn.title = l === 'en' ? 'Review & Collaboration (Ctrl+Shift+R)' : '审阅与协作 (Ctrl+Shift+R)';
@@ -743,8 +793,13 @@ class TeXEditorApp {
     this.statusDiffBtn.addEventListener('click', () => void this.openLastExternalSyncReview());
     this.menuTriggerBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openMainMenu(ev.currentTarget as HTMLElement, true); });
 
-    // External change banner
+    // External change / sync conflict copy banner
     on('btn-ext-merge', 'click', async () => {
+      if (this.externalBannerMode === 'conflict-copy' && this.activeConflictBanner) {
+        const entry = this.activeConflictBanner;
+        await this.openConflictCopyMerge(entry);
+        return;
+      }
       if (!this.currentFilePath || !bridge.isNative) return;
       const targetPath = this.currentFilePath, openVer = this.editor.getDocVersion();
       const rd = await bridge.invoke<PreloadedDoc>('file.read', { path: targetPath }).catch(() => null);
@@ -757,18 +812,26 @@ class TeXEditorApp {
           if (targetPath !== this.currentFilePath) return;
           if (this.editor.getDocVersion() !== openVer) { this.showToast(this.lang === 'en' ? 'Document edited while modal was open; reopen merge' : '合并期间文档已变化，请重新打开审核'); return; }
           if (merged !== this.editor.getText()) this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged);
-          this.applyDiskMeta(rd); this.syncActiveBufferMeta(false); this.externalBannerEl.classList.remove('visible');
+          this.applyDiskMeta(rd); this.dirtyExtState = null; this.syncActiveBufferMeta(false); this.renderExternalBanner();
         },
       });
     });
     on('btn-ext-keep', 'click', async () => {
-      this.externalBannerEl.classList.remove('visible');
+      if (this.externalBannerMode === 'conflict-copy' && this.activeConflictBanner) {
+        this.conflictDismissedPaths.add(this.activeConflictBanner.path.toLowerCase());
+        this.activeConflictBanner = null;
+        this.renderExternalBanner();
+        return;
+      }
+      this.dirtyExtState = null;
+      this.renderExternalBanner();
       if (!this.currentFilePath || !bridge.isNative) return;
       const p = this.currentFilePath, rd = await bridge.invoke<PreloadedDoc>('file.read', { path: p }).catch(() => null);
       if (rd && p === this.currentFilePath) { this.applyDiskMeta(rd); this.syncActiveBufferMeta(false); }
     });
     on('btn-ext-reload', 'click', async () => {
-      this.externalBannerEl.classList.remove('visible');
+      this.dirtyExtState = null;
+      this.renderExternalBanner();
       if (!this.currentFilePath || !bridge.isNative) return;
       const gen = this.docGeneration, ver = this.editor.getDocVersion(), p = this.currentFilePath;
       const rd = await bridge.invoke<PreloadedDoc>('file.read', { path: p }).catch(() => null);
@@ -821,7 +884,7 @@ class TeXEditorApp {
       'f': () => void this.openFindBar(false), 'h': () => void this.openFindBar(true),
       's': () => void this.saveCurrentFile(), 'o': () => void this.openFileDialog(),
       'n': () => void this.newDocument(false), 'w': () => void this.closeBuffer(),
-      't': () => void this.compileCurrentFile(), ',': () => void this.openSettings('general'),
+      't': () => void this.compileCurrentFile(), 'shift+t': () => void this.publishCurrentPdf(), ',': () => void this.openSettings('general'),
       "'": () => void this.triggerForwardSync(),
       'shift+f': () => this.setFocusMode(!this.focusMode), 'shift+r': () => void this.toggleCollabDrawer(),
       'shift+a': () => void this.toggleAgentDrawer(), 'shift+l': () => void this.openPreflightCheck(),
@@ -842,7 +905,10 @@ class TeXEditorApp {
         if (this.focusMode && this.focusBarVisible) return this.setFocusBarVisible(false);
       }
       if (ev.key === 'F11') { ev.preventDefault(); this.setFocusMode(!this.focusMode); return; }
-      if (ev.ctrlKey && ev.key === 'Tab') { ev.preventDefault(); this.cycleBuffer(ev.shiftKey ? -1 : 1); return; }
+      if (ev.ctrlKey && ev.key === 'Tab') {
+        if (document.querySelector('body > .modal-backdrop.visible')) return;
+        ev.preventDefault(); this.cycleBuffer(ev.shiftKey ? -1 : 1); return;
+      }
       if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && this.focusMode) { this.setFocusBarVisible(!this.focusBarVisible); return; }
       if (ev.ctrlKey || ev.metaKey) {
         const sig = `${ev.shiftKey ? 'shift+' : ''}${ev.altKey ? 'alt+' : ''}${ev.key.toLowerCase()}`;
@@ -940,13 +1006,18 @@ class TeXEditorApp {
 
   private syncStatusChromeVisibility(): void {
     const showWc = this.isExtEnabled('wordCount');
+    const showPub = Boolean(this.isDropboxDoc && this.pendingPublish && this.localBuiltPdfPath);
     const hasPendingRev = (this.lastReviewCounts.comments + this.lastReviewCounts.changes) > 0;
     const showRev = Boolean(this.settings.showStatusReview) || hasPendingRev;
     const showAi = Boolean(this.settings.showStatusAi);
     if (this.statusWordCountBtn) this.statusWordCountBtn.style.display = showWc ? '' : 'none';
+    if (this.statusPublishBtn) {
+      this.statusPublishBtn.textContent = tr(this.lang, 'statusPublishPending');
+      this.statusPublishBtn.style.display = showPub ? '' : 'none';
+    }
     if (this.statusReviewBtn) this.statusReviewBtn.style.display = showRev ? '' : 'none';
     if (this.statusAgentBtn) this.statusAgentBtn.style.display = showAi ? '' : 'none';
-    if (this.statusSepLeft) this.statusSepLeft.style.display = (showWc || showRev || showAi) ? '' : 'none';
+    if (this.statusSepLeft) this.statusSepLeft.style.display = (showWc || showPub || showRev || showAi) ? '' : 'none';
   }
 
   private scheduleWordCountUpdate(immediate = false): void {
@@ -1215,7 +1286,11 @@ class TeXEditorApp {
     return {
       id: `buf-${this.nextBufferSeq++}`, filePath: '', untitledSeq: this.nextUntitledSeq++, stateSnap: null,
       lastKnownMtime: 0, lastKnownSha256: '', lastKnownHasBom: false, diagnostics: [], lspDiagnostics: [],
-      currentPdfPath: '', dirtySinceCompile: false, lastExternalSyncSnapshot: null, scopedHeading: null, isDropboxDoc: false,
+      currentPdfPath: '', dirtySinceCompile: false, lastExternalSyncSnapshot: null, scopedHeading: null,
+      isDropboxDoc: false, syncProvider: '', dropboxWriteBack: false,
+      syncIncludeSynctex: Boolean(this.settings.syncIncludeSynctexDefault), followSyncPdf: false,
+      localBuiltPdfPath: '', syncedPdfPath: '', pendingPublish: false,
+      lastCompileRootPath: '', fullCompileLog: '', dirtyExtState: null,
     };
   }
   private getActiveBuffer(): OpenBuffer | null { return this.openBuffers.find((b) => b.id === this.activeBufferId) || null; }
@@ -1233,7 +1308,11 @@ class TeXEditorApp {
       filePath: this.currentFilePath, lastKnownMtime: this.lastKnownMtime, lastKnownSha256: this.lastKnownSha256,
       lastKnownHasBom: this.lastKnownHasBom, diagnostics: this.diagnostics, lspDiagnostics: this.lspDiagnostics,
       currentPdfPath: this.currentPdfPath, dirtySinceCompile: this.dirtySinceCompile,
-      lastExternalSyncSnapshot: this.lastExternalSyncSnapshot, scopedHeading: this.scopedHeading, isDropboxDoc: this.isDropboxDoc,
+      lastExternalSyncSnapshot: this.lastExternalSyncSnapshot, scopedHeading: this.scopedHeading,
+      isDropboxDoc: this.isDropboxDoc, syncProvider: this.syncProvider, dropboxWriteBack: this.dropboxWriteBack,
+      syncIncludeSynctex: this.syncIncludeSynctex, followSyncPdf: this.followSyncPdf,
+      localBuiltPdfPath: this.localBuiltPdfPath, syncedPdfPath: this.syncedPdfPath, pendingPublish: this.pendingPublish,
+      lastCompileRootPath: this.lastCompileRootPath, fullCompileLog: this.fullCompileLog, dirtyExtState: this.dirtyExtState,
     });
     if (captureEditor && this.editor) cur.stateSnap = this.editor.captureBufferState();
   }
@@ -1276,13 +1355,24 @@ class TeXEditorApp {
     this.closePopovers();
     const gen = ++this.docGeneration;
     this.activeBufferId = target.id;
+    const docDir = target.filePath ? target.filePath.replace(/[\\/][^\\/]+$/, '') : '';
+    const normDocDir = /^[a-zA-Z]:$/.test(docDir) ? `${docDir}\\` : docDir;
+    const livePolicy = target.isDropboxDoc && normDocDir ? this.loadSyncPolicyForDir(normDocDir) : null;
     Object.assign(this, {
       currentFilePath: target.filePath, lastKnownMtime: target.lastKnownMtime, lastKnownSha256: target.lastKnownSha256,
       lastKnownHasBom: target.lastKnownHasBom, diagnostics: target.diagnostics, lspDiagnostics: target.lspDiagnostics,
       currentPdfPath: target.currentPdfPath, dirtySinceCompile: target.dirtySinceCompile,
-      lastExternalSyncSnapshot: target.lastExternalSyncSnapshot, isDropboxDoc: target.isDropboxDoc, lastCompileResult: null,
+      lastExternalSyncSnapshot: target.lastExternalSyncSnapshot,
+      isDropboxDoc: target.isDropboxDoc, syncProvider: target.syncProvider,
+      dropboxWriteBack: livePolicy ? (livePolicy.mode === 'auto-writeback') : target.dropboxWriteBack,
+      syncIncludeSynctex: livePolicy ? Boolean(livePolicy.includeSynctex) : target.syncIncludeSynctex,
+      followSyncPdf: livePolicy ? Boolean(livePolicy.followSyncPdf) : target.followSyncPdf,
+      localBuiltPdfPath: target.localBuiltPdfPath, syncedPdfPath: target.syncedPdfPath, pendingPublish: target.pendingPublish,
+      lastCompileRootPath: target.lastCompileRootPath || '', fullCompileLog: target.fullCompileLog || '',
+      dirtyExtState: target.dirtyExtState || null,
+      conflictCopies: [], activeConflictBanner: null, externalBannerMode: 'dirty-ext', lastCompileResult: null,
     });
-    this.externalBannerEl.classList.remove('visible');
+    this.renderExternalBanner();
     this.statusDiffBtn.style.display = this.lastExternalSyncSnapshot ? 'inline-flex' : 'none';
     this.pdfBtn.classList.toggle('is-stale', this.dirtySinceCompile && Boolean(this.currentPdfPath));
     const errN = this.diagnostics.filter((d) => d.severity === 'error').length;
@@ -1297,9 +1387,11 @@ class TeXEditorApp {
     if (target.stateSnap) { this.editor.restoreBufferState(target.stateSnap); target.stateSnap = null; } else this.editor.resetDocument('', false);
     this.setSectionScope(target.scopedHeading); this.applyCombinedDiagnostics();
     if (bridge.isNative) {
-      bridge.invoke('file.watch', { path: this.currentFilePath }).catch(() => {});
+      bridge.invoke('file.watch', { path: this.currentFilePath, isSync: this.isDropboxDoc }).catch(() => {});
       bridge.invoke('window.notifyPdfStale', { stale: this.dirtySinceCompile && Boolean(this.currentPdfPath) }).catch(() => {});
     }
+    this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility(); this.pushPdfSyncMeta();
+    if (this.currentFilePath && this.isDropboxDoc) void this.checkConflictCopiesForActiveDoc();
     this.updateDirtyUi(this.editor.isDirty(), true); this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.renderBufferTabs();
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
     this.snippetPackSyncSeq++;
@@ -1407,7 +1499,16 @@ class TeXEditorApp {
     else if (curBuf) { if (!(await this.confirmDiscardDirtyIfNeeded())) return; curBuf.filePath = ''; curBuf.stateSnap = null; }
     this.docGeneration++;
     if (bridge.isNative) bridge.invoke('file.watch', { path: '' }).catch(() => {});
-    Object.assign(this, { currentFilePath: '', currentPdfPath: '', lastKnownMtime: 0, lastKnownSha256: '', lastKnownHasBom: false, diagnostics: [], lspDiagnostics: [], lastCompileResult: null, lastExternalSyncSnapshot: null, isDropboxDoc: false, dirtySinceCompile: false });
+    Object.assign(this, {
+      currentFilePath: '', currentPdfPath: '', lastKnownMtime: 0, lastKnownSha256: '', lastKnownHasBom: false,
+      diagnostics: [], lspDiagnostics: [], lastCompileResult: null, lastExternalSyncSnapshot: null,
+      isDropboxDoc: false, syncProvider: '', dropboxWriteBack: false,
+      syncIncludeSynctex: Boolean(this.settings.syncIncludeSynctexDefault), followSyncPdf: false,
+      localBuiltPdfPath: '', syncedPdfPath: '', pendingPublish: false,
+      lastCompileRootPath: '', fullCompileLog: '', dirtyExtState: null,
+      conflictCopies: [], activeConflictBanner: null, externalBannerMode: 'dirty-ext', dirtySinceCompile: false,
+    });
+    this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility(); this.renderExternalBanner();
     this.statusDiffBtn.style.display = 'none'; this.externalBannerEl.classList.remove('visible');
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.pdfBtn.classList.remove('is-stale');
     this.setSectionScope(null); this.editor.resetDocument('', false); this.syncActiveBufferMeta(false);
@@ -1484,15 +1585,30 @@ class TeXEditorApp {
   private async finishFileHydration(filePath: string, content: string, existingPdf: string, gen: number, boundsAlreadyApplied = false): Promise<void> {
     if (gen !== this.docGeneration) return;
     const layoutSnap = this.layoutActionSeq;
-    bridge.invoke('file.watch', { path: filePath }).catch(() => {});
+    const docDir = filePath.replace(/[\\/][^\\/]+$/, '');
     const [projEntries, dbx] = await Promise.all([
-      bridge.invoke<ProjectEntry[]>('project.listFiles', { dir: filePath.replace(/[\\/][^\\/]+$/, '') }).catch(() => []),
-      bridge.invoke<{ isDropbox: boolean }>('file.isDropboxPath', { path: filePath }).catch(() => ({ isDropbox: false })),
+      bridge.invoke<ProjectEntry[]>('project.listFiles', { dir: docDir }).catch(() => []),
+      bridge.invoke<SyncFolderInfo>('file.isDropboxPath', { path: filePath, customDirs: this.settings.syncCustomDirs || [] }).catch(() => ({ isDropbox: false, isSync: false, provider: '', rootDir: '' })),
     ]);
     if (gen !== this.docGeneration) return;
-    this.projectEntries = projEntries; this.isDropboxDoc = Boolean(dbx?.isDropbox);
+    this.projectEntries = projEntries;
+    this.isDropboxDoc = Boolean(dbx?.isSync ?? dbx?.isDropbox);
+    this.syncProvider = dbx?.provider || '';
+    const policy = this.loadSyncPolicyForDir(docDir);
+    this.dropboxWriteBack = this.isDropboxDoc ? (policy.mode === 'auto-writeback') : false;
+    this.syncIncludeSynctex = policy.includeSynctex ?? Boolean(this.settings.syncIncludeSynctexDefault);
+    this.followSyncPdf = Boolean(policy.followSyncPdf);
+    this.localBuiltPdfPath = '';
+    this.syncedPdfPath = existingPdf || '';
+    this.pendingPublish = false;
+    this.conflictCopies = [];
+    this.activeConflictBanner = null;
+    this.externalBannerMode = 'dirty-ext';
+    bridge.invoke('file.watch', { path: filePath, isSync: this.isDropboxDoc }).catch(() => {});
     this.dirtySinceCompile = false; this.pdfBtn.classList.remove('is-stale'); this.currentPdfPath = existingPdf || '';
+    this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility(); this.pushPdfSyncMeta();
     this.syncActiveBufferMeta(false);
+    if (this.isDropboxDoc) void this.checkConflictCopiesForActiveDoc();
     if (this.collabDrawer) void this.collabDrawer.loadForCurrentProject();
     else void this.hydrateReviewDecorationsLazy(filePath, gen);
     if (this.settings.texlabEnabled) void this.ensureTexlab().then((t) => t.didOpen(filePath, content)).catch(() => {});
@@ -1645,14 +1761,27 @@ class TeXEditorApp {
         if (wr?.conflict) this.showToast(this.lang === 'en' ? 'Destination file changed during Save As — try again' : '另存为期间目标文件发生变化，请重试');
         return false;
       }
-      this.currentFilePath = picked.path; this.currentPdfPath = ''; this.lastKnownMtime = wr.stat?.mtimeMs || Date.now(); this.lastKnownSha256 = wr.sha256 || '';
-      if (this.isExtEnabled('projectProfiles')) void this.ensureProjectProfileLoaded(this.getDocDir());
+      this.currentFilePath = picked.path; this.currentPdfPath = ''; this.localBuiltPdfPath = ''; this.syncedPdfPath = '';
+      this.pendingPublish = false; this.lastCompileRootPath = ''; this.fullCompileLog = ''; this.dirtyExtState = null;
+      this.lastKnownMtime = wr.stat?.mtimeMs || Date.now(); this.lastKnownSha256 = wr.sha256 || '';
+      const newDir = this.getDocDir();
+      const dbx = await bridge.invoke<SyncFolderInfo>('file.isDropboxPath', { path: picked.path, customDirs: this.settings.syncCustomDirs || [] }).catch(() => ({ isDropbox: false, isSync: false, provider: '', rootDir: '' }));
+      if (startGen !== this.docGeneration || this.currentFilePath !== picked.path) return true;
+      this.isDropboxDoc = Boolean(dbx?.isSync ?? dbx?.isDropbox);
+      this.syncProvider = dbx?.provider || '';
+      const pol = this.loadSyncPolicyForDir(newDir);
+      this.dropboxWriteBack = this.isDropboxDoc ? (pol.mode === 'auto-writeback') : false;
+      this.syncIncludeSynctex = pol.includeSynctex ?? Boolean(this.settings.syncIncludeSynctexDefault);
+      this.followSyncPdf = Boolean(pol.followSyncPdf);
+      if (this.isExtEnabled('projectProfiles')) void this.ensureProjectProfileLoaded(newDir);
       if (this.isExtEnabled('snippetPacks')) void this.syncSnippetPacksForActiveDoc();
-      this.editor.markSavedVersion(saveVer); this.externalBannerEl.classList.remove('visible');
+      this.editor.markSavedVersion(saveVer); this.activeConflictBanner = null; this.renderExternalBanner();
       this.openBuffers = this.openBuffers.filter((b) => b.id === this.activeBufferId || b.filePath.toLowerCase() !== picked.path.toLowerCase());
+      this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility();
       this.syncActiveBufferMeta(false); this.renderBufferTabs();
       void this.texlab?.didOpen(picked.path, snapshot);
-      bridge.invoke('file.watch', { path: picked.path }).catch(() => {});
+      bridge.invoke('file.watch', { path: picked.path, isSync: this.isDropboxDoc }).catch(() => {});
+      if (this.isDropboxDoc) void this.checkConflictCopiesForActiveDoc();
       if (!prevPath) await this.collabDrawer?.migrateUntitledToSaved(this.getDocDir(), this.getDocRelPath());
       else void this.collabDrawer?.loadForCurrentProject();
       this.updateTitleUi(); this.statusMsgEl.textContent = tr(this.lang, 'saved');
@@ -1689,7 +1818,7 @@ class TeXEditorApp {
           this.syncActiveBufferMeta(false);
           this.texlab?.didChange(p, rd.content);
           this.lastExternalSyncSnapshot = { filePath: p, syncVersion: this.editor.getDocVersion(), prevText: curText, nextText: rd.content, added: diff.addedLines, removed: diff.removedLines };
-          this.externalBannerEl.classList.remove('visible'); this.dirtySinceCompile = true;
+          this.dirtyExtState = null; this.renderExternalBanner(); this.dirtySinceCompile = true;
           if (this.currentPdfPath) { this.pdfBtn.classList.add('is-stale'); bridge.invoke('window.notifyPdfStale', { stale: true }).catch(() => {}); }
           this.statusMsgEl.textContent = tr(this.lang, 'extSyncedStatus', { add: diff.addedLines, del: diff.removedLines });
           this.statusDiffBtn.textContent = tr(this.lang, 'extReviewDiff'); this.statusDiffBtn.style.display = 'inline-flex';
@@ -1697,8 +1826,8 @@ class TeXEditorApp {
           if (this.beamerCtrl?.isActive()) this.beamerCtrl.refreshFrames();
           if ((this.settings.autoCompileMode === 'onSave' || this.settings.autoCompileMode === 'onPause') && !this.isCompiling) void this.compileCurrentFile(false);
         } else {
-          document.getElementById('ext-banner-text')!.textContent = tr(this.lang, 'extBannerDirty', { add: diff.addedLines, del: diff.removedLines });
-          this.externalBannerEl.classList.add('visible');
+          this.dirtyExtState = { add: diff.addedLines, del: diff.removedLines };
+          this.renderExternalBanner();
         }
       } while (this.pendingExternalRecheck);
     } catch {
@@ -1765,17 +1894,317 @@ class TeXEditorApp {
     if (flush) await this.workspaceMemory.flush();
   }
 
+  private buildCurrentPdfSyncMeta(): { isSyncDoc: boolean; localPdfPath: string; syncPdfPath: string; activeSource: 'local' | 'sync'; pendingPublish: boolean; synctexPdfPath: string; docDir: string } {
+    const activeSource: 'local' | 'sync' = (this.syncedPdfPath && this.currentPdfPath && this.currentPdfPath.toLowerCase() === this.syncedPdfPath.toLowerCase()) ? 'sync' : 'local';
+    return {
+      isSyncDoc: this.isDropboxDoc,
+      localPdfPath: this.localBuiltPdfPath,
+      syncPdfPath: this.syncedPdfPath,
+      activeSource,
+      pendingPublish: this.pendingPublish,
+      synctexPdfPath: this.localBuiltPdfPath || this.currentPdfPath,
+      docDir: this.getDocDir(),
+    };
+  }
+
   async openSeparatePdfWindow(focus = true): Promise<void> {
     if (!bridge.isNative) return;
     if (!this.currentPdfPath) { this.showToast(tr(this.lang, 'toastCompileFirst')); return; }
-    await bridge.invoke('window.openPdf', { pdfPath: this.currentPdfPath, title: this.currentPdfPath.split(/[\\/]/).pop() || 'PDF', focus });
+    await bridge.invoke('window.openPdf', {
+      pdfPath: this.currentPdfPath,
+      title: this.currentPdfPath.split(/[\\/]/).pop() || 'PDF',
+      focus,
+      syncMeta: this.buildCurrentPdfSyncMeta(),
+    });
+  }
+
+  private renderExternalBanner(): void {
+    const l = this.lang;
+    const textEl = document.getElementById('ext-banner-text');
+    const mergeBtn = document.getElementById('btn-ext-merge');
+    const keepBtn = document.getElementById('btn-ext-keep');
+    const reloadBtn = document.getElementById('btn-ext-reload') as HTMLElement | null;
+    if (!textEl || !mergeBtn || !keepBtn || !reloadBtn) return;
+    if (this.dirtyExtState) {
+      this.externalBannerMode = 'dirty-ext';
+      textEl.textContent = tr(l, 'extBannerDirty', { add: this.dirtyExtState.add, del: this.dirtyExtState.del });
+      mergeBtn.textContent = tr(l, 'extMerge');
+      keepBtn.textContent = tr(l, 'extKeep');
+      reloadBtn.style.display = '';
+      this.externalBannerEl.classList.add('visible');
+    } else if (this.activeConflictBanner) {
+      this.externalBannerMode = 'conflict-copy';
+      textEl.textContent = l === 'en'
+        ? `Sync conflict copy: ${this.activeConflictBanner.name}`
+        : `检测到同步冲突副本：${this.activeConflictBanner.name}`;
+      mergeBtn.textContent = l === 'en' ? 'Merge Conflict' : '合并冲突';
+      keepBtn.textContent = l === 'en' ? 'Ignore' : '忽略';
+      reloadBtn.style.display = 'none';
+      this.externalBannerEl.classList.add('visible');
+    } else {
+      this.externalBannerMode = 'dirty-ext';
+      this.externalBannerEl.classList.remove('visible');
+    }
+  }
+
+  // ---- Cloud-Sync Workflow Helpers ----
+  private normDirKey(dir: string): string {
+    return dir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  }
+
+  private loadSyncPolicyForDir(docDir: string): SyncProjectPolicy {
+    const key = this.normDirKey(docDir);
+    const saved = key ? this.settings.syncProjectPolicies?.[key] : undefined;
+    return {
+      mode: saved?.mode === 'auto-writeback' ? 'auto-writeback' : 'local-only',
+      includeSynctex: saved?.includeSynctex ?? Boolean(this.settings.syncIncludeSynctexDefault),
+      followSyncPdf: Boolean(saved?.followSyncPdf),
+    };
+  }
+
+  private saveSyncPolicyForCurrentDir(patch: Partial<SyncProjectPolicy>): void {
+    const docDir = this.getDocDir();
+    if (!docDir) return;
+    const key = this.normDirKey(docDir);
+    const cur = this.loadSyncPolicyForDir(docDir);
+    const nextMap = { ...(this.settings.syncProjectPolicies || {}), [key]: { ...cur, ...patch } };
+    this.settings.syncProjectPolicies = nextMap;
+    this.saveSettings({ syncProjectPolicies: nextMap });
+  }
+
+  public async toggleCustomSyncDir(): Promise<void> {
+    const docDir = this.getDocDir();
+    if (!docDir || !bridge.isNative) { this.showToast(tr(this.lang, 'toastSaveBeforePaste')); return; }
+    const snapBufId = this.activeBufferId, snapGen = this.docGeneration, snapPath = this.currentFilePath;
+    const key = this.normDirKey(docDir);
+    const prevList = (this.settings.syncCustomDirs || []).slice();
+    const idx = prevList.findIndex((d) => this.normDirKey(d) === key);
+    if (idx >= 0) prevList.splice(idx, 1);
+    else prevList.push(docDir);
+    this.settings.syncCustomDirs = prevList;
+    this.saveSettings({ syncCustomDirs: prevList });
+    const info = await bridge.invoke<SyncFolderInfo>('file.isDropboxPath', { path: snapPath, customDirs: prevList }).catch(() => ({ isDropbox: false, isSync: false, provider: '', rootDir: '' }));
+    if (this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || this.currentFilePath !== snapPath) return;
+    this.isDropboxDoc = Boolean(info?.isSync ?? info?.isDropbox);
+    this.syncProvider = info?.provider || '';
+    const policy = this.loadSyncPolicyForDir(docDir);
+    this.dropboxWriteBack = this.isDropboxDoc ? (policy.mode === 'auto-writeback') : false;
+    bridge.invoke('file.watch', { path: snapPath, isSync: this.isDropboxDoc }).catch(() => {});
+    this.setCompileUi(this.isCompiling);
+    this.syncStatusChromeVisibility();
+    this.pushPdfSyncMeta();
+    this.syncActiveBufferMeta(false);
+    this.showToast(idx >= 0
+      ? (this.lang === 'en' ? 'Removed custom sync folder mark' : '已取消当前目录的同步目录标记')
+      : (this.lang === 'en' ? 'Marked folder for private local build cache' : '已标记为同步目录，将启用本机私有缓存隔离'));
+  }
+
+  public pushPdfSyncMeta(): void {
+    if (!bridge.isNative) return;
+    bridge.invoke('window.syncPdfMeta', this.buildCurrentPdfSyncMeta()).catch(() => {});
+  }
+
+  public async publishCurrentPdf(force = false): Promise<boolean> {
+    if (!bridge.isNative || !this.currentFilePath) { this.showToast(tr(this.lang, 'toastSaveBeforePaste')); return false; }
+    if (this.isCompiling) {
+      this.showToast(this.lang === 'en' ? 'Compilation is in progress — wait before publishing' : '编译进行中，请稍候再发布');
+      return false;
+    }
+    const snapBufId = this.activeBufferId, snapGen = this.docGeneration;
+    const snapRootTex = this.lastCompileRootPath || this.lastCompileResult?.rootPath || this.currentFilePath;
+    const snapIncludeSynctex = this.syncIncludeSynctex;
+    const snapIsSync = this.isDropboxDoc;
+    const srcPdf = this.localBuiltPdfPath || (this.currentPdfPath && this.currentPdfPath.toLowerCase() !== this.syncedPdfPath.toLowerCase() ? this.currentPdfPath : '');
+    if (!srcPdf) { this.showToast(tr(this.lang, 'toastNoPdfToPublish')); return false; }
+
+    if (!force) {
+      const en = this.lang === 'en';
+      const warnings: string[] = [];
+      const errCount = this.diagnostics.filter((d) => d.severity === 'error').length;
+      if (errCount > 0) warnings.push(en ? `${errCount} unresolved compile error(s)` : `存在 ${errCount} 处未解决编译报错`);
+      if (/There were undefined references|Citation .* undefined|LaTeX Warning: Reference .* undefined/i.test(this.fullCompileLog)) {
+        warnings.push(en ? 'Unresolved citations or cross-references ([?])' : '存在未解析的引用或文献编号 ([?])');
+      }
+      if (this.dirtySinceCompile) warnings.push(en ? 'Source edited after the last compile' : '源码在上次编译后有新改动');
+      if (warnings.length > 0) {
+        const decision = await new Promise<'cancel' | 'recompile' | 'publish'>((resolve) => {
+          let done = false;
+          const finish = (v: 'cancel' | 'recompile' | 'publish') => { if (done) return; done = true; close(); resolve(v); };
+          const { footer, close } = createModalShell({
+            title: en ? 'Pre-Publish Check' : '发布前检查',
+            width: 440,
+            onClose: () => { if (!done) { done = true; resolve('cancel'); } },
+            bodyHtml: `<div style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--ink-primary)">${warnings.map((w) => `<div>· ${escHtml(w)}</div>`).join('')}</div>`,
+            footerHtml: `
+              <button type="button" class="btn-subtle" id="pub-cancel">${en ? 'Cancel' : '取消'}</button>
+              <button type="button" class="btn-subtle" id="pub-recompile">${en ? 'Recompile First' : '先重新编译'}</button>
+              <button type="button" class="btn-save" id="pub-force">${en ? 'Publish Anyway' : '仍然发布'}</button>
+            `,
+          });
+          footer.querySelector('#pub-cancel')!.addEventListener('click', () => finish('cancel'));
+          footer.querySelector('#pub-recompile')!.addEventListener('click', () => finish('recompile'));
+          footer.querySelector('#pub-force')!.addEventListener('click', () => finish('publish'));
+        });
+        if (decision === 'cancel' || this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || this.isCompiling) return false;
+        if (decision === 'recompile') {
+          const rebuilt = await this.compileCurrentFile(false);
+          if (!rebuilt?.ok || this.activeBufferId !== snapBufId || this.docGeneration !== snapGen) return false;
+          return this.publishCurrentPdf(false);
+        }
+      }
+    }
+
+    type PubRes = { ok?: boolean; syncPdfPath?: string; error?: string };
+    const r: PubRes = await bridge.invoke<PubRes>('tex.publishPdf', {
+      localPdfPath: srcPdf,
+      rootTexPath: snapRootTex,
+      includeSynctex: snapIncludeSynctex,
+      isolateCache: snapIsSync,
+    }).catch((e): PubRes => ({ ok: false, error: String(e) }));
+    if (!r?.ok) {
+      this.showToast((r?.error || (this.lang === 'en' ? 'Failed publishing PDF' : '发布 PDF 失败')).replace(/\u3002+$/u, ''));
+      return false;
+    }
+    const origBuf = this.openBuffers.find((b) => b.id === snapBufId);
+    if (origBuf) {
+      origBuf.pendingPublish = false;
+      if (r.syncPdfPath) origBuf.syncedPdfPath = r.syncPdfPath;
+    }
+    if (this.activeBufferId === snapBufId && this.docGeneration === snapGen) {
+      this.pendingPublish = false;
+      if (r.syncPdfPath) this.syncedPdfPath = r.syncPdfPath;
+      this.syncStatusChromeVisibility();
+      this.pushPdfSyncMeta();
+      this.syncActiveBufferMeta(false);
+    }
+    this.showToast(tr(this.lang, 'toastPublishedSync'));
+    return true;
+  }
+
+  public async checkConflictCopiesForActiveDoc(showEmptyToast = false): Promise<ConflictCopyEntry[]> {
+    if (!bridge.isNative || !this.currentFilePath) return [];
+    const targetPath = this.currentFilePath, gen = this.docGeneration;
+    const r = await bridge.invoke<{ ok?: boolean; files?: ConflictCopyEntry[] }>('file.listConflictCopies', { path: targetPath }).catch(() => null);
+    if (gen !== this.docGeneration || targetPath !== this.currentFilePath) return [];
+    const list = (r?.files || []).filter((f) => !this.conflictDismissedPaths.has(f.path.toLowerCase()));
+    this.conflictCopies = list;
+    this.activeConflictBanner = list[0] || null;
+    this.renderExternalBanner();
+    if (!list.length && showEmptyToast) {
+      this.showToast(this.lang === 'en' ? 'No sync conflict copies found' : '当前目录未发现同步冲突副本');
+    }
+    return list;
+  }
+
+  public async openConflictCopyMerge(entry: ConflictCopyEntry): Promise<void> {
+    if (!bridge.isNative || !this.currentFilePath) return;
+    const targetPath = this.currentFilePath, targetDir = this.getDocDir(), openVer = this.editor.getDocVersion();
+    const rd = await bridge.invoke<PreloadedDoc>('file.read', { path: entry.path }).catch(() => null);
+    if (!rd || targetPath !== this.currentFilePath) return;
+    const reviewedSha = rd.sha256 || '';
+    const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
+    openExternalMergeModal({
+      fileName: entry.name,
+      currentText: this.editor.getText(),
+      diskText: rd.content,
+      mode: 'conflict',
+      onJumpToLine: (ln) => this.editor.jumpToLine(ln, true),
+      onApplyMerged: (merged) => {
+        if (targetPath !== this.currentFilePath) return;
+        if (this.editor.getDocVersion() !== openVer) {
+          this.showToast(this.lang === 'en' ? 'Document changed while merging; reopen conflict merge' : '合并期间文档已变化，请重新打开冲突合并');
+          return;
+        }
+        if (merged !== this.editor.getText()) this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged);
+        this.activeConflictBanner = null;
+        this.renderExternalBanner();
+        const en = this.lang === 'en';
+        const { footer, close } = createModalShell({
+          title: en ? 'Archive Conflict Copy' : '处理冲突副本',
+          width: 420,
+          bodyHtml: `<div style="font-size:13px;color:var(--ink-primary)">${escHtml(entry.name)}</div>`,
+          footerHtml: `
+            <button type="button" class="btn-subtle" data-close>${en ? 'Keep File' : '保留副本'}</button>
+            <button type="button" class="btn-save" id="conf-arch-btn">${en ? 'Archive & Remove' : '归档并移除'}</button>
+          `,
+        });
+        footer.querySelector('#conf-arch-btn')!.addEventListener('click', async () => {
+          const ar = await bridge.invoke<{ ok?: boolean; error?: string }>('file.archiveConflictCopy', {
+            conflictPath: entry.path, workDir: targetDir, activeTexPath: targetPath, expectedSha256: reviewedSha,
+          }).catch(() => ({ ok: false, error: 'RPC error' }));
+          close();
+          if (ar?.ok) {
+            this.showToast(en ? 'Conflict copy archived to local backup and removed' : '冲突副本已归档至本机备份并移除');
+            void this.checkConflictCopiesForActiveDoc();
+          } else {
+            this.showToast((ar?.error || (en ? 'Archive failed' : '归档失败')).replace(/\u3002+$/u, ''));
+          }
+        });
+      },
+    });
+  }
+
+  public async openRemoteCompileConfig(): Promise<void> {
+    const { openRemoteCompileModal, DEFAULT_REMOTE_COMPILE } = await import('./features/extensions/remoteCompileModal');
+    openRemoteCompileModal({
+      lang: this.lang,
+      config: this.settings.remoteCompileConfig || DEFAULT_REMOTE_COMPILE,
+      onSave: (next) => {
+        this.settings.remoteCompileConfig = next;
+        this.saveSettings({ remoteCompileConfig: next });
+        this.showToast(this.lang === 'en' ? 'Remote SSH settings saved' : '已保存 SSH 远程编译配置');
+      },
+    });
+  }
+
+  public async compileViaRemoteSsh(openPdfAfter = true): Promise<CompileDoneEvent | null> {
+    if (!this.isExtEnabled('remoteCompile')) {
+      this.showToast(this.lang === 'en' ? 'Enable Remote SSH Compilation in Settings → Extensions' : '请先在「设置 → 扩展」中启用 SSH 远程编译');
+      return null;
+    }
+    const cfg = this.settings.remoteCompileConfig;
+    if (!cfg?.host || !cfg?.remoteRoot) {
+      await this.openRemoteCompileConfig();
+      return null;
+    }
+    if (this.isCompiling) return null;
+    this.isCompiling = true;
+    const saveRes = (this.currentFilePath && !this.editor.isDirty() && this.lastKnownSha256)
+      ? { ok: true, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }
+      : await this.saveCurrentFileDetailed(true);
+    if (!saveRes.ok || !saveRes.filePath) { this.isCompiling = false; this.setCompileUi(false); return null; }
+    this.activeCompileGen = saveRes.docGen; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
+    this.setCompileUi(true); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
+    this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none';
+    this.statusMsgEl.textContent = this.lang === 'en' ? `Remote SSH (${cfg.host})…` : `远程编译 (${cfg.host})…`;
+    try {
+      const ev = await bridge.invoke<CompileDoneEvent>('tex.remoteCompile', {
+        filePath: saveRes.filePath,
+        host: cfg.host,
+        port: cfg.port || 22,
+        remoteRoot: cfg.remoteRoot,
+        engine: cfg.engine || 'xelatex',
+        syncMode: cfg.syncMode || 'shared-cloud',
+      });
+      this.handleCompileDone(ev);
+      if (ev.ok && ev.pdfPath && openPdfAfter && this.docGeneration === saveRes.docGen && this.currentFilePath === saveRes.filePath) {
+        await this.openSeparatePdfWindow(false);
+      }
+      return ev;
+    } catch (e: any) {
+      this.isCompiling = false; this.setCompileUi(false);
+      this.statusMsgEl.textContent = tr(this.lang, 'compileStartErr', { err: e?.message || e });
+      return null;
+    }
   }
 
   // ---- Compile & SyncTeX ----
   private setCompileUi(busy: boolean): void {
     this.compileMainBtn.classList.toggle('is-compiling', busy);
-    this.compileMainBtn.innerHTML = busy ? ICONS.stop : ICONS.play;
-    this.compileMainBtn.title = tr(this.lang, busy ? 'stopTitle' : 'compileTitle');
+    const cloudMode = !busy && this.isDropboxDoc && this.dropboxWriteBack;
+    this.compileMainBtn.classList.toggle('is-cloud-sync', cloudMode);
+    this.compileMainBtn.innerHTML = busy ? ICONS.stop : (cloudMode ? ICONS.playCloud : ICONS.play);
+    this.compileMainBtn.title = tr(this.lang, busy ? 'stopTitle' : (cloudMode ? 'compileSyncTitle' : 'compileTitle'));
     const fc = document.getElementById('focus-compile-btn');
     if (fc) { fc.innerHTML = this.compileMainBtn.innerHTML; fc.title = this.compileMainBtn.title; }
   }
@@ -1803,6 +2232,8 @@ class TeXEditorApp {
         projectDir: prof ? docDir : '',
         engine: compileEng,
         writeBack: this.isDropboxDoc ? this.dropboxWriteBack : true,
+        isolateCache: this.isDropboxDoc,
+        includeSynctex: this.isDropboxDoc ? this.syncIncludeSynctex : true,
       });
       if (startRes?.started === false) {
         if (resolverRef) this.compileDoneResolvers.splice(this.compileDoneResolvers.indexOf(resolverRef), 1);
@@ -1835,22 +2266,39 @@ class TeXEditorApp {
       if (bg) {
         const bgUnchanged = cVer < 0 || !bg.stateSnap || bg.stateSnap.currentVersion === cVer;
         if (bgUnchanged) bg.diagnostics = ev.diagnostics || [];
-        if (ev.ok && ev.pdfPath) { bg.currentPdfPath = ev.pdfPath; bg.dirtySinceCompile = !bgUnchanged; }
+        bg.fullCompileLog = ev.log || bg.fullCompileLog;
+        if (ev.rootPath) bg.lastCompileRootPath = ev.rootPath;
+        if (ev.ok && ev.pdfPath) {
+          if (ev.localPdfPath) bg.localBuiltPdfPath = ev.localPdfPath;
+          if (ev.wroteBack && ev.syncPdfPath) bg.syncedPdfPath = ev.syncPdfPath;
+          if (bg.isDropboxDoc) bg.pendingPublish = !ev.wroteBack;
+          bg.currentPdfPath = (bg.followSyncPdf && !ev.wroteBack && bg.syncedPdfPath) ? bg.syncedPdfPath : ev.pdfPath;
+          bg.dirtySinceCompile = !bgUnchanged;
+        }
       }
       for (const r of this.compileDoneResolvers.splice(0)) r(ev);
       return;
     }
     const unchanged = cVer < 0 || this.editor.getDocVersion() === cVer;
     this.lastCompileResult = ev; this.fullCompileLog = ev.log || this.fullCompileLog;
+    if (ev.rootPath) this.lastCompileRootPath = ev.rootPath;
     if (unchanged) { this.diagnostics = ev.diagnostics || []; this.applyCombinedDiagnostics(); }
     const errors = (ev.diagnostics || []).filter((d) => d.severity === 'error'), warns = (ev.diagnostics || []).filter((d) => d.severity === 'warning');
     const sec = (ev.durationMs / 1000).toFixed(1);
     if (ev.cancelled) this.statusMsgEl.textContent = tr(this.lang, 'compileStopped');
     else if (ev.ok && ev.pdfPath) {
-      this.currentPdfPath = ev.pdfPath; this.dirtySinceCompile = !unchanged;
+      if (ev.localPdfPath) this.localBuiltPdfPath = ev.localPdfPath;
+      if (ev.wroteBack && ev.syncPdfPath) this.syncedPdfPath = ev.syncPdfPath;
+      if (this.isDropboxDoc) this.pendingPublish = !ev.wroteBack;
+      this.currentPdfPath = (this.followSyncPdf && !ev.wroteBack && this.syncedPdfPath) ? this.syncedPdfPath : ev.pdfPath;
+      this.dirtySinceCompile = !unchanged;
       this.pdfBtn.classList.toggle('is-stale', !unchanged);
       bridge.invoke('window.notifyPdfStale', { stale: !unchanged }).catch(() => {});
+      this.syncStatusChromeVisibility(); this.pushPdfSyncMeta();
       this.syncActiveBufferMeta(false); this.updateTitleUi();
+      if (this.isDropboxDoc && this.dropboxWriteBack && !ev.wroteBack) {
+        this.showToast(this.lang === 'en' ? 'Typeset succeeded, but write-back to sync folder failed (file locked)' : '编译完成，但写回同步目录失败（文件可能被占用）');
+      }
       if (this.beamerCtrl?.isActive()) this.beamerCtrl.loadVerifiedPdf(ev.pdfPath).catch(() => {});
       if (this.pinnedRef?.isOpen()) {
         const tgt = this.pinnedRef.getTarget();
@@ -1898,7 +2346,13 @@ class TeXEditorApp {
   async triggerForwardSync(): Promise<boolean> {
     if (!bridge.isNative || !this.currentFilePath || !this.currentPdfPath) { this.showToast(tr(this.lang, 'toastCompileFirst')); return false; }
     const { line, col } = this.editor.getCurrentLineCol();
-    const res = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', { texPath: this.currentFilePath, pdfPath: this.currentPdfPath, line, col });
+    const viewingSync = Boolean(this.syncedPdfPath && this.currentPdfPath.toLowerCase() === this.syncedPdfPath.toLowerCase());
+    const primary = viewingSync ? this.currentPdfPath : (this.localBuiltPdfPath || this.currentPdfPath);
+    const fallback = viewingSync ? this.localBuiltPdfPath : this.currentPdfPath;
+    let res = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', { texPath: this.currentFilePath, pdfPath: primary, line, col });
+    if ((!res?.ok || !res.page) && fallback && fallback.toLowerCase() !== primary.toLowerCase()) {
+      res = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', { texPath: this.currentFilePath, pdfPath: fallback, line, col });
+    }
     if (res.ok && res.page) {
       await this.openSeparatePdfWindow(true);
       await bridge.invoke('window.pdfForwardSync', { page: res.page, x: res.x || 72, y: res.y || 72, w: res.w || 180, h: res.h || 14 });
@@ -1997,7 +2451,42 @@ class TeXEditorApp {
   private openEnginePopover(anchor: HTMLElement): void {
     const l = this.lang; this.enginePopover.innerHTML = '';
     const setEng = (eng: AppSettings['preferredEngine']) => { this.settings.preferredEngine = eng; this.statusEngineBtn.textContent = formatEngineLabel(eng, l); this.saveSettings({ preferredEngine: eng }); };
-    if (this.isDropboxDoc) this.enginePopover.append(this.mkLabel(tr(l, 'engDropboxTitle')), this.mkMenuBtn(tr(l, 'engDropboxCache'), '', () => { this.dropboxWriteBack = false; }, !this.dropboxWriteBack), this.mkMenuBtn(tr(l, 'engDropboxWriteBack'), '', () => { this.dropboxWriteBack = true; }, this.dropboxWriteBack), this.mkSep());
+    const docDir = this.getDocDir();
+    const isCustomMarked = Boolean(docDir && (this.settings.syncCustomDirs || []).some((d) => this.normDirKey(d) === this.normDirKey(docDir)));
+    if (this.isDropboxDoc) {
+      const setSyncMode = (wb: boolean) => {
+        this.dropboxWriteBack = wb;
+        this.saveSyncPolicyForCurrentDir({ mode: wb ? 'auto-writeback' : 'local-only' });
+        this.setCompileUi(this.isCompiling);
+        this.syncStatusChromeVisibility();
+        this.syncActiveBufferMeta(false);
+      };
+      this.enginePopover.append(
+        this.mkLabel(tr(l, 'engDropboxTitle')),
+        this.mkMenuBtn(tr(l, 'engDropboxCache'), '', () => setSyncMode(false), !this.dropboxWriteBack),
+        this.mkMenuBtn(tr(l, 'engDropboxWriteBack'), '', () => setSyncMode(true), this.dropboxWriteBack),
+        this.mkMenuBtn(tr(l, 'engDropboxPublishNow'), 'Ctrl+Shift+T', () => void this.publishCurrentPdf()),
+        this.mkMenuBtn(tr(l, 'engDropboxIncludeSync'), '', () => {
+          this.syncIncludeSynctex = !this.syncIncludeSynctex;
+          this.saveSyncPolicyForCurrentDir({ includeSynctex: this.syncIncludeSynctex });
+          this.syncActiveBufferMeta(false);
+        }, this.syncIncludeSynctex),
+        this.mkMenuBtn(tr(l, 'engDropboxDiffLast'), '', () => void this.openLatexDiff('published')),
+        ...(isCustomMarked ? [this.mkMenuBtn(tr(l, 'engDropboxUnmarkCustom'), '', () => void this.toggleCustomSyncDir())] : []),
+        this.mkSep(),
+      );
+    } else if (this.currentFilePath) {
+      this.enginePopover.append(
+        this.mkMenuBtn(tr(l, 'engDropboxMarkCustom'), '', () => void this.toggleCustomSyncDir()),
+        this.mkSep(),
+      );
+    }
+    if (this.isExtEnabled('remoteCompile')) {
+      this.enginePopover.append(
+        this.mkMenuBtn(tr(l, 'engRemoteCompile'), '', () => void this.compileViaRemoteSsh()),
+        this.mkSep(),
+      );
+    }
     this.enginePopover.append(
       this.mkMenuBtn('pdfLaTeX', '', () => setEng('pdflatex'), this.settings.preferredEngine === 'pdflatex'),
       this.mkMenuBtn('XeLaTeX', '', () => setEng('xelatex'), this.settings.preferredEngine === 'xelatex'), this.mkSep(), this.mkLabel(tr(l, 'engOthers')),
@@ -2151,6 +2640,23 @@ class TeXEditorApp {
       c('focus', tr(l, 'menuFocusMode'), 'focus zen 专注', () => this.setFocusMode(!this.focusMode), 'F11'),
       c('preflight', tr(l, 'menuPreflight'), 'preflight check lint 体检 检查', () => void this.openPreflightCheck(), 'Ctrl+Shift+L'),
       c('latexdiff', tr(l, 'menuLatexDiff'), 'latexdiff diff revision 修订 对比', () => void this.openLatexDiff()),
+      c('sync-publish', tr(l, 'engDropboxPublishNow'), 'dropbox sync publish pdf 发布 同步目录', () => void this.publishCurrentPdf(), 'Ctrl+Shift+T'),
+      c('sync-toggle-mode', l === 'en' ? 'Toggle Sync Folder Local Preview / Auto Write-Back' : '切换同步目录本机预览 / 自动写回', 'dropbox sync writeback cache 同步 缓存 写回', () => {
+        if (!this.isDropboxDoc) { this.showToast(l === 'en' ? 'Current folder is not marked as a sync folder' : '当前目录未处于同步目录模式'); return; }
+        this.dropboxWriteBack = !this.dropboxWriteBack;
+        this.saveSyncPolicyForCurrentDir({ mode: this.dropboxWriteBack ? 'auto-writeback' : 'local-only' });
+        this.setCompileUi(this.isCompiling);
+        this.syncStatusChromeVisibility();
+        this.syncActiveBufferMeta(false);
+        this.showToast(tr(l, this.dropboxWriteBack ? 'engDropboxWriteBack' : 'engDropboxCache'));
+      }),
+      c('sync-diff-last', tr(l, 'engDropboxDiffLast'), 'dropbox publish diff snapshot 上次发布 修订', () => void this.openLatexDiff('published')),
+      c('sync-toggle-custom', l === 'en' ? 'Toggle Sync Folder Isolation for Current Directory' : '标记 / 取消当前目录为同步目录', 'dropbox custom sync isolate 标记 同步目录', () => void this.toggleCustomSyncDir()),
+      c('sync-check-conflicts', l === 'en' ? 'Check Sync Conflict Copies' : '检查同步冲突副本', 'dropbox conflict copy merge 冲突 副本 合并', () => void this.checkConflictCopiesForActiveDoc(true)),
+      ...(this.isExtEnabled('remoteCompile') ? [
+        c('ext-remote-run', tr(l, 'engRemoteCompile'), 'ssh remote compile server 远程 云端 编译', () => void this.compileViaRemoteSsh()),
+        c('ext-remote-cfg', l === 'en' ? 'Configure Remote SSH Compilation…' : '配置 SSH 远程编译…', 'ssh remote server config 远程 配置', () => void this.openRemoteCompileConfig()),
+      ] : []),
       c('cleanrebuild', tr(l, 'menuCleanRebuild'), 'clean cache rebuild 清理 缓存', () => void this.cleanCacheAndRebuild()),
       c('format', tr(l, 'menuFormatDoc'), 'format indent latexindent 格式化 缩进', () => void this.formatCurrentDocument(), 'Shift+Alt+F'),
       c('gotodef', tr(l, 'menuGotoDef'), 'definition goto label ref texlab 转到定义', () => void this.gotoDefinitionAtCursor(), 'F12'),
@@ -2287,6 +2793,7 @@ class TeXEditorApp {
     if (extId === 'appearanceThemes') await this.openAppearanceThemes();
     else if (extId === 'snippetPacks') await this.openSnippetPacks();
     else if (extId === 'customCommands') await this.openCustomCommands();
+    else if (extId === 'remoteCompile') await this.openRemoteCompileConfig();
     else if (extId === 'projectProfiles') await this.openProjectProfiles();
     else if (extId === 'patchImport') await this.openPatchImport();
     else if (extId === 'submissionBundle') await this.openSubmissionBundle();
@@ -2541,11 +3048,13 @@ class TeXEditorApp {
   public async openSubmissionBundle(): Promise<void> {
     if (!this.currentFilePath) { this.showToast(this.lang === 'en' ? 'Save file first' : '请先保存文件'); return; }
     const { openSubmissionBundleModal } = await import('./features/extensions/submissionBundle');
+    const extraCacheDir = this.localBuiltPdfPath ? this.localBuiltPdfPath.replace(/[\\/][^\\/]+$/, '') : '';
     openSubmissionBundleModal({
       lang: this.lang,
-      rootPath: this.currentFilePath,
+      rootPath: this.lastCompileRootPath || this.currentFilePath,
       getRootText: () => this.editor.getText(),
       engine: this.settings.preferredEngine,
+      extraCacheDir,
       onToast: (m) => this.showToast(m),
     });
   }
@@ -2722,10 +3231,36 @@ class TeXEditorApp {
     });
   }
 
-  public async openLatexDiff(): Promise<void> {
+  public async openLatexDiff(initialMode?: 'git' | 'file' | 'published'): Promise<void> {
     if (!this.currentFilePath) { this.showToast(tr(this.lang, 'toastSaveBeforePaste')); return; }
+    const targetTex = this.lastCompileRootPath || this.currentFilePath;
+    const snap = bridge.isNative
+      ? await bridge.invoke<{ exists?: boolean; snapshotPath?: string; publishedAt?: number }>('tex.getLastPublishedSnapshot', { rootTexPath: targetTex, isolateCache: this.isDropboxDoc }).catch(() => null)
+      : null;
+    if (initialMode === 'published' && (!snap?.exists || !snap.snapshotPath)) {
+      this.showToast(this.lang === 'en' ? 'No published snapshot yet — publish PDF once first' : '尚无上次发布快照，请先发布一次 PDF');
+      return;
+    }
     const { openLatexDiffModal } = await import('./features/collaboration/latexdiffModal');
-    openLatexDiffModal({ currentFilePath: this.currentFilePath, preferredEngine: this.settings.preferredEngine, onOpenRevisionPdf: (pdfPath, title) => bridge.invoke('window.openPdf', { pdfPath, title, focus: true }).catch(() => {}) });
+    const docDir = this.getDocDir(), stem = (targetTex.split(/[\\/]/).pop() || 'document').replace(/\.tex$/i, '');
+    openLatexDiffModal({
+      currentFilePath: targetTex,
+      preferredEngine: this.settings.preferredEngine,
+      isSyncDoc: this.isDropboxDoc,
+      initialMode,
+      lastPublished: (snap?.exists && snap.snapshotPath) ? { snapshotPath: snap.snapshotPath, publishedAt: snap.publishedAt || 0 } : null,
+      onPublishDiffPdf: async (diffPdfPath) => {
+        const dst = `${docDir}\\${stem}_diff.pdf`;
+        const cp = await bridge.invoke<{ ok?: boolean; error?: string }>('file.exportCopy', { srcPath: diffPdfPath, dstPath: dst, overwrite: true }).catch(() => ({ ok: false, error: 'RPC error' }));
+        if (!cp?.ok) { this.showToast((cp?.error || (this.lang === 'en' ? 'Publish failed' : '发布失败')).replace(/\u3002+$/u, '')); return false; }
+        this.showToast(this.lang === 'en' ? `Published ${stem}_diff.pdf` : `已发布修订稿 ${stem}_diff.pdf 到同步目录`);
+        return true;
+      },
+      onOpenRevisionPdf: (pdfPath, title) => bridge.invoke('window.openPdf', {
+        pdfPath, title, focus: true,
+        syncMeta: { isSyncDoc: false, localPdfPath: '', syncPdfPath: '', activeSource: 'local', pendingPublish: false },
+      }).catch(() => {}),
+    });
   }
 
   public async pinTheoremObject(obj: ArticleTheoremObj): Promise<void> {
@@ -2844,7 +3379,7 @@ class TeXEditorApp {
 
   public async formatCurrentDocument(): Promise<{ ok: boolean; usedExternal: boolean; changed: boolean }> {
     const startGen = this.docGeneration, startVer = this.editor.getDocVersion(), orig = this.editor.getText();
-    const res = await (await import('./features/lsp/latexFormatter')).formatLatexSource(this.getDocDir(), orig, this.settings.indentWidth);
+    const res = await (await import('./features/lsp/latexFormatter')).formatLatexSource(this.getDocDir(), orig, this.settings.indentWidth, this.isDropboxDoc);
     if (startGen !== this.docGeneration || this.editor.getDocVersion() !== startVer) return { ok: false, usedExternal: res.usedExternal, changed: false };
     if (!res.changed) { this.statusMsgEl.textContent = tr(this.lang, 'statusFormatUnchanged'); return { ok: true, usedExternal: res.usedExternal, changed: false }; }
     this.editor.replaceRangeAtomic(0, orig.length, res.formatted, Math.min(this.editor.view.state.selection.main.head, res.formatted.length));

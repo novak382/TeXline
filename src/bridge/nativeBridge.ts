@@ -6,6 +6,35 @@ export interface CompileDoneEvent {
   ok: boolean; cancelled: boolean; exitCode: number; durationMs: number;
   engine: string; rootPath: string; pdfPath: string; log: string; diagnostics: Diagnostic[];
   passes?: number; bibTool?: string;
+  localPdfPath?: string; syncPdfPath?: string; cacheDir?: string; wroteBack?: boolean;
+}
+export interface SyncFolderInfo {
+  isDropbox: boolean;
+  isSync: boolean;
+  provider: string;
+  rootDir: string;
+}
+export interface SyncProjectPolicy {
+  mode: 'local-only' | 'auto-writeback';
+  includeSynctex?: boolean;
+  followSyncPdf?: boolean;
+}
+export interface RemoteCompileConfig {
+  host: string;
+  port: number;
+  remoteRoot: string;
+  engine: 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
+  syncMode: 'shared-cloud' | 'scp-upload';
+}
+export interface ConflictCopyEntry { name: string; path: string; mtimeMs: number; size: number; }
+export interface PdfSyncMetaPayload {
+  isSyncDoc: boolean;
+  localPdfPath: string;
+  syncPdfPath: string;
+  activeSource: 'local' | 'sync';
+  pendingPublish: boolean;
+  synctexPdfPath?: string;
+  docDir?: string;
 }
 export interface SynctexForwardResult { ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number; error?: string; }
 export interface SynctexInverseResult { ok: boolean; file?: string; line?: number; col?: number; error?: string; }
@@ -97,6 +126,10 @@ export interface AppSettings {
   autoHideOutput: boolean;
   enabledExtensions: Record<string, boolean>;
   customCommands: CustomCommandSpec[];
+  syncCustomDirs?: string[];
+  syncProjectPolicies?: Record<string, SyncProjectPolicy>;
+  syncIncludeSynctexDefault?: boolean;
+  remoteCompileConfig?: RemoteCompileConfig;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -114,6 +147,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',
   rememberWorkspaceLayout: true, autoHideOutput: true,
   enabledExtensions: {}, customCommands: [],
+  syncCustomDirs: [], syncProjectPolicies: {}, syncIncludeSynctexDefault: false,
+  remoteCompileConfig: { host: '', port: 22, remoteRoot: '', engine: 'xelatex', syncMode: 'shared-cloud' },
 };
 
 export interface AppInitPayload {
@@ -123,6 +158,7 @@ export interface AppInitPayload {
   initialDoc?: PreloadedDoc;
   pendingPdfRestore?: Record<string, unknown>;
   pendingForwardSync?: { page: number; x: number; y: number; w: number; h: number };
+  pendingPdfSyncMeta?: PdfSyncMetaPayload;
   bootElapsedMs?: number;
   activePdfPath: string;
   activePdfTitle: string;
@@ -147,7 +183,7 @@ declare global {
 }
 
 type EventHandler = (data: any) => void;
-const BUFFERED_STARTUP_EVENTS = new Set(['app.openFile', 'pdf.load', 'pdf.restoreState', 'pdf.highlightSync', 'settings.updated']);
+const BUFFERED_STARTUP_EVENTS = new Set(['app.openFile', 'pdf.load', 'pdf.restoreState', 'pdf.highlightSync', 'pdf.syncMeta', 'pdf.externalChanged', 'settings.updated']);
 
 export class NativeBridge {
   private nextId = 1;

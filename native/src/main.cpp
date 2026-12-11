@@ -105,10 +105,12 @@ struct FileWatcher {
         if (dirHandle != INVALID_HANDLE_VALUE) { CloseHandle(dirHandle); dirHandle = INVALID_HANDLE_VALUE; }
     }
 
-    void watch(const std::wstring& fullPath, std::function<void(const std::wstring&)> onChange) {
+    void watch(const std::wstring& fullPath, std::function<void(const std::wstring&)> onChange,
+               bool isSyncFolder = false, std::function<void(const std::wstring&)> onConflict = nullptr) {
         stop();
         if (fullPath.empty()) return;
         fs::path p(fullPath); std::wstring dir = p.parent_path().wstring(), fname = p.filename().wstring();
+        std::wstring stem = p.stem().wstring(), ext = p.extension().wstring();
         if (dir.empty() || fname.empty()) return;
         std::transform(fname.begin(), fname.end(), fname.begin(), ::towlower);
         HANDLE hDir = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -118,28 +120,64 @@ struct FileWatcher {
         if (!hStop) { CloseHandle(hDir); return; }
         std::lock_guard<std::mutex> lk(mu);
         stopEvent = hStop; dirHandle = hDir;
-        worker = std::thread([hDir, hStop, fname, fullPath, cb = std::move(onChange)]() {
+        worker = std::thread([hDir, hStop, dir, fname, stem, ext, fullPath, isSyncFolder, cb = std::move(onChange), ccb = std::move(onConflict)]() {
             HANDLE ioEv = CreateEventW(nullptr, TRUE, FALSE, nullptr); if (!ioEv) return;
             alignas(DWORD) unsigned char buf[16384];
+            auto waitStable = [&](const std::wstring& targetPath) -> bool {
+                DWORD baseDelay = isSyncFolder ? 220 : 95;
+                if (WaitForSingleObject(hStop, baseDelay) == WAIT_OBJECT_0) return false;
+                if (!isSyncFolder) return true;
+                WIN32_FILE_ATTRIBUTE_DATA prev{};
+                bool hasPrev = GetFileAttributesExW(targetPath.c_str(), GetFileExInfoStandard, &prev) != FALSE;
+                for (int tries = 0; tries < 6; ++tries) {
+                    if (WaitForSingleObject(hStop, 120) == WAIT_OBJECT_0) return false;
+                    WIN32_FILE_ATTRIBUTE_DATA cur{};
+                    bool hasCur = GetFileAttributesExW(targetPath.c_str(), GetFileExInfoStandard, &cur) != FALSE;
+                    if (hasPrev && hasCur &&
+                        prev.nFileSizeHigh == cur.nFileSizeHigh && prev.nFileSizeLow == cur.nFileSizeLow &&
+                        prev.ftLastWriteTime.dwHighDateTime == cur.ftLastWriteTime.dwHighDateTime &&
+                        prev.ftLastWriteTime.dwLowDateTime == cur.ftLastWriteTime.dwLowDateTime) {
+                        return true;
+                    }
+                    prev = cur; hasPrev = hasCur;
+                }
+                return hasPrev;
+            };
             for (;;) {
                 ResetEvent(ioEv); OVERLAPPED ov{}; ov.hEvent = ioEv; DWORD bytes = 0;
                 if (!ReadDirectoryChangesW(hDir, buf, sizeof(buf), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE, &bytes, &ov, nullptr) && GetLastError() != ERROR_IO_PENDING) break;
                 HANDLE hs[2] = {hStop, ioEv};
                 if (WaitForMultipleObjects(2, hs, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) { CancelIoEx(hDir, &ov); DWORD d = 0; GetOverlappedResult(hDir, &ov, &d, TRUE); break; }
                 DWORD xfer = 0;
-                if (!GetOverlappedResult(hDir, &ov, &xfer, FALSE) || xfer == 0) { if (WaitForSingleObject(hStop, 0) == WAIT_OBJECT_0) break; continue; }
+                if (!GetOverlappedResult(hDir, &ov, &xfer, FALSE)) { if (WaitForSingleObject(hStop, 0) == WAIT_OBJECT_0) break; continue; }
+                if (xfer == 0) {
+                    // Kernel notification buffer overflowed: perform a one-shot rescan of the watched file
+                    if (WaitForSingleObject(hStop, 0) == WAIT_OBJECT_0) break;
+                    if (waitStable(fullPath)) cb(fullPath);
+                    continue;
+                }
                 bool hit = false;
+                std::wstring conflictHit;
                 for (size_t off = 0, hdr = offsetof(FILE_NOTIFY_INFORMATION, FileName); off + hdr <= xfer && (off % alignof(DWORD)) == 0; ) {
                     auto* fni = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buf + off);
                     if (fni->FileNameLength <= xfer - (off + hdr) && (fni->FileNameLength % sizeof(wchar_t)) == 0) {
-                        std::wstring ch(fni->FileName, fni->FileNameLength / sizeof(wchar_t));
+                        std::wstring orig(fni->FileName, fni->FileNameLength / sizeof(wchar_t));
+                        std::wstring ch = orig;
                         std::transform(ch.begin(), ch.end(), ch.begin(), ::towlower);
-                        if (ch == fname && (fni->Action == FILE_ACTION_MODIFIED || fni->Action == FILE_ACTION_ADDED || fni->Action == FILE_ACTION_RENAMED_NEW_NAME)) { hit = true; break; }
+                        bool actOk = (fni->Action == FILE_ACTION_MODIFIED || fni->Action == FILE_ACTION_ADDED || fni->Action == FILE_ACTION_RENAMED_NEW_NAME);
+                        if (actOk && ch == fname) hit = true;
+                        else if (actOk && ccb && conflictHit.empty() && isConflictCopyForStem(orig, stem, ext)) {
+                            conflictHit = (fs::path(dir) / orig).wstring();
+                        }
                     }
                     if (!fni->NextEntryOffset || fni->NextEntryOffset > xfer - off) break;
                     off += fni->NextEntryOffset;
                 }
-                if (hit) { if (WaitForSingleObject(hStop, 95) == WAIT_OBJECT_0) break; cb(fullPath); }
+                if (hit) { if (!waitStable(fullPath)) break; cb(fullPath); }
+                if (!conflictHit.empty() && ccb) {
+                    if (!waitStable(conflictHit)) break;
+                    ccb(conflictHit);
+                }
             }
             CloseHandle(ioEv);
         });
@@ -153,11 +191,11 @@ struct AppState {
     HICON hIconBig = nullptr, hIconSmall = nullptr;
     ICoreWebView2Environment* env = nullptr; ULONGLONG startTickMs = 0;
     WindowSlot editorWin{"editor"}, pdfWin{"pdf"};
-    FileWatcher fileWatcher;
+    FileWatcher fileWatcher, pdfWatcher;
     std::wstring exeDir, distDir, userDataDir, settingsPath, initialFile, verifyDir, ipcName;
-    bool allowCapture = false, hasPendingPdfRestore = false, hasPendingForwardSync = false, toolsReady = false, preloadConsumed = false;
+    bool allowCapture = false, hasPendingPdfRestore = false, hasPendingForwardSync = false, hasPendingPdfSyncMeta = false, toolsReady = false, preloadConsumed = false;
     std::string activePdfPath, activePdfTitle;
-    Json pendingPdfRestore, pendingForwardSync;
+    Json pendingPdfRestore, pendingForwardSync, pendingPdfSyncMeta;
     std::vector<std::pair<std::string, double>> pendingOpenFiles;
     std::mutex toolsMutex; std::condition_variable toolsCv;
     std::thread toolsThread;
@@ -226,6 +264,31 @@ static bool resolveSafeStorePath(const std::wstring& userDataDir, const std::str
     }
     outPath = std::move(cur);
     return true;
+}
+
+static bool isRemoteCompileEnabledInSettings() {
+    std::lock_guard<std::mutex> lk(g_settingsMu);
+    const Json* ext = g_app.preloadCached.settings.get("enabledExtensions");
+    if (!ext || ext->type != Json::Object) return false;
+    const Json* v = ext->get("remoteCompile");
+    return v && v->asBool(false);
+}
+
+static bool isSyncDirFromSettings(const std::wstring& path) {
+    if (path.empty()) return false;
+    std::vector<std::wstring> customDirs;
+    {
+        std::lock_guard<std::mutex> lk(g_settingsMu);
+        const Json* cd = g_app.preloadCached.settings.get("syncCustomDirs");
+        if (cd && cd->type == Json::Array) {
+            for (const auto& it : cd->arr) {
+                std::string s = it.asString();
+                if (!s.empty()) customDirs.push_back(utf8ToWide(s));
+            }
+        }
+    }
+    Json info = detectSyncFolderInfo(path, customDirs);
+    return info.get("isSync") && info.get("isSync")->asBool();
 }
 
 static void enqueueJs(WindowSlot& s, const std::string& js) {
@@ -334,10 +397,35 @@ static bool writeFileUtf8Atomic(const std::wstring& path, const std::string& con
             return false;
         }
         std::wstring bak = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".bak";
-        if (!ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+        bool repOk = false;
+        DWORD repErr = 0;
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            if (ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) { repOk = true; break; }
+            repErr = GetLastError();
+            if (repErr != ERROR_SHARING_VIOLATION && repErr != ERROR_LOCK_VIOLATION) break;
+            Sleep(100 + attempt * 80);
+        }
+        if (!repOk) {
+            // Win32 1177 (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) or 1176 can leave the sole surviving original at bak!
+            std::error_code rec;
+            bool pathStillThere = fs::exists(path, rec);
+            bool bakThere = fs::exists(bak, rec);
+            if (!pathStillThere && bakThere) {
+                if (MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+                    DeleteFileW(tmp.c_str());
+                    err = "Atomic save failed and original file was restored (Win32 error " + std::to_string(repErr) + ")";
+                    return false;
+                }
+                err = "Atomic save failed (Win32 error " + std::to_string(repErr) + "); original preserved at " + wideToUtf8(bak);
+                return false;
+            }
+            if (repErr == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 || repErr == ERROR_UNABLE_TO_MOVE_REPLACEMENT) {
+                err = "Atomic save incomplete (Win32 error " + std::to_string(repErr) + "); recovery files preserved";
+                return false;
+            }
             DeleteFileW(tmp.c_str());
-            DeleteFileW(bak.c_str());
-            err = "Verified atomic replace failed";
+            if (pathStillThere) DeleteFileW(bak.c_str());
+            err = "Verified atomic replace failed (Win32 error " + std::to_string(repErr) + ")";
             return false;
         }
         std::string bakDisk, bakErr, bakSha;
@@ -352,9 +440,17 @@ static bool writeFileUtf8Atomic(const std::wstring& path, const std::string& con
         DeleteFileW(bak.c_str());
         return true;
     }
-    if (!MoveFileExW(tmp.c_str(), path.c_str(), failIfExists ? MOVEFILE_WRITE_THROUGH : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))) {
-        DWORD le = GetLastError(); DeleteFileW(tmp.c_str());
-        if (failIfExists && (le == ERROR_ALREADY_EXISTS || le == ERROR_FILE_EXISTS)) { if (outExistsConflict) *outExistsConflict = true; err = "Target file already exists"; return false; }
+    DWORD moveFlags = failIfExists ? MOVEFILE_WRITE_THROUGH : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    bool mvOk = false; DWORD lastLe = 0;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (MoveFileExW(tmp.c_str(), path.c_str(), moveFlags)) { mvOk = true; break; }
+        lastLe = GetLastError();
+        if (lastLe != ERROR_SHARING_VIOLATION && lastLe != ERROR_LOCK_VIOLATION) break;
+        Sleep(100 + attempt * 80);
+    }
+    if (!mvOk) {
+        DeleteFileW(tmp.c_str());
+        if (failIfExists && (lastLe == ERROR_ALREADY_EXISTS || lastLe == ERROR_FILE_EXISTS)) { if (outExistsConflict) *outExistsConflict = true; err = "Target file already exists"; return false; }
         err = "Atomic replace failed"; return false;
     }
     return true;
@@ -647,6 +743,10 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             res["pendingForwardSync"] = g_app.pendingForwardSync;
             g_app.hasPendingForwardSync = false;
         }
+        if (slot.role == "pdf" && g_app.hasPendingPdfSyncMeta) {
+            res["pendingPdfSyncMeta"] = g_app.pendingPdfSyncMeta;
+            g_app.hasPendingPdfSyncMeta = false;
+        }
         res["bootElapsedMs"] = (double)(GetTickCount64() - g_app.startTickMs);
         res["activePdfPath"] = g_app.activePdfPath; res["activePdfTitle"] = g_app.activePdfTitle;
         res["maximized"] = (bool)IsZoomed(slot.hwnd); res["fullscreen"] = slot.isFullscreen;
@@ -685,6 +785,25 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.sideBySide") { tileSideBySide(); return ok(); }
     if (m == "window.focusEditor") { focusEditorHwnd(); return ok(); }
     if (m == "window.requestCompile") { emitEvent(g_app.editorWin, "editor.requestCompile", Json::object()); return ok(); }
+    if (m == "window.requestPublishPdf") { emitEvent(g_app.editorWin, "editor.requestPublishPdf", p ? *p : Json::object()); return ok(); }
+    if (m == "window.requestPdfSource") { emitEvent(g_app.editorWin, "editor.requestPdfSource", p ? *p : Json::object()); return ok(); }
+    if (m == "window.syncPdfMeta") {
+        if (p) {
+            if (g_app.pdfWin.ready.load()) { emitEvent(g_app.pdfWin, "pdf.syncMeta", *p); g_app.hasPendingPdfSyncMeta = false; }
+            else { g_app.pendingPdfSyncMeta = *p; g_app.hasPendingPdfSyncMeta = true; }
+        }
+        return ok();
+    }
+    if (m == "pdf.watch") {
+        std::string pp = sArg(p, "path");
+        bool isSync = bArg(p, "isSync", false);
+        if (pp.empty()) g_app.pdfWatcher.stop();
+        else g_app.pdfWatcher.watch(utf8ToWide(pp), [](const std::wstring& cp) {
+            Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = statFileJson(cp);
+            if (g_app.pdfWin.ready.load()) emitEvent(g_app.pdfWin, "pdf.externalChanged", ev);
+        }, isSync);
+        return ok();
+    }
     if (m == "window.notifyPdfStale") { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.stale", p ? *p : Json::object()); return ok(); }
     if (m == "window.pdfReportState") { if (p && g_app.editorWin.hwnd && g_app.editorWin.ready) emitEvent(g_app.editorWin, "pdf.stateChanged", *p); return ok(); }
     if (m == "window.pdfRestoreState") { if (p) { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.restoreState", *p); g_app.hasPendingPdfRestore = false; } else { g_app.pendingPdfRestore = *p; g_app.hasPendingPdfRestore = true; } } return ok(); }
@@ -701,8 +820,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.openPdf") {
         if (std::string pp = sArg(p, "pdfPath"); !pp.empty()) g_app.activePdfPath = pp;
         if (std::string tt = sArg(p, "title"); !tt.empty()) g_app.activePdfTitle = tt;
+        const Json* sm = (p && p->get("syncMeta") && p->get("syncMeta")->type == Json::Object) ? p->get("syncMeta") : nullptr;
+        if (sm) { g_app.pendingPdfSyncMeta = *sm; g_app.hasPendingPdfSyncMeta = true; }
         ensurePdfWindowCreated(bArg(p, "focus", true));
-        if (g_app.pdfWin.ready) { Json ev = Json::object(); ev["pdfPath"] = g_app.activePdfPath; ev["title"] = g_app.activePdfTitle; emitEvent(g_app.pdfWin, "pdf.load", ev); }
+        if (g_app.pdfWin.ready.load()) {
+            Json ev = Json::object(); ev["pdfPath"] = g_app.activePdfPath; ev["title"] = g_app.activePdfTitle;
+            if (sm) { ev["syncMeta"] = *sm; g_app.hasPendingPdfSyncMeta = false; }
+            emitEvent(g_app.pdfWin, "pdf.load", ev);
+        }
         return ok();
     }
     if (m == "window.getBounds") {
@@ -753,8 +878,12 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
 
     if (m == "file.watch") {
         std::string fp = sArg(p, "path");
+        bool isSync = bArg(p, "isSync", false);
         if (fp.empty()) g_app.fileWatcher.stop();
-        else g_app.fileWatcher.watch(utf8ToWide(fp), [](const std::wstring& cp) { Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = statFileJson(cp); emitEvent(g_app.editorWin, "file.externalChanged", ev); });
+        else g_app.fileWatcher.watch(utf8ToWide(fp),
+            [](const std::wstring& cp) { Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = statFileJson(cp); emitEvent(g_app.editorWin, "file.externalChanged", ev); },
+            isSync,
+            [](const std::wstring& conflictP) { Json ev = Json::object(); ev["path"] = wideToUtf8(conflictP); ev["name"] = wideToUtf8(fs::path(conflictP).filename().wstring()); emitEvent(g_app.editorWin, "file.conflictDetected", ev); });
         return ok();
     }
     if (m == "file.openDialog" || m == "file.saveDialog") {
@@ -795,7 +924,18 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "file.renameMove") return reply(projectRenameMove(wArg(p, "oldPath"), wArg(p, "newPath")));
     if (m == "file.copy") return reply(projectCopyFile(wArg(p, "srcPath"), wArg(p, "dstPath")));
     if (m == "file.delete") return reply(projectDeleteFile(wArg(p, "path")));
-    if (m == "file.isDropboxPath") { Json r = Json::object(); r["isDropbox"] = isDropboxPath(wArg(p, "path")); return reply(r); }
+    if (m == "file.isDropboxPath") {
+        std::vector<std::wstring> customDirs;
+        if (p && p->get("customDirs") && p->get("customDirs")->type == Json::Array) {
+            for (const auto& it : p->get("customDirs")->arr) {
+                std::string s = it.asString();
+                if (!s.empty()) customDirs.push_back(utf8ToWide(s));
+            }
+        }
+        return reply(detectSyncFolderInfo(wArg(p, "path"), customDirs));
+    }
+    if (m == "file.listConflictCopies") return reply(listConflictCopies(wArg(p, "path")));
+    if (m == "file.archiveConflictCopy") return reply(archiveConflictCopy(wArg(p, "conflictPath"), wArg(p, "workDir"), g_app.userDataDir, wArg(p, "activeTexPath"), sArg(p, "expectedSha256")));
 
     if (m == "settings.save") {
         if (!p || p->type != Json::Object) return sendError(slot, id, "Invalid settings payload");
@@ -970,29 +1110,57 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             }
         }
         TexToolchain tc = snapshotTexTools();
+        bool isoCache = bArg(p, "isolateCache", false) || isSyncDirFromSettings(fs::path(fpW).parent_path().wstring());
+        bool incSync = p && p->get("includeSynctex") ? bArg(p, "includeSynctex", true) : !isoCache;
         bool started = g_app.compiler.startCompile(tc, fpW, sArg(p, "engine", "auto"), bArg(p, "writeBack", true),
+            g_app.userDataDir, isoCache, incSync,
             [](const std::string& ch) { Json ev = Json::object(); ev["chunk"] = ch; emitEvent(g_app.editorWin, "compile.log", ev); },
             [](const CompileResult& r) {
                 Json se = Json::object(); se["compiling"] = false; emitEventAll("compile.state", se);
                 Json ev = Json::object(), ds = Json::array();
                 ev["ok"] = r.ok; ev["cancelled"] = r.cancelled; ev["exitCode"] = r.exitCode; ev["durationMs"] = r.durationMs;
-                ev["engine"] = r.engine; ev["rootPath"] = r.rootPath; ev["pdfPath"] = r.pdfPath; ev["log"] = r.log;
-                ev["passes"] = r.passes; ev["bibTool"] = r.bibTool;
+                ev["engine"] = r.engine; ev["rootPath"] = r.rootPath; ev["pdfPath"] = r.pdfPath;
+                ev["localPdfPath"] = r.localPdfPath; ev["syncPdfPath"] = r.syncPdfPath;
+                ev["cacheDir"] = r.cacheDir; ev["wroteBack"] = r.wroteBack;
+                ev["log"] = r.log; ev["passes"] = r.passes; ev["bibTool"] = r.bibTool;
                 for (const auto& d : r.diagnostics) { Json it = Json::object(); it["file"] = d.file; it["line"] = d.line; it["severity"] = d.severity; it["message"] = d.message; ds.push(std::move(it)); }
                 ev["diagnostics"] = std::move(ds); emitEvent(g_app.editorWin, "compile.done", ev);
             },
             [](const std::string& phase) {
                 Json ps = Json::object(); ps["compiling"] = true; ps["phase"] = phase;
                 emitEventAll("compile.state", ps);
-            });
+            },
+            [](const std::wstring& resolvedDir) { return isSyncDirFromSettings(resolvedDir); });
         Json res = Json::object(); res["started"] = started; return reply(res);
     }
-    if (m == "tex.stop") { g_app.compiler.stopCompile(); return ok(); }
-    if (m == "tex.cleanCache") return reply(cleanTexCache(wArg(p, "docDir")));
-    if (m == "tex.compileSnippet") return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), src = sArg(p, "texSource"), eng = sArg(p, "engine", "xelatex"), tag = sArg(p, "jobTag", "snippet"), bn = sArg(p, "baseName", "preview")]() { return compileTempTexToPdf(snapshotTexTools(), wd, src, eng, tag, bn); });
+    if (m == "tex.stop") { g_app.compiler.stopCompile(); stopRemoteCompileSsh(); return ok(); }
+    if (m == "tex.cleanCache") return reply(cleanTexCache(wArg(p, "docDir"), g_app.userDataDir));
+    if (m == "tex.publishPdf") return runAsyncRpc(slot, id, [lp = wArg(p, "localPdfPath"), rt = wArg(p, "rootTexPath"), ud = g_app.userDataDir, inc = bArg(p, "includeSynctex", false), iso = bArg(p, "isolateCache", true)]() {
+        return publishLocalPdfToSyncDir(lp, rt, ud, inc, iso);
+    });
+    if (m == "tex.getLastPublishedSnapshot") return reply(getLastPublishedSnapshot(wArg(p, "rootTexPath"), g_app.userDataDir, bArg(p, "isolateCache", true)));
+    if (m == "tex.remoteTest") {
+        bool allowTest = isRemoteCompileEnabledInSettings() || bArg(p, "allowWhenDisabled", false);
+        if (!allowTest) { Json r = Json::object(); r["ok"] = false; r["error"] = "Remote SSH Compilation extension is disabled"; return reply(r); }
+        return runAsyncRpc(slot, id, [h = sArg(p, "host"), pt = iArg(p, "port", 22), rr = sArg(p, "remoteRoot"), eng = sArg(p, "engine", "xelatex")]() {
+            return remoteTestSsh(h, pt, rr, eng);
+        });
+    }
+    if (m == "tex.remoteCompile") {
+        if (!isRemoteCompileEnabledInSettings()) { Json r = Json::object(); r["ok"] = false; r["error"] = "Remote SSH Compilation extension is disabled"; return reply(r); }
+        return runAsyncRpc(slot, id, [af = wArg(p, "filePath"), ud = g_app.userDataDir, h = sArg(p, "host"), pt = iArg(p, "port", 22), rr = sArg(p, "remoteRoot"), eng = sArg(p, "engine", "xelatex"), sm = sArg(p, "syncMode", "shared-cloud")]() {
+            return remoteCompileSsh(af, ud, h, pt, rr, eng, sm);
+        });
+    }
+    if (m == "tex.compileSnippet") return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), src = sArg(p, "texSource"), eng = sArg(p, "engine", "xelatex"), tag = sArg(p, "jobTag", "snippet"), bn = sArg(p, "baseName", "preview"), ud = g_app.userDataDir, iso = bArg(p, "isolateCache", false) || isSyncDirFromSettings(wArg(p, "workDir"))]() { return compileTempTexToPdf(snapshotTexTools(), wd, src, eng, tag, bn, ud, iso); });
     if (m == "tex.diagnoseEnv") return runAsyncRpc(slot, id, []() { return diagnoseEnvironment(snapshotTexTools()); });
-    if (m == "tex.runLatexDiff") return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), np = utf8ToWide(sArg(p, "newPath", sArg(p, "currentPath"))), op = wArg(p, "oldPath"), gr = sArg(p, "gitRef"), eng = sArg(p, "engine", sArg(p, "preferredEngine", "auto"))]() { return runLatexDiffBuild(snapshotTexTools(), wd, np, op, gr, eng); });
-    if (m == "tex.formatLatex") return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), c = sArg(p, "content"), iw = iArg(p, "indentWidth", 2)]() { return formatLatexDocument(snapshotTexTools(), wd, c, iw); });
+    if (m == "tex.runLatexDiff") {
+        std::wstring wd = wArg(p, "workDir"), np = utf8ToWide(sArg(p, "newPath", sArg(p, "currentPath")));
+        std::wstring effWd = wd.empty() ? fs::path(np).parent_path().wstring() : wd;
+        bool iso = bArg(p, "isolateCache", false) || isSyncDirFromSettings(effWd);
+        return runAsyncRpc(slot, id, [wd = std::move(effWd), np = std::move(np), op = wArg(p, "oldPath"), gr = sArg(p, "gitRef"), eng = sArg(p, "engine", sArg(p, "preferredEngine", "auto")), ud = g_app.userDataDir, iso]() { return runLatexDiffBuild(snapshotTexTools(), wd, np, op, gr, eng, ud, iso); });
+    }
+    if (m == "tex.formatLatex") return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), c = sArg(p, "content"), iw = iArg(p, "indentWidth", 2), ud = g_app.userDataDir, iso = bArg(p, "isolateCache", false) || isSyncDirFromSettings(wArg(p, "workDir"))]() { return formatLatexDocument(snapshotTexTools(), wd, c, iw, ud, iso); });
     if (m == "tex.setBinDir") {
         std::wstring dW = wArg(p, "dir");
         return runAsyncRpc(slot, id, [dW = std::move(dW)]() {
@@ -1027,8 +1195,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "collab.writeFileBase64") return reply(collabWriteFileBase64(wArg(p, "docDir"), sArg(p, "relPath"), sArg(p, "bytesBase64"), sArg(p, "expectedSha256")));
     if (m == "collab.snapshotLatexdiff") {
         Json oldF = (p && p->get("oldFiles")) ? *p->get("oldFiles") : Json::array(), newF = (p && p->get("newFiles")) ? *p->get("newFiles") : Json::array();
-        return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), rr = sArg(p, "rootRelPath"), eng = sArg(p, "engine", "auto"), oldF = std::move(oldF), newF = std::move(newF)]() {
-            return collabRunSnapshotLatexdiff(snapshotTexTools(), wd, rr, oldF, newF, eng);
+        return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), rr = sArg(p, "rootRelPath"), eng = sArg(p, "engine", "auto"), oldF = std::move(oldF), newF = std::move(newF), ud = g_app.userDataDir, iso = bArg(p, "isolateCache", false) || isSyncDirFromSettings(wArg(p, "workDir"))]() {
+            return collabRunSnapshotLatexdiff(snapshotTexTools(), wd, rr, oldF, newF, eng, ud, iso);
         });
     }
 
@@ -1067,7 +1235,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return runAsyncRpc(slot, id, [host, port, https, mw = wArg(p, "method", "GET"), pw = wArg(p, "path", "/"), body = std::move(body), hdrs]() { return httpRequestJson(host, port, https, mw, pw, body, hdrs); });
     }
     if (m == "synctex.forward") return runAsyncRpc(slot, id, [tp = wArg(p, "texPath"), pp = wArg(p, "pdfPath"), ln = iArg(p, "line", 1), col = iArg(p, "col", 0)]() { return runSynctexForward(snapshotTexTools(), tp, ln, col, pp); });
-    if (m == "synctex.inverse") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), pg = iArg(p, "page", 1), x = nArg(p, "x"), y = nArg(p, "y")]() { return runSynctexInverse(snapshotTexTools(), pp, pg, x, y); });
+    if (m == "synctex.inverse") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), pg = iArg(p, "page", 1), x = nArg(p, "x"), y = nArg(p, "y"), fb = wArg(p, "fallbackDocDir")]() { return runSynctexInverse(snapshotTexTools(), pp, pg, x, y, fb); });
 
     if (m == "debug.capturePng") {
         WindowSlot& cs = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
@@ -1276,10 +1444,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             DestroyWindow(hwnd); return 0;
         case WM_DESTROY:
             cancelWindowAnim(*slot);
+            if (slot->role == "pdf") {
+                g_app.pdfWatcher.stop();
+            }
             if (slot->role == "editor") {
                 g_app.shuttingDown.store(true);
                 if (g_app.ipcHwnd) { DestroyWindow(g_app.ipcHwnd); g_app.ipcHwnd = nullptr; }
-                g_app.fileWatcher.stop(); g_app.compiler.stopCompile();
+                g_app.fileWatcher.stop(); g_app.pdfWatcher.stop(); g_app.compiler.stopCompile(); stopRemoteCompileSsh();
             }
             {
                 std::lock_guard<std::mutex> hlk(g_app.slotHwndMu);

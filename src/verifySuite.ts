@@ -1331,7 +1331,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
 
     report.tests.v200ReleaseMotionAndExtensions = {
       defaultsBalancedOk: Boolean(mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOn && texlabDefaultOff && statusAiDefaultOn && newExtsDefaultOff),
-      extensionsTabRenderedOk: extRowsCount >= 14 && searchDisabledExtOk,
+      extensionsTabRenderedOk: extRowsCount >= 15 && searchDisabledExtOk,
       appearanceThemesOk,
       snippetPacksOk,
       wordCountEngineOk,
@@ -1343,9 +1343,151 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
       settingsPatchMergeOk,
       allV200Ok: Boolean(
         mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOn && texlabDefaultOff && statusAiDefaultOn && newExtsDefaultOff
-        && extRowsCount >= 14 && searchDisabledExtOk && appearanceThemesOk && snippetPacksOk
+        && extRowsCount >= 15 && searchDisabledExtOk && appearanceThemesOk && snippetPacksOk
         && wordCountEngineOk && patchImportParseMatchOk && labelRefactorMultiKeyOk
         && submissionDepCollectOk && customCommandNativeRunOk && smoothWindowGlideOk && settingsPatchMergeOk
+      ),
+    };
+  }
+
+  // 23. Cloud-Sync Collaboration Workflow (Zero-pollution private build cache, cloud badge, zero-recompile publish, conflict copies, last-published diff, remote SSH guard)
+  {
+    const origPath = app.currentFilePath;
+    const syncDir = joinWinPath(verifyDir, 'Dropbox\\sync_paper');
+    const syncTex = joinWinPath(syncDir, 'main.tex');
+    const syncSourceV1 = [
+      '% !TEX program = pdflatex',
+      '\\documentclass{article}',
+      '\\begin{document}',
+      '\\section{Cloud Sync Baseline}',
+      'Zero pollution local preview test with equation $a^2 + b^2 = c^2$.',
+      '\\end{document}',
+      '',
+    ].join('\n');
+    await bridge.invoke('debug.writeText', { path: syncTex, text: syncSourceV1 });
+    await app.openFileByPath(syncTex);
+    await sleep(220);
+
+    const dbxInfo = await bridge.invoke<any>('file.isDropboxPath', { path: syncTex }).catch(() => null);
+    const syncDetectedOk = Boolean(dbxInfo?.isSync && dbxInfo?.provider === 'dropbox');
+
+    // Compile in default local-only mode -> private cache under userDataDir/build-cache, ZERO .texline-cache & ZERO main.pdf in Dropbox!
+    const syncComp = await app.compileCurrentFile(false);
+    const cacheInDropbox = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, '.texline-cache') }).catch(() => ({ exists: true }));
+    const pdfInDropboxBefore = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, 'main.pdf') }).catch(() => ({ exists: true }));
+    const zeroPollutionOk = Boolean(syncComp?.ok && syncComp.localPdfPath?.toLowerCase().includes('build-cache') && !cacheInDropbox?.exists && !pdfInDropboxBefore?.exists);
+
+    // SyncTeX forward & inverse against private-cache PDF (also assert resolved target file identity!)
+    const fwdSync = syncComp?.localPdfPath
+      ? await bridge.invoke<any>('synctex.forward', { texPath: syncTex, pdfPath: syncComp.localPdfPath, line: 5, col: 0 }).catch(() => null)
+      : null;
+    const invSync = (syncComp?.localPdfPath && fwdSync?.ok)
+      ? await bridge.invoke<any>('synctex.inverse', { pdfPath: syncComp.localPdfPath, page: fwdSync.page || 1, x: fwdSync.x || 72, y: fwdSync.y || 72, fallbackDocDir: syncDir }).catch(() => null)
+      : null;
+    const privateSynctexOk = Boolean(fwdSync?.ok && invSync?.ok && invSync.line >= 4 && String(invSync.file || '').toLowerCase().endsWith('main.tex'));
+
+    // Quiet status publish action visible in local-only pending state
+    const pubBtn = document.getElementById('status-publish-btn') as HTMLButtonElement | null;
+    const publishStatusVisibleOk = Boolean(pubBtn && pubBtn.style.display !== 'none' && pubBtn.textContent?.trim() === '待发布');
+
+    // Switch to auto-writeback -> verify cloud play icon on #btn-compile-main & capture visual QA screenshot
+    document.getElementById('status-engine-btn')?.click();
+    await sleep(120);
+    const wbMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item')).find((b) => (b.textContent || '').includes('写回同步目录'));
+    wbMenuBtn?.click();
+    await sleep(120);
+    const cloudBadgeOk = Boolean(document.querySelector('#btn-compile-main .compile-glyph-cloud'));
+    await capture('v2_sync_cloud_badge.png', 'editor', 140);
+
+    // Switch back to local-only and verify real Pre-Publish Guard + zero-recompile publish (PDF only, no .synctex.gz) + durable last-published snapshot survives Clean Cache!
+    document.getElementById('status-engine-btn')?.click();
+    await sleep(100);
+    const locMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item')).find((b) => (b.textContent || '').includes('仅本机预览'));
+    locMenuBtn?.click();
+    await sleep(100);
+    // Edit buffer to trigger Pre-Publish Guard, then click "Publish Anyway"
+    const origSyncDocLen = app.editor.getText().length;
+    app.editor.view.dispatch({ changes: { from: origSyncDocLen, to: origSyncDocLen, insert: '% dirty-check\n' } });
+    const pubPromise = app.publishCurrentPdf(false);
+    await sleep(120);
+    const guardBtn = document.getElementById('pub-force') as HTMLButtonElement | null;
+    const publishGuardTriggeredOk = Boolean(guardBtn);
+    guardBtn?.click();
+    const pubOk = await pubPromise;
+    app.editor.view.dispatch({ changes: { from: origSyncDocLen, to: app.editor.getText().length, insert: '' } });
+
+    const pdfInDropboxAfter = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, 'main.pdf') }).catch(() => ({ exists: false }));
+    const synctexInDropbox = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, 'main.synctex.gz') }).catch(() => ({ exists: true }));
+    // Clean Cache must NOT delete durable last-published snapshot under sync-history!
+    await bridge.invoke('tex.cleanCache', { docDir: syncDir }).catch(() => null);
+    const snapInfo = await bridge.invoke<any>('tex.getLastPublishedSnapshot', { rootTexPath: syncTex, isolateCache: true }).catch(() => null);
+    const publishBtnHiddenAfter = Boolean(pubBtn && pubBtn.style.display === 'none');
+    const publishZeroRecompileOk = Boolean(publishGuardTriggeredOk && pubOk && pdfInDropboxAfter?.exists && !synctexInDropbox?.exists && snapInfo?.exists && publishBtnHiddenAfter);
+
+    // Conflicted copy detection via real FileWatcher (ignores main-v2.tex and main (conflict of interest).tex, detects Dropbox & Syncthing copies) + SHA-verified durable archive
+    const conflictPath = joinWinPath(syncDir, "main (Alice's conflicted copy 2026-12-11).tex");
+    const benignPath = joinWinPath(syncDir, 'main-v2.tex');
+    const benignTitlePath = joinWinPath(syncDir, 'main (conflict of interest).tex');
+    await bridge.invoke('debug.writeText', { path: benignPath, text: syncSourceV1 });
+    await bridge.invoke('debug.writeText', { path: benignTitlePath, text: syncSourceV1 });
+    await bridge.invoke('debug.writeText', { path: conflictPath, text: syncSourceV1.replace('Baseline', 'Alice Edit') });
+    await sleep(650); // Allow FileWatcher settling debounce to fire file.conflictDetected automatically
+    const conflictBannerVisible = document.getElementById('external-banner')?.classList.contains('visible')
+      && (document.getElementById('ext-banner-text')?.textContent || '').includes('冲突副本');
+    const foundConflicts = await app.checkConflictCopiesForActiveDoc(false);
+    const confRead = await bridge.invoke<any>('file.read', { path: conflictPath }).catch(() => null);
+    const archRes = await bridge.invoke<any>('file.archiveConflictCopy', {
+      conflictPath, workDir: syncDir, activeTexPath: syncTex, expectedSha256: confRead?.sha256 || '',
+    }).catch(() => null);
+    const conflictRemovedStat = await bridge.invoke<any>('file.stat', { path: conflictPath }).catch(() => ({ exists: true }));
+    const archivedSurvivesClean = archRes?.archivedPath
+      ? (await bridge.invoke<any>('file.stat', { path: archRes.archivedPath }).catch(() => ({ exists: false })))?.exists
+      : false;
+    const conflictCopyOk = Boolean(foundConflicts.length === 1 && foundConflicts[0].name.includes('conflicted copy') && conflictBannerVisible && archRes?.ok && !conflictRemovedStat?.exists && archivedSurvivesClean);
+
+    // Latexdiff against durable last-published snapshot with isolateCache -> builds PDF AND still ZERO .texline-cache in Dropbox!
+    await bridge.invoke('debug.writeText', { path: syncTex, text: syncSourceV1.replace('Zero pollution', 'Updated zero pollution') });
+    const diffRes = await bridge.invoke<any>('tex.runLatexDiff', {
+      workDir: syncDir, newPath: syncTex, oldPath: snapInfo?.snapshotPath || '', gitRef: '', engine: 'pdflatex', isolateCache: true,
+    }).catch(() => null);
+    const cacheInDropboxAfterDiff = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, '.texline-cache') }).catch(() => ({ exists: true }));
+    const diffIsolatedOk = Boolean(diffRes?.ok && diffRes.pdfPath && !cacheInDropboxAfterDiff?.exists);
+
+    // Remote SSH extension default OFF (native opt-in gate blocks RPC!) + modal visual capture + strict SSH host/root injection rejection when enabled
+    const remoteDefaultOffOk = !app.isExtEnabled('remoteCompile');
+    const blockedWhenDisabledRes = await bridge.invoke<any>('tex.remoteTest', { host: 'lab-server', port: 22, remoteRoot: '~/paper', engine: 'xelatex' }).catch(() => null);
+    await app.openRemoteCompileConfig();
+    await sleep(160);
+    await capture('v2_modal_remote.png', 'editor', 140);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+    // Temporarily enable remoteCompile natively to test actual host/root injection validation
+    await bridge.invoke('settings.save', { __patch: { enabledExtensions: { ...(app.settings.enabledExtensions || {}), remoteCompile: true } } }).catch(() => {});
+    const badHostRes = await bridge.invoke<any>('tex.remoteTest', { host: '-oProxyCommand=calc', port: 22, remoteRoot: '~/paper', engine: 'xelatex' }).catch(() => null);
+    const badRootRes = await bridge.invoke<any>('tex.remoteTest', { host: 'lab-server', port: 22, remoteRoot: '~/paper;rm -rf /', engine: 'xelatex' }).catch(() => null);
+    await bridge.invoke('settings.save', { __patch: { enabledExtensions: { ...(app.settings.enabledExtensions || {}), remoteCompile: false } } }).catch(() => {});
+    const remoteValidationOk = Boolean(
+      remoteDefaultOffOk && blockedWhenDisabledRes?.ok === false
+      && badHostRes?.ok === false && String(badHostRes?.error || '').includes('host')
+      && badRootRes?.ok === false && String(badRootRes?.error || '').includes('directory')
+    );
+
+    // Restore original document cleanly
+    if (origPath) await app.openFileByPath(origPath);
+
+    report.tests.v210CloudSyncWorkflow = {
+      syncDetectedOk,
+      zeroPollutionOk,
+      privateSynctexOk,
+      publishStatusVisibleOk,
+      cloudBadgeOk,
+      publishZeroRecompileOk,
+      conflictCopyOk,
+      diffIsolatedOk,
+      remoteValidationOk,
+      allSyncWorkflowOk: Boolean(
+        syncDetectedOk && zeroPollutionOk && privateSynctexOk && publishStatusVisibleOk
+        && cloudBadgeOk && publishZeroRecompileOk && conflictCopyOk && diffIsolatedOk && remoteValidationOk
       ),
     };
   }

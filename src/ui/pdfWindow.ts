@@ -1,4 +1,4 @@
-import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
+import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { PdfViewerController } from '../pdf/pdfViewer';
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './icons';
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
@@ -41,6 +41,10 @@ export class PdfWindowApp {
   private stateReportTimer: number | null = null;
   private pendingRestoreState: PdfSavedReadingState | null = null;
   private pendingForwardSync: { page: number; x: number; y: number; w: number; h: number } | null = null;
+  private syncMeta: PdfSyncMetaPayload | null = null;
+  private lastLoadAt = 0;
+  private pendingExternalReload = false;
+  private deferredReloadTimer: number | null = null;
 
   private shellEl!: HTMLElement;
   private bodyEl!: HTMLElement;
@@ -126,7 +130,13 @@ export class PdfWindowApp {
         this.shellEl.classList.toggle('fullscreen', st.fullscreen);
       }
     });
-    bridge.on('pdf.load', async (ev: { pdfPath: string; title?: string }) => { if (ev?.pdfPath) { this.setStale(false); await this.loadPdf(ev.pdfPath, ev.title); } });
+    bridge.on('pdf.load', async (ev: { pdfPath: string; title?: string; syncMeta?: PdfSyncMetaPayload }) => {
+      if (ev?.pdfPath) {
+        if (ev.syncMeta !== undefined) this.syncMeta = ev.syncMeta;
+        this.setStale(false);
+        await this.loadPdf(ev.pdfPath, ev.title);
+      }
+    });
     bridge.on('pdf.restoreState', async (st: PdfSavedReadingState & { pdfPath?: string }) => {
       if (!st) return;
       if (!this.loadedPdfPath || this.viewer.getNumPages() === 0 || (st.pdfPath && st.pdfPath.toLowerCase() !== this.loadedPdfPath.toLowerCase())) {
@@ -136,6 +146,36 @@ export class PdfWindowApp {
       await this.applySavedReadingState(st);
     });
     bridge.on('pdf.stale', (ev: { stale?: boolean }) => this.setStale(Boolean(ev?.stale)));
+    bridge.on('pdf.syncMeta', (meta: PdfSyncMetaPayload) => {
+      if (!meta) return;
+      // Only accept metadata matching the currently displayed PDF so switching editor tabs cannot hijack viewer actions
+      const curLow = this.currentPdfPath.toLowerCase();
+      const matchesCur = !curLow || !meta.isSyncDoc
+        || (meta.localPdfPath && meta.localPdfPath.toLowerCase() === curLow)
+        || (meta.syncPdfPath && meta.syncPdfPath.toLowerCase() === curLow);
+      if (!matchesCur) return;
+      this.syncMeta = meta;
+      this.annManager?.setSyncContext(meta.docDir || '', meta.synctexPdfPath || '');
+      this.updatePdfWatch();
+      this.syncDockStatus();
+    });
+    bridge.on('pdf.externalChanged', (ev: { path?: string }) => {
+      if (!ev?.path || !this.currentPdfPath) return;
+      if (ev.path.toLowerCase() !== this.currentPdfPath.toLowerCase()) return;
+      if (this.annManager.getViewMode() === 'annotated') return;
+      if (this.isCompiling) { this.pendingExternalReload = true; return; }
+      const elapsed = Date.now() - this.lastLoadAt;
+      if (elapsed < 700) {
+        this.pendingExternalReload = true;
+        if (this.deferredReloadTimer !== null) window.clearTimeout(this.deferredReloadTimer);
+        this.deferredReloadTimer = window.setTimeout(() => {
+          this.deferredReloadTimer = null;
+          if (this.pendingExternalReload && !this.isCompiling) void this.replayPendingExternalReload();
+        }, 720 - elapsed);
+        return;
+      }
+      void this.replayPendingExternalReload();
+    });
     bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom'; demoZoomScale?: number; demoReqId?: string }) => {
       if (ev?.demoPerfCmd) {
         void (async () => {
@@ -256,6 +296,7 @@ export class PdfWindowApp {
       this.recompileBtn.title = tr(this.lang, this.isCompiling ? 'stopTitle' : 'pdfRecompileTitle');
       this.recompileBtn.setAttribute('aria-label', this.recompileBtn.title);
       this.syncDockStatus(ev?.phase);
+      if (!this.isCompiling && this.pendingExternalReload) void this.replayPendingExternalReload();
     });
     bridge.on('settings.updated', (next: Partial<AppSettings>) => {
       const prevLang = this.settings.language;
@@ -272,13 +313,39 @@ export class PdfWindowApp {
 
     if (init.pendingPdfRestore) this.pendingRestoreState = init.pendingPdfRestore as PdfSavedReadingState;
     if (init.pendingForwardSync?.page) this.pendingForwardSync = init.pendingForwardSync;
+    if (init.pendingPdfSyncMeta) this.syncMeta = init.pendingPdfSyncMeta;
     if (init.activePdfPath) await this.loadPdf(init.activePdfPath, init.activePdfTitle);
     else this.viewer.clear();
   }
 
+  private async replayPendingExternalReload(): Promise<void> {
+    this.pendingExternalReload = false;
+    if (!this.currentPdfPath || this.isCompiling || this.annManager.getViewMode() === 'annotated') return;
+    const targetPath = this.currentPdfPath;
+    const ok = await this.viewer.loadPdf(targetPath);
+    if (ok && targetPath === this.currentPdfPath) {
+      this.lastLoadAt = Date.now();
+      this.statusLeftEl.textContent = this.lang === 'en' ? 'Updated' : '已更新';
+      window.setTimeout(() => this.syncDockStatus(), 1800);
+    }
+  }
+
+  private updatePdfWatch(): void {
+    if (!bridge.isNative || !this.currentPdfPath) {
+      bridge.invoke('pdf.watch', { path: '' }).catch(() => {});
+      return;
+    }
+    const isSync = Boolean(this.syncMeta?.isSyncDoc);
+    bridge.invoke('pdf.watch', { path: this.currentPdfPath, isSync }).catch(() => {});
+  }
+
   private async handleInverseSync(page: number, xPt: number, yPt: number): Promise<void> {
     if (!this.currentPdfPath) return;
-    const res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.currentPdfPath, page, x: xPt, y: yPt });
+    const fbDir = this.syncMeta?.docDir || '';
+    let res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.currentPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
+    if ((!res?.ok || !res.line) && this.syncMeta?.synctexPdfPath && this.syncMeta.synctexPdfPath.toLowerCase() !== this.currentPdfPath.toLowerCase()) {
+      res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.syncMeta.synctexPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
+    }
     if (res.ok && res.line) await bridge.invoke('window.editorInverseSync', { file: res.file || '', line: res.line, col: res.col || 0 });
     else this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData');
   }
@@ -617,7 +684,8 @@ export class PdfWindowApp {
         window.setTimeout(() => this.syncDockStatus(), 1200);
       }
       if (mod && k === 'f') { ev.preventDefault(); this.toggleFindBar(true); }
-      if (mod && k === 't') { ev.preventDefault(); bridge.invoke('window.requestCompile').catch(() => {}); }
+      if (mod && ev.shiftKey && k === 't') { ev.preventDefault(); bridge.invoke('window.requestPublishPdf', { localPdfPath: this.syncMeta?.localPdfPath || '' }).catch(() => {}); }
+      else if (mod && k === 't') { ev.preventDefault(); bridge.invoke('window.requestCompile').catch(() => {}); }
       if (mod && (ev.key === '=' || ev.key === '+')) { ev.preventDefault(); this.viewer.zoomIn(); }
       if (mod && ev.key === '-') { ev.preventDefault(); this.viewer.zoomOut(); }
       if (mod && ev.key === '0') { ev.preventDefault(); this.viewer.setFitMode('actual'); }
@@ -631,6 +699,16 @@ export class PdfWindowApp {
   private async loadPdf(path: string, title?: string): Promise<void> {
     const seq = ++this.loadSeq;
     this.currentPdfPath = path;
+    this.lastLoadAt = Date.now();
+    this.pendingExternalReload = false;
+    if (this.syncMeta) {
+      const pLow = path.toLowerCase();
+      const matches = (this.syncMeta.localPdfPath && this.syncMeta.localPdfPath.toLowerCase() === pLow)
+        || (this.syncMeta.syncPdfPath && this.syncMeta.syncPdfPath.toLowerCase() === pLow);
+      if (!matches) this.syncMeta = null;
+    }
+    this.annManager?.setSyncContext(this.syncMeta?.docDir || '', this.syncMeta?.synctexPdfPath || '');
+    this.updatePdfWatch();
     const base = title || path.split(/[\\/]/).pop() || 'PDF';
     this.titleNameEl.textContent = base;
     bridge.invoke('window.setTitle', { title: `${base} — TeXline` }).catch(() => {});
@@ -747,6 +825,18 @@ export class PdfWindowApp {
   private openMoreMenu(anchor: HTMLElement): void {
     const l = this.lang, { add, sep } = this.mkPopHelper(this.morePopover);
     add(tr(l, 'menuCompile'), 'Ctrl+T', () => bridge.invoke('window.requestCompile').catch(() => {}));
+    if (this.syncMeta?.isSyncDoc) {
+      add(tr(l, 'engDropboxPublishNow'), 'Ctrl+Shift+T', () => bridge.invoke('window.requestPublishPdf', { localPdfPath: this.syncMeta?.localPdfPath || '' }).catch(() => {}));
+      sep();
+      const lbl = document.createElement('div'); lbl.className = 'popover-section-label'; lbl.textContent = tr(l, 'engDropboxTitle'); this.morePopover.appendChild(lbl);
+      if (this.syncMeta.localPdfPath) {
+        add(l === 'en' ? 'Local Preview PDF' : '本机预览版', '', () => bridge.invoke('window.requestPdfSource', { source: 'local' }).catch(() => {}), this.syncMeta.activeSource === 'local');
+      }
+      if (this.syncMeta.syncPdfPath) {
+        add(l === 'en' ? 'Sync Folder PDF' : '同步目录版', '', () => bridge.invoke('window.requestPdfSource', { source: 'sync' }).catch(() => {}), this.syncMeta.activeSource === 'sync');
+      }
+      sep();
+    }
     add(l === 'en' ? 'Find' : '查找', 'Ctrl+F', () => this.toggleFindBar(true));
     add(tr(l, 'menuSideBySide'), '', () => bridge.invoke('window.sideBySide').catch(() => {}));
     add(l === 'en' ? 'Print / Open Externally…' : '打印 / 系统打开…', '', () => bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {}));

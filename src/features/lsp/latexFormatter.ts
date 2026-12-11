@@ -40,9 +40,9 @@ export function formatLatexBuiltin(text: string, indentWidth = 2): string {
 
 export interface FormatLatexResult { formatted: string; usedExternal: boolean; changed: boolean; }
 
-export async function formatLatexSource(workDir: string, content: string, indentWidth: number): Promise<FormatLatexResult> {
+export async function formatLatexSource(workDir: string, content: string, indentWidth: number, isolateCache = false): Promise<FormatLatexResult> {
   if (bridge.isNative) {
-    const r = await bridge.invoke<{ ok: boolean; usedExternal?: boolean; formatted?: string }>('tex.formatLatex', { workDir, content, indentWidth }).catch(() => null);
+    const r = await bridge.invoke<{ ok: boolean; usedExternal?: boolean; formatted?: string }>('tex.formatLatex', { workDir, content, indentWidth, isolateCache }).catch(() => null);
     if (r?.ok && typeof r.formatted === 'string') return { formatted: r.formatted, usedExternal: Boolean(r.usedExternal), changed: r.formatted !== content };
   }
   const formatted = formatLatexBuiltin(content, indentWidth);

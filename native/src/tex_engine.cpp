@@ -96,7 +96,7 @@ void detectRootAndEngine(const std::wstring& activeFile, const std::string& requ
     outEngine = cjk ? "xelatex" : "pdflatex";
 }
 
-static std::vector<Diagnostic> parseTexDiagnostics(const std::string& log, const std::string& defaultFile) {
+std::vector<Diagnostic> parseTexDiagnostics(const std::string& log, const std::string& defaultFile) {
     std::vector<Diagnostic> out;
     std::istringstream iss(log);
     std::string line;
@@ -236,7 +236,7 @@ Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int 
     return res;
 }
 
-Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y) {
+Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y, const std::wstring& fallbackDocDir) {
     Json res = Json::object(); res["ok"] = false;
     if (tc.synctex.empty() || pdfPath.empty() || page < 1) { res["error"] = "synctex binary or pdf unavailable"; return res; }
     std::wstring workDir = fs::path(pdfPath).parent_path().wstring();
@@ -258,11 +258,139 @@ Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int 
     if (!input.empty() && line > 0) {
         std::error_code ec;
         fs::path p = fs::path(ansiOrUtf8ToWide(input));
-        if (p.is_relative()) p = fs::path(workDir) / p;
-        fs::path canon = fs::weakly_canonical(p, ec);
-        res["ok"] = true; res["file"] = wideToUtf8((ec ? p : canon).wstring()); res["line"] = line; res["col"] = std::max(0, col);
+        if (p.is_relative()) {
+            fs::path cand = fs::path(workDir) / p;
+            if (!fs::is_regular_file(cand, ec) && !fallbackDocDir.empty()) {
+                fs::path fb = fs::path(fallbackDocDir) / p;
+                if (fs::is_regular_file(fb, ec)) cand = fb;
+            }
+            p = cand;
+        }
+        if (fs::is_regular_file(p, ec)) {
+            fs::path canon = fs::weakly_canonical(p, ec);
+            res["ok"] = true; res["file"] = wideToUtf8((ec ? p : canon).wstring()); res["line"] = line; res["col"] = std::max(0, col);
+        } else {
+            res["error"] = "synctex target file does not exist locally";
+            res["raw"] = input;
+        }
     } else { res["error"] = "no inverse synctex match"; res["raw"] = out; }
     return res;
+}
+
+bool isRedirectingReparsePointW(const std::wstring& path) {
+    if (path.empty()) return false;
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
+    std::wstring trimmed = path;
+    while (trimmed.size() > 3 && (trimmed.back() == L'\\' || trimmed.back() == L'/')) trimmed.pop_back();
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(trimmed.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return true; // Fail closed if reparse tag cannot be inspected
+    DWORD tag = fd.dwReserved0;
+    FindClose(h);
+    // Allow Windows Cloud Files API placeholders (OneDrive / Dropbox Files-On-Demand: IO_REPARSE_TAG_CLOUD* = 0x9000xxxx)
+    if ((tag & 0xFFFF0000U) == 0x90000000U) return false;
+    return true;
+}
+
+static std::wstring workDirHashHexW(const std::wstring& workDir) {
+    std::error_code ec;
+    fs::path normP = fs::weakly_canonical(fs::path(workDir), ec);
+    std::wstring key = (ec ? fs::path(workDir).lexically_normal() : normP).wstring();
+    std::replace(key.begin(), key.end(), L'/', L'\\');
+    std::transform(key.begin(), key.end(), key.begin(), ::towlower);
+    while (key.size() > 3 && key.back() == L'\\') key.pop_back();
+    uint64_t h = 14695981039346656037ULL;
+    for (wchar_t c : key) { h ^= (uint64_t)c; h *= 1099511628211ULL; }
+    wchar_t hexBuf[24]{};
+    std::swprintf(hexBuf, std::size(hexBuf), L"%016llx", (unsigned long long)h);
+    return hexBuf;
+}
+
+std::wstring resolveBuildCacheDirW(const std::wstring& workDir, const std::wstring& userDataDir, bool isolateLocalCache) {
+    if (!isolateLocalCache || userDataDir.empty()) {
+        return (fs::path(workDir) / L".texline-cache").wstring();
+    }
+    return (fs::path(userDataDir) / L"build-cache" / workDirHashHexW(workDir)).wstring();
+}
+
+std::wstring resolveSyncHistoryDirW(const std::wstring& workDir, const std::wstring& userDataDir) {
+    if (!userDataDir.empty()) {
+        return (fs::path(userDataDir) / L"sync-history" / workDirHashHexW(workDir)).wstring();
+    }
+    return (fs::path(workDir) / L".texline-cache" / L"sync-history").wstring();
+}
+
+bool copyFileAtomicWithRetry(const std::wstring& srcPath, const std::wstring& dstPath, std::string* outError) {
+    std::error_code ec;
+    fs::path src(srcPath), dst(dstPath);
+    if (!fs::is_regular_file(src, ec) || isRedirectingReparsePointW(src.wstring())) {
+        if (outError) *outError = "Source file missing or symlinked";
+        return false;
+    }
+    if (fs::exists(dst, ec) && isRedirectingReparsePointW(dst.wstring())) {
+        if (outError) *outError = "Refused overwriting symlinked destination file";
+        return false;
+    }
+    fs::path dstDir = dst.parent_path();
+    if (!dstDir.empty() && isRedirectingReparsePointW(dstDir.wstring())) {
+        if (outError) *outError = "Refused writing into symlinked directory";
+        return false;
+    }
+    static std::atomic<uint64_t> cpSeq{0};
+    fs::path tmp = dst;
+    tmp += L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++cpSeq) + L".tmp";
+    HANDLE hSrc = INVALID_HANDLE_VALUE;
+    DWORD lastErr = 0;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        hSrc = CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hSrc != INVALID_HANDLE_VALUE) break;
+        lastErr = GetLastError();
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_LOCK_VIOLATION && lastErr != ERROR_ACCESS_DENIED) break;
+        Sleep(120 + attempt * 100);
+    }
+    if (hSrc == INVALID_HANDLE_VALUE) {
+        if (outError) *outError = "Failed opening source file (Win32 error " + std::to_string(lastErr) + ")";
+        return false;
+    }
+    HANDLE hTmp = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hTmp == INVALID_HANDLE_VALUE) {
+        lastErr = GetLastError();
+        CloseHandle(hSrc);
+        if (outError) *outError = "Failed creating exclusive staging file (Win32 error " + std::to_string(lastErr) + ")";
+        return false;
+    }
+    bool copied = true;
+    char buf[65536];
+    DWORD rd = 0;
+    while (ReadFile(hSrc, buf, sizeof(buf), &rd, nullptr)) {
+        if (rd == 0) break;
+        DWORD off = 0;
+        while (off < rd) {
+            DWORD wr = 0;
+            if (!WriteFile(hTmp, buf + off, rd - off, &wr, nullptr) || wr == 0) { copied = false; lastErr = GetLastError(); break; }
+            off += wr;
+        }
+        if (!copied) break;
+    }
+    if (copied && !FlushFileBuffers(hTmp)) { copied = false; lastErr = GetLastError(); }
+    CloseHandle(hSrc);
+    CloseHandle(hTmp);
+    if (!copied) {
+        DeleteFileW(tmp.c_str());
+        if (outError) *outError = "Failed staging target file (Win32 error " + std::to_string(lastErr) + ")";
+        return false;
+    }
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        lastErr = GetLastError();
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_LOCK_VIOLATION && lastErr != ERROR_ACCESS_DENIED) break;
+        Sleep(120 + attempt * 100);
+    }
+    DeleteFileW(tmp.c_str());
+    if (outError) *outError = "Target file is temporarily locked by sync client or viewer (Win32 error " + std::to_string(lastErr) + ")";
+    return false;
 }
 
 static uint64_t fnv1aUpdate(uint64_t h, const void* data, size_t len) {
@@ -555,15 +683,18 @@ bool CompileManager::runStep(const std::wstring& cmdLine, const std::wstring& wo
 }
 
 bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& activeFile, const std::string& requestedEngine,
-                                  bool writeBackToDocDir, std::function<void(const std::string&)> onLogChunk,
-                                  std::function<void(const CompileResult&)> onDone, std::function<void(const std::string&)> onPhase) {
+                                  bool writeBackToDocDir, const std::wstring& userDataDir, bool isolateLocalCache, bool includeSynctex,
+                                  std::function<void(const std::string&)> onLogChunk,
+                                  std::function<void(const CompileResult&)> onDone, std::function<void(const std::string&)> onPhase,
+                                  std::function<bool(const std::wstring&)> checkSyncDir) {
     if (m_running.exchange(true)) return false;
     m_cancelRequested.store(false);
     if (m_worker.joinable()) m_worker.join();
     if (onPhase) onPhase("tex1");
 
-    m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, onLogChunk = std::move(onLogChunk),
-                            onDone = std::move(onDone), onPhase = std::move(onPhase)]() {
+    m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, userDataDir, isolateLocalCache, includeSynctex,
+                            onLogChunk = std::move(onLogChunk), onDone = std::move(onDone), onPhase = std::move(onPhase),
+                            checkSyncDir = std::move(checkSyncDir)]() {
         auto t0 = std::chrono::steady_clock::now();
         CompileResult res;
         std::wstring rootFile; std::string engine;
@@ -575,14 +706,40 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             res.diagnostics.push_back({res.rootPath, 0, "error", res.log});
             m_running.store(false); if (onDone) onDone(res); return;
         }
-        fs::path rootP(rootFile), workDir = rootP.parent_path(), cacheDir = workDir / L".texline-cache";
+        fs::path rootP(rootFile), workDir = rootP.parent_path();
+        bool effectiveIsolate = isolateLocalCache || (checkSyncDir && checkSyncDir(workDir.wstring()));
+        fs::path cacheDir(resolveBuildCacheDirW(workDir.wstring(), userDataDir, effectiveIsolate));
         std::wstring stem = rootP.stem().wstring();
-        std::error_code ec; fs::create_directories(cacheDir, ec);
+        std::error_code ec;
+        if (isRedirectingReparsePointW(cacheDir.wstring()) || (!cacheDir.parent_path().empty() && isRedirectingReparsePointW(cacheDir.parent_path().wstring()))) {
+            res.log = "Refused symlinked build cache directory\n";
+            res.diagnostics.push_back({res.rootPath, 0, "error", res.log});
+            m_running.store(false); if (onDone) onDone(res); return;
+        }
+        fs::create_directories(cacheDir, ec);
+        // Pre-create subdirectories for \include{sub/ch} so TeX -output-directory can write sub/ch.aux cleanly
+        if (effectiveIsolate) {
+            std::string rootText = readTextFileLimited(rootP, 2 * 1024 * 1024);
+            static const std::regex incRe(R"(\\include\{([^}\r\n]+)\})");
+            for (std::sregex_iterator it(rootText.begin(), rootText.end(), incRe), end; it != end; ++it) {
+                std::string rel = (*it)[1].str();
+                if (rel.find("..") != std::string::npos || rel.empty() || rel[0] == '/' || rel[0] == '\\' || rel.find(':') != std::string::npos) continue;
+                fs::path sub = fs::path(utf8ToWide(rel)).parent_path();
+                if (!sub.empty()) {
+                    fs::path subCache = cacheDir / sub;
+                    if (!isRedirectingReparsePointW(subCache.wstring())) fs::create_directories(subCache, ec);
+                }
+            }
+        }
+        res.cacheDir = wideToUtf8(cacheDir.wstring());
         fs::path builtPdf = cacheDir / (stem + L".pdf"), builtSync = cacheDir / (stem + L".synctex.gz");
         fs::path targetPdf = workDir / (stem + L".pdf"), targetSync = workDir / (stem + L".synctex.gz");
+        res.syncPdfPath = wideToUtf8(targetPdf.wstring());
+        std::wstring cacheArg = cacheDir.wstring();
+        std::replace(cacheArg.begin(), cacheArg.end(), L'\\', L'/');
         std::wstring texCmd = quoteArg(exe) + (engine == "latexmk" ? L" -pdf" : L"") +
             L" -synctex=1 -interaction=nonstopmode -file-line-error " +
-            (engine == "latexmk" ? L"-outdir=" : L"-output-directory=") + quoteArg(cacheDir.wstring()) + L" " + quoteArg(rootP.filename().wstring());
+            (engine == "latexmk" ? L"-outdir=" : L"-output-directory=") + quoteArg(cacheArg) + L" " + quoteArg(rootP.filename().wstring());
 
         auto emitHeader = [&](const std::string& hdr) {
             std::string line = "\n=== " + hdr + " ===\n";
@@ -628,8 +785,10 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                     std::string bibLog; DWORD bibExit = 1;
                     bool bibOk = false;
                     if (bib.kind == BibKind::Biber) {
+                        fs::path bcfPath = cacheDir / (stem + L".bcf");
+                        std::wstring bcfArg = fs::is_regular_file(bcfPath, ec) ? bcfPath.wstring() : stem;
                         std::wstring bCmd = quoteArg(bibExe) + L" --input-directory " + quoteArg(workDir.wstring()) +
-                            L" --output-directory " + quoteArg(cacheDir.wstring()) + L" " + quoteArg(stem);
+                            L" --output-directory " + quoteArg(cacheDir.wstring()) + L" " + quoteArg(bcfArg);
                         bibOk = runStep(bCmd, workDir.wstring(), nullptr, bibLog, bibExit, onLogChunk);
                     } else {
                         auto envBlock = buildEnvBlockPrepend({{L"BIBINPUTS", workDir.wstring()}, {L"BSTINPUTS", workDir.wstring()}});
@@ -669,30 +828,45 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         res.passes = texPasses;
         res.exitCode = (int)exitCode; res.cancelled = m_cancelRequested.load();
         res.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        auto copyFileAtomic = [](const fs::path& src, const fs::path& dst) -> bool {
-            std::error_code lec;
-            static std::atomic<uint64_t> cpSeq{0};
-            fs::path tmp = dst;
-            tmp += L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++cpSeq) + L".tmp";
-            if (!fs::copy_file(src, tmp, fs::copy_options::overwrite_existing, lec) || lec) { fs::remove(tmp, lec); return false; }
-            if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-            fs::remove(tmp, lec);
-            return false;
-        };
         if (!res.cancelled && fs::is_regular_file(builtPdf, ec)) {
             std::error_code tec;
             fs::file_time_type curPdfTime = fs::last_write_time(builtPdf, tec);
             bool freshPdf = (exitCode == 0) || !hadPriorBuiltPdf || (!tec && curPdfTime != priorPdfTime);
             if (freshPdf) {
-                if (writeBackToDocDir) {
-                    bool copied = copyFileAtomic(builtPdf, targetPdf);
+                res.localPdfPath = wideToUtf8(builtPdf.wstring());
+                if (exitCode == 0) {
+                    // Snapshot exact source that produced this PDF inside disposable build-cache
+                    copyFileAtomicWithRetry(rootFile, (cacheDir / (stem + L".built-source.tex")).wstring());
+                }
+                // Never auto-publish a failed compile into the sync folder
+                if (writeBackToDocDir && exitCode == 0) {
+                    bool copied = copyFileAtomicWithRetry(builtPdf.wstring(), targetPdf.wstring());
                     if (copied) {
+                        res.wroteBack = true;
                         res.pdfPath = wideToUtf8(targetPdf.wstring());
-                        if (fs::is_regular_file(builtSync, ec)) copyFileAtomic(builtSync, targetSync);
+                        if (includeSynctex && fs::is_regular_file(builtSync, ec)) {
+                            copyFileAtomicWithRetry(builtSync.wstring(), targetSync.wstring());
+                        }
+                        // Save durable last-published snapshot outside disposable build-cache
+                        fs::path histDir(resolveSyncHistoryDirW(workDir.wstring(), userDataDir));
+                        fs::path snapDir = histDir / L"last-published";
+                        if (!isRedirectingReparsePointW(histDir.wstring()) && !isRedirectingReparsePointW(snapDir.wstring())) {
+                            fs::create_directories(snapDir, ec);
+                            fs::path snapTex = snapDir / (stem + L".tex");
+                            fs::path builtSrc = cacheDir / (stem + L".built-source.tex");
+                            copyFileAtomicWithRetry(fs::is_regular_file(builtSrc, ec) ? builtSrc.wstring() : rootFile, snapTex.wstring());
+                            Json meta = Json::object();
+                            meta["publishedAt"] = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch()).count();
+                            meta["rootPath"] = res.rootPath;
+                            writeTextFileSimple(snapDir / (stem + L".meta.json"), meta.dump());
+                        }
                     } else {
                         res.pdfPath = wideToUtf8(builtPdf.wstring());
                     }
-                } else res.pdfPath = wideToUtf8(builtPdf.wstring());
+                } else {
+                    res.pdfPath = wideToUtf8(builtPdf.wstring());
+                }
             }
         }
         res.diagnostics = parseTexDiagnostics(lastTexLog, res.rootPath);

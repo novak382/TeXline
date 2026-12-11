@@ -29,6 +29,13 @@ const sanitizeAnnotationLatex = (raw: string): string =>
 export class PdfAnnotationManager {
   private pdfPath = '';
   private loadGen = 0;
+  private fallbackDocDir = '';
+  private synctexPdfPath = '';
+
+  public setSyncContext(docDir: string, synctexPdfPath: string): void {
+    this.fallbackDocDir = docDir || '';
+    this.synctexPdfPath = synctexPdfPath || '';
+  }
   private nextId = 1;
   private annotations: PdfAnnotation[] = [];
   private deletedStack: PdfAnnotation[] = [];
@@ -77,7 +84,10 @@ export class PdfAnnotationManager {
     const startGen = this.loadGen, targetPdf = this.pdfPath;
     let sourceFile = '', sourceLine = 0;
     if (targetPdf && bridge.isNative) {
-      const inv = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', { pdfPath: targetPdf, page: input.page, x: input.xPt, y: input.yPt }).catch(() => ({ ok: false as const }));
+      let inv = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', { pdfPath: targetPdf, page: input.page, x: input.xPt, y: input.yPt, fallbackDocDir: this.fallbackDocDir }).catch(() => ({ ok: false as const }));
+      if ((!inv.ok || !inv.line) && this.synctexPdfPath && this.synctexPdfPath.toLowerCase() !== targetPdf.toLowerCase()) {
+        inv = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', { pdfPath: this.synctexPdfPath, page: input.page, x: input.xPt, y: input.yPt, fallbackDocDir: this.fallbackDocDir }).catch(() => ({ ok: false as const }));
+      }
       if (this.loadGen !== startGen || this.pdfPath !== targetPdf) return null;
       if (inv.ok && inv.line) { sourceFile = inv.file || ''; sourceLine = inv.line; }
     }

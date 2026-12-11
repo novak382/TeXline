@@ -50,6 +50,7 @@ export const monoIcon = (name: CoreIconName, extraClass = ''): string => renderM
 
 const compileSvg = (shape: string) => `<svg class="compile-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${shape}</svg>`;
 export const playIcon = compileSvg('<path d="M4 3.3C4 2.44 4.91 1.93 5.67 2.37L13.8 7.08C14.51 7.49 14.51 8.51 13.8 8.92L5.67 13.63C4.91 14.07 4 13.56 4 12.7Z"/>');
+export const playCloudIcon = `<svg class="compile-glyph compile-glyph-cloud" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.6 5.2C2.6 4.46 3.38 4.02 4.03 4.39L10.35 8.05C10.96 8.4 10.96 9.3 10.35 9.65L4.03 13.31C3.38 13.68 2.6 13.24 2.6 12.5Z"/><path d="M13.65 6.45H9.95a1.55 1.55 0 0 1-.15-3.09A2.35 2.35 0 0 1 14.3 3.8a1.35 1.35 0 0 1-.65 2.65Z"/></svg>`;
 export const stopIcon = compileSvg('<rect x="3" y="3" width="10" height="10" rx="1.7"/>');
 
 export function renderShortcutKeycaps(shortcut?: string): string {

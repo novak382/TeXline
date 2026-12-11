@@ -1,5 +1,27 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.0.0 正式版（云端同步协作工作流 + 零污染私有缓存 + SSH 远程编译扩展 + GPT 深度审计，已安装）
+
+面向 Dropbox / OneDrive / iCloud / Google Drive / 坚果云 / Syncthing 等云端同步协作场景，完整重构同步盘本地预览、一键发布、冲突合并与远程编译链路，并经 GPT（`gpt-6.2-astra` `xhigh` 只读全量对抗审计）检出实锤缺陷后全量收口：
+
+- **真·零污染本机私有构建缓存与精准云盘识别（[tex_engine.cpp](../native/src/tex_engine.cpp)、[extra_ops.cpp](../native/src/extra_ops.cpp)、[main.cpp](../native/src/main.cpp)）：**
+  - 读取本机 `%LOCALAPPDATA%\Dropbox\info.json` / `%APPDATA%\Dropbox\info.json`（个人/团队双账户）、`OneDriveConsumer`/`OneDriveCommercial`/`OneDrive` 环境变量、常见云盘目录段与用户手动标记目录（`syncCustomDirs`）；
+  - 命中同步目录后，普通编译、临时编译、格式化、`latexdiff` 与快照对比全部隔离至 `userDataDir\build-cache\<hash>\`，同步盘内零 `.texline-cache`、零 `.aux`/`.log` 写入；同时支持子目录 `\include{sub/ch}` 预建、Biber 私有 `.bcf` 路径直传、Windows 云盘按需文件占位符重解析点（`IO_REPARSE_TAG_CLOUD*`）识别放行（继续拦截符号链接与目录联接）以及私有缓存正斜杠路径防 pdfTeX 宏误解析；
+  - 将冲突归档（`archived-conflicts/`）与上次发布快照（`last-published/`）独立存入持久化 `userDataDir\sync-history\<hash>\`，`清理缓存` 仅清一次性构建产物不毁历史记录。
+- **零重编一键发布、极简云标、按项目记忆与发布前护栏（[main.ts](../src/main.ts)、[icons.ts](../src/ui/icons.ts)、[latexdiffModal.ts](../src/features/collaboration/latexdiffModal.ts)）：**
+  - 默认「仅本机预览」，不扰动同步盘；改稿满意后按 `Ctrl+Shift+T`、点击底栏静默 `待发布` 或右键 `▶` 即可零重编原子发布已编译 PDF 到同步目录（默认仅发布 `.pdf`，可选连带 `.synctex.gz`），同时按构建时源码快照落盘「上次发布」基准并在 `latexdiff` 弹窗提供「上次发布」一键红蓝修订对比与发布 `*_diff.pdf`；
+  - 切至「编译并写回同步目录」时，`▶` 编译键与专注岛编译键自动切换为克制 `14×14` 云标样式；禁止自动写回编译失败的半成品 PDF；发布前存在报错、未解析引用 `[?]` 或源码未重编时弹出紧凑「发布前检查」确认；按项目持久化策略并在多标签页与另存为间实时同步。
+- **同步盘冲突副本自动接管、写入防抖与安全保存（[main.cpp](../native/src/main.cpp)、[extra_ops.cpp](../native/src/extra_ops.cpp)、[main.ts](../src/main.ts)）：**
+  - `ReadDirectoryChangesW` 零轮询监听支持同步盘 220ms 稳态等待、缓冲区溢出重扫与冲突副本实时发现（精准匹配 Dropbox `conflicted copy` / 中文 `冲突副本` / Syncthing `.sync-conflict-` 等后缀，排除普通标题误报），顶部横幅一键送入逐块合并，合并后按已审阅 SHA-256 校验归档至 `sync-history` 并安全移除副本；
+  - `writeFileUtf8Atomic` 与 `copyFileAtomicWithRetry` 增加同步客户端短暂占锁退避重试，同时修复 `ReplaceFileW` Win32 错误码 `1177`/`1176` 下绝不误删唯一存活备份的保底恢复路径。
+- **跟看合作者同步盘 PDF 与默认关闭的 SSH 远程编译扩展（[pdfWindow.ts](../src/ui/pdfWindow.ts)、[remoteCompileModal.ts](../src/features/extensions/remoteCompileModal.ts)、[extensionCatalog.ts](../src/features/extensions/extensionCatalog.ts)）：**
+  - 新增独立 `pdfWatcher` 监测同步盘 PDF 外部更新并静默双缓冲热刷（关窗立即停止回收，编译中到达的更新延后重放不丢），PDF 窗 `···` 菜单支持按同步目录切换「本机预览版 / 同步目录版」与绑定同源发布；
+  - 在 `设置 → 扩展` 新增默认关闭的「SSH 远程编译（云主机 / 实验室服务器）」，原生校验扩展启用开关与可信 System32 OpenSSH 路径、以纯 `ssh` 标准输入/输出流替代 `scp` 杜绝远端 Shell 注入与通配符展开、输出隔离在远端 `/tmp`、对 `latexmk` 强制 `-norc`，并支持点击停止键实时终止远端作业。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,806,655 字节，SHA-256 `2D10B429911A47E801403E9059EED98BC2FE036B226D101DAC066DC1D0833E7F`，320 份 `dist/` 资源逐文件 SHA-256 一致，前后端编译零警告，新增/改动中文 UI 零句号）在 150% DPI 隔离隐藏桌面通过：
+  - **6 维度书稿级压测（`allPassed = true`，耗时 5.5s）：** 49,531 行 / 8.18 MB 书稿加载 `353.9ms`、正文敲击 `p95 = 4.0ms`、公式内敲击 `p95 = 0.8ms`；2.1 万字单行 `p95 = 2.3ms`；虚拟侧栏 2500 标签渲染 `1.1ms`（活跃按钮恒定 35）；16 文件书稿温扫描 `15.2ms`；5 万行全部替换 `21.7ms` / 撤销 `6.3ms`；150 页独立 PDF 窗跳 150 页 `39.5ms`、缩放 `32.3ms`、双缓冲重载 `110.5ms`、活跃画布封顶 16 页（落稳 3 页）；
+  - **23 项隐藏桌面全量回归：** 含新增 `v210CloudSyncWorkflow` 全部 9 项断言（`allSyncWorkflowOk = true`、`zeroPollutionOk = true`、`privateSynctexOk = true`、`publishStatusVisibleOk = true`、`cloudBadgeOk = true`、`publishZeroRecompileOk = true`、`conflictCopyOk = true`、`diffIsolatedOk = true`、`remoteValidationOk = true`），以及 `allV200Ok = true`、`allPerfGuardsOk = true` 与云标/远程弹窗/PDF 窗实拍目检（隐藏桌面未替代真实 Dropbox/OneDrive 云同步客户端按需占位符实机拉取、真实远端 SSH 主机编译、物理鼠标/输入法与前台 DWM 体验）。
+  - 已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v210-sync-20261211-124653\installed-before`，未新增快捷方式）；项目目录实测 **0.183 GB**。
+
 ## 2026-12-11 2.0.0 正式版（平衡默认 + 三项按需扩展 + GPT 审计验收，已安装）
 
 在 2.0.0 流体动效与按需扩展架构基础上，回调过度精简的默认开关、补齐三项默认关闭的可拓展模块，并完成 GPT（`gpt-6.2-astra` `xhigh` 只读审计）与实拍目检全量收口：

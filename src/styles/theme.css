@@ -274,6 +274,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .compile-main svg, .compile-main svg.compile-glyph, .tb-btn svg.compile-glyph {
   width: 10.5px; height: 10.5px; fill: currentColor; stroke: none; flex-shrink: 0;
 }
+.tb-btn svg.compile-glyph-cloud { width: 14px; height: 14px; }
 .win-controls { display: flex; align-items: center; gap: 2px; height: 100%; padding-right: 6px; }
 .win-btn {
   flex: 0 0 30px; width: 30px; min-width: 0; height: 28px; padding: 0; border: none; border-radius: 7px;

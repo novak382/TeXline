@@ -91,7 +91,7 @@ function safeJoinRel(baseDir: string, raw: string, defaultExts: string[]): { rel
   return { rel: relBase, candidates: exts.map((ext) => `${baseDir}\\${(relBase + ext).replace(/\//g, '\\')}`) };
 }
 
-export async function collectSubmissionDependencies(rootPath: string, rootText: string): Promise<BundleFileEntry[]> {
+export async function collectSubmissionDependencies(rootPath: string, rootText: string, extraCacheDir?: string): Promise<BundleFileEntry[]> {
   if (!bridge.isNative || !rootPath) return [];
   const docDir = rootPath.replace(/[\\/][^\\/]+$/, '');
   const rootName = rootPath.slice(docDir.length + 1).replace(/\\/g, '/');
@@ -154,9 +154,11 @@ export async function collectSubmissionDependencies(rootPath: string, rootText: 
   };
   await scanTex(rootText, 0);
 
+  const privBbl = extraCacheDir ? `${extraCacheDir}\\${rootStem}.bbl` : '';
   const cacheBbl = `${docDir}\\.texline-cache\\${rootStem}.bbl`;
   const localBbl = `${docDir}\\${rootStem}.bbl`;
-  if (await statExists(cacheBbl)) addEntry(`${rootStem}.bbl`, cacheBbl, 'bbl');
+  if (privBbl && await statExists(privBbl)) addEntry(`${rootStem}.bbl`, privBbl, 'bbl');
+  else if (await statExists(cacheBbl)) addEntry(`${rootStem}.bbl`, cacheBbl, 'bbl');
   else if (await statExists(localBbl)) addEntry(`${rootStem}.bbl`, localBbl, 'bbl');
 
   return Array.from(found.values());
@@ -167,6 +169,7 @@ export function openSubmissionBundleModal(opts: {
   rootPath: string;
   getRootText: () => string;
   engine: AppSettings['preferredEngine'];
+  extraCacheDir?: string;
   onToast: (msg: string) => void;
 }): void {
   const en = opts.lang === 'en';
@@ -193,7 +196,7 @@ export function openSubmissionBundleModal(opts: {
   const verifyChk = body.querySelector<HTMLInputElement>('#sb-verify')!;
   const exportBtn = footer.querySelector<HTMLButtonElement>('#sb-export')!;
 
-  void collectSubmissionDependencies(opts.rootPath, rootSnapshot).then((res) => {
+  void collectSubmissionDependencies(opts.rootPath, rootSnapshot, opts.extraCacheDir).then((res) => {
     entries = res;
     statusEl.textContent = en
       ? `Collected ${entries.length} local file(s) required for submission`

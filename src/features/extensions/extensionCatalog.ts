@@ -34,6 +34,7 @@ export const EXTENSION_CATALOG: ExtensionItemMeta[] = [
 
   // Tools
   { id: 'customCommands', category: 'tools', nameZh: '自定义外部命令与文本滤镜', nameEn: 'Custom Commands & Filters', keywords: 'custom command cli script python filter 自定义 命令 脚本 滤镜', extensionKey: 'customCommands', hasConfig: true },
+  { id: 'remoteCompile', category: 'tools', nameZh: 'SSH 远程编译（云主机 / 实验室服务器）', nameEn: 'Remote SSH Compilation', keywords: 'ssh remote cloud server compile 远程 云端 服务器 编译', extensionKey: 'remoteCompile', hasConfig: true },
   { id: 'patchImport', category: 'tools', nameZh: '外部补丁 (.patch) 导入审阅', nameEn: 'Unified Diff / Patch Import', keywords: 'patch diff unified review track changes 补丁 导入 审阅', extensionKey: 'patchImport', hasConfig: true },
   { id: 'statusReview', category: 'tools', nameZh: '状态栏显示审阅入口', nameEn: 'Show Review in Status Bar', keywords: 'review statusbar 审阅 状态栏', settingKey: 'showStatusReview' },
   { id: 'statusAi', category: 'tools', nameZh: '状态栏显示 AI 入口', nameEn: 'Show AI in Status Bar', keywords: 'ai agent statusbar 助手 状态栏', settingKey: 'showStatusAi' },
