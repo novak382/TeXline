@@ -151,7 +151,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showStatusReview: false, showStatusAi: true, liveMathMode: false,
   autoFoldPreamble: false, completionMode: 'off',
   pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
-  windowLayoutMode: 'dual', singleWindowSplitRatio: 0.52, singleWindowPdfVisible: true,
+  windowLayoutMode: 'dual', singleWindowSplitRatio: 0.50, singleWindowPdfVisible: true,
   showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',
   rememberWorkspaceLayout: true, autoHideOutput: true,
   enabledExtensions: {}, customCommands: [],

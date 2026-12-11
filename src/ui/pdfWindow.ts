@@ -110,6 +110,7 @@ export class PdfWindowApp {
       },
       onOpenExternalUrl: (url) => { bridge.invoke('shell.openExternal', { url }).catch(() => {}); },
       onPageGeometryChange: (pageNum) => { this.repositionAnnotationBadgesForPage(pageNum); },
+      onPagesRebuilt: () => { this.renderAnnotationBadges(); },
       getLang: () => this.lang,
       isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
       isHoverPreviewEnabled: () => this.settings.pdfHoverPreviewEnabled !== false,
@@ -698,6 +699,16 @@ export class PdfWindowApp {
 
   private async loadPdf(path: string, title?: string): Promise<void> {
     const seq = ++this.loadSeq;
+    const isPathChange = !this.loadedPdfPath || this.loadedPdfPath.toLowerCase() !== path.toLowerCase();
+    if (isPathChange) {
+      this.annManager?.closeComposerPopover(true);
+      this.hideSelectionPill();
+      this.viewer.clear();
+      this.loadedPdfPath = '';
+      this.displayedPdfPath = '';
+      await this.annManager.loadForPdf('');
+      if (seq !== this.loadSeq) return;
+    }
     this.currentPdfPath = path;
     this.lastLoadAt = Date.now();
     this.pendingExternalReload = false;
@@ -714,27 +725,28 @@ export class PdfWindowApp {
     bridge.invoke('window.setTitle', { title: `${base} — TeXline` }).catch(() => {});
     const ok = await this.viewer.loadPdf(path);
     if (seq !== this.loadSeq) return;
-    if (ok) {
-      this.loadedPdfPath = path;
-      this.displayedPdfPath = path;
-    } else if (this.viewer.getNumPages() <= 0) {
-      this.loadedPdfPath = '';
+    if (!ok) {
+      if (isPathChange) { this.currentPdfPath = ''; this.loadedPdfPath = ''; this.displayedPdfPath = ''; }
+      this.statusLeftEl.textContent = tr(this.lang, 'pdfLoadErr');
+      return;
     }
+    this.loadedPdfPath = path;
+    this.displayedPdfPath = path;
     await this.annManager.loadForPdf(path);
     if (seq !== this.loadSeq) return;
     this.renderAnnotationBadges();
-    if (ok && this.pendingRestoreState) {
+    if (this.pendingRestoreState) {
       const st = this.pendingRestoreState as PdfSavedReadingState & { pdfPath?: string };
       if (!st.pdfPath || st.pdfPath.toLowerCase() === path.toLowerCase()) {
         this.pendingRestoreState = null;
         await this.applySavedReadingState(st);
       }
     }
-    if (ok && this.pendingForwardSync?.page) {
+    if (this.pendingForwardSync?.page) {
       const fs = this.pendingForwardSync; this.pendingForwardSync = null;
       this.viewer.highlightSyncBox(fs.page, fs.x, fs.y, fs.w, fs.h);
     }
-    this.statusLeftEl.textContent = ok ? tr(this.lang, 'pdfSynced') : tr(this.lang, 'pdfLoadErr');
+    this.statusLeftEl.textContent = tr(this.lang, 'pdfSynced');
   }
 
   private syncAnnotationUi(): void {

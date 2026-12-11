@@ -82,6 +82,7 @@ struct WindowSlot {
     ICoreWebView2Controller* controller = nullptr;
     ICoreWebView2* webview = nullptr;
     std::atomic<bool> ready{false};
+    std::atomic<uint64_t> generation{0};
     bool isFullscreen = false, forceClose = false;
     WINDOWPLACEMENT prevPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD prevStyle = 0;
@@ -292,12 +293,13 @@ static bool isSyncDirFromSettings(const std::wstring& path) {
     return info.get("isSync") && info.get("isSync")->asBool();
 }
 
-static void enqueueJs(WindowSlot& s, const std::string& js) {
+static void enqueueJs(WindowSlot& s, const std::string& js, uint64_t expectedGen = 0) {
     if (g_app.shuttingDown.load()) return;
     HWND target = nullptr;
     {
         std::lock_guard<std::mutex> hlk(g_app.slotHwndMu);
         if (g_app.shuttingDown.load() || !s.hwnd) return;
+        if (expectedGen && s.generation.load() != expectedGen) return;
         target = s.hwnd;
         std::lock_guard<std::mutex> lk(s.queueMutex);
         s.jsQueue.push(js);
@@ -307,9 +309,9 @@ static void enqueueJs(WindowSlot& s, const std::string& js) {
 static void emitEvent(WindowSlot& s, const std::string& name, const Json& data) {
     Json m = Json::object(); m["event"] = name; m["data"] = data; enqueueJs(s, m.dump());
 }
-static void emitEventAll(const std::string& name, const Json& data) { emitEvent(g_app.editorWin, name, data); if (g_app.pdfWin.hwnd) emitEvent(g_app.pdfWin, name, data); }
-static void sendResponse(WindowSlot& s, const Json& id, const Json& res) { Json m = Json::object(); m["id"] = id; m["result"] = res; enqueueJs(s, m.dump()); }
-static void sendError(WindowSlot& s, const Json& id, const std::string& err) { Json m = Json::object(); m["id"] = id; m["error"] = err; enqueueJs(s, m.dump()); }
+static void emitEventAll(const std::string& name, const Json& data) { emitEvent(g_app.editorWin, name, data); emitEvent(g_app.pdfWin, name, data); }
+static void sendResponse(WindowSlot& s, const Json& id, const Json& res, uint64_t expectedGen = 0) { Json m = Json::object(); m["id"] = id; m["result"] = res; enqueueJs(s, m.dump(), expectedGen); }
+static void sendError(WindowSlot& s, const Json& id, const std::string& err, uint64_t expectedGen = 0) { Json m = Json::object(); m["id"] = id; m["error"] = err; enqueueJs(s, m.dump(), expectedGen); }
 
 static std::string sArg(const Json* p, const char* k, const std::string& d = "") { return (p && p->get(k)) ? p->get(k)->asString(d) : d; }
 static std::wstring wArg(const Json* p, const char* k, const std::string& d = "") { return utf8ToWide(sArg(p, k, d)); }
@@ -319,10 +321,11 @@ static bool bArg(const Json* p, const char* k, bool d = false) { return (p && p-
 template <typename Fn> static void runAsyncRpc(WindowSlot& s, const Json& id, Fn&& fn) {
     if (g_app.shuttingDown.load()) return;
     WindowSlot* sp = &s;
+    uint64_t gen = s.generation.load();
     g_app.activeRpcWorkers.fetch_add(1);
-    std::thread([sp, id, fn = std::forward<Fn>(fn)]() mutable {
+    std::thread([sp, id, gen, fn = std::forward<Fn>(fn)]() mutable {
         Json res = fn();
-        if (!g_app.shuttingDown.load()) sendResponse(*sp, id, res);
+        if (!g_app.shuttingDown.load()) sendResponse(*sp, id, res, gen);
         if (g_app.activeRpcWorkers.fetch_sub(1) == 1) {
             std::lock_guard<std::mutex> lk(g_app.rpcDrainMu);
             g_app.rpcDrainCv.notify_all();
@@ -802,7 +805,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         bool isSync = bArg(p, "isSync", false);
         bool toEditor = (sArg(p, "target", slot.role) == "editor");
         if (pp.empty()) {
-            if (toEditor == g_app.pdfWatcherTargetsEditor.load() || slot.role == "editor") {
+            if (toEditor == g_app.pdfWatcherTargetsEditor.load()) {
                 g_app.pdfWatcherTargetsEditor.store(false);
                 g_app.pdfWatcher.stop();
             }
@@ -952,17 +955,18 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
 
     if (m == "settings.save") {
         if (!p || p->type != Json::Object) return sendError(slot, id, "Invalid settings payload");
-        Json merged = Json::object();
+        Json merged = Json::object(), delta = Json::object();
+        bool replaceAll = bArg(p, "__replace", false);
         std::string err;
         {
             std::lock_guard<std::mutex> lk(g_settingsMu);
             if (g_app.preloadCached.settings.type == Json::Object) merged = g_app.preloadCached.settings;
-            bool replaceAll = bArg(p, "__replace", false);
             const Json* patchObj = (p->get("__patch") && p->get("__patch")->type == Json::Object) ? p->get("__patch") : p;
             if (replaceAll) merged = Json::object();
             for (const auto& kv : patchObj->obj) {
                 if (kv.first == "__replace" || kv.first == "__patch") continue;
                 merged[kv.first] = kv.second;
+                delta[kv.first] = kv.second;
             }
             std::error_code ec; fs::create_directories(fs::path(g_app.settingsPath).parent_path(), ec);
             if (!writeFileUtf8Atomic(g_app.settingsPath, merged.dump(), err)) {
@@ -975,7 +979,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         applyWindowThemeChrome(g_app.editorWin.hwnd, darkMode, capColor);
         applyWindowThemeChrome(g_app.pdfWin.hwnd, darkMode, capColor);
         WindowSlot& other = (slot.role == "editor") ? g_app.pdfWin : g_app.editorWin;
-        if (other.hwnd && other.ready) emitEvent(other, "settings.updated", merged);
+        if (other.hwnd && other.ready) emitEvent(other, "settings.updated", replaceAll ? merged : delta);
         return reply(merged);
     }
     if (m == "tool.runCustomCommand") {
@@ -1275,9 +1279,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
 static void attachWebViewToSlot(WindowSlot& slot) {
     if (!g_app.env || !slot.hwnd) return;
     WindowSlot* sp = &slot;
+    uint64_t expectedGen = slot.generation.load();
     auto* ch = new ComHandler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
-        IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, [sp](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
+        IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, [sp, expectedGen](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
             if (FAILED(chr) || !ctrl) return chr;
+            if (g_app.shuttingDown.load() || !sp->hwnd || sp->generation.load() != expectedGen) {
+                ctrl->Close();
+                return S_OK;
+            }
             sp->controller = ctrl; ctrl->AddRef();
             ICoreWebView2Controller2* c2 = nullptr;
             if (SUCCEEDED(ctrl->QueryInterface(IID_ICoreWebView2Controller2, (void**)&c2)) && c2) { c2->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 255, 255, 255}); c2->Release(); }
@@ -1367,9 +1376,11 @@ static void ensurePdfWindowCreated(bool focusWindow) {
     }
     MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromWindow(g_app.editorWin.hwnd, MONITOR_DEFAULTTONEAREST), &mi);
     int tw = mi.rcWork.right - mi.rcWork.left, th = mi.rcWork.bottom - mi.rcWork.top, pw = std::min(tw / 2, tw - 40);
+    g_app.pdfWin.generation.fetch_add(1);
     g_app.pdfWin.ready = false;
-    g_app.pdfWin.hwnd = createNativeWindow(g_app.pdfWin, L"PDF 预览 — TeXline", mi.rcWork.right - pw - 12, mi.rcWork.top + 18, pw, th - 36, focusWindow ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
-    if (g_app.pdfWin.hwnd) attachWebViewToSlot(g_app.pdfWin);
+    HWND nh = createNativeWindow(g_app.pdfWin, L"PDF 预览 — TeXline", mi.rcWork.right - pw - 12, mi.rcWork.top + 18, pw, th - 36, focusWindow ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+    { std::lock_guard<std::mutex> hlk(g_app.slotHwndMu); g_app.pdfWin.hwnd = nh; }
+    if (nh) attachWebViewToSlot(g_app.pdfWin);
 }
 
 static LRESULT CALLBACK IpcWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1467,7 +1478,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             {
                 std::lock_guard<std::mutex> hlk(g_app.slotHwndMu);
+                slot->generation.fetch_add(1);
                 slot->hwnd = nullptr; slot->ready = false; slot->forceClose = false;
+                slot->isFullscreen = false; slot->prevStyle = 0;
+                slot->prevPlacement = WINDOWPLACEMENT{sizeof(WINDOWPLACEMENT)};
+                std::lock_guard<std::mutex> qlk(slot->queueMutex);
+                std::queue<std::string> emptyQ;
+                std::swap(slot->jsQueue, emptyQ);
             }
             if (slot->controller) { slot->controller->Close(); slot->controller->Release(); slot->controller = nullptr; }
             if (slot->webview) { slot->webview->Release(); slot->webview = nullptr; }

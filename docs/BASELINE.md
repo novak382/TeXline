@@ -1,20 +1,20 @@
 # 最近版本与验证基线
 
-## 2026-12-11 2.0.0 正式版（双窗默认 + Apple 空间悬浮单窗模式，已安装）
+## 2026-12-11 2.0.0 正式版（双窗默认 + 对称双纸页空间单窗 + GPT 深度审计，已安装）
 
-新增可选「双窗独立 / 单窗分栏」布局切换（默认保持「双窗独立」，零常驻加载负担），并按 Apple 空间层级哲学重设计单窗界面而非机械拼接双窗：
+新增可选「双窗独立 / 单窗分栏」布局切换（默认保持「双窗独立」，零常驻加载负担），按 Apple 空间层级哲学将单窗打磨为「对称双悬浮纸页（Twin Floating Folios）」架构，并经 GPT（`gpt-6.2-astra` `xhigh` 只读深度审计）检出 16 项 P0 与 3 项 P1 后全量收口：
 
-- **默认双窗零负担与原生通道补齐（[main.cpp](../native/src/main.cpp)、[nativeBridge.ts](../src/bridge/nativeBridge.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)）：**
-  - 默认 `windowLayoutMode: 'dual'`，`embeddedPdfPane.ts`（gzip 9.21 KB）与 PDF.js 渲染链路完全独立分包按需懒加载，双窗模式下零加载、零内存占用；
-  - 原生层新增 `window.closePdf`、`window.requestLayoutMode`、`window.getBounds` 工作区矩形回传及 `pdf.watch` 目标窗口路由（`target: "editor" | "pdf"`），支持合作者同步盘 PDF 在单窗内静默双缓冲热刷且关窗安全回收监听。
-- **Apple 空间悬浮单窗架构（[theme.css](../src/styles/theme.css)、[main.ts](../src/main.ts)、[settingsModal.ts](../src/ui/settingsModal.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)）：**
-  - **统一底面与悬浮纸页：** 取消传统 IDE 硬竖线和上下灰条，单窗下全窗共处一块连续工作室底面（亮色 `#edeff3` / 暗色 `#0c0e12`，适配全部 6 套色板），顶栏与底栏融于底面无硬分隔线；源码区浮现为带 `13px` 圆角与柔和环境阴影的纯净纸页卡片，右侧 TeX 排版样张以同样质感浮于同一底面；
-  - **呼吸分隔通道与极简零顶栏 PDF 画廊：** 源码卡片与样张之间保留 `12px` 留白通道，平时无刺眼竖线，悬停/拖动浮现磨砂胶囊拉条，支持 `28%–74%` 流畅拖拽与双击回弹黄金比例（`52% / 48%`）；右侧 PDF 零重复顶栏，全部操控收束至底部居中 Snell 折射液态玻璃控制岛（支持窄栏容器查询自动折叠增减键、`←` 链接历史返回、页码、缩放、PDF 查找、2.5× 矢量放大镜、5 纸色/视图、框选与导出批注、同步目录源切换/发布及一键切回双窗）；未编译时居中呈现比例协调的虚线样张占位卡与「编译预览」入口；
-  - **全页面协同与多入口切换：** 外部改稿提示、本节范围条、固定定理查阅与编译报错日志全部归位至源码纸页列内（右侧 PDF 始终满高不断裂）；窄屏进入单窗时自动临时收起大纲侧栏防代码被挤压（切回双窗自动还原，随时可点击侧栏钮展开），宽屏呈现无硬边框三栏悬浮工作室；专注模式（`F11`）、Beamer 幻灯片模式与欢迎页自动让位互不冲突；支持 `设置 → 常规` 建筑线框图双卡切换、主菜单 `··· → 视图`、命令面板以及独立 PDF 窗 `···` 菜单互切，且切入单窗时自动关闭独立 PDF 窗并平滑展宽窗口。
-- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,808,184 字节，SHA-256 `9887D63CDCE48F04CAB9AC1A20DF2E927BD4BE22D30C6A3ECA5EB11C6FE266F1`，321 份 `dist/` 资源逐文件校验一致，前后端编译零警告，中文 UI 零句号）在 150% DPI 隔离隐藏桌面通过：
-  - **6 维度书稿级压测（`allPassed = true`，耗时 5.6s）：** 49,531 行 / 8.18 MB 书稿加载 `288.8ms`、正文敲击 `p95 = 3.4ms`、公式内敲击 `p95 = 0.9ms`；2.1 万字单行 `p95 = 2.7ms`；虚拟侧栏 2500 标签渲染 `1.1ms`（活跃按钮恒定 35）；16 文件书稿温扫描 `17.1ms`；5 万行全部替换 `23.2ms` / 撤销 `7.5ms`；150 页独立 PDF 窗跳 150 页 `46.3ms`、双缓冲重载 `170.3ms`、活跃画布封顶 16 页（落稳 3 页）；
-  - **24 项隐藏桌面全量回归：** 新增 `v220WindowLayoutModes` 全部断言通过（`allWindowLayoutOk = true`、`defaultDualLazyOk = true`、`settingsPickerOk = true`、`singleTopbarsCount = 1`、`noTopbarOverlapOk = true`、`dockInsidePaneOk = true`、`singleRenderOk = true`、`embeddedSyncOk = true`、`splitResizeOk = true`、`focusCoexistOk = true`、`toggleSplitOk = true`、`switchBackDualOk = true`），并逐张实拍目检修复首轮顶栏穿透与窄屏侧栏浮层重叠问题（隐藏桌面未替代物理鼠标拖拽手感、真实输入法、前台 DWM 合成与多屏实测）。
-  - 已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\TeXline.exe.bak` 与 `dist.bak`，未新增快捷方式）；项目目录实测 **0.184 GB**。
+- **默认双窗零负担与原生代际安全通道（[main.cpp](../native/src/main.cpp)、[nativeBridge.ts](../src/bridge/nativeBridge.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)）：**
+  - 默认 `windowLayoutMode: 'dual'`，`embeddedPdfPane.ts`（gzip 10.03 KB）与 PDF.js 渲染链路完全独立分包按需懒加载，双窗模式下零加载、零内存占用；
+  - 原生层新增 `window.closePdf`、`window.requestLayoutMode`、`window.getBounds` 工作区矩形回传及 `pdf.watch` 目标窗口严格归属路由（`toEditor == g_app.pdfWatcherTargetsEditor`，杜绝单窗切回双窗时误停独立 PDF 窗监听）；为 `WindowSlot` 引入 `generation` 单调代际号，确保独立 PDF 窗销毁重建时旧异步 RPC/队列与窗口状态（全屏/还原坐标）完全隔离；`settings.save` 仅向对端窗口广播变更字段增量，消除跨窗陈旧配置回写。
+- **对称双悬浮纸页单窗架构（[theme.css](../src/styles/theme.css)、[main.ts](../src/main.ts)、[settingsModal.ts](../src/ui/settingsModal.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)）：**
+  - **精确 50/50 等宽等高与四角全圆角：** 单窗下全窗共处连续冷白/深黑工作室底面（亮色 `#edeff3` / 暗色 `#0c0e12`，适配全部 6 套色板），顶栏与底栏融于底面且仅保留一条通透顶栏；左侧源码卡与右侧 PDF 纸页卡默认 **50% / 50% 精确等宽、等高、统一 `14px` 四角全圆角**及一致的环境阴影与高光描边，细长 `6px` 内部滚动条收入各自圆角卡内，`fitWidth` 贴边铺满右卡（含窄栏容器查询），代码卡底缘新增 `18px` 柔和渐隐；
+  - **呼吸分隔通道与零顶栏液态玻璃控制岛：** 左右双卡间保留 `10px` 呼吸通道，悬停/拖动浮现磨砂胶囊拉条（支持 `28%–74%` 拖拽、`lostpointercapture` 清理与双击回弹 `50% / 50%`）；右侧 PDF 零重复顶栏，操控收束至底部居中 Snell 折射液态玻璃控制岛（窄栏自动折叠增减键、`←` 链接历史返回、页码、缩放、PDF 查找、2.5× 矢量放大镜、5 纸色/视图、框选与导出批注、同步目录源切换/发布及一键切回双窗），并支持 `Ctrl+F` / `Ctrl+±/0` / `Esc` 聚焦键位；
+  - **GPT 深度审计全量收口（16 P0 + 3 P1）：** 恢复双窗默认 DOM 父级与查找条定位消除与顶栏重叠；新增 `layoutSwitchSeq` 串行化高频切模式/切标签/编译竞态；自动静默编译（`onSave`/`onPause`）同步刷新可见单窗 PDF；路径切换加载失败先清空旧页防止与新批注错配；`Focus` 退出重同步当前标签 PDF、`另存为`/`新建空白` 及时清理状态；修订稿返回正文恢复原 PDF 监听与同步元数据；批注生成/视图切换增加代际快照防异步串台；Beamer 退出按钮同步恢复单窗分栏；单窗内浮层/链接预览/选区胶囊改用 `.emb-pdf-stage` 局部坐标消除动画期位移；缩放重建页面后重绘批注徽章；框选批注改用指针捕获并加放大镜代际守卫；SyncTeX 正反向跳转增加文档代际与打开结果校验；切入单窗自动展宽按真实 `devicePixelRatio` 换算像素。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,810,515 字节，SHA-256 `371E8F7BB73E38AC03E3BB82E1750A44A40C75D192B07C8F00A3FB1AF07CAB22`，321 份 `dist/` 资源逐文件校验一致，前后端编译零警告，中文 UI 零句号）在 150% DPI 隔离隐藏桌面通过：
+  - **6 维度书稿级压测（`allPassed = true`，耗时 5.3s）：** 49,531 行 / 8.18 MB 书稿加载 `303.1ms`、正文敲击 `p95 = 3.7ms`、公式内敲击 `p95 = 0.9ms`；2.1 万字单行 `p95 = 2.8ms`；虚拟侧栏 2500 标签渲染 `1.0ms`（活跃按钮恒定 35）；16 文件书稿温扫描 `14.4ms`；5 万行全部替换 `21.1ms` / 撤销 `6.6ms`；150 页独立 PDF 窗跳 150 页 `40.6ms`、双缓冲重载 `119.1ms`、活跃画布封顶 16 页（落稳 3 页）；
+  - **24 项隐藏桌面全量回归：** `v220WindowLayoutModes` 全部断言通过（`allWindowLayoutOk = true`、`edWidthPx = embWidthPx = 431`、`edHeightPx = embHeightPx = 479`、`twinTopAlignedOk = true`、`twinBottomAlignedOk = true`、`twinEqualWidthOk = true`、`twinRadiusMatchOk = true`、`embPageFlushTopOk = true`、`pointerDragResetOk = true`、`dualFindBarNonOverlapOk = true`、`embeddedSyncOk = true`、`focusCoexistOk = true`、`switchBackDualOk = true`），并逐张目检浅色两栏、宽屏三栏、暗色、设置页及双窗独立模式截图（隐藏桌面未替代物理鼠标拖拽手感、真实输入法、前台 DWM 合成与多屏实测）。
+  - 已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\TeXline.exe.bak` 与 `dist.bak`，未新增快捷方式）；项目目录实测 **0.185 GB**。
 
 ## 2026-12-11 2.0.0 正式版（云端同步协作工作流 + 零污染私有缓存 + SSH 远程编译扩展 + GPT 深度审计，已安装）
 

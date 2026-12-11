@@ -32,6 +32,7 @@ export interface PdfViewerCallbacks {
   onHistoryChange?: (canBack: boolean) => void;
   onOpenExternalUrl?: (url: string) => void;
   onPageGeometryChange?: (pageNum: number, meta: PageMeta) => void;
+  onPagesRebuilt?: () => void;
   getLang?: () => Lang;
   isOverlaySuppressed?: () => boolean;
   isHoverPreviewEnabled?: () => boolean;
@@ -412,11 +413,13 @@ export class PdfViewerController {
   }
 
   private computeScale(baseW: number, baseH: number): number {
-    const padX = this.scrollEl.classList.contains('emb-pdf-scroll') ? 22 : 44;
-    const availW = Math.max(200, this.scrollEl.clientWidth - padX), availH = Math.max(200, this.scrollEl.clientHeight - 40);
-    if (this.fitMode === 'fitWidth') return Math.max(0.45, Math.min(2.8, availW / baseW));
-    if (this.fitMode === 'fitContent') return Math.max(0.45, Math.min(2.8, (availW / baseW) * 1.16));
-    if (this.fitMode === 'fitPage') return Math.max(0.4, Math.min(2.8, Math.min(availW / baseW, availH / baseH)));
+    const isEmb = this.scrollEl.classList.contains('emb-pdf-scroll');
+    const padX = isEmb ? 2 : 44;
+    const minFit = isEmb ? 0.25 : 0.45;
+    const availW = Math.max(120, this.scrollEl.clientWidth - padX), availH = Math.max(120, this.scrollEl.clientHeight - (isEmb ? 4 : 40));
+    if (this.fitMode === 'fitWidth') return Math.max(minFit, Math.min(2.8, availW / baseW));
+    if (this.fitMode === 'fitContent') return Math.max(minFit, Math.min(2.8, (availW / baseW) * 1.16));
+    if (this.fitMode === 'fitPage') return Math.max(minFit, Math.min(2.8, Math.min(availW / baseW, availH / baseH)));
     return this.manualScale;
   }
 
@@ -667,6 +670,7 @@ export class PdfViewerController {
     }
     if (token !== this.renderToken || this.destroyed) return;
     this.scrollEl.innerHTML = ''; this.scrollEl.appendChild(frag); this.pages = nextPages;
+    this.callbacks.onPagesRebuilt?.();
     if (preserveScroll) this.scrollEl.scrollTop = Math.max(0, Math.min(Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight), prevTop));
     this.reportCurrentPage();
     if (token !== this.renderToken || this.destroyed) return;

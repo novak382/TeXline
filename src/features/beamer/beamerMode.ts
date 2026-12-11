@@ -18,6 +18,7 @@ export interface BeamerHostHooks {
   setScopeLines: (range: { fromLine: number; toLine: number } | null) => void;
   jumpToLine: (line: number) => void;
   showToast: (msg: string) => void;
+  onExitRequested?: () => void;
 }
 
 export class BeamerModeController {
@@ -151,7 +152,7 @@ export class BeamerModeController {
       <div class="beamer-sb-foot"><button class="beamer-sb-btn" id="bm-doc-settings" style="width:100%">${en ? 'Deck Settings' : '文档设置'}</button></div>`;
     qs(this.sidebarEl, '#bm-new').onclick = (e) => { e.stopPropagation(); this.openNewSlideModal(); };
     qs(this.sidebarEl, '#bm-overview').onclick = () => this.openOverviewModal();
-    qs(this.sidebarEl, '#bm-exit').onclick = () => this.exit();
+    qs(this.sidebarEl, '#bm-exit').onclick = () => { if (this.hooks.onExitRequested) this.hooks.onExitRequested(); else this.exit(); };
     qs(this.sidebarEl, '#bm-single').onclick = () => { this.viewMode = 'single'; const f = this.frames[this.activeFrameIdx]; if (f) this.hooks.setScopeLines({ fromLine: f.startLine, toLine: f.endLine }); this.renderSidebar(); };
     qs(this.sidebarEl, '#bm-preamble').onclick = () => { this.viewMode = 'preamble'; const t = this.hooks.getText(); this.hooks.setScopeLines({ fromLine: 1, toLine: Math.max(1, t.slice(0, Math.max(0, t.indexOf('\\begin{document}'))).split('\n').length) }); this.renderSidebar(); };
     qs(this.sidebarEl, '#bm-full').onclick = () => { this.viewMode = 'full'; this.hooks.setScopeLines(null); this.renderSidebar(); };

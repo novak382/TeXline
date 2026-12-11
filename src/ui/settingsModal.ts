@@ -148,10 +148,10 @@ export class SettingsModalController {
           <circle cx="17" cy="12" r="1.4" fill="var(--ink-muted)" fill-opacity="0.4"/>
           <rect x="23" y="10.8" width="16" height="2.4" rx="1.2" fill="var(--ink-muted)" fill-opacity="0.32"/>
           <rect x="93" y="10.5" width="11" height="3" rx="1.5" fill="var(--accent-cool)" fill-opacity="0.55"/>
-          <rect x="15" y="17" width="44" height="25.5" rx="4" fill="var(--bg-canvas)" stroke="var(--border)" stroke-width="0.75"/>
-          <path d="M21 23h16M21 28.5h26M21 34h21" stroke="var(--ink-muted)" stroke-opacity="0.52" stroke-width="1.45" stroke-linecap="round"/>
-          <rect x="65" y="17" width="38" height="25.5" rx="3.2" fill="var(--bg-canvas)" stroke="var(--border)" stroke-width="0.75"/>
-          <path d="M71 23.5h20M71 28.5h24M71 33.5h15" stroke="var(--accent-cool)" stroke-opacity="0.55" stroke-width="1.35" stroke-linecap="round"/>
+          <rect x="15" y="17" width="42.5" height="25.5" rx="4" fill="var(--bg-canvas)" stroke="var(--border)" stroke-width="0.75"/>
+          <path d="M21 23h16M21 28.5h25M21 34h20" stroke="var(--ink-muted)" stroke-opacity="0.52" stroke-width="1.45" stroke-linecap="round"/>
+          <rect x="62.5" y="17" width="42.5" height="25.5" rx="4" fill="var(--bg-canvas)" stroke="var(--border)" stroke-width="0.75"/>
+          <path d="M68.5 23.5h21M68.5 28.5h26M68.5 33.5h17" stroke="var(--accent-cool)" stroke-opacity="0.55" stroke-width="1.35" stroke-linecap="round"/>
         </svg>`;
         r.innerHTML = `<div class="layout-picker-row">
           <span class="settings-field-label">${tr(l, 'setWindowLayout')}</span>

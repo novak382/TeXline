@@ -20,6 +20,7 @@ export interface EmbeddedPdfCallbacks {
   onRequestPublishPdf: () => void;
   onRequestPdfSource: (source: 'local' | 'sync') => void;
   onSwitchToDualWindow: () => void;
+  onReturnToDocument: () => void;
   onOpenSettings: (tab: 'pdf') => void;
   onReadingStateChanged: (pdfPath: string, st: EmbeddedPdfReadingState) => void;
   onToast: (msg: string) => void;
@@ -48,8 +49,10 @@ export class EmbeddedPdfPaneController {
   private currentPdfPath = '';
   private loadedPdfPath = '';
   private displayedPdfPath = '';
-  private returnPdfPath = '';
+  private inRevisionDiff = false;
   private loadSeq = 0;
+  private annViewSeq = 0;
+  private loupeSeq = 0;
   private lastLoadAt = 0;
   private isCompiling = false;
   private isStale = false;
@@ -62,6 +65,11 @@ export class EmbeddedPdfPaneController {
   private syncMeta: PdfSyncMetaPayload | null = null;
   private mouseTool: 'select' | 'grab' = 'select';
   private marqueeArmed = false;
+  private marqueePointerId: number | null = null;
+  private marqueeBoxEl: HTMLElement | null = null;
+  private marqueeWrapEl: HTMLElement | null = null;
+  private marqueeStartX = 0;
+  private marqueeStartY = 0;
   private loupePinned = false;
   private altHeld = false;
   private loupeVisible = false;
@@ -131,6 +139,7 @@ export class EmbeddedPdfPaneController {
       },
       onOpenExternalUrl: (url) => { bridge.invoke('shell.openExternal', { url }).catch(() => {}); },
       onPageGeometryChange: (pageNum) => this.repositionAnnotationBadgesForPage(pageNum),
+      onPagesRebuilt: () => this.renderAnnotationBadges(),
       getLang: () => this.lang,
       isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
       isHoverPreviewEnabled: () => this.settings.pdfHoverPreviewEnabled !== false,
@@ -144,7 +153,7 @@ export class EmbeddedPdfPaneController {
 
   private mountDom(): void {
     this.hostEl.innerHTML = `<div class="emb-pdf-stage pdf-window-body tint-white" id="emb-pdf-stage">
-      <div class="pdf-pane-primary"><div class="pdf-scroll emb-pdf-scroll" id="emb-pdf-scroll"></div></div>
+      <div class="pdf-pane-primary"><div class="pdf-scroll emb-pdf-scroll" id="emb-pdf-scroll" tabindex="-1"></div></div>
       <div class="emb-pdf-empty" id="emb-pdf-empty">
         <div class="emb-empty-sheet-card">
           ${EMB_ICONS.emptySheet}
@@ -232,11 +241,9 @@ export class EmbeddedPdfPaneController {
   private bindEvents(): void {
     this.emptyCompileBtn.addEventListener('click', () => this.cb.onRequestCompile());
     this.diffPillBtn.addEventListener('click', () => {
-      const back = this.returnPdfPath;
-      this.returnPdfPath = '';
+      this.inRevisionDiff = false;
       this.diffPillBtn.classList.remove('visible');
-      if (back) void this.loadPdf(back);
-      else this.clear();
+      this.cb.onReturnToDocument();
     });
     this.statusChipBtn.addEventListener('click', () => {
       if (this.isCompiling) return;
@@ -251,9 +258,29 @@ export class EmbeddedPdfPaneController {
       if (ev.key !== 'Enter') return;
       const p = parseInt(this.pageInputEl.value, 10);
       if (!Number.isNaN(p)) this.viewer.goToPage(p, true);
-      this.pageInputEl.blur();
+      this.scrollEl.focus({ preventScroll: true });
     });
     this.pageInputEl.addEventListener('focus', () => this.pageInputEl.select());
+
+    this.hostEl.addEventListener('keydown', (ev) => {
+      if (!this.isHostVisible()) return;
+      const mod = ev.ctrlKey || ev.metaKey;
+      const k = ev.key.toLowerCase();
+      if (mod && k === 'f') { ev.preventDefault(); ev.stopPropagation(); this.toggleFindBar(true); return; }
+      if (mod && (ev.key === '=' || ev.key === '+')) { ev.preventDefault(); ev.stopPropagation(); this.viewer.zoomIn(); return; }
+      if (mod && ev.key === '-') { ev.preventDefault(); ev.stopPropagation(); this.viewer.zoomOut(); return; }
+      if (mod && ev.key === '0') { ev.preventDefault(); ev.stopPropagation(); this.cb.onPatchSettings({ pdfFitMode: 'actual' }); void this.viewer.setFitMode('actual'); return; }
+      if (ev.key === 'Escape') {
+        const hadPdfOverlay = this.marqueeArmed || Boolean(this.marqueeBoxEl) || this.loupePinned || this.findBarEl.classList.contains('visible') || Boolean(this.activePopover);
+        if (hadPdfOverlay) {
+          ev.preventDefault(); ev.stopPropagation();
+          this.cancelMarquee();
+          if (this.loupePinned) { this.setLoupePinned(false); this.hideLoupe(); }
+          if (this.findBarEl.classList.contains('visible')) this.toggleFindBar(false);
+          this.closePopovers();
+        }
+      }
+    });
 
     this.hostEl.querySelector('#emb-zoom-out')!.addEventListener('click', () => this.viewer.zoomOut());
     this.hostEl.querySelector('#emb-zoom-in')!.addEventListener('click', () => this.viewer.zoomIn());
@@ -285,20 +312,25 @@ export class EmbeddedPdfPaneController {
     this.moreMenuBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openMoreMenu(ev.currentTarget as HTMLElement); });
 
     this.annOrigBtn.addEventListener('click', async () => {
+      const lSeq = this.loadSeq, vSeq = ++this.annViewSeq, target = this.currentPdfPath;
       this.annManager.setViewMode('original');
-      if (this.currentPdfPath && this.displayedPdfPath !== this.currentPdfPath) {
-        await this.viewer.loadPdf(this.currentPdfPath);
-        this.displayedPdfPath = this.currentPdfPath;
+      if (target && this.displayedPdfPath !== target) {
+        const ok = await this.viewer.loadPdf(target);
+        if (lSeq !== this.loadSeq || vSeq !== this.annViewSeq) return;
+        if (ok) this.displayedPdfPath = target;
       }
       this.syncAnnotationUi();
     });
     this.annViewBtn.addEventListener('click', async () => {
+      const lSeq = this.loadSeq, vSeq = ++this.annViewSeq;
       this.showTransientChip(this.lang === 'en' ? 'Building annotated PDF…' : '正在生成批注稿…');
       const r = await this.annManager.buildAnnotatedPdf(this.settings.preferredEngine);
+      if (lSeq !== this.loadSeq || vSeq !== this.annViewSeq) return;
       if (!r.ok || !r.pdfPath) { this.showTransientChip(r.error || (this.lang === 'en' ? 'Export failed' : '生成失败')); return; }
       this.annManager.setViewMode('annotated');
-      await this.viewer.loadPdf(r.pdfPath);
-      this.displayedPdfPath = r.pdfPath;
+      const ok = await this.viewer.loadPdf(r.pdfPath);
+      if (lSeq !== this.loadSeq || vSeq !== this.annViewSeq) return;
+      if (ok) this.displayedPdfPath = r.pdfPath;
       this.syncAnnotationUi();
     });
 
@@ -328,36 +360,52 @@ export class EmbeddedPdfPaneController {
       void this.handleInverseSync(s.page, s.xPt + s.wPt * 0.5, s.yPt + s.hPt * 0.5);
     });
 
-    // Loupe + marquee + text selection tracking inside PDF scroll
-    let boxEl: HTMLElement | null = null, boxWrap: HTMLElement | null = null, sx = 0, sy = 0;
-    this.scrollEl.addEventListener('mousedown', (ev) => {
+    // Loupe + captured-pointer marquee + text selection tracking inside PDF scroll
+    this.scrollEl.addEventListener('pointerdown', (ev) => {
+      const tgt = ev.target as HTMLElement | null;
+      if (!tgt?.closest('button, input, a, .pdf-ann-badge')) {
+        this.scrollEl.focus({ preventScroll: true });
+      }
       if (!this.marqueeArmed || ev.button !== 0) return;
-      const wrap = (ev.target as HTMLElement).closest<HTMLElement>('.pdf-page-wrap');
+      const wrap = tgt?.closest<HTMLElement>('.pdf-page-wrap');
       if (!wrap) return;
       ev.preventDefault(); ev.stopPropagation();
-      boxWrap = wrap; const r = wrap.getBoundingClientRect(); sx = ev.clientX - r.left; sy = ev.clientY - r.top;
-      boxEl = document.createElement('div'); boxEl.className = 'pdf-marquee-box';
-      boxEl.style.left = `${sx}px`; boxEl.style.top = `${sy}px`; wrap.appendChild(boxEl);
+      this.marqueePointerId = ev.pointerId;
+      try { this.scrollEl.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      this.marqueeWrapEl = wrap;
+      const r = wrap.getBoundingClientRect();
+      this.marqueeStartX = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+      this.marqueeStartY = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+      const box = document.createElement('div');
+      box.className = 'pdf-marquee-box';
+      box.style.left = `${this.marqueeStartX}px`;
+      box.style.top = `${this.marqueeStartY}px`;
+      wrap.appendChild(box);
+      this.marqueeBoxEl = box;
     }, true);
-    this.scrollEl.addEventListener('mousemove', (ev) => {
+    this.scrollEl.addEventListener('pointermove', (ev) => {
       this.lastPointerX = ev.clientX; this.lastPointerY = ev.clientY; this.lastPointerOverPdf = true;
       if (this.loupeActive) this.updateLoupeAt(ev.clientX, ev.clientY);
-      if (boxEl && boxWrap) {
-        const r = boxWrap.getBoundingClientRect(), cx = ev.clientX - r.left, cy = ev.clientY - r.top;
-        boxEl.style.left = `${Math.min(sx, cx)}px`; boxEl.style.top = `${Math.min(sy, cy)}px`;
-        boxEl.style.width = `${Math.abs(cx - sx)}px`; boxEl.style.height = `${Math.abs(cy - sy)}px`;
+      if (this.marqueeBoxEl && this.marqueeWrapEl && this.marqueePointerId === ev.pointerId) {
+        const r = this.marqueeWrapEl.getBoundingClientRect();
+        const cx = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+        const cy = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+        this.marqueeBoxEl.style.left = `${Math.min(this.marqueeStartX, cx)}px`;
+        this.marqueeBoxEl.style.top = `${Math.min(this.marqueeStartY, cy)}px`;
+        this.marqueeBoxEl.style.width = `${Math.abs(cx - this.marqueeStartX)}px`;
+        this.marqueeBoxEl.style.height = `${Math.abs(cy - this.marqueeStartY)}px`;
       }
     });
-    this.scrollEl.addEventListener('mouseleave', () => { this.lastPointerOverPdf = false; if (this.loupeVisible) this.hideLoupe(); });
+    this.scrollEl.addEventListener('mouseleave', () => { this.lastPointerOverPdf = false; this.loupeSeq++; if (this.loupeVisible) this.hideLoupe(); });
     this.scrollEl.addEventListener('scroll', () => { this.hideSelectionPill(); if (this.loupeVisible) this.hideLoupe(); }, { passive: true });
-    this.scrollEl.addEventListener('mouseup', () => {
-      if (boxEl && boxWrap) {
-        const w = parseFloat(boxEl.style.width) || 0, h = parseFloat(boxEl.style.height) || 0;
-        const lx = parseFloat(boxEl.style.left) || 0, ly = parseFloat(boxEl.style.top) || 0;
-        const page = parseInt(boxWrap.dataset.page || '1', 10), wr = boxWrap.getBoundingClientRect();
+    this.scrollEl.addEventListener('pointerup', (ev) => {
+      if (this.marqueeBoxEl && this.marqueeWrapEl && this.marqueePointerId === ev.pointerId) {
+        const box = this.marqueeBoxEl, wrap = this.marqueeWrapEl;
+        const w = parseFloat(box.style.width) || 0, h = parseFloat(box.style.height) || 0;
+        const lx = parseFloat(box.style.left) || 0, ly = parseFloat(box.style.top) || 0;
+        const page = parseInt(wrap.dataset.page || '1', 10), wr = wrap.getBoundingClientRect();
         const sc = this.viewer.getPageMeta(page)?.scale || (wr.width / 595.28);
-        boxEl.remove(); boxEl = null; boxWrap = null;
-        this.marqueeArmed = false; this.scrollEl.classList.remove('marquee-active');
+        this.cancelMarquee();
         if (w > 12 && h > 12) {
           this.annManager.openComposerPopover({
             anchorX: wr.left + lx, anchorY: wr.top + ly + h + 8,
@@ -368,6 +416,8 @@ export class EmbeddedPdfPaneController {
       }
       window.setTimeout(() => this.inspectTextSelection(), 12);
     });
+    this.scrollEl.addEventListener('pointercancel', () => this.cancelMarquee());
+    this.scrollEl.addEventListener('lostpointercapture', () => { if (this.marqueeBoxEl) this.cancelMarquee(); });
 
     this.onWin('mousedown', (ev) => {
       const t = ev.target as Node;
@@ -382,10 +432,9 @@ export class EmbeddedPdfPaneController {
         this.altHeld = true;
         this.updateLoupeAt(this.lastPointerX, this.lastPointerY);
       }
-      if (ev.key === 'Escape') {
-        if (this.marqueeArmed) { this.marqueeArmed = false; this.scrollEl.classList.remove('marquee-active'); this.syncStatusChip(); }
+      if (ev.key === 'Escape' && (this.marqueeArmed || this.marqueeBoxEl || this.loupePinned || this.activePopover)) {
+        this.cancelMarquee();
         if (this.loupePinned) { this.setLoupePinned(false); this.hideLoupe(); }
-        if (this.findBarEl.classList.contains('visible')) this.toggleFindBar(false);
         this.closePopovers();
       }
       if (ev.altKey && ev.key === 'ArrowLeft' && this.lastPointerOverPdf) {
@@ -394,7 +443,21 @@ export class EmbeddedPdfPaneController {
     });
     const endAlt = () => { this.altHeld = false; if (!this.loupePinned) this.hideLoupe(); };
     this.onWin('keyup', (ev) => { if (ev.key === 'Alt') endAlt(); });
-    this.onWin('blur', endAlt);
+    this.onWin('blur', () => { endAlt(); if (this.marqueeBoxEl) this.cancelMarquee(); });
+  }
+
+  private cancelMarquee(): void {
+    if (this.marqueePointerId !== null) {
+      try { this.scrollEl.releasePointerCapture(this.marqueePointerId); } catch { /* ignore */ }
+      this.marqueePointerId = null;
+    }
+    if (this.marqueeBoxEl) { this.marqueeBoxEl.remove(); this.marqueeBoxEl = null; }
+    this.marqueeWrapEl = null;
+    if (this.marqueeArmed) {
+      this.marqueeArmed = false;
+      this.scrollEl.classList.remove('marquee-active');
+      this.syncStatusChip();
+    }
   }
 
   private isHostVisible(): boolean {
@@ -436,10 +499,20 @@ export class EmbeddedPdfPaneController {
   }
 
   public getCurrentPdfPath(): string { return this.currentPdfPath; }
+  public isInRevisionDiff(): boolean { return this.inRevisionDiff; }
   public getPerfStats() { return this.viewer.getPerfStats(); }
   public isFindOpen(): boolean { return this.findBarEl.classList.contains('visible'); }
   public openFindBar(): void { this.toggleFindBar(true); }
   public closePopovers(): void { [this.viewPopover, this.morePopover].forEach((p) => p.classList.remove('visible')); this.activePopover = null; }
+  public closeOverlaysForHide(): void {
+    this.annViewSeq++;
+    this.annManager.closeComposerPopover(true);
+    this.cancelMarquee();
+    this.closePopovers();
+    this.hideSelectionPill();
+    this.hideLoupe();
+    this.viewer.hideLinkPreview();
+  }
 
   public setSyncMeta(meta: PdfSyncMetaPayload | null): void {
     this.syncMeta = meta;
@@ -459,18 +532,26 @@ export class EmbeddedPdfPaneController {
     if (!this.isCompiling && this.pendingExternalReload) void this.replayPendingExternalReload();
   }
 
-  public async loadPdf(path: string, opts?: { syncMeta?: PdfSyncMetaPayload | null; restore?: EmbeddedPdfReadingState | null; isRevisionDiff?: boolean; returnPdfPath?: string }): Promise<boolean> {
+  public async loadPdf(path: string, opts?: { syncMeta?: PdfSyncMetaPayload | null; restore?: EmbeddedPdfReadingState | null; isRevisionDiff?: boolean }): Promise<boolean> {
     const seq = ++this.loadSeq;
+    this.annViewSeq++;
+    const isPathChange = !this.loadedPdfPath || !path || this.loadedPdfPath.toLowerCase() !== path.toLowerCase();
+    if (isPathChange) {
+      this.annManager.closeComposerPopover(true);
+      this.cancelMarquee();
+      this.hideSelectionPill();
+      this.hideLoupe();
+      this.viewer.clear();
+      this.loadedPdfPath = '';
+      this.displayedPdfPath = '';
+      await this.annManager.loadForPdf('');
+      if (seq !== this.loadSeq) return false;
+    }
     this.currentPdfPath = path;
     this.lastLoadAt = Date.now();
     this.pendingExternalReload = false;
-    if (opts?.isRevisionDiff) {
-      this.returnPdfPath = opts.returnPdfPath || '';
-      this.diffPillBtn.classList.add('visible');
-    } else {
-      this.returnPdfPath = '';
-      this.diffPillBtn.classList.remove('visible');
-    }
+    this.inRevisionDiff = Boolean(opts?.isRevisionDiff);
+    this.diffPillBtn.classList.toggle('visible', this.inRevisionDiff);
     if (opts?.syncMeta !== undefined) this.syncMeta = opts.syncMeta;
     this.annManager.setSyncContext(this.syncMeta?.docDir || '', this.syncMeta?.synctexPdfPath || '');
     this.syncEmptyVisibility();
@@ -483,32 +564,45 @@ export class EmbeddedPdfPaneController {
     }
     const ok = await this.viewer.loadPdf(path);
     if (seq !== this.loadSeq) return false;
-    if (ok) {
-      this.loadedPdfPath = path;
-      this.displayedPdfPath = path;
-    } else if (this.viewer.getNumPages() <= 0) {
-      this.loadedPdfPath = '';
+    if (!ok) {
+      if (isPathChange) {
+        this.currentPdfPath = '';
+        this.loadedPdfPath = '';
+        this.displayedPdfPath = '';
+        this.inRevisionDiff = false;
+        this.diffPillBtn.classList.remove('visible');
+        this.syncEmptyVisibility();
+      }
+      this.showTransientChip(tr(this.lang, 'pdfLoadErr'));
+      return false;
     }
+    this.loadedPdfPath = path;
+    this.displayedPdfPath = path;
     await this.annManager.loadForPdf(path);
     if (seq !== this.loadSeq) return false;
     this.syncAnnotationUi();
-    if (ok && opts?.restore) await this.applySavedReadingState(opts.restore);
+    if (opts?.restore) await this.applySavedReadingState(opts.restore);
     this.syncEmptyVisibility();
     this.syncStatusChip();
-    return ok;
+    return true;
   }
 
   public clear(): void {
     this.loadSeq++;
+    this.annViewSeq++;
     this.currentPdfPath = '';
     this.loadedPdfPath = '';
     this.displayedPdfPath = '';
-    this.returnPdfPath = '';
+    this.inRevisionDiff = false;
     this.isStale = false;
     this.diffPillBtn.classList.remove('visible');
     this.annSegEl.classList.remove('visible');
+    this.annManager.closeComposerPopover(true);
+    void this.annManager.loadForPdf('');
+    this.cancelMarquee();
     this.viewer.clear();
     this.toggleFindBar(false);
+    this.closePopovers();
     this.hideSelectionPill();
     this.hideLoupe();
     this.pauseWatching();
@@ -517,6 +611,9 @@ export class EmbeddedPdfPaneController {
   }
 
   public pauseWatching(): void {
+    if (this.deferredReloadTimer !== null) { window.clearTimeout(this.deferredReloadTimer); this.deferredReloadTimer = null; }
+    this.pendingExternalReload = false;
+    if (!this.watchingActive) return;
     this.watchingActive = false;
     if (bridge.isNative) bridge.invoke('pdf.watch', { path: '', target: 'editor' }).catch(() => {});
   }
@@ -562,10 +659,11 @@ export class EmbeddedPdfPaneController {
 
   private async replayPendingExternalReload(): Promise<void> {
     this.pendingExternalReload = false;
-    if (!this.currentPdfPath || this.isCompiling || this.annManager.getViewMode() === 'annotated') return;
+    if (!this.watchingActive || !this.currentPdfPath || this.isCompiling || this.annManager.getViewMode() === 'annotated') return;
     const targetPath = this.currentPdfPath;
+    const seq = this.loadSeq;
     const ok = await this.viewer.loadPdf(targetPath);
-    if (ok && targetPath === this.currentPdfPath) {
+    if (ok && seq === this.loadSeq && targetPath === this.currentPdfPath) {
       this.lastLoadAt = Date.now();
       this.showTransientChip(this.lang === 'en' ? 'Updated' : '已更新');
     }
@@ -627,7 +725,7 @@ export class EmbeddedPdfPaneController {
   }
 
   private scheduleReportReadingState(): void {
-    if (!this.loadedPdfPath || this.viewer.getNumPages() <= 0 || this.returnPdfPath) return;
+    if (!this.loadedPdfPath || this.viewer.getNumPages() <= 0 || this.inRevisionDiff) return;
     const snap = this.loadedPdfPath;
     if (this.stateReportTimer) window.clearTimeout(this.stateReportTimer);
     this.stateReportTimer = window.setTimeout(() => {
@@ -643,17 +741,22 @@ export class EmbeddedPdfPaneController {
   }
 
   private async handleInverseSync(page: number, xPt: number, yPt: number): Promise<void> {
-    if (!this.currentPdfPath || !bridge.isNative) return;
-    const fbDir = this.syncMeta?.docDir || '';
+    const snapPath = this.loadedPdfPath || this.currentPdfPath;
+    if (!snapPath || !bridge.isNative) return;
+    const seq = this.loadSeq;
+    const snapSync = this.syncMeta ? { ...this.syncMeta } : null;
+    const fbDir = snapSync?.docDir || '';
     let res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', {
-      pdfPath: this.currentPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir,
+      pdfPath: snapPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir,
     }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number; col?: number }));
-    if ((!res?.ok || !res.line) && this.syncMeta?.synctexPdfPath && this.syncMeta.synctexPdfPath.toLowerCase() !== this.currentPdfPath.toLowerCase()) {
+    if (seq !== this.loadSeq) return;
+    if ((!res?.ok || !res.line) && snapSync?.synctexPdfPath && snapSync.synctexPdfPath.toLowerCase() !== snapPath.toLowerCase()) {
       res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', {
-        pdfPath: this.syncMeta.synctexPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir,
+        pdfPath: snapSync.synctexPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir,
       }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number; col?: number }));
+      if (seq !== this.loadSeq) return;
     }
-    if (res?.ok && res.line) this.cb.onInverseSync(res.file || '', res.line, res.col || 0);
+    if (res?.ok && res.line) this.cb.onInverseSync(res.file || '', res.line, res.col ?? 0);
     else this.showTransientChip(tr(this.lang, 'pdfNoSyncData'));
   }
 
@@ -666,6 +769,7 @@ export class EmbeddedPdfPaneController {
   }
 
   private hideLoupe(): void {
+    this.loupeSeq++;
     this.loupeVisible = false;
     this.loupeEl.classList.remove('visible');
     this.viewer.cancelLoupe();
@@ -675,15 +779,19 @@ export class EmbeddedPdfPaneController {
     if (!this.loupeActive || !this.currentPdfPath) return;
     const rect = this.stageEl.getBoundingClientRect();
     const lw = 224, lh = 156;
-    const localX = clientX - rect.left, localY = clientY - rect.top;
-    const px = Math.max(10, Math.min(rect.width - lw - 10, localX + 18));
-    const py = Math.max(10, Math.min(rect.height - lh - 64, localY - lh - 18 < 10 ? localY + 20 : localY - lh - 18));
+    const sx = rect.width > 0 ? this.stageEl.clientWidth / rect.width : 1;
+    const sy = rect.height > 0 ? this.stageEl.clientHeight / rect.height : 1;
+    const localX = (clientX - rect.left) * sx, localY = (clientY - rect.top) * sy;
+    const px = Math.max(10, Math.min(this.stageEl.clientWidth - lw - 10, localX + 18));
+    const py = Math.max(10, Math.min(this.stageEl.clientHeight - lh - 64, localY - lh - 18 < 10 ? localY + 20 : localY - lh - 18));
     this.loupeEl.style.transform = `translate3d(${Math.round(px)}px, ${Math.round(py)}px, 0)`;
     if (this.loupeRaf !== null) return;
     this.loupeRaf = window.requestAnimationFrame(async () => {
       this.loupeRaf = null;
       if (!this.loupeActive) return;
+      const reqSeq = ++this.loupeSeq;
       const r = await this.viewer.renderVectorLoupe(this.lastPointerX, this.lastPointerY, this.loupeCanvasEl, 2.5);
+      if (reqSeq !== this.loupeSeq) return;
       if (r.ok && this.loupeActive) { this.loupeVisible = true; this.loupeEl.classList.add('visible'); }
       else this.hideLoupe();
     });
@@ -722,11 +830,15 @@ export class EmbeddedPdfPaneController {
       anchorY: rect.bottom + 8,
     };
     const stageR = this.stageEl.getBoundingClientRect();
+    const sx = stageR.width > 0 ? this.stageEl.clientWidth / stageR.width : 1;
+    const sy = stageR.height > 0 ? this.stageEl.clientHeight / stageR.height : 1;
     this.selPillEl.classList.add('visible');
     const pw = this.selPillEl.offsetWidth || 156, ph = this.selPillEl.offsetHeight || 32;
-    const cx = Math.max(stageR.left + 8, Math.min(stageR.right - pw - 8, rect.left + rect.width / 2 - pw / 2));
-    const above = rect.top - ph - 8 > stageR.top + 8;
-    const cy = above ? rect.top - ph - 8 : Math.min(stageR.bottom - ph - 62, rect.bottom + 8);
+    const rLeft = (rect.left - stageR.left) * sx, rW = rect.width * sx;
+    const rTop = (rect.top - stageR.top) * sy, rBot = (rect.bottom - stageR.top) * sy;
+    const cx = Math.max(8, Math.min(this.stageEl.clientWidth - pw - 8, rLeft + rW / 2 - pw / 2));
+    const above = rTop - ph - 8 > 8;
+    const cy = above ? rTop - ph - 8 : Math.min(this.stageEl.clientHeight - ph - 62, rBot + 8);
     this.selPillEl.style.left = `${Math.round(cx)}px`;
     this.selPillEl.style.top = `${Math.round(cy)}px`;
   }
@@ -781,14 +893,20 @@ export class EmbeddedPdfPaneController {
 
   private placePopover(pop: HTMLElement, anchor: HTMLElement, alignRight = true): void {
     this.closePopovers();
+    const sr = this.stageEl.getBoundingClientRect();
     const r = anchor.getBoundingClientRect();
+    const sx = sr.width > 0 ? this.stageEl.clientWidth / sr.width : 1;
+    const sy = sr.height > 0 ? this.stageEl.clientHeight / sr.height : 1;
     pop.classList.add('visible');
     const pw = pop.offsetWidth || 216, ph = pop.offsetHeight || 240;
-    const spaceAbove = r.top - 10;
-    const openUp = spaceAbove >= Math.min(ph, 220) || spaceAbove > window.innerHeight - r.bottom;
-    pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pw - 8, alignRight ? r.right - pw : r.left))}px`;
-    pop.style.top = `${openUp ? Math.max(8, r.top - ph - 8) : Math.min(window.innerHeight - ph - 8, r.bottom + 8)}px`;
-    pop.style.maxHeight = `${Math.max(140, openUp ? r.top - 18 : window.innerHeight - r.bottom - 18)}px`;
+    const aLeft = (r.left - sr.left) * sx, aRight = (r.right - sr.left) * sx;
+    const aTop = (r.top - sr.top) * sy, aBot = (r.bottom - sr.top) * sy;
+    const sw = this.stageEl.clientWidth, sh = this.stageEl.clientHeight;
+    const spaceAbove = aTop - 10;
+    const openUp = spaceAbove >= Math.min(ph, 220) || spaceAbove > sh - aBot;
+    pop.style.left = `${Math.max(8, Math.min(sw - pw - 8, alignRight ? aRight - pw : aLeft))}px`;
+    pop.style.top = `${openUp ? Math.max(8, aTop - ph - 8) : Math.min(sh - ph - 8, aBot + 8)}px`;
+    pop.style.maxHeight = `${Math.max(140, openUp ? aTop - 18 : sh - aBot - 18)}px`;
     pop.style.overflowY = pop.scrollHeight > parseInt(pop.style.maxHeight, 10) ? 'auto' : '';
     this.activePopover = pop;
   }

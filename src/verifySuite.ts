@@ -1537,11 +1537,22 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     const topbarRect = topbarEl?.getBoundingClientRect();
     const edRect = edPaneEl?.getBoundingClientRect();
     const noTopbarOverlapOk = Boolean(topbarRect && edRect && embRect && edRect.top >= topbarRect.bottom - 1 && embRect.top >= topbarRect.bottom - 1);
+    const twinTopAlignedOk = Boolean(edRect && embRect && Math.abs(edRect.top - embRect.top) <= 1);
+    const twinBottomAlignedOk = Boolean(edRect && embRect && Math.abs(edRect.bottom - embRect.bottom) <= 1);
+    const twinEqualWidthOk = Boolean(edRect && embRect && Math.abs(edRect.width - embRect.width) <= 2);
+    const twinRadiusMatchOk = Boolean(
+      edPaneEl && embPaneEl
+      && getComputedStyle(edPaneEl).borderRadius === '14px'
+      && getComputedStyle(embPaneEl).borderRadius === '14px'
+    );
+    const embPageWrap = document.querySelector<HTMLElement>('#emb-pdf-scroll .pdf-page-wrap');
+    const embPageFlushTopOk = Boolean(embRect && embPageWrap && Math.abs(embPageWrap.getBoundingClientRect().top - embRect.top) <= 1);
     const dockInsidePaneOk = Boolean(embRect && dockRect && dockRect.left >= embRect.left - 1 && dockRect.right <= embRect.right + 1);
     const singleRenderOk = Boolean(
       !pdfWinAfterSingle?.open
       && singleTopbarsCount === 1
       && noTopbarOverlapOk
+      && twinTopAlignedOk && twinBottomAlignedOk && twinEqualWidthOk && twinRadiusMatchOk && embPageFlushTopOk
       && embW >= 320
       && embCanvas && embCanvas.width > 0
       && dockInsidePaneOk
@@ -1575,22 +1586,30 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     const syncHlInEmb = Boolean(document.querySelector('#emb-pdf-scroll .pdf-synctex-highlight'));
     const embeddedSyncOk = Boolean(fwdOk && syncHlInEmb && !pdfWinAfterSync?.open);
 
-    // Split ratio drag/update + double-click reset to 0.52
+    // Split ratio drag/update + pointer capture cancel cleanup + double-click reset to 0.50
     app.setSplitRatio(0.42, true);
     await sleep(80);
     const ratioCustom = app.settings.singleWindowSplitRatio;
+    resizerEl?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: 500 }));
+    resizerEl?.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 1 }));
+    await sleep(40);
+    const pointerDragResetOk = Boolean(
+      resizerEl && !resizerEl.classList.contains('dragging')
+      && !document.getElementById('workspace')?.classList.contains('is-resizing-split')
+    );
     resizerEl?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     await sleep(80);
-    const splitResizeOk = Math.abs(ratioCustom - 0.42) < 0.01 && Math.abs(app.settings.singleWindowSplitRatio - 0.52) < 0.01;
+    const splitResizeOk = Math.abs(ratioCustom - 0.42) < 0.01 && Math.abs(app.settings.singleWindowSplitRatio - 0.50) < 0.01 && pointerDragResetOk;
 
-    // Focus Mode cleanly hides embedded split and restores on exit
+    // Focus Mode cleanly hides embedded split and restores + resyncs on exit
     app.setFocusMode(true);
     await sleep(120);
     const hiddenInFocus = (embPaneEl?.offsetWidth || 0) === 0;
     app.setFocusMode(false);
-    await sleep(160);
+    await sleep(180);
     const restoredAfterFocus = (embPaneEl?.offsetWidth || 0) >= 320;
-    const focusCoexistOk = Boolean(hiddenInFocus && restoredAfterFocus);
+    const focusPdfSyncedOk = Boolean(!app.currentPdfPath || app.embeddedPdf?.getCurrentPdfPath() === app.currentPdfPath);
+    const focusCoexistOk = Boolean(hiddenInFocus && restoredAfterFocus && focusPdfSyncedOk);
 
     // Toggle PDF split closed and back open via topbar toggle
     await app.toggleSingleWindowPdf(false);
@@ -1619,7 +1638,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     app.applySettingsToDom();
     await sleep(120);
 
-    // Switch cleanly back to Dual-Window default
+    // Switch cleanly back to Dual-Window default and verify zero dual-window regressions
     await app.setWindowLayoutMode('dual', true);
     await sleep(180);
     if (prevEdBounds?.open) {
@@ -1628,21 +1647,41 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
         maximized: Boolean(prevEdBounds.maximized), animate: false,
       }).catch(() => {});
     }
-    const switchBackDualOk = Boolean(app.settings.windowLayoutMode === 'dual' && (embPaneEl?.offsetWidth || 0) === 0);
+    await sleep(120);
+    await app.openFindBar(false);
+    await sleep(60);
+    const dualFindRect = document.querySelector<HTMLElement>('.tl-find-bar')?.getBoundingClientRect();
+    const dualTopRect = document.getElementById('chrome-top')?.getBoundingClientRect();
+    const dualFindBarNonOverlapOk = Boolean(
+      dualFindRect && dualTopRect && dualFindRect.top >= dualTopRect.bottom - 1
+      && document.getElementById('diag-drawer')?.parentElement?.id === 'shell'
+    );
+    app.findBar?.close();
+    const switchBackDualOk = Boolean(app.settings.windowLayoutMode === 'dual' && (embPaneEl?.offsetWidth || 0) === 0 && dualFindBarNonOverlapOk);
 
     report.tests.v220WindowLayoutModes = {
       defaultDualLazyOk,
       settingsPickerOk,
       singleTopbarsCount,
+      edWidthPx: Math.round(edRect?.width || 0),
       embWidthPx: embW,
+      edHeightPx: Math.round(edRect?.height || 0),
+      embHeightPx: Math.round(embRect?.height || 0),
+      twinTopAlignedOk,
+      twinBottomAlignedOk,
+      twinEqualWidthOk,
+      twinRadiusMatchOk,
+      embPageFlushTopOk,
       dockInsidePaneOk,
       singleRenderOk,
       embeddedSyncOk,
+      pointerDragResetOk,
       splitResizeOk,
       focusCoexistOk,
       toggleSplitOk,
       darkDeskBg,
       editorSheetRadius,
+      dualFindBarNonOverlapOk,
       switchBackDualOk,
       allWindowLayoutOk: Boolean(
         defaultDualLazyOk && settingsPickerOk && singleRenderOk && embeddedSyncOk

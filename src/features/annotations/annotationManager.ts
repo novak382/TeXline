@@ -122,15 +122,19 @@ export class PdfAnnotationManager {
   }
 
   public async buildAnnotatedPdf(engine: string): Promise<{ ok: boolean; pdfPath?: string; error?: string }> {
-    if (!this.annotations.length) return { ok: false, error: '当前没有批注' };
-    const primary = this.annotations.find((a) => a.sourceFile)?.sourceFile || this.pdfPath.replace(/\.pdf$/i, '.tex');
+    const gen = this.loadGen;
+    const snapPdfPath = this.pdfPath;
+    const snapAnns = this.annotations.map((a) => ({ ...a }));
+    if (!snapAnns.length) return { ok: false, error: '当前没有批注' };
+    const primary = snapAnns.find((a) => a.sourceFile)?.sourceFile || snapPdfPath.replace(/\.pdf$/i, '.tex');
     if (!primary) return { ok: false, error: '无法定位原始 .tex 源码' };
     const rd = await bridge.invoke<{ content: string }>('file.read', { path: primary }).catch(() => null);
+    if (gen !== this.loadGen) return { ok: false, error: '文档已切换' };
     if (!rd?.content) return { ok: false, error: `无法读取原始源码：${primary}` };
 
     const lines = rd.content.split('\n'), byLine = new Map<number, PdfAnnotation[]>();
     const endDocIdx = lines.findIndex((l) => l.includes('\\end{document}'));
-    for (const ann of this.annotations) {
+    for (const ann of snapAnns) {
       let ln = ann.sourceLine > 0 ? Math.min(lines.length, ann.sourceLine) : Math.max(1, endDocIdx > 0 ? endDocIdx : lines.length - 1);
       while (ln < lines.length && lines[ln - 1].trim() && !lines[ln - 1].includes('\\end{document}')) {
         if (/\\end\{(equation|align|theorem|lemma|proof|figure|table)/.test(lines[ln - 1])) break;
@@ -160,6 +164,7 @@ export class PdfAnnotationManager {
     const res = await bridge.invoke<{ ok: boolean; pdfPath?: string }>('tex.compileSnippet', {
       workDir: primary.replace(/[\\/][^\\/]+$/, ''), texSource: out.join('\n'), engine: engine || 'auto', jobTag: 'annotated_build', baseName: 'annotated_preview',
     });
+    if (gen !== this.loadGen) return { ok: false, error: '文档已切换' };
     if (res?.ok && res.pdfPath) { this.annotatedPdfPath = res.pdfPath; this.onChange(); return { ok: true, pdfPath: res.pdfPath }; }
     return { ok: false, error: '批注稿排版失败，请检查批注中的 LaTeX 公式语法' };
   }

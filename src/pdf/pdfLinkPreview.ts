@@ -289,7 +289,7 @@ export class PdfLinkHoverPopover {
   private activeAnchor: HTMLElement | null = null;
   private pointerOnCard = false;
 
-  constructor(host: HTMLElement, private hooks: PdfLinkPopoverHooks) {
+  constructor(private host: HTMLElement, private hooks: PdfLinkPopoverHooks) {
     this.el = document.createElement('div');
     this.el.className = 'pdf-link-preview';
     this.el.setAttribute('role', 'tooltip');
@@ -384,9 +384,30 @@ export class PdfLinkHoverPopover {
 
   private placeNearAnchor(anchor: HTMLElement, estW: number, estH: number): void {
     const r = anchor.getBoundingClientRect();
+    const pad = 12;
+    if (this.host.classList.contains('emb-pdf-stage')) {
+      const hr = this.host.getBoundingClientRect();
+      const sx = hr.width > 0 ? this.host.clientWidth / hr.width : 1;
+      const sy = hr.height > 0 ? this.host.clientHeight / hr.height : 1;
+      this.el.style.position = 'absolute';
+      this.el.style.maxWidth = `${Math.max(180, this.host.clientWidth - pad * 2)}px`;
+      const w = Math.min(this.host.clientWidth - pad * 2, Math.max(estW, this.el.offsetWidth || estW));
+      const h = Math.max(estH, this.el.offsetHeight || estH);
+      const aLeft = (r.left - hr.left) * sx, aW = r.width * sx;
+      const aTop = (r.top - hr.top) * sy, aBot = (r.bottom - hr.top) * sy;
+      let left = aLeft + aW / 2 - w / 2;
+      left = Math.max(pad, Math.min(this.host.clientWidth - w - pad, left));
+      const spaceAbove = aTop - pad;
+      const spaceBelow = this.host.clientHeight - aBot - 58;
+      const top = (spaceAbove >= h + 8 || spaceAbove >= spaceBelow)
+        ? Math.max(pad, aTop - h - 10)
+        : Math.min(this.host.clientHeight - h - pad, aBot + 10);
+      this.el.style.left = `${Math.round(left)}px`;
+      this.el.style.top = `${Math.round(top)}px`;
+      return;
+    }
     const w = Math.max(estW, this.el.offsetWidth || estW);
     const h = Math.max(estH, this.el.offsetHeight || estH);
-    const pad = 12;
     let left = r.left + r.width / 2 - w / 2;
     left = Math.max(pad, Math.min(window.innerWidth - w - pad, left));
     const spaceAbove = r.top - 52;
