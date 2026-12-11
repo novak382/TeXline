@@ -24,7 +24,7 @@ const STEPS: OnboardingStep[] = [
     bodyZh: '按屏幕习惯随时切换布局，一键自动多遍编译，悬停引用就能看公式与定理，PDF 严守 TeX 原生字体',
     bodyEn: 'Switch layouts anytime, resolve citations in one click, peek equations on hover, and read PDFs in true TeX fonts.',
     tone: 'cool',
-    mediaStem: 'ob_workspace',
+    mediaStem: 'demo_workspace',
   },
   {
     id: 'ai',
@@ -35,7 +35,7 @@ const STEPS: OnboardingStep[] = [
     bodyZh: '直连本机 Codex、Claude、Gemini 或常见 API，改动全以行内修订呈现，逐条同意或退回，绝不悄悄覆写原稿',
     bodyEn: 'Connect your local Codex, Claude, or Gemini CLI—or your own API key. Every edit lands as a tracked change you accept or reject one by one.',
     tone: 'ai',
-    mediaStem: 'ob_ai',
+    mediaStem: 'demo_ai',
   },
   {
     id: 'sync',
@@ -46,7 +46,7 @@ const STEPS: OnboardingStep[] = [
     bodyZh: 'Dropbox、OneDrive 里的项目自动在本机隔离编译，满意后一键发布 PDF，还能逐块合并外部改动、出红蓝修订稿与批注',
     bodyEn: 'Build privately off-folder so Dropbox and OneDrive stay clutter-free, publish finished PDFs in one shortcut, merge external edits hunk by hunk, and export red-blue diffs.',
     tone: 'sync',
-    mediaStem: 'ob_sync',
+    mediaStem: 'demo_sync',
   },
   {
     id: 'tables',
@@ -57,7 +57,7 @@ const STEPS: OnboardingStep[] = [
     bodyZh: '从 Excel 复制粘贴就能出规范三线表，拖入图片自动排好子图，也能像填表一样改矩阵，写回干净源码且随时一步撤销',
     bodyEn: 'Paste straight from Excel into clean booktabs tables, arrange subfigures visually, or edit matrices cell by cell—always writing back clean LaTeX with one-step undo.',
     tone: 'craft',
-    mediaStem: 'ob_tables',
+    mediaStem: 'demo_tables',
   },
   {
     id: 'beamer',
@@ -68,7 +68,7 @@ const STEPS: OnboardingStep[] = [
     bodyZh: '打开讲稿自动进入幻灯片视图，左侧按页拖拽调序、中间专注改这一页、右侧实时看成片，顺手编排逐步动画与备注',
     bodyEn: 'Opens straight into a slide studio—reorder frames in the outline, edit one slide at a time beside a live preview, and tune overlays and speaker notes.',
     tone: 'cosmos',
-    mediaStem: 'ob_beamer',
+    mediaStem: 'demo_beamer',
   },
   {
     id: 'focus',
@@ -79,7 +79,7 @@ const STEPS: OnboardingStep[] = [
     bodyZh: '收起所有栏位安心写长文，五万行书稿照样顺滑；暗色主题、SSH 远程编译与投稿打包都收在扩展里，要用再开',
     bodyEn: 'Write on calm warm paper built to stay fluid across 50,000-line books. Dark themes, SSH remote builds, and submission bundlers stay quiet in Extensions until needed.',
     tone: 'warm',
-    mediaStem: 'ob_focus',
+    mediaStem: 'demo_focus',
   },
   {
     id: 'setup',
@@ -172,7 +172,6 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   let readyTools: string[] = [];
   let stepIdx = 0;
   let closed = false;
-  let playSeq = 0;
   let copyTimer = 0;
 
   const backdrop = document.createElement('div');
@@ -194,8 +193,8 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       </div>
     </header>
     <div class="ob-stage" id="ob-stage" data-tone="cool">
-      <div class="ob-media-layer active" id="ob-layer-a"><img class="ob-img active" id="ob-img-a" alt="" draggable="false" /></div>
-      <div class="ob-media-layer" id="ob-layer-b"><img class="ob-img" id="ob-img-b" alt="" draggable="false" /></div>
+      <div class="ob-media-layer active" id="ob-layer-a"><video class="ob-img active" id="ob-img-a" autoplay loop muted playsinline preload="auto"></video></div>
+      <div class="ob-media-layer" id="ob-layer-b"><video class="ob-img" id="ob-img-b" autoplay loop muted playsinline preload="auto"></video></div>
       <div class="ob-setup-stage" id="ob-setup-stage" aria-hidden="true"></div>
     </div>
     <div class="ob-copy" id="ob-copy"><h2 class="ob-title" id="ob-title"></h2><p class="ob-body" id="ob-body"></p></div>
@@ -231,16 +230,41 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
 
   let activeLayer = $('#ob-layer-a');
   let standbyLayer = $('#ob-layer-b');
-  let activeImg = $<HTMLImageElement>('#ob-img-a');
-  let standbyImg = $<HTMLImageElement>('#ob-img-b');
+  let activeVid = $<HTMLVideoElement>('#ob-img-a');
+  let standbyVid = $<HTMLVideoElement>('#ob-img-b');
 
   const preloadMediaForLang = (l: Lang) => {
     for (const s of STEPS) {
       if (!s.mediaStem) continue;
       const pre = new Image();
       pre.decoding = 'async';
-      pre.src = `./onboarding/${s.mediaStem}_${l}.webp`;
+      pre.src = `./onboarding/${s.mediaStem}_${l}_poster.webp`;
     }
+  };
+
+  const loadVideo = (vid: HTMLVideoElement, stem: string, l: Lang) => {
+    const src = `./onboarding/${stem}_${l}.mp4`;
+    const poster = `./onboarding/${stem}_${l}_poster.webp`;
+    vid.muted = true;
+    vid.loop = true;
+    vid.playsInline = true;
+    vid.poster = poster;
+    if (vid.dataset.src !== src) {
+      vid.dataset.src = src;
+      vid.src = src;
+      vid.load();
+    } else {
+      try { vid.currentTime = 0; } catch { /* ignore */ }
+    }
+    if (!document.documentElement.classList.contains('reduce-motion')) {
+      void vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  };
+
+  const pauseVideo = (vid: HTMLVideoElement) => {
+    try { vid.pause(); } catch { /* ignore */ }
   };
 
   const positionThumbs = (instant = false) => {
@@ -331,10 +355,12 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
 
     if (isSetup) {
       renderSetupStage();
+      pauseVideo(activeVid);
+      pauseVideo(standbyVid);
       activeLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
       standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
-      activeImg.classList.remove('active');
-      standbyImg.classList.remove('active');
+      activeVid.classList.remove('active');
+      standbyVid.classList.remove('active');
       setupStageEl.setAttribute('aria-hidden', 'false');
       setupStageEl.classList.remove('dir-next', 'dir-prev');
       if (!instant && dir !== 0) {
@@ -345,33 +371,34 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     } else {
       setupStageEl.classList.remove('visible', 'dir-next', 'dir-prev');
       setupStageEl.setAttribute('aria-hidden', 'true');
-      const base = `./onboarding/${step.mediaStem}_${lang}.webp`;
-      const src = instant && !activeImg.getAttribute('src') ? base : `${base}?r=${++playSeq}`;
+      const stem = step.mediaStem!;
 
-      if (instant || !activeImg.getAttribute('src')) {
+      if (instant || !activeVid.dataset.src) {
+        pauseVideo(standbyVid);
         activeLayer.classList.remove('enter-next', 'enter-prev', 'exit-next', 'exit-prev');
         standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
-        activeImg.src = src;
+        loadVideo(activeVid, stem, lang);
         activeLayer.classList.add('active');
-        activeImg.classList.add('active');
-        standbyImg.classList.remove('active');
+        activeVid.classList.add('active');
+        standbyVid.classList.remove('active');
       } else {
         const enterCls = dir < 0 ? 'enter-prev' : 'enter-next';
         const exitCls = dir < 0 ? 'exit-prev' : 'exit-next';
         standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
-        standbyImg.src = src;
+        loadVideo(standbyVid, stem, lang);
         standbyLayer.classList.add(enterCls);
         void standbyLayer.offsetWidth;
         standbyLayer.classList.remove(enterCls);
         standbyLayer.classList.add('active');
-        standbyImg.classList.add('active');
+        standbyVid.classList.add('active');
 
+        pauseVideo(activeVid);
         activeLayer.classList.remove('active', 'enter-next', 'enter-prev');
         activeLayer.classList.add(exitCls);
-        activeImg.classList.remove('active');
+        activeVid.classList.remove('active');
 
         [activeLayer, standbyLayer] = [standbyLayer, activeLayer];
-        [activeImg, standbyImg] = [standbyImg, activeImg];
+        [activeVid, standbyVid] = [standbyVid, activeVid];
       }
     }
 
@@ -404,6 +431,8 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   const finish = () => {
     if (closed) return;
     closed = true;
+    pauseVideo(activeVid);
+    pauseVideo(standbyVid);
     window.clearTimeout(copyTimer);
     window.removeEventListener('keydown', onKey, true);
     ro.disconnect();

@@ -4,18 +4,15 @@
 
 全面翻新首次进入与菜单「入门指南」，以 2.0.0 真机隔离隐藏桌面实录的 12 份 24-bit 高帧率动态 WebP 取代旧版静态配图，同步重构引导弹窗动效与地道中英双语文案，并顺手修复实拍暴露的三处界面细节：
 
-- **6+1 步跨学科实录动态指南与地道双语文案（[onboardingModal.ts](../src/ui/onboardingModal.ts)、[theme.css](../src/styles/theme.css)、[main.ts](../src/main.ts)、`public/onboarding/ob_*.webp`）：**
+- **6+1 步跨学科实录动态指南与地道双语文案（[onboardingModal.ts](../src/ui/onboardingModal.ts)、[theme.css](../src/styles/theme.css)、[main.ts](../src/main.ts)、`public/onboarding/demo_*.mp4`）：**
   - 按「写作与预览 → AI 助手 → 云盘与协作 → 表格与多图 → 幻灯片 → 专注与扩展 → 快速起步」顺序重构叙事，彻底重写中英文案去除机翻感（中文零句号、零角落备注）；
-  - 6 组动图均由 2.0.0 真机实录合成（1120×630 24-bit 动态 WebP，总计 11.03 MB，移除旧版 10 份静态 `hero_*.webp`）：完整演示对称双悬浮单窗与独立双窗切换、`\eqref` 悬停公式预览、真实 PDF 定理裁片固定查阅与公式 2.5× 放大镜、AI 助手直连 CLI 并安全送入行内红绿修订接受、云盘同步/逐块合并/`latexdiff` 红蓝稿与 PDF 批注、考古三线表工作台实时编辑应用、天体物理 JWST Beamer 换页与总览网格、以及 `F11` 微暖纸面零控件专注模式到冷调暗色与按需扩展的完整链路；所有双窗动图按统一高度等比居中对齐（0px 上下偏差）；
-  - **现代化动效与交互收尾：** 顶部导航栏与中英切换均升级为滑动玻璃滑块（`.ob-tab-thumb` / `.ob-lang-thumb`），舞台背景按场景氛围平滑变调（冷银、钴蓝、石青、米白、深空黑、微暖纸、暗墨），切页采用带方向深度位移的柔和过渡并从第 1 帧重播动图；尾页「快速起步」提供双窗/单窗、冷白/暗色实时预览微选（切回浅色时自动回退未预启用的外观扩展，不留脏配置）与静默本机工具链就绪显示，全面适配浅/暗双主题与 `reduceMotion`。
+  - 6 组动图已全面升级为 `website/assets/media/` 的 1920×1080 30fps H.264 高清 MP4 与配套 1080p 封面图（12 支 MP4 + 12 张 `_poster.webp`，经 `<video autoplay loop muted playsinline>` 无缝循环播放并自动适配 `reduceMotion`），清理旧版动图与静态图；完整演示对称双悬浮单窗与独立双窗切换、`\eqref` 悬停公式预览、真实 PDF 定理裁片固定查阅与公式 2.5× 放大镜、AI 助手直连 CLI 并安全送入行内红绿修订接受、云盘同步/逐块合并/`latexdiff` 红蓝稿与 PDF 批注、考古三线表工作台实时编辑应用、天体物理 JWST Beamer 换页与总览网格、以及 `F11` 微暖纸面零控件专注模式到冷调暗色与按需扩展的完整链路；
+  - **现代化动效与交互收尾：** 顶部导航栏与中英切换均升级为滑动玻璃滑块（`.ob-tab-thumb` / `.ob-lang-thumb`），舞台背景按场景氛围平滑变调（冷银、钴蓝、石青、米白、深空黑、微暖纸、暗墨），切页采用带方向深度位移的柔和过渡并从第 1 帧重播视频；尾页「快速起步」提供双窗/单窗、冷白/暗色实时预览微选（切回浅色时自动回退未预启用的外观扩展，不留脏配置）与静默本机工具链就绪显示，全面适配浅/暗双主题与 `reduceMotion`。
 - **实拍顺带修复的三处产品 UI 细节（[theme.css](../src/styles/theme.css)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[annotationManager.ts](../src/features/annotations/annotationManager.ts)）：**
   - 修复 Beamer「幻灯片总览」网格缺少 `align-content: start` 导致缩略图卡片被纵向拉伸为空白长条的问题；
   - 修复表格工作台在 `< 720 CSS px` 窄窗堆叠时右侧 `.workbench-inspector` 保留写死 `width: 292px` 以及表格网格被下方预览压缩的问题；
   - 独立 PDF 窗切语言同步更新 `document.documentElement.lang`，使英文界面下的 PDF 批注弹窗完整呈现英文标签（`Add Note / Close / Save`）。
-- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,810,515 字节，SHA-256 `C3807D84A53257564FEF6F616DFF7117B194410E8F0517F9223AE4AB721FC4F8`，323 份 `dist/` 资源逐文件校验一致，前后端编译零警告，新增/改动中文 UI 零句号）在 150% DPI 隔离隐藏桌面通过：
-  - **24 项全量回归（`verify-v221-final`，`rc=0`，135.7s）：** `onboardingGuide` 全部断言通过（`stepCount = 7`、`slidingThumbOk = true`、`imgLoaded = true`、`zhHasNoPeriod = true`、`noCreditStamp = true`、`setupCardsOk = true`、`liveDarkOk = true`），`allV200Ok = true`、`allWindowLayoutOk = true`、`allSyncWorkflowOk = true`、`allPerfGuardsOk = true`，并逐张目检 7 步引导浅色/暗色/英文及双窗等高对齐截图；
-  - **6 维度书稿级压测（`stress-v221-final`，`allPassed = true`，5.5s）：** 49,531 行 / 8.18 MB 书稿正文敲击 `p95 = 4.5ms`、公式内 `p95 = 1.2ms`、5 万行全部替换 `19.1ms` / 撤销 `7.4ms`、150 页 PDF 跳 150 页 `35.3ms`、活跃画布封顶 16 页（落稳 3 页）。
-  - 隐藏桌面验证未替代物理显示器 60–144Hz 下的动图观感与滑动滑块流畅度、物理鼠标点击手感、真实输入法及前台 DWM 合成表现；已保留回退备份于 `D:\TeXworks-Research\validation\v221-onboarding-20261211-151706\installed-before`（以及 `.bak`）并原子安装至 `D:\TeXworks-Research\TeXline.exe`（未新增快捷方式）；项目目录实测 **0.222 GB**。
+- **验收、安装与体积：** 已替换为 1080p MP4 版并完成前后端零警告编译与原子安装（`TeXline.exe` 5,810,515 字节，SHA-256 `5D83F70325B5A3CEFB9E9D1CD3966FE592662D9187E78C0ED3E894DA7C871713`，335 份 `dist/` 资源逐文件校验一致，未新增快捷方式；回退备份保留于 `D:\TeXworks-Research\validation\v221-ob1080p-20261211-152848\installed-before`；项目目录实测 **0.241 GB**）。此前 `dd1e4cd` 已通过 24 项隐藏桌面回归与 6 维度 5 万行压测，本次替换高清媒体后按指令直接编译安装未复跑回归。
 
 ## 2026-12-11 2.0.0 正式版（双窗默认 + 对称双纸页空间单窗 + GPT 深度审计，已安装）
 

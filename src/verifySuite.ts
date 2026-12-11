@@ -1191,8 +1191,11 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     guide.setStep(i); await sleep(340);
     const t = (document.getElementById('ob-title')?.textContent || '') + (document.getElementById('ob-body')?.textContent || '');
     if (t.includes('。')) obAllZhNoPeriod = false;
-    const activeIm = document.querySelector<HTMLImageElement>('.ob-media-layer.active .ob-img');
-    if (!activeIm || !activeIm.complete || activeIm.naturalWidth === 0) obAllMediaLoaded = false;
+    const activeMedia = document.querySelector<HTMLVideoElement | HTMLImageElement>('.ob-media-layer.active .ob-img');
+    const mediaReady = activeMedia instanceof HTMLVideoElement
+      ? Boolean(activeMedia.getAttribute('src') && activeMedia.poster && !activeMedia.error)
+      : Boolean(activeMedia && activeMedia.complete && activeMedia.naturalWidth > 0);
+    if (!mediaReady) obAllMediaLoaded = false;
     if (i === 0) await capture('v2_onboarding_zh.png', 'editor', 160);
     else if (i === 1) await capture('v2_onboarding_ai.png', 'editor', 160);
     else if (i === 2) await capture('v2_onboarding_sync.png', 'editor', 160);
