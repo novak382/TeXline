@@ -25,8 +25,7 @@ export const COPY = {
     palTitle: 'Six themes.',
 
     dlTitle: 'Download TeXline.',
-    dlPrimary: 'Download for Windows',
-    dlPortable: 'Portable ZIP',
+    dlPrimary: 'Download portable ZIP',
     dlReleaseLink: 'Release & SHA-256',
     dlGithubLink: 'GitHub',
     dlMediaLink: 'Credits',
@@ -63,8 +62,7 @@ export const COPY = {
     palTitle: '六套主题',
 
     dlTitle: '下载 TeXline',
-    dlPrimary: '下载 Windows 版',
-    dlPortable: '便携版 ZIP',
+    dlPrimary: '下载 Windows 便携版',
     dlReleaseLink: '版本与校验',
     dlGithubLink: 'GitHub',
     dlMediaLink: '致谢',

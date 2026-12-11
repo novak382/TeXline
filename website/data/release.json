@@ -9,21 +9,13 @@
   "releasesUrl": "https://github.com/novak382/TeXline/releases",
   "issuesUrl": "https://github.com/novak382/TeXline/issues",
   "downloads": {
-    "installer": {
-      "labelEn": "Download for Windows",
-      "labelZh": "下载 Windows 版",
-      "filename": "TeXline-2.0.0-Setup-x64.exe",
-      "url": "https://github.com/novak382/TeXline/releases/latest",
-      "size": "~11.5 MB",
-      "sha256": "Pending final signed/packaged release artifact"
-    },
     "portable": {
       "labelEn": "Portable ZIP",
       "labelZh": "便携版 ZIP",
       "filename": "TeXline-2.0.0-Portable-x64.zip",
-      "url": "https://github.com/novak382/TeXline/releases/latest",
-      "size": "~11.5 MB",
-      "sha256": "Pending final packaged portable archive"
+      "url": "/downloads/TeXline-2.0.0-Portable-x64.zip",
+      "size": "26.3 MB",
+      "sha256": "D6D00720334E8CA1044A4C55E9F9EC9B78765F7A2E2546016730F09AE38A233C"
     },
     "coreBinary": {
       "filename": "TeXline.exe (v2.0.0 native host)",

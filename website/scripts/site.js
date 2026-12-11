@@ -866,9 +866,6 @@ async function hydrateData() {
     // defaults remain valid
   }
   if (STATE.release) {
-    document.querySelectorAll('[data-dl="installer"]').forEach((a) => {
-      a.href = STATE.release.downloads.installer.url;
-    });
     document.querySelectorAll('[data-dl="portable"]').forEach((a) => {
       a.href = STATE.release.downloads.portable.url;
     });
