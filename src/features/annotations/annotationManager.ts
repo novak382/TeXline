@@ -196,13 +196,14 @@ export class PdfAnnotationManager {
     box.dataset.editing = opts.editing ? '1' : '0';
     box.style.left = `${Math.max(12, Math.min(opts.anchorX, window.innerWidth - 336))}px`;
     box.style.top = `${Math.max(48, Math.min(opts.anchorY + 8, window.innerHeight - 230))}px`;
+    const isEn = document.documentElement.lang === 'en';
     box.innerHTML = `
-      <div class="ann-comp-head"><strong>${opts.editing ? `批注 #${opts.editing.id}` : '添加批注'}</strong></div>
+      <div class="ann-comp-head"><strong>${opts.editing ? (isEn ? `Note #${opts.editing.id}` : `批注 #${opts.editing.id}`) : (isEn ? 'Add Note' : '添加批注')}</strong></div>
       <div class="ann-comp-excerpt">${escHtml(opts.excerpt)}</div>
       <textarea id="ann-ta" class="ann-comp-ta">${escHtml(opts.editing ? opts.editing.comment : this.draftText)}</textarea>
       <div class="ann-comp-foot">
-        ${opts.editing ? `<button type="button" class="btn-subtle ann-comp-del" id="ann-del">删除</button>` : ''}
-        <button type="button" class="btn-subtle" id="ann-cancel">关闭</button><button type="button" class="btn-save" id="ann-save">保存</button>
+        ${opts.editing ? `<button type="button" class="btn-subtle ann-comp-del" id="ann-del">${isEn ? 'Delete' : '删除'}</button>` : ''}
+        <button type="button" class="btn-subtle" id="ann-cancel">${isEn ? 'Close' : '关闭'}</button><button type="button" class="btn-save" id="ann-save">${isEn ? 'Save' : '保存'}</button>
       </div>`;
     box.addEventListener('mousedown', (ev) => ev.stopPropagation());
     (document.getElementById('shell') || document.body).appendChild(box);

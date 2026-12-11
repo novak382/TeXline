@@ -3608,8 +3608,44 @@ class TeXEditorApp {
 
   public async openOnboardingGuide(): Promise<{ close: () => void; setStep: (i: number) => void }> {
     const { openOnboardingModal } = await import('./ui/onboardingModal');
+    const hadAppearanceExt = Boolean(this.settings.enabledExtensions?.appearanceThemes);
     return openOnboardingModal({
-      lang: this.lang, onChangeLang: (n) => { this.settings.language = n; this.applyLanguageUi(); this.saveSettings({ language: n }); },
+      lang: this.lang,
+      layoutMode: this.settings.windowLayoutMode === 'single' ? 'single' : 'dual',
+      darkTheme: Boolean(this.settings.darkTheme),
+      onChangeLang: (n) => { this.settings.language = n; this.applyLanguageUi(); this.saveSettings({ language: n }); },
+      onSelectLayout: async (mode) => {
+        if (mode !== this.settings.windowLayoutMode) await this.setWindowLayoutMode(mode, true);
+      },
+      onSelectDarkTheme: (dark) => {
+        const nextExt = { ...(this.settings.enabledExtensions || {}) };
+        if (dark) nextExt.appearanceThemes = true;
+        else if (!hadAppearanceExt) nextExt.appearanceThemes = false;
+        this.settings.enabledExtensions = nextExt;
+        this.settings.darkTheme = dark;
+        this.settings.themePalette = dark ? 'dark-obsidian' : 'light-classic';
+        this.applySettingsToDom();
+        this.saveSettings({ enabledExtensions: nextExt, darkTheme: dark, themePalette: this.settings.themePalette });
+      },
+      detectReadyTools: async () => {
+        const found: string[] = [];
+        try {
+          const env = await bridge.invoke<{ binDir?: string; tools?: Array<{ name: string; found: boolean }> }>('tex.diagnoseEnv').catch(() => null);
+          const avail = new Set((env?.tools || []).filter((t) => t.found).map((t) => t.name.toLowerCase()));
+          if (avail.has('xelatex')) found.push('XeLaTeX');
+          else if (avail.has('pdflatex')) found.push('pdfLaTeX');
+          else if (avail.has('lualatex')) found.push('LuaLaTeX');
+          if (avail.has('git')) found.push('Git');
+        } catch { /* ignore */ }
+        try {
+          const cli = await bridge.invoke<{ clis?: Array<{ id: string; installed?: boolean; executable?: boolean }> }>('agent.discoverClis').catch(() => null);
+          const names: Record<string, string> = { codex: 'Codex CLI', claude: 'Claude Code', gemini: 'Gemini CLI' };
+          for (const c of cli?.clis || []) {
+            if (c.installed && c.executable && names[c.id]) found.push(names[c.id]);
+          }
+        } catch { /* ignore */ }
+        return found.slice(0, 4);
+      },
       onComplete: () => { if (!this.settings.onboardingCompleted) { this.settings.onboardingCompleted = true; this.saveSettings({ onboardingCompleted: true }); } },
     });
   }

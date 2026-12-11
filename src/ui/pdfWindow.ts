@@ -177,7 +177,7 @@ export class PdfWindowApp {
       }
       void this.replayPendingExternalReload();
     });
-    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom'; demoZoomScale?: number; demoReqId?: string }) => {
+    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLoupeX?: number; demoLoupeY?: number; demoAnnNote?: { excerpt: string; comment: string; xFrac?: number; yFrac?: number } | false; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom'; demoZoomScale?: number; demoReqId?: string }) => {
       if (ev?.demoPerfCmd) {
         void (async () => {
           const t0 = performance.now();
@@ -286,9 +286,27 @@ export class PdfWindowApp {
           const wrap = document.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${ev.page || 1}"]`);
           if (!wrap) return;
           const r = wrap.getBoundingClientRect();
-          this.setLoupePinned(true); this.updateLoupeAt(r.left + r.width * 0.49, r.top + r.height * 0.395);
+          this.setLoupePinned(true); this.updateLoupeAt(r.left + r.width * (ev.demoLoupeX ?? 0.49), r.top + r.height * (ev.demoLoupeY ?? 0.395));
         }, 160);
       } else if (ev?.demoLoupe === false) { this.setLoupePinned(false); this.hideLoupe(); }
+      if (ev?.demoAnnNote) {
+        const note = ev.demoAnnNote;
+        window.setTimeout(() => {
+          const wrap = document.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${ev.page || 1}"]`);
+          if (!wrap) return;
+          const r = wrap.getBoundingClientRect();
+          const ax = r.left + r.width * (note.xFrac ?? 0.34);
+          const ay = r.top + r.height * (note.yFrac ?? 0.36);
+          this.annManager.openComposerPopover({
+            anchorX: ax, anchorY: ay, page: ev.page || 1,
+            xPt: 110, yPt: 260, wPt: 180, hPt: 24, excerpt: note.excerpt,
+          });
+          const ta = document.querySelector<HTMLTextAreaElement>('#ann-ta');
+          if (ta) ta.value = note.comment;
+        }, 160);
+      } else if (ev?.demoAnnNote === false) {
+        this.annManager.closeComposerPopover(false);
+      }
     });
     bridge.on('compile.state', (ev: { compiling: boolean; phase?: string }) => {
       this.isCompiling = Boolean(ev?.compiling);
@@ -466,6 +484,7 @@ export class PdfWindowApp {
 
   private applyLanguageUi(): void {
     const l = this.lang;
+    document.documentElement.lang = l;
     const src = document.getElementById('btn-to-source')!;
     document.getElementById('pdf-src-lbl')!.textContent = tr(l, 'pdfSourceBtn');
     src.title = tr(l, 'pdfSourceTitle');
