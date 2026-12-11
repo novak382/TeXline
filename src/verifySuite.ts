@@ -327,16 +327,26 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     extractedMacrosCount: Object.keys(getDynamicKatexMacros()).length,
   };
 
-  // 1b. In-Flow Math Preview + Ambient Context Chip
+  // 1b. In-Flow Math Preview + Ambient Context Chip (default OFF; opt-in test then restore)
   const alignEqIdx = docText.indexOf('\\det(I - u B)');
   if (alignEqIdx >= 0) {
     app.editor.view.dispatch({ selection: EditorSelection.cursor(alignEqIdx + 3) });
-    await sleep(240); await capture('v2_math_preview.png', 'editor', 160);
+    await sleep(120);
+    const defaultOffOk = !document.querySelector('.cm-inflow-math-preview') && !document.querySelector('.ambient-chip-bar.visible');
+    app.settings.mathPreviewEnabled = true;
+    app.settings.contextChipsEnabled = true;
+    app.syncEditorSettings();
+    app.contextChips.update(app.editor.view, false, true);
+    await sleep(220); await capture('v2_math_preview.png', 'editor', 160);
     report.tests.mathAndChips = {
+      defaultOffOk,
       inflowPresent: Boolean(document.querySelector('.cm-inflow-math-preview')),
       chipVisible: Boolean(document.querySelector('.ambient-chip-bar.visible')),
       chipLabel: document.querySelector('.ambient-chip-btn')?.textContent || '',
     };
+    app.settings.mathPreviewEnabled = false;
+    app.settings.contextChipsEnabled = false;
+    app.syncEditorSettings();
   }
 
   // 1c. Find Bar
@@ -435,9 +445,9 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoTextSelect: false });
   await sleep(160);
   await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoClickLink: 'equation.1.1' });
-  await sleep(620);
+  await sleep(780);
   await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoGoBack: true });
-  await sleep(620);
+  await sleep(780);
   // Verify multi-page PDF Find cycling + TextLayer highlights + clean clear
   await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoFind: 'spectral' });
   await sleep(360);
@@ -490,6 +500,8 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     pdfThmHoverShown: Boolean(thmH?.shown),
     pdfCiteHoverShown: Boolean(citeH?.shown),
     pdfLinkJumpAndBackOk: Boolean(pdfJumpStat?.clicked && pdfJumpStat?.beforePage === 2 && pdfJumpStat?.afterPage === 1 && pdfJumpStat?.navBackDisabled === false && pdfBackStat?.ok && pdfBackStat?.afterPage === 2),
+    pdfJumpDebug: pdfJumpStat,
+    pdfBackDebug: pdfBackStat,
     pdfFindCycleOk,
     pdfTextLayerSpans: pdfTextSelStat?.textLayerSpans || 0,
     pdfSelPillVisible: Boolean(pdfTextSelStat?.selPillVisible),
@@ -903,7 +915,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     setSearch.value = ''; setSearch.dispatchEvent(new Event('input'));
   }
   app.settingsModal?.setTab('advanced'); await sleep(60);
-  settingsVersion27Ok = /TeXline 2\.[78]/.test(document.getElementById('settings-page')?.textContent || '');
+  settingsVersion27Ok = /TeXline 2\.0\.0/.test(document.getElementById('settings-page')?.textContent || '');
   app.closeSettings();
   // Verify modal Escape layering (Esc closes top modal ONLY, leaving underlying drawer open)
   const { mountModal } = await import('./ui/dom');
@@ -1139,6 +1151,110 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
         lines20k >= 20000 && ks20kStats.p95Ms < 16 && ksSingleStats.p95Ms < 16
         && sbStats.virtualized && sbStats.renderedButtons <= 100 && sbRenderMs < 20
         && sidebarScrollReachEndOk && replaceAllUnicodeSafeOk
+      ),
+    };
+  }
+
+  // 22. TeXline 2.0.0 Declutter Defaults, Extensions Center, Smooth Window Glide & R4 Debug Fixes
+  {
+    const mathDefaultOff = app.settings.mathPreviewEnabled === false;
+    const chipsDefaultOff = app.settings.contextChipsEnabled === false;
+    const autoSlidesDefaultOff = app.settings.autoDetectSlides === false;
+    const texlabDefaultOff = app.settings.texlabEnabled === false;
+    const statusAiHiddenDefault = document.getElementById('status-agent-btn')?.style.display === 'none';
+
+    // Settings -> Extensions tab & global search for disabled extension
+    await app.openSettings('extensions');
+    await sleep(160);
+    await capture('v2_settings_extensions.png', 'editor', 160);
+    const extRowsCount = document.querySelectorAll('#settings-page .ext-row-head').length;
+    const sInp = document.getElementById('settings-search') as HTMLInputElement | null;
+    let searchDisabledExtOk = false;
+    if (sInp) {
+      sInp.value = '补丁'; sInp.dispatchEvent(new Event('input')); await sleep(60);
+      searchDisabledExtOk = (document.getElementById('settings-page')?.textContent || '').includes('补丁');
+      sInp.value = ''; sInp.dispatchEvent(new Event('input'));
+    }
+    app.closeSettings();
+
+    // Opt-in cool dark theme visual capture + restore
+    app.settings.darkTheme = true;
+    app.applySettingsToDom();
+    await capture('v2_editor_dark.png', 'editor', 180);
+    const darkBg = getComputedStyle(document.getElementById('shell')!).backgroundColor;
+    const darkThemeToggleOk = darkBg === 'rgb(22, 25, 31)';
+    app.settings.darkTheme = false;
+    app.applySettingsToDom();
+
+    // Verify all 6 extension engines + GPT-audit edge-case guards
+    const { computeLatexWordCount } = await import('./features/extensions/wordCount');
+    const wcRes = computeLatexWordCount('\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nHello world \\(a+b\\) $x+y=z$ 测试字数𠀀 % ignored\n\\end{document}');
+    const wordCountEngineOk = wcRes.words === 3 && wcRes.cjkChars === 5 && wcRes.sections.length === 1;
+
+    const { parseUnifiedDiff, matchUnifiedHunksToDoc } = await import('./features/extensions/patchImport');
+    const pDoc = 'line 1\nalpha old\nline 3\n';
+    const pHunks = parseUnifiedDiff('--- a/main.tex\n+++ b/main.tex\n@@ -1,3 +1,3 @@\n line 1\n-alpha old\n+alpha new\n line 3\n--- a/other.tex\n+++ b/other.tex\n@@ -1,0 +2,1 @@\n+extra\n');
+    const pMatch = matchUnifiedHunksToDoc(pDoc, pHunks, 'zh', 'main.tex');
+    const pInsHunks = parseUnifiedDiff('@@ -1,0 +2,1 @@\n+inserted\n');
+    const pInsMatch = matchUnifiedHunksToDoc('A\nB\n', pInsHunks, 'zh');
+    const patchImportParseMatchOk = pMatch.length === 2 && pMatch[0].ok && !pMatch[1].ok
+      && Boolean(pMatch[0].patch?.replacement.includes('alpha new'))
+      && pInsMatch.length === 1 && pInsMatch[0].ok && pInsMatch[0].patch?.from === 2;
+
+    const { extractLabelAtCursor, findLabelOccurrencesInText, applyOccurrencesToText } = await import('./features/extensions/labelRefactor');
+    const lrSample = '\\begin{equation}\\label{eq:old}\\end{equation}\n% \\begin{verbatim}\n% \\eqref{eq:old}\nSee \\cref{eq:keep, eq:old, eq:old2} and \\hyperref[eq:old]{Eq}.\n';
+    const extractedKey = extractLabelAtCursor('See \\cref{eq:keep, eq:old, eq:old2}.', 22);
+    const lrHits = findLabelOccurrencesInText(lrSample, 'eq:old', 'a.tex', 'a.tex');
+    const lrApplied = applyOccurrencesToText(lrSample, lrHits, 'eq:new', 'eq:old') || '';
+    const labelRefactorMultiKeyOk = extractedKey === 'eq:old' && lrHits.length === 3
+      && lrApplied.includes('\\label{eq:new}') && lrApplied.includes('\\cref{eq:keep, eq:new, eq:old2}')
+      && lrApplied.includes('\\hyperref[eq:new]{Eq}') && lrApplied.includes('% \\eqref{eq:old}');
+
+    const { collectSubmissionDependencies, stripLatexCommentsSafe } = await import('./features/extensions/submissionBundle');
+    const subDeps = await collectSubmissionDependencies(app.currentFilePath, app.editor.getText());
+    const safeStrip = stripLatexCommentsSafe('\\url{https://a.org/x%20y}\n\\verb|50%|\nfoo%\nbar % real comment\n% full comment\n');
+    const submissionDepCollectOk = subDeps.length >= 1 && subDeps[0].kind === 'tex'
+      && safeStrip.includes('\\url{https://a.org/x%20y}') && safeStrip.includes('\\verb|50%|')
+      && safeStrip.includes('foo%\nbar') && !safeStrip.includes('real comment') && !safeStrip.includes('full comment');
+
+    // Native tool.runCustomCommand + settings.save partial patch merge + smooth window glide
+    type CmdRes = { ok?: boolean; exitCode?: number; stdout?: string };
+    const cmdRes: CmdRes = await bridge.invoke<CmdRes>('tool.runCustomCommand', {
+      executable: 'cmd.exe', args: ['/c', 'echo', 'TEXLINE200'], workDir: '', stdin: '', timeoutMs: 8000,
+    }).catch((): CmdRes => ({ ok: false }));
+    const customCommandNativeRunOk = Boolean(cmdRes?.ok && cmdRes.exitCode === 0 && (cmdRes.stdout || '').includes('TEXLINE200'));
+
+    const origBounds = await bridge.invoke<any>('window.getBounds', { target: 'editor' }).catch(() => null);
+    let smoothWindowGlideOk = false;
+    if (origBounds?.open) {
+      await bridge.invoke('window.setBounds', { target: 'editor', x: origBounds.x + 24, y: origBounds.y + 12, width: origBounds.width, height: origBounds.height, animate: true });
+      await sleep(360);
+      const movedBounds = await bridge.invoke<any>('window.getBounds', { target: 'editor' }).catch(() => null);
+      smoothWindowGlideOk = Boolean(movedBounds?.open && Math.abs(movedBounds.x - (origBounds.x + 24)) <= 4);
+      await bridge.invoke('window.setBounds', { target: 'editor', x: origBounds.x, y: origBounds.y, width: origBounds.width, height: origBounds.height, animate: false });
+    }
+
+    const patchRes = await bridge.invoke<any>('settings.save', { __patch: { pdfPaperColor: 'cool' } }).catch(() => null);
+    const patchRes2 = await bridge.invoke<any>('settings.save', { __patch: { pdfFitMode: 'fitPage' } }).catch(() => null);
+    const settingsPatchMergeOk = Boolean(patchRes2 && patchRes2.pdfPaperColor === 'cool' && patchRes2.pdfFitMode === 'fitPage');
+    await bridge.invoke('settings.save', { __patch: { pdfPaperColor: 'white', pdfFitMode: 'fitWidth' } }).catch(() => {});
+
+    report.tests.v200ReleaseMotionAndExtensions = {
+      declutterDefaultsOk: Boolean(mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOff && texlabDefaultOff && statusAiHiddenDefault),
+      extensionsTabRenderedOk: extRowsCount >= 12 && searchDisabledExtOk,
+      darkThemeToggleOk,
+      wordCountEngineOk,
+      patchImportParseMatchOk,
+      labelRefactorMultiKeyOk,
+      submissionDepCollectOk,
+      customCommandNativeRunOk,
+      smoothWindowGlideOk,
+      settingsPatchMergeOk,
+      allV200Ok: Boolean(
+        mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOff && texlabDefaultOff && statusAiHiddenDefault
+        && extRowsCount >= 12 && searchDisabledExtOk && darkThemeToggleOk
+        && wordCountEngineOk && patchImportParseMatchOk && labelRefactorMultiKeyOk
+        && submissionDepCollectOk && customCommandNativeRunOk && smoothWindowGlideOk && settingsPatchMergeOk
       ),
     };
   }

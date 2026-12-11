@@ -1,5 +1,27 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.0.0 正式版：流体动效、极简默认精简、按需扩展中心与全栈深度 Debug（已安装）
+
+将版本号统一锁定为正式发布版 **TeXline 2.0.0**，完成四大方向升级，并经 GPT（`gpt-6.2-astra` `xhigh` 只读全量源码审计）系统筛查与全量收口修复：
+
+- **原生 Win32 窗口平滑滑动与全界面流体动效（[main.cpp](../native/src/main.cpp)、[theme.css](../src/styles/theme.css)、[main.ts](../src/main.ts)、[liquidGlass.ts](../src/ui/liquidGlass.ts)）：**
+  - **根治欢迎页点开最近文件时的窗口瞬跳：** 在原生 Win32 宿主引入基于 `QueryPerformanceCounter` + `8ms` 定时器的四次缓出（`1 - (1-t)^4`，210–310ms）窗口平滑滑动引擎（`startWindowBoundsAnim` / `stepWindowBoundsAnim`），从欢迎页点击最近文件时同步启动欢迎页淡出、文档入场微浮与窗口平滑滑移至上次排版位置，并排平铺（`tileSideBySide`）同步启用流畅滑移；拖拽/缩放/最小化/最大化/全屏/`WM_DPICHANGED`/关窗即刻中断动画，跨屏夹紧按目标显示器真实 DPI 计算，最大化恢复采用单次 `SetWindowPlacement` 消除闪跳，全程遵守应用 `reduceMotion` 与系统 `SPI_GETCLIENTAREAANIMATION`；
+  - **全界面平滑过渡与微触感：** 为欢迎页（含卡片错落入场）、编辑器入场、侧栏宽度平滑折叠/展开（折叠自动 `inert` 并移出焦点防键盘误触）、多标签条入场、弹窗/菜单/命令面板/设置页/左右抽屉/底栏抽屉/提示条/查找条补齐柔和进退场与按钮按压微缩放，修复液态玻璃 LRU 滤镜淘汰后元素缓存失配问题。
+- **默认极简瘦身与零常驻开销（[bootstrap.ts](../src/bootstrap.ts)、[nativeBridge.ts](../src/bridge/nativeBridge.ts)、[completionEngine.ts](../src/features/completion/completionEngine.ts)、[main.ts](../src/main.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)）：**
+  - **入口分包解耦：** 新增轻量化 [bootstrap.ts](../src/bootstrap.ts)（`index.js` 仅 5.0 kB），独立 PDF 窗按 `?mode=pdf` 直接懒加载 `pdfWindow` 而不引入 CodeMirror 6；`NativeBridge` 缓冲冷启动早到事件（`app.openFile`/`pdf.load`/`pdf.restoreState`/`settings.updated`）防止异步加载窗期间丢消息；
+  - **非必要功能默认关闭、能力零删减：** 将行下公式预览、光标上下文浮钮、Beamer 自动切换、TeXlab LSP、状态栏常驻“审阅 / AI”入口改为默认关闭（有未处理修订/批注时状态栏仍自动浮现），单节文档自动隐藏顶栏 `全文 ▾`，PDF 顶栏未用到返回历史或重编时自动隐去对应按钮；保留欢迎页最近文件列表与默认大纲侧栏；补全关闭时零弹窗 DOM、零 `snippets.json` 读取（打开片段管理器时安全按需加载并防读失败覆写）。
+- **按需扩展中心（`设置 → 扩展`）与 6 个零常驻扩展模块（[settingsModal.ts](../src/ui/settingsModal.ts)、[extensionCatalog.ts](../src/features/extensions/extensionCatalog.ts)）：**
+  - 新增 `扩展` 分类标签（支持 `全部 / 已启用 / 写作 / 项目 / PDF / 工具` 筛选、全局设置搜索直达未启用扩展、`配置…` 快捷入口与一键 `恢复极简默认`）；
+  - 新增可选 **冷调暗色外观**（`darkTheme`，同步 Windows DWM 暗色标题栏、暗色液态玻璃折射、暗色公式预览与暗暖专注纸面）；
+  - 新增 6 个完全按需懒加载的默认关闭扩展模块（每模块 3–8 kB）：[字数与篇幅统计](../src/features/extensions/wordCount.ts)（排除数学公式与注释、支持扩展区汉字与按节汇总）、[统一差异补丁导入](../src/features/extensions/patchImport.ts)（`.patch` / `diff` 校验文件名/行号与 EOF 换行并一键转为行内建议修订）、[跨文件标签语义重命名](../src/features/extensions/labelRefactor.ts)（支持 `\cref{a,b}`、`\hyperref[key]{...}`、防注释内 verbatim 误判、未保存标签页拦截与扫描期 SHA/版本校验）、[项目配置档](../src/features/extensions/projectProfiles.ts)（`.texline.json` 按项目目录隔离多主文件与引擎配置，带并发 SHA 防覆写与路径防逃逸）、[自定义外部命令与文本滤镜](../src/features/extensions/customCommandsModal.ts)（引号参数解析、4 MB 管道限额、UTF-8 校验防乱码写回、异步切文档保护与 Git 钩子隔离）、[投稿干净打包与依赖检查](../src/features/extensions/submissionBundle.ts)（收集 `\input`/`\graphicspath`/`\includegraphics`/`.bib`/`.bbl` 至独立时间戳子目录防覆盖原稿，安全注释剥离默认关闭且保留 `\url`/`\verb`/行末 `%`，按原主文件名干净试编译）。
+- **全栈深度 Debug 收口（含 GPT 审计全部 P0 与实锤 P1）：**
+  - 原生 `file.write` 引入 `ReplaceFileW` 置换校验，置换后复核被替旧文件 SHA-256 并在并发冲突时自动回滚，杜绝检测与替换间隙的静默覆写；`settings.save` 改为互斥局部 `__patch` 合并并透传写盘失败报错，全前端设置保存统一改为精确增量 patch 防止双窗互相覆写；
+  - 修复冷启动审阅探测目录误写 `.texline-review`（已修正为 `.texline-collab`）、关闭 PDF 悬停预览连带拦截链接点击（已解耦悬停与点击）、TeXlab 开关切换 `开 → 关 → 开` 失活、PDF 阅读状态跨文件串台、切标签丢失光标/滚动快照、外部读锁单次失败漏同步、右键视觉环境检测整文展平、以及设置弹窗 `Ctrl+S` 冒泡触发保存原稿等全部实锤缺陷；统一全栈版本号与 HTTP User-Agent 为 `2.0.0` / `TeXline/2.0.0`。
+- **验收、安装与体积：** 同一最终候选（`TeXline.exe` 5,616,786 字节，SHA-256 `0D0FA3B36C261710C79D3F3A72ABF212EED4DEFF6CC7D20D105564C84DA78AF8`，317 份 `dist/` 资源全一致，前后端编译零警告，新增/改动中文 UI 零句号）在 150% DPI 隔离隐藏桌面通过：
+  - **6 维度书稿级压测（`allPassed = true`，耗时 7.1s）：** 49,531 行 / 8.18 MB 书稿打开 `308.5ms`、正文敲击 `p95 = 3.7ms`、公式内敲击 `p95 = 0.7ms`；2.1 万字单行 `p95 = 12.5ms`；虚拟侧栏 2500 标签渲染 `1.1ms`（活跃按钮恒定 35）；16 文件书稿温扫描 `13.0ms`；5 万行全部替换 `16.0ms` / 撤销 `5.7ms`；150 页独立 PDF 窗跳 150 页 `36.5ms`、缩放 `34.1ms`、活跃画布封顶 16 页（落稳 3 页）；
+  - **22 项隐藏桌面全量回归：** 含 `v200ReleaseMotionAndExtensions` 全部 10 项断言（`allV200Ok = true`）、`pdfLinkJumpAndBackOk = true`、`v280BookScalePerf`（`allPerfGuardsOk = true`，2.1 万行敲击 `p95 = 1.6ms`）以及常规/暗色/扩展页/欢迎页/PDF 窗截屏目检（隐藏桌面未替代物理显示器 60–144Hz 窗口滑移观感、前台 DWM 合成、物理鼠标/触控板、真实输入法及双屏热插拔实测）。
+  - 已原子安装至 `D:\TeXworks-Research\TeXline.exe`（回退保留于 `D:\TeXworks-Research\validation\v200-20261211-081209\installed-before`，未新增快捷方式）；项目目录实测 **0.182 GB**。
+
 ## 2026-12-11 2.8.0 书稿级超长文本全链路性能优化与 6 维度极限压力测试（已安装）
 
 面向 5 万行 / 8+ MB 书稿、2 万字未换行超长段落、数千章节/定理/标签、多章节 `\input` + 1500 条 `.bib` 与 150 页真实编译书稿 PDF 场景完成全链路性能优化，经 GPT（`gpt-6.2-astra` `high` 只读复审）排查出 3 项功能阻塞与 12 项边界缺陷并全部闭环修复（同步补齐后台遮挡防 `rAF` 挂起与同步队列微任务让出修复）：

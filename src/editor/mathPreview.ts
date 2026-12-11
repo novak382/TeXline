@@ -199,7 +199,7 @@ function buildInflowDecorations(state: EditorState, cfg: LiveMathConfig, macroVe
 
 export const liveMathField = StateField.define<{ config: LiveMathConfig; macroVersion: number; decorations: DecorationSet }>({
   create(state) {
-    const config: LiveMathConfig = { liveMathEnabled: false, inflowPreviewEnabled: true };
+    const config: LiveMathConfig = { liveMathEnabled: false, inflowPreviewEnabled: false };
     const macroVersion = getDynamicKatexMacrosVersion();
     return { config, macroVersion, decorations: buildInflowDecorations(state, config, macroVersion) };
   },

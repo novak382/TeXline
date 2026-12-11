@@ -22,6 +22,8 @@ export class PdfWindowApp {
   private viewer!: PdfViewerController;
   private annManager!: PdfAnnotationManager;
   private currentPdfPath = '';
+  private loadedPdfPath = '';
+  private loadSeq = 0;
   private displayedPdfPath = '';
   private isCompiling = false;
   private isStale = false;
@@ -85,6 +87,8 @@ export class PdfWindowApp {
     this.applyLanguageUi();
     this.shellEl.classList.toggle('reduce-motion', this.settings.reduceMotion);
     document.documentElement.classList.toggle('reduce-motion', this.settings.reduceMotion);
+    this.shellEl.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
+    document.documentElement.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
 
     this.viewer = new PdfViewerController(this.bodyEl, document.getElementById('pdf-scroll')!, {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
@@ -96,12 +100,18 @@ export class PdfWindowApp {
         this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
       },
-      onHistoryChange: (canBack) => { this.navBackBtn.disabled = !canBack; },
+      onHistoryChange: (canBack) => {
+        this.navBackBtn.disabled = !canBack;
+        this.navBackBtn.classList.toggle('pdf-toolbar-auto-hide', !canBack);
+      },
       onOpenExternalUrl: (url) => { bridge.invoke('shell.openExternal', { url }).catch(() => {}); },
       onPageGeometryChange: (pageNum) => { this.repositionAnnotationBadgesForPage(pageNum); },
       getLang: () => this.lang,
       isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
+      isHoverPreviewEnabled: () => this.settings.pdfHoverPreviewEnabled !== false,
     });
+    this.navBackBtn.classList.add('pdf-toolbar-auto-hide');
+    this.recompileBtn.classList.add('pdf-toolbar-auto-hide');
     this.annManager = new PdfAnnotationManager(() => this.syncAnnotationUi());
     this.applyPaperColor(this.settings.pdfPaperColor || 'white');
     this.viewer.setFitMode(this.settings.pdfFitMode || 'fitWidth');
@@ -117,9 +127,12 @@ export class PdfWindowApp {
       }
     });
     bridge.on('pdf.load', async (ev: { pdfPath: string; title?: string }) => { if (ev?.pdfPath) { this.setStale(false); await this.loadPdf(ev.pdfPath, ev.title); } });
-    bridge.on('pdf.restoreState', async (st: PdfSavedReadingState) => {
+    bridge.on('pdf.restoreState', async (st: PdfSavedReadingState & { pdfPath?: string }) => {
       if (!st) return;
-      if (!this.currentPdfPath || this.viewer.getNumPages() === 0) { this.pendingRestoreState = st; return; }
+      if (!this.loadedPdfPath || this.viewer.getNumPages() === 0 || (st.pdfPath && st.pdfPath.toLowerCase() !== this.loadedPdfPath.toLowerCase())) {
+        this.pendingRestoreState = st;
+        return;
+      }
       await this.applySavedReadingState(st);
     });
     bridge.on('pdf.stale', (ev: { stale?: boolean }) => this.setStale(Boolean(ev?.stale)));
@@ -184,14 +197,14 @@ export class PdfWindowApp {
         const clicked = this.viewer.demoClickLink(ev.demoClickLink);
         window.setTimeout(() => {
           bridge.invoke('window.pdfReportState', { verifyKind: 'linkJump', clicked, beforePage, afterPage: this.viewer.getCurrentPageNumber(), navBackDisabled: this.navBackBtn.disabled }).catch(() => {});
-        }, 420);
+        }, 580);
         return;
       }
       if (ev?.demoGoBack) {
         const ok = this.viewer.goBack();
         window.setTimeout(() => {
           bridge.invoke('window.pdfReportState', { verifyKind: 'linkBack', ok, afterPage: this.viewer.getCurrentPageNumber(), navBackDisabled: this.navBackBtn.disabled }).catch(() => {});
-        }, 420);
+        }, 580);
         return;
       }
       if (ev?.demoLinkHover !== undefined) {
@@ -246,10 +259,15 @@ export class PdfWindowApp {
     });
     bridge.on('settings.updated', (next: Partial<AppSettings>) => {
       const prevLang = this.settings.language;
+      const prevFit = this.settings.pdfFitMode;
       this.settings = { ...this.settings, ...next };
       this.applyPaperColor(this.settings.pdfPaperColor || 'white');
       this.shellEl.classList.toggle('reduce-motion', this.settings.reduceMotion);
       document.documentElement.classList.toggle('reduce-motion', this.settings.reduceMotion);
+      this.shellEl.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
+      document.documentElement.classList.toggle('theme-dark', Boolean(this.settings.darkTheme));
+      if (this.settings.pdfHoverPreviewEnabled === false) this.viewer.hideLinkPreview();
+      if (next.pdfFitMode && next.pdfFitMode !== prevFit) void this.viewer.setFitMode(next.pdfFitMode);
       if (prevLang !== this.settings.language) this.applyLanguageUi();
     });
 
@@ -277,6 +295,7 @@ export class PdfWindowApp {
   private syncDockStatus(phase?: string): void {
     const showStale = this.isStale && !this.isCompiling;
     this.stalePillBtn.classList.toggle('visible', showStale);
+    this.recompileBtn.classList.toggle('pdf-toolbar-auto-hide', !showStale && !this.isCompiling);
     this.statusLeftEl.classList.toggle('hidden', showStale);
     if (this.isCompiling) {
       const en = this.lang === 'en';
@@ -287,11 +306,14 @@ export class PdfWindowApp {
     } else if (!showStale) this.statusLeftEl.textContent = this.currentPdfPath ? tr(this.lang, 'pdfSynced') : '';
   }
   private scheduleReportReadingState(): void {
-    if (!this.currentPdfPath) return;
+    if (!this.loadedPdfPath || this.viewer.getNumPages() <= 0) return;
+    const snapPdfPath = this.loadedPdfPath;
     if (this.stateReportTimer) window.clearTimeout(this.stateReportTimer);
     this.stateReportTimer = window.setTimeout(() => {
       this.stateReportTimer = null;
+      if (this.loadedPdfPath !== snapPdfPath || this.viewer.getNumPages() <= 0) return;
       bridge.invoke('window.pdfReportState', {
+        pdfPath: snapPdfPath,
         pdfPage: this.viewer.getCurrentPageNumber(), pdfScrollTop: Math.round(this.viewer.getScrollTop()),
         pdfFitMode: this.viewer.getFitMode(), pdfScale: Math.round(this.viewer.getActiveScale() * 1000) / 1000,
       }).catch(() => {});
@@ -482,7 +504,9 @@ export class PdfWindowApp {
       const next: PdfFitMode = this.viewer.getFitMode() === 'fitWidth' ? 'actual' : 'fitWidth';
       this.settings.pdfFitMode = next;
       void this.viewer.setFitMode(next);
-      bridge.invoke('settings.save', this.settings as unknown as Record<string, unknown>).catch(() => {});
+      bridge.invoke('settings.save', { __patch: { pdfFitMode: next } }).catch(() => {
+        this.statusLeftEl.textContent = this.lang === 'en' ? 'Settings save failed' : '设置保存失败';
+      });
     };
     this.loupeBtn.onclick = () => this.setLoupePinned(!this.loupePinned);
     this.bodyEl.addEventListener('mousemove', (e) => { this.lastPointerX = e.clientX; this.lastPointerY = e.clientY; this.lastPointerOverPdf = true; if (this.loupeActive) this.updateLoupeAt(e.clientX, e.clientY); });
@@ -606,14 +630,29 @@ export class PdfWindowApp {
   }
 
   private async loadPdf(path: string, title?: string): Promise<void> {
+    const seq = ++this.loadSeq;
     this.currentPdfPath = path;
-    this.displayedPdfPath = path;
     const base = title || path.split(/[\\/]/).pop() || 'PDF';
     this.titleNameEl.textContent = base;
     bridge.invoke('window.setTitle', { title: `${base} — TeXline` }).catch(() => {});
     const ok = await this.viewer.loadPdf(path);
-    await this.annManager.loadForPdf(path); this.renderAnnotationBadges();
-    if (this.pendingRestoreState) { const st = this.pendingRestoreState; this.pendingRestoreState = null; await this.applySavedReadingState(st); }
+    if (seq !== this.loadSeq) return;
+    if (ok) {
+      this.loadedPdfPath = path;
+      this.displayedPdfPath = path;
+    } else if (this.viewer.getNumPages() <= 0) {
+      this.loadedPdfPath = '';
+    }
+    await this.annManager.loadForPdf(path);
+    if (seq !== this.loadSeq) return;
+    this.renderAnnotationBadges();
+    if (ok && this.pendingRestoreState) {
+      const st = this.pendingRestoreState as PdfSavedReadingState & { pdfPath?: string };
+      if (!st.pdfPath || st.pdfPath.toLowerCase() === path.toLowerCase()) {
+        this.pendingRestoreState = null;
+        await this.applySavedReadingState(st);
+      }
+    }
     if (ok && this.pendingForwardSync?.page) {
       const fs = this.pendingForwardSync; this.pendingForwardSync = null;
       this.viewer.highlightSyncBox(fs.page, fs.x, fs.y, fs.w, fs.h);
@@ -687,7 +726,7 @@ export class PdfWindowApp {
 
   private openViewMenu(anchor: HTMLElement): void {
     const l = this.lang, { add, sep } = this.mkPopHelper(this.viewPopover), mode = this.viewer.getFitMode();
-    const setMode = (m: PdfFitMode) => { this.settings.pdfFitMode = m; this.viewer.setFitMode(m); bridge.invoke('settings.save', this.settings as unknown as Record<string, unknown>).catch(() => {}); };
+    const setMode = (m: PdfFitMode) => { this.settings.pdfFitMode = m; this.viewer.setFitMode(m); bridge.invoke('settings.save', { __patch: { pdfFitMode: m } }).catch(() => {}); };
     add(tr(l, 'setFitContent'), '', () => setMode('fitContent'), mode === 'fitContent');
     add(tr(l, 'setFitWidth'), '', () => setMode('fitWidth'), mode === 'fitWidth');
     add(tr(l, 'setFitPage'), '', () => setMode('fitPage'), mode === 'fitPage');
@@ -701,7 +740,7 @@ export class PdfWindowApp {
     sep();
     const lbl = document.createElement('div'); lbl.className = 'popover-section-label'; lbl.textContent = tr(l, 'setSecPdfPaper'); this.viewPopover.appendChild(lbl);
     for (const [id, k] of [['white', 'setPdfWhite'], ['warm', 'setPdfWarm'], ['cool', 'setPdfCool'], ['sage', 'setPdfSage'], ['night', 'setPdfNight']] as [PdfPaperColor, Parameters<typeof tr>[1]][]) {
-      add(tr(l, k), '', () => { this.settings.pdfPaperColor = id; this.applyPaperColor(id); bridge.invoke('settings.save', this.settings as unknown as Record<string, unknown>).catch(() => {}); }, this.settings.pdfPaperColor === id);
+      add(tr(l, k), '', () => { this.settings.pdfPaperColor = id; this.applyPaperColor(id); bridge.invoke('settings.save', { __patch: { pdfPaperColor: id } }).catch(() => {}); }, this.settings.pdfPaperColor === id);
     }
     this.placePopover(this.viewPopover, anchor, false);
   }

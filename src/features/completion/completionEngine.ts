@@ -119,7 +119,8 @@ type ExtProvider = (line0: number, char0: number) => Promise<{ label: string; de
 
 export class CompletionController {
   private mode: CompletionMode = 'off';
-  private popupEl: HTMLDivElement;
+  private popupEl: HTMLDivElement | null = null;
+  private snippetsLoaded = false;
   private items: CompletionItem[] = [];
   private selectedIdx = 0;
   private replaceFrom = 0;
@@ -137,21 +138,41 @@ export class CompletionController {
   private externalReqSeq = 0;
   private switchGen = 0;
 
-  constructor(private view: EditorView) {
-    this.popupEl = document.createElement('div');
-    this.popupEl.className = 'completion-popup';
-    document.body.appendChild(this.popupEl);
-    this.loadSnippets().catch(() => {});
+  constructor(private view: EditorView) {}
+
+  private ensurePopup(): HTMLDivElement {
+    if (!this.popupEl) {
+      this.popupEl = document.createElement('div');
+      this.popupEl.className = 'completion-popup';
+      document.body.appendChild(this.popupEl);
+    }
+    return this.popupEl;
   }
 
   public setExternalProvider(fn: ExtProvider | null): void { this.externalProvider = fn; }
+  private snippetsLoadPromise: Promise<{ ok: boolean; snippets: UserSnippet[] }> | null = null;
+  async ensureSnippetsLoaded(): Promise<{ ok: boolean; snippets: UserSnippet[] }> {
+    if (this.snippetsLoaded) return { ok: true, snippets: [...this.userSnippets] };
+    if (this.snippetsLoadPromise) return this.snippetsLoadPromise;
+    this.snippetsLoadPromise = (async () => {
+      if (!bridge.isNative) { this.snippetsLoaded = true; return { ok: true, snippets: [...this.userSnippets] }; }
+      try {
+        const res = await bridge.invoke<{ exists: boolean; data: UserSnippet[] }>('store.readJson', { relPath: 'snippets.json' });
+        if (res?.exists && Array.isArray(res.data)) this.userSnippets = res.data;
+        this.snippetsLoaded = true;
+        return { ok: true, snippets: [...this.userSnippets] };
+      } catch {
+        return { ok: false, snippets: [...this.userSnippets] };
+      }
+    })();
+    try { return await this.snippetsLoadPromise; } finally { this.snippetsLoadPromise = null; }
+  }
   async loadSnippets(): Promise<UserSnippet[]> {
-    if (!bridge.isNative) return this.userSnippets;
-    const res = await bridge.invoke<{ exists: boolean; data: UserSnippet[] }>('store.readJson', { relPath: 'snippets.json' }).catch(() => null);
-    if (res?.exists && Array.isArray(res.data)) this.userSnippets = res.data;
-    return this.userSnippets;
+    const res = await this.ensureSnippetsLoaded();
+    return res.snippets;
   }
   async saveSnippets(list: UserSnippet[]): Promise<void> {
+    this.snippetsLoaded = true;
     this.userSnippets = list.slice(0, 128);
     if (bridge.isNative) await bridge.invoke('store.writeJson', { relPath: 'snippets.json', data: this.userSnippets });
   }
@@ -159,12 +180,13 @@ export class CompletionController {
   getMode(): CompletionMode { return this.mode; }
   isPopupVisible(): boolean { return this.visible; }
   hasActiveSnippet(): boolean { return this.sessions.length > 0; }
-  closePopup(): void { this.visible = false; this.popupEl.classList.remove('visible'); }
-  destroy(): void { this.popupEl.remove(); }
+  closePopup(): void { this.visible = false; this.popupEl?.classList.remove('visible'); }
+  destroy(): void { this.popupEl?.remove(); this.popupEl = null; }
 
   setMode(mode: CompletionMode): void {
     this.mode = mode;
     if (mode === 'off') { this.closePopup(); this.clearAllSessions(); if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; } }
+    else if (!this.snippetsLoaded) { this.loadSnippets().catch(() => {}); }
   }
 
   scanDocumentSymbols(docText: string, bibTexts: string[] = []): void {
@@ -306,20 +328,22 @@ export class CompletionController {
     this.replaceFrom = from; this.replaceTo = to; this.items = items; this.selectedIdx = 0;
     const coords = this.view.coordsAtPos(from) || this.view.coordsAtPos(this.view.state.selection.main.head);
     if (!coords) { this.closePopup(); return; }
-    this.visible = true; this.renderPopup(); this.popupEl.classList.add('visible');
-    const pw = this.popupEl.offsetWidth || 240, ph = this.popupEl.offsetHeight || 180;
-    this.popupEl.style.left = `${Math.max(8, Math.min(coords.left, window.innerWidth - pw - 12))}px`;
-    this.popupEl.style.top = `${coords.bottom + ph + 16 < window.innerHeight ? coords.bottom + 4 : Math.max(44, coords.top - ph - 4)}px`;
+    const pop = this.ensurePopup();
+    this.visible = true; this.renderPopup(); pop.classList.add('visible');
+    const pw = pop.offsetWidth || 240, ph = pop.offsetHeight || 180;
+    pop.style.left = `${Math.max(8, Math.min(coords.left, window.innerWidth - pw - 12))}px`;
+    pop.style.top = `${coords.bottom + ph + 16 < window.innerHeight ? coords.bottom + 4 : Math.max(44, coords.top - ph - 4)}px`;
   }
 
   private renderPopup(): void {
-    this.popupEl.innerHTML = '';
+    const pop = this.ensurePopup();
+    pop.innerHTML = '';
     this.items.forEach((it, idx) => {
       const btn = document.createElement('button');
       btn.className = `completion-row${idx === this.selectedIdx ? ' selected' : ''}`;
       btn.innerHTML = `<span class="completion-label">${it.label.replace(/</g, '&lt;')}</span><span class="completion-detail">${it.detail.replace(/</g, '&lt;')}</span>`;
       btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); this.selectedIdx = idx; this.acceptSelected(); });
-      this.popupEl.appendChild(btn);
+      pop.appendChild(btn);
     });
   }
 

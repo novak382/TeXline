@@ -61,3 +61,29 @@ export function mountModal(opts: {
   window.addEventListener('keydown', onKey, true);
   return { backdrop, box, close };
 }
+
+export interface ModalShell extends MountedModal {
+  body: HTMLElement;
+  footer: HTMLElement;
+}
+
+export function createModalShell(opts: {
+  title: string;
+  width?: number;
+  bodyHtml: string;
+  footerHtml?: string;
+  onClose?: () => void;
+}): ModalShell {
+  const w = opts.width || 520;
+  const mounted = mountModal({
+    boxStyle: `width:min(${w}px,calc(100vw - 36px));max-height:calc(100vh - 56px)`,
+    html: `<div class="wb-header"><strong class="wb-header-title">${escHtml(opts.title)}</strong></div>
+      <div class="workbench-body" style="padding:14px 16px;overflow-y:auto">${opts.bodyHtml}</div>
+      <div class="workbench-foot" style="justify-content:flex-end;gap:8px">${opts.footerHtml || ''}</div>`,
+    onClose: opts.onClose,
+  });
+  const body = mounted.box.querySelector<HTMLElement>('.workbench-body')!;
+  const footer = mounted.box.querySelector<HTMLElement>('.workbench-foot')!;
+  mounted.box.querySelectorAll<HTMLElement>('[data-close]').forEach((b) => b.addEventListener('click', mounted.close));
+  return { ...mounted, body, footer };
+}

@@ -26,6 +26,7 @@ export function lspUriToFilePath(uri: string): string {
 export class TexlabClient {
   private available: boolean | null = null;
   private running = false;
+  private startGen = 0;
   private startPromise: Promise<boolean> | null = null;
   private openDocs = new Map<string, number>();
   private changeTimers = new Map<string, number>();
@@ -34,6 +35,23 @@ export class TexlabClient {
 
   public setDiagnosticsHandler(cb: (filePath: string, diags: Diagnostic[]) => void): void { this.onDiagnosticsCb = cb; }
   public isRunning(): boolean { return this.running; }
+
+  public async shutdown(): Promise<void> {
+    this.startGen++;
+    this.running = false;
+    this.startPromise = null;
+    for (const t of this.changeTimers.values()) window.clearTimeout(t);
+    this.changeTimers.clear();
+    const prevUris = Array.from(this.openDocs.keys());
+    this.openDocs.clear();
+    if (this.onDiagnosticsCb) {
+      for (const u of prevUris) {
+        const fp = lspUriToFilePath(u);
+        if (fp) this.onDiagnosticsCb(fp, []);
+      }
+    }
+    if (bridge.isNative) await bridge.invoke('lsp.stop').catch(() => {});
+  }
 
   public async probeStatus(): Promise<{ available: boolean; running: boolean; path: string }> {
     if (!bridge.isNative) return { available: false, running: false, path: '' };
@@ -47,15 +65,20 @@ export class TexlabClient {
     if (!bridge.isNative || this.available === false) return false;
     if (this.running) return true;
     if (this.startPromise) return this.startPromise;
+    const gen = ++this.startGen;
     this.startPromise = (async () => {
-      if (!(await this.probeStatus()).available) return false;
+      if (!(await this.probeStatus()).available || gen !== this.startGen) return false;
       if (!this.unsub) this.unsub = bridge.on('lsp.event', (msg: any) => this.handleServerEvent(msg));
       const r = await bridge.invoke<{ ok?: boolean; available?: boolean; running?: boolean }>('lsp.ensureStarted', { rootDir }).catch(() => null);
+      if (gen !== this.startGen) {
+        if (r?.running) bridge.invoke('lsp.stop').catch(() => {});
+        return false;
+      }
       this.available = Boolean(r?.available);
       this.running = Boolean(r?.ok && r?.running);
       return this.running;
     })();
-    try { return await this.startPromise; } finally { this.startPromise = null; }
+    try { return await this.startPromise; } finally { if (gen === this.startGen) this.startPromise = null; }
   }
 
   private handleServerEvent(msg: any): void {

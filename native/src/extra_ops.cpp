@@ -140,6 +140,28 @@ static bool writeBytesAtomicUnique(const fs::path& target, const std::string& by
     return true;
 }
 
+static bool isValidUtf8Bytes(const std::string& s) {
+    size_t i = 0, n = s.size();
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) { i++; continue; }
+        size_t need = 0; uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) { need = 1; cp = c & 0x1F; if (cp < 2) return false; }
+        else if ((c & 0xF0) == 0xE0) { need = 2; cp = c & 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { need = 3; cp = c & 0x07; }
+        else return false;
+        if (i + need >= n) return false;
+        for (size_t k = 1; k <= need; k++) {
+            unsigned char b = (unsigned char)s[i + k];
+            if ((b & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (b & 0x3F);
+        }
+        if ((need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) return false;
+        i += need + 1;
+    }
+    return true;
+}
+
 Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>& args,
                     const std::wstring& workDir, const std::string& stdinData, DWORD timeoutMs) {
     Json res = Json::object(); res["ok"] = false; res["exitCode"] = -1; res["stdout"] = ""; res["stderr"] = "";
@@ -189,9 +211,23 @@ Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>
         res["stderr"] = "Failed isolating or resuming child process"; return res;
     }
 
+    static constexpr size_t MAX_PIPE_BYTES = 4 * 1024 * 1024;
     std::string outStr, errStr;
-    std::thread tOut([&]() { char b[4096]; DWORD n = 0; while (ReadFile(hOutR, b, sizeof(b), &n, nullptr) && n > 0) outStr.append(b, n); });
-    std::thread tErr([&]() { char b[4096]; DWORD n = 0; while (ReadFile(hErrR, b, sizeof(b), &n, nullptr) && n > 0) errStr.append(b, n); });
+    std::atomic<bool> overflowed{false};
+    std::thread tOut([&]() {
+        char b[4096]; DWORD n = 0;
+        while (ReadFile(hOutR, b, sizeof(b), &n, nullptr) && n > 0) {
+            if (outStr.size() + n > MAX_PIPE_BYTES) { overflowed.store(true); TerminateJobObject(hJob, 1); break; }
+            outStr.append(b, n);
+        }
+    });
+    std::thread tErr([&]() {
+        char b[4096]; DWORD n = 0;
+        while (ReadFile(hErrR, b, sizeof(b), &n, nullptr) && n > 0) {
+            if (errStr.size() + n > MAX_PIPE_BYTES) { overflowed.store(true); TerminateJobObject(hJob, 1); break; }
+            errStr.append(b, n);
+        }
+    });
     std::thread tIn([&]() {
         for (size_t off = 0; off < stdinData.size(); ) {
             DWORD wr = 0, ch = (DWORD)std::min<size_t>(stdinData.size() - off, 65536);
@@ -210,9 +246,13 @@ Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>
     if (tErr.joinable()) tErr.join();
     CloseHandle(hOutR); CloseHandle(hErrR);
     if (waitRes == WAIT_TIMEOUT) errStr += "\n[Timed out]";
+    if (overflowed.load()) errStr += "\n[Output exceeded 4 MB limit]";
+    bool utf8Valid = isValidUtf8Bytes(outStr);
 
-    res["ok"] = (code == 0 && waitRes != WAIT_TIMEOUT); res["exitCode"] = (int)code;
-    res["stdout"] = std::move(outStr); res["stderr"] = std::move(errStr);
+    res["ok"] = (code == 0 && waitRes != WAIT_TIMEOUT && !overflowed.load()); res["exitCode"] = (int)code;
+    res["stdoutUtf8Valid"] = utf8Valid;
+    res["stdout"] = utf8Valid ? std::move(outStr) : std::string();
+    res["stderr"] = std::move(errStr);
     return res;
 }
 
@@ -623,6 +663,9 @@ Json showPickFolderDialog(HWND owner, const std::wstring& title) {
 Json projectCreateFile(const std::wstring& path, const std::string& content) {
     std::error_code ec; fs::path p(path);
     fs::create_directories(p.parent_path(), ec);
+    if (!hasNoReparseInAncestors(p.parent_path()) || (fs::exists(p, ec) && isReparsePoint(p))) {
+        return errJson("Refused creating file through symlink or junction");
+    }
     HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD le = GetLastError();
@@ -651,9 +694,11 @@ Json projectRenameMove(const std::wstring& oldPath, const std::wstring& newPath)
 
 Json projectCopyFile(const std::wstring& srcPath, const std::wstring& dstPath) {
     std::error_code ec; fs::path src(srcPath), dst(dstPath);
-    if (!fs::is_regular_file(src, ec)) return errJson("Source file does not exist");
+    if (!fs::is_regular_file(src, ec) || isReparsePoint(src) || !hasNoReparseInAncestors(src.parent_path())) return errJson("Source file does not exist or traverses a symlink");
     if (fs::exists(dst, ec)) return errJson("Destination already exists");
-    fs::create_directories(dst.parent_path(), ec); fs::copy_file(src, dst, fs::copy_options::none, ec);
+    fs::create_directories(dst.parent_path(), ec);
+    if (!hasNoReparseInAncestors(dst.parent_path())) return errJson("Destination traverses a symlink or junction");
+    fs::copy_file(src, dst, fs::copy_options::none, ec);
     if (ec) return errJson(ec.message());
     Json res = Json::object(); res["ok"] = true; res["path"] = wideToUtf8(dst.wstring()); return res;
 }
@@ -668,9 +713,10 @@ Json projectDeleteFile(const std::wstring& path) {
 
 Json copyExportFile(const std::wstring& srcPath, const std::wstring& dstPath, bool allowOverwrite) {
     std::error_code ec; fs::path src(srcPath), dst(dstPath);
-    if (!fs::is_regular_file(src, ec)) return errJson("Compiled PDF missing");
+    if (!fs::is_regular_file(src, ec) || isReparsePoint(src) || !hasNoReparseInAncestors(src.parent_path())) return errJson("Source export file missing or unsafe");
     if (!allowOverwrite && fs::exists(dst, ec)) { Json r = errJson("Destination file already exists"); r["exists"] = true; return r; }
     fs::create_directories(dst.parent_path(), ec);
+    if (!hasNoReparseInAncestors(dst.parent_path()) || (fs::exists(dst, ec) && isReparsePoint(dst))) return errJson("Destination traverses a symlink or junction");
     static std::atomic<uint64_t> expSeq{0};
     fs::path tmp = dst; tmp += L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++expSeq) + L".tmp";
     if (!CopyFileW(src.c_str(), tmp.c_str(), TRUE)) return errJson("Failed writing temporary export");
@@ -691,7 +737,7 @@ bool isDropboxPath(const std::wstring& path) {
 Json httpRequestJson(const std::wstring& host, int port, bool useHttps, const std::wstring& method,
                      const std::wstring& path, const std::string& body, const std::wstring& extraHeaders) {
     Json res = Json::object(); res["ok"] = false; res["status"] = 0; res["body"] = "";
-    HINTERNET hSess = WinHttpOpen(L"TeXline/2.7", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSess = WinHttpOpen(L"TeXline/2.0.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) { res["error"] = "WinHttpOpen failed"; return res; }
     WinHttpSetTimeouts(hSess, 6000, 6000, 10000, 10000);
     HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), (INTERNET_PORT)port, 0);

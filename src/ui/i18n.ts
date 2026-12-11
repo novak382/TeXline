@@ -210,6 +210,7 @@ const PAIRS = {
   setTabPdf: ['PDF', 'PDF'],
   setTabShortcuts: ['键盘快捷方式', 'Keyboard Shortcuts'],
   setTabCompile: ['编译', 'Typeset'],
+  setTabExtensions: ['扩展', 'Extensions'],
   setTabAdvanced: ['高级', 'Advanced'],
   setSecUiBehavior: ['外观与行为', 'Appearance & Behavior'],
   setLanguage: ['语言 / Language', 'Language / 语言'],

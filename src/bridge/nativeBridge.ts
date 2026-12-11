@@ -32,6 +32,15 @@ export type PdfFitMode = 'fitContent' | 'fitWidth' | 'fitPage' | 'actual';
 export type AutoCompileMode = 'manual' | 'onSave' | 'onPause';
 export type EditorFontStyle = 'editorial-sans' | 'editorial-serif' | 'geist-mono' | 'jetbrains-mono' | 'consolas';
 
+export interface CustomCommandSpec {
+  id: string;
+  name: string;
+  executable: string;
+  args: string[];
+  scope: 'file' | 'selection' | 'document';
+  replaceOutput?: boolean;
+}
+
 export interface AppSettings {
   settingsSchemaVersion?: number;
   onboardingCompleted?: boolean;
@@ -44,6 +53,7 @@ export interface AppSettings {
   agentOllamaUrl?: string;
   language: 'zh' | 'en';
   reduceMotion: boolean;
+  darkTheme: boolean;
   autoDetectSlides: boolean;
   startupAction: 'blank' | 'template' | 'open';
   openPdfOnStart: boolean;
@@ -64,6 +74,12 @@ export interface AppSettings {
   typewriterMode: boolean;
   autoWrapBrackets: boolean;
   mathPreviewEnabled: boolean;
+  contextChipsEnabled: boolean;
+  editorHoverPeekEnabled: boolean;
+  pdfHoverPreviewEnabled: boolean;
+  texlabEnabled: boolean;
+  showStatusReview: boolean;
+  showStatusAi: boolean;
   liveMathMode: boolean;
   autoFoldPreamble: boolean;
   completionMode: 'off' | 'manual' | 'auto';
@@ -75,19 +91,24 @@ export interface AppSettings {
   autoCompileMode: AutoCompileMode;
   rememberWorkspaceLayout: boolean;
   autoHideOutput: boolean;
+  enabledExtensions: Record<string, boolean>;
+  customCommands: CustomCommandSpec[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  settingsSchemaVersion: 2, onboardingCompleted: false, language: 'zh', reduceMotion: false,
-  autoDetectSlides: true, startupAction: 'blank', openPdfOnStart: false, showRecentOnBlank: true, recentFiles: [],
+  settingsSchemaVersion: 3, onboardingCompleted: false, language: 'zh', reduceMotion: false, darkTheme: false,
+  autoDetectSlides: false, startupAction: 'blank', openPdfOnStart: false, showRecentOnBlank: true, recentFiles: [],
   editorFontFamily: 'geist-mono', editorFontSize: 14, editorLineHeight: 1.65,
   showLineNumbers: true, wordWrap: true, autoIndent: true, indentWidth: 2, highlightCurrentLine: true,
   focusShowLineNumbers: false, focusPaperWarm: true, focusMaxWidth: 760, spotlightEnabled: false,
-  typewriterMode: false, autoWrapBrackets: true, mathPreviewEnabled: true, liveMathMode: false,
+  typewriterMode: false, autoWrapBrackets: true, mathPreviewEnabled: false, contextChipsEnabled: false,
+  editorHoverPeekEnabled: true, pdfHoverPreviewEnabled: true, texlabEnabled: false,
+  showStatusReview: false, showStatusAi: false, liveMathMode: false,
   autoFoldPreamble: false, completionMode: 'off',
   pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
   showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',
   rememberWorkspaceLayout: true, autoHideOutput: true,
+  enabledExtensions: {}, customCommands: [],
 };
 
 export interface AppInitPayload {
@@ -121,11 +142,13 @@ declare global {
 }
 
 type EventHandler = (data: any) => void;
+const BUFFERED_STARTUP_EVENTS = new Set(['app.openFile', 'pdf.load', 'pdf.restoreState', 'pdf.highlightSync', 'settings.updated']);
 
 export class NativeBridge {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private listeners = new Map<string, Set<EventHandler>>();
+  private earlyEventQueue = new Map<string, any[]>();
   public readonly isNative = Boolean(window.chrome?.webview);
 
   constructor() {
@@ -133,7 +156,14 @@ export class NativeBridge {
       const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
       if (!msg || typeof msg !== 'object') return;
       if ('event' in msg) {
-        this.listeners.get(msg.event)?.forEach((fn) => fn(msg.data));
+        const set = this.listeners.get(msg.event);
+        if (set && set.size > 0) {
+          set.forEach((fn) => fn(msg.data));
+        } else if (BUFFERED_STARTUP_EVENTS.has(msg.event)) {
+          const q = this.earlyEventQueue.get(msg.event) || [];
+          if (q.length < 16) q.push(msg.data);
+          this.earlyEventQueue.set(msg.event, q);
+        }
         return;
       }
       if ('id' in msg) {
@@ -159,6 +189,15 @@ export class NativeBridge {
     let set = this.listeners.get(event);
     if (!set) { set = new Set(); this.listeners.set(event, set); }
     set.add(handler);
+    const queued = this.earlyEventQueue.get(event);
+    if (queued?.length) {
+      this.earlyEventQueue.delete(event);
+      queueMicrotask(() => {
+        for (const payload of queued) {
+          if (set!.has(handler)) handler(payload);
+        }
+      });
+    }
     return () => set!.delete(handler);
   }
 }

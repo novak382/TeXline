@@ -1,17 +1,19 @@
 import { AppSettings, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
+import { EXTENSION_CATALOG, ExtensionCategory, isExtensionItemEnabled, setExtensionItemEnabled, MINIMAL_RESET_PATCH } from '../features/extensions/extensionCatalog';
 import { monoIcon, renderShortcutKeycaps } from './icons';
 import { Lang, tr } from './i18n';
 import { escHtml } from './dom';
 
-export type SettingsTabId = 'general' | 'writing' | 'pdf' | 'shortcuts' | 'compile' | 'advanced';
+export type SettingsTabId = 'general' | 'writing' | 'extensions' | 'pdf' | 'shortcuts' | 'compile' | 'advanced';
 
 const TAB_KEYS: Record<SettingsTabId, Parameters<typeof tr>[1]> = {
-  general: 'setTabGeneral', writing: 'setTabWriting', pdf: 'setTabPdf',
-  shortcuts: 'setTabShortcuts', compile: 'setTabCompile', advanced: 'setTabAdvanced',
+  general: 'setTabGeneral', writing: 'setTabWriting', extensions: 'setTabExtensions',
+  pdf: 'setTabPdf', shortcuts: 'setTabShortcuts', compile: 'setTabCompile', advanced: 'setTabAdvanced',
 };
 const TAB_RESET_KEYS: Partial<Record<SettingsTabId, (keyof AppSettings)[]>> = {
   general: ['language', 'reduceMotion', 'autoDetectSlides', 'startupAction', 'openPdfOnStart', 'rememberWorkspaceLayout', 'showRecentOnBlank'],
   writing: ['editorFontFamily', 'editorFontSize', 'editorLineHeight', 'showLineNumbers', 'wordWrap', 'autoIndent', 'indentWidth', 'autoFoldPreamble', 'highlightCurrentLine', 'focusShowLineNumbers', 'focusPaperWarm', 'spotlightEnabled', 'typewriterMode', 'autoWrapBrackets', 'liveMathMode', 'mathPreviewEnabled', 'completionMode'],
+  extensions: ['darkTheme', 'mathPreviewEnabled', 'contextChipsEnabled', 'editorHoverPeekEnabled', 'pdfHoverPreviewEnabled', 'autoDetectSlides', 'texlabEnabled', 'showStatusReview', 'showStatusAi', 'enabledExtensions'],
   pdf: ['pdfPaperColor', 'pdfFitMode'],
   compile: ['preferredEngine', 'autoCompileMode', 'autoHideOutput'],
 };
@@ -25,19 +27,32 @@ export class SettingsModalController {
   private railEl!: HTMLElement;
   private pageEl!: HTMLElement;
   private activeTab: SettingsTabId = 'general';
+  private extFilter: 'enabled' | 'all' | ExtensionCategory = 'all';
   private draft: AppSettings = { ...DEFAULT_SETTINGS };
+  private origDraft: AppSettings = { ...DEFAULT_SETTINGS };
 
   constructor(
     private backdrop: HTMLElement,
-    private onSave: (next: AppSettings) => void,
+    private onSave: (next: AppSettings, patch: Partial<AppSettings>) => void,
     private onClose: () => void,
-    private onOpenSnippets?: () => void
+    private onOpenSnippets?: () => void,
+    private onConfigureExtension?: (extId: string) => void,
   ) {
     this.mountFrame();
     this.backdrop.addEventListener('mousedown', (ev) => { if (ev.target === this.backdrop) this.close(); });
   }
 
   private get lang(): Lang { return this.draft.language === 'en' ? 'en' : 'zh'; }
+
+  private commitDraft(): void {
+    const patch: Partial<AppSettings> = {};
+    for (const k of Object.keys(this.draft) as (keyof AppSettings)[]) {
+      const a = this.origDraft[k], b = this.draft[k];
+      if (JSON.stringify(a) !== JSON.stringify(b)) (patch as any)[k] = b;
+    }
+    this.onSave({ ...this.draft, enabledExtensions: { ...(this.draft.enabledExtensions || {}) } }, patch);
+    this.close();
+  }
 
   private mountFrame(): void {
     const l = this.lang;
@@ -50,17 +65,19 @@ export class SettingsModalController {
     this.railEl = this.backdrop.querySelector('#settings-rail')!;
     this.pageEl = this.backdrop.querySelector('#settings-page')!;
     this.backdrop.querySelector('#settings-cancel')!.addEventListener('click', () => this.close());
-    this.backdrop.querySelector('#settings-save')!.addEventListener('click', () => { this.onSave({ ...this.draft }); this.close(); });
+    this.backdrop.querySelector('#settings-save')!.addEventListener('click', () => this.commitDraft());
     this.backdrop.querySelector('#settings-reset')!.addEventListener('click', () => this.resetActiveTab());
     this.searchInput.addEventListener('input', () => this.renderPage());
     this.backdrop.querySelector('.settings-box')!.addEventListener('keydown', (ev: Event) => {
       const ke = ev as KeyboardEvent;
-      if ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's') { ke.preventDefault(); this.onSave({ ...this.draft }); this.close(); }
+      if ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's') { ke.preventDefault(); ke.stopPropagation(); this.commitDraft(); }
     });
   }
 
   open(current: AppSettings, initialTab: SettingsTabId = 'general'): void {
-    this.draft = { ...current }; this.activeTab = initialTab;
+    this.draft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
+    this.origDraft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
+    this.activeTab = initialTab;
     this.mountFrame(); this.renderRail(); this.renderPage();
     this.backdrop.classList.add('visible');
   }
@@ -202,6 +219,78 @@ export class SettingsModalController {
       comp.commit();
     }
 
+    if (showTab('extensions')) {
+      const en = l === 'en';
+      if (!q) {
+        const pills = document.createElement('div');
+        pills.className = 'ext-cat-pills';
+        const cats: ['all' | 'enabled' | ExtensionCategory, string][] = [
+          ['all', en ? 'All' : '全部'],
+          ['enabled', en ? 'Enabled' : '已启用'],
+          ['writing', en ? 'Writing' : '写作'],
+          ['project', en ? 'Project' : '项目'],
+          ['pdf', 'PDF'],
+          ['tools', en ? 'Tools' : '工具'],
+        ];
+        for (const [cid, lbl] of cats) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = `ext-cat-pill${this.extFilter === cid ? ' active' : ''}`;
+          b.textContent = lbl;
+          b.addEventListener('click', () => { this.extFilter = cid; this.renderPage(); });
+          pills.appendChild(b);
+        }
+        this.pageEl.appendChild(pills);
+      }
+
+      const extSec = section(q ? tr(l, 'setTabExtensions') : null);
+      const visibleItems = EXTENSION_CATALOG.filter((item) => {
+        if (q) return match(`${item.nameZh} ${item.nameEn} ${item.keywords}`);
+        if (this.extFilter === 'enabled') return isExtensionItemEnabled(this.draft, item);
+        if (this.extFilter === 'all') return true;
+        return item.category === this.extFilter;
+      });
+
+      if (!visibleItems.length && !q) {
+        const em = document.createElement('div');
+        em.className = 'ext-empty-card';
+        em.innerHTML = `<span>${en ? 'No extensions enabled' : '尚未启用可选扩展'}</span><button type="button" class="btn-subtle" id="ext-browse-all">${en ? 'Browse All' : '浏览全部'}</button>`;
+        em.querySelector('#ext-browse-all')!.addEventListener('click', () => { this.extFilter = 'all'; this.renderPage(); });
+        extSec.card.appendChild(em);
+      } else {
+        for (const item of visibleItems) {
+          const on = isExtensionItemEnabled(this.draft, item);
+          const label = en ? item.nameEn : item.nameZh;
+          row(extSec.card, `${item.nameZh} ${item.nameEn} ${item.keywords}`, (r) => {
+            r.innerHTML = `<div class="ext-row-head"><span class="ext-row-title">${escHtml(label)}</span><div class="ext-row-actions">${item.hasConfig ? `<button type="button" class="btn-subtle" style="height:24px;padding:0 9px;font-size:11.6px" data-cfg="${item.id}">${en ? 'Configure…' : '配置…'}</button>` : ''}<label class="toggle-row" style="width:auto;gap:0"><input type="checkbox" class="ext-toggle-inp" ${on ? 'checked' : ''} /></label></div></div>`;
+            const chk = r.querySelector<HTMLInputElement>('.ext-toggle-inp')!;
+            chk.addEventListener('change', () => {
+              setExtensionItemEnabled(this.draft, item, chk.checked);
+              if (this.extFilter === 'enabled') this.renderPage();
+            });
+            r.querySelector<HTMLButtonElement>('[data-cfg]')?.addEventListener('click', () => {
+              if (!isExtensionItemEnabled(this.draft, item)) setExtensionItemEnabled(this.draft, item, true);
+              this.commitDraft();
+              this.onConfigureExtension?.(item.id);
+            });
+          });
+        }
+      }
+      extSec.commit();
+
+      if (!q) {
+        const minSec = section(null);
+        row(minSec.card, 'minimal reset 精简 默认', (r) => {
+          r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${en ? 'Minimalist defaults' : '极简默认配置'}</span><button type="button" class="btn-subtle" id="ext-reset-minimal">${en ? 'Apply Minimal Defaults' : '恢复极简默认'}</button></div>`;
+          r.querySelector('#ext-reset-minimal')!.addEventListener('click', () => {
+            Object.assign(this.draft, MINIMAL_RESET_PATCH, { enabledExtensions: {} });
+            this.renderPage();
+          });
+        });
+        minSec.commit();
+      }
+    }
+
     if (showTab('pdf')) {
       const pdfSec = section(tr(l, 'setSecPdfPaper'));
       const swatches: [PdfPaperColor, Parameters<typeof tr>[1], string, boolean?][] = [
@@ -258,8 +347,8 @@ export class SettingsModalController {
     if (showTab('advanced')) {
       const adv = section(tr(l, 'setSecAdvanced'));
       const rows: [string, string][] = l === 'en'
-        ? [['Version', 'TeXline 2.8'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
-        : [['版本', 'TeXline 2.8'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
+        ? [['Version', 'TeXline 2.0.0'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
+        : [['版本', 'TeXline 2.0.0'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
       for (const [k, v] of rows) row(adv.card, `${k} ${v}`, (r) => {
         r.innerHTML = `<div class="settings-field-row" style="align-items:baseline"><span class="settings-field-label" style="flex:0 0 88px;color:var(--ink-secondary)">${k}</span><span style="font-size:12.4px;color:var(--ink-primary);text-align:right;font-family:var(--editor-font)">${v}</span></div>`;
       });

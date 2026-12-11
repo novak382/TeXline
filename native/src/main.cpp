@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -42,8 +43,9 @@ namespace fs = std::filesystem;
 using namespace texline;
 
 static constexpr UINT WM_APP_POST_JS = WM_APP + 1;
+static constexpr UINT_PTR TXL_WIN_ANIM_TIMER = 0x544C;
 static constexpr ULONG_PTR TXL_COPYDATA_OPEN = 0x54584C32;
-static constexpr DWORD DWMWA_CORNER_PREF = 33, DWMWA_CAPTION_COLOR_VAL = 35, DWMWCP_ROUND_VAL = 2;
+static constexpr DWORD DWMWA_IMMERSIVE_DARK_VAL = 20, DWMWA_CORNER_PREF = 33, DWMWA_CAPTION_COLOR_VAL = 35, DWMWCP_ROUND_VAL = 2;
 
 using CreateWebView2EnvWithOptionsFn = HRESULT(STDAPICALLTYPE*)(
     PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
@@ -65,6 +67,15 @@ private:
     std::atomic<ULONG> m_ref{1}; IID m_iid; Callback m_cb;
 };
 
+struct WindowAnim {
+    bool active = false;
+    RECT startRc{};
+    RECT endRc{};
+    bool maximizeAfter = false;
+    LARGE_INTEGER startQpc{};
+    double durationMs = 280.0;
+};
+
 struct WindowSlot {
     std::string role;
     HWND hwnd = nullptr;
@@ -74,6 +85,7 @@ struct WindowSlot {
     bool isFullscreen = false, forceClose = false;
     WINDOWPLACEMENT prevPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD prevStyle = 0;
+    WindowAnim anim;
     std::mutex queueMutex;
     std::queue<std::string> jsQueue;
 };
@@ -159,6 +171,7 @@ struct AppState {
 } g_app;
 
 static std::mutex g_fileWriteMu;
+static std::mutex g_settingsMu;
 
 static std::wstring profileIpcName(std::wstring low) {
     std::error_code ec;
@@ -280,7 +293,8 @@ static bool readFileUtf8(const std::wstring& path, std::string& out, std::string
 }
 
 static bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, std::string& err,
-                                bool prependBom = false, bool failIfExists = false, bool* outExistsConflict = nullptr) {
+                                bool prependBom = false, bool failIfExists = false, bool* outExistsConflict = nullptr,
+                                const std::string& verifyExpectedSha = "", std::string* outActualSha = nullptr) {
     if (outExistsConflict) *outExistsConflict = false;
     static std::atomic<uint64_t> tmpSeq{0};
     std::wstring tmp = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".tmp";
@@ -297,6 +311,44 @@ static bool writeFileUtf8Atomic(const std::wstring& path, const std::string& con
     if (ok && !FlushFileBuffers(h)) ok = false;
     CloseHandle(h);
     if (!ok) { DeleteFileW(tmp.c_str()); err = "Failed writing or flushing file contents"; return false; }
+    if (!verifyExpectedSha.empty()) {
+        std::error_code ec;
+        if (!fs::exists(path, ec)) {
+            DeleteFileW(tmp.c_str());
+            if (outExistsConflict) *outExistsConflict = true;
+            if (outActualSha) outActualSha->clear();
+            err = "Target file disappeared before save";
+            return false;
+        }
+        std::string curDisk, rerr, curSha;
+        if (!readFileUtf8(path, curDisk, rerr, nullptr, &curSha)) {
+            DeleteFileW(tmp.c_str());
+            err = "Cannot verify existing file before save: " + rerr;
+            return false;
+        }
+        if (curSha != verifyExpectedSha) {
+            DeleteFileW(tmp.c_str());
+            if (outExistsConflict) *outExistsConflict = true;
+            if (outActualSha) *outActualSha = std::move(curSha);
+            err = "Target file changed concurrently";
+            return false;
+        }
+        std::wstring bak = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".bak";
+        if (ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+            std::string bakDisk, bakErr, bakSha;
+            bool bakOk = readFileUtf8(bak, bakDisk, bakErr, nullptr, &bakSha);
+            if (!bakOk || bakSha != verifyExpectedSha) {
+                MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+                if (outExistsConflict) *outExistsConflict = true;
+                if (outActualSha) *outActualSha = bakOk ? std::move(bakSha) : std::string();
+                err = "Target file changed concurrently during replace";
+                return false;
+            }
+            DeleteFileW(bak.c_str());
+            return true;
+        }
+        DeleteFileW(bak.c_str());
+    }
     if (!MoveFileExW(tmp.c_str(), path.c_str(), failIfExists ? MOVEFILE_WRITE_THROUGH : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))) {
         DWORD le = GetLastError(); DeleteFileW(tmp.c_str());
         if (failIfExists && (le == ERROR_ALREADY_EXISTS || le == ERROR_FILE_EXISTS)) { if (outExistsConflict) *outExistsConflict = true; err = "Target file already exists"; return false; }
@@ -421,6 +473,122 @@ static void toggleFullscreen(WindowSlot& slot, bool enable) {
     emitEvent(slot, "window.state", st);
 }
 
+static void cancelWindowAnim(WindowSlot& slot) {
+    if (slot.anim.active && slot.hwnd) KillTimer(slot.hwnd, TXL_WIN_ANIM_TIMER);
+    slot.anim.active = false;
+}
+
+static bool isReduceMotionActive() {
+    bool reduced = false;
+    {
+        std::lock_guard<std::mutex> lk(g_settingsMu);
+        if (const Json* rm = g_app.preloadCached.settings.get("reduceMotion")) reduced = rm->asBool(false);
+    }
+    if (reduced) return true;
+    BOOL clientAnim = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAnim, 0) && !clientAnim) return true;
+    return false;
+}
+
+static void applyWindowThemeChrome(HWND hwnd, bool dark) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    BOOL useDark = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_IMMERSIVE_DARK_VAL, &useDark, sizeof(useDark));
+    COLORREF cc = dark ? RGB(17, 19, 23) : RGB(247, 248, 250);
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR_VAL, &cc, sizeof(cc));
+}
+
+static UINT getMonitorDpiSafe(HMONITOR hm, HWND fallbackHwnd) {
+    using GetDpiForMonitorFn = HRESULT(STDAPICALLTYPE*)(HMONITOR, int, UINT*, UINT*);
+    static GetDpiForMonitorFn fn = []() -> GetDpiForMonitorFn {
+        HMODULE mod = LoadLibraryW(L"shcore.dll");
+        return mod ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(mod, "GetDpiForMonitor")) : nullptr;
+    }();
+    UINT dx = 0, dy = 0;
+    if (fn && hm && SUCCEEDED(fn(hm, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx >= 72 && dx <= 480) return dx;
+    return fallbackHwnd ? GetDpiForWindow(fallbackHwnd) : 96;
+}
+
+static void startWindowBoundsAnim(WindowSlot& slot, int x, int y, int w, int h, bool maximizeAfter, bool allowAnimate) {
+    if (!slot.hwnd || !IsWindow(slot.hwnd)) return;
+    cancelWindowAnim(slot);
+    if (slot.isFullscreen) toggleFullscreen(slot, false);
+    bool wasZoomed = IsZoomed(slot.hwnd) != FALSE;
+    if (maximizeAfter && (wasZoomed || !allowAnimate || isReduceMotionActive())) {
+        RECT des{x, y, x + w, y + h};
+        MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromRect(&des, MONITOR_DEFAULTTONEAREST), &mi);
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        GetWindowPlacement(slot.hwnd, &wp);
+        wp.rcNormalPosition = RECT{
+            x - (mi.rcWork.left - mi.rcMonitor.left),
+            y - (mi.rcWork.top - mi.rcMonitor.top),
+            x + w - (mi.rcWork.left - mi.rcMonitor.left),
+            y + h - (mi.rcWork.top - mi.rcMonitor.top),
+        };
+        wp.showCmd = SW_SHOWMAXIMIZED;
+        SetWindowPlacement(slot.hwnd, &wp);
+        return;
+    }
+    if (wasZoomed) ShowWindow(slot.hwnd, SW_RESTORE);
+    RECT cur{}; GetWindowRect(slot.hwnd, &cur);
+    int dx = std::abs(x - (int)cur.left), dy = std::abs(y - (int)cur.top);
+    int dw = std::abs(w - (int)(cur.right - cur.left)), dh = std::abs(h - (int)(cur.bottom - cur.top));
+    int maxDelta = std::max({dx, dy, dw, dh});
+    bool canAnimate = allowAnimate && !wasZoomed && !IsIconic(slot.hwnd) && IsWindowVisible(slot.hwnd)
+        && !isReduceMotionActive() && maxDelta >= 8 && (g_app.verifyDir.empty() || allowAnimate);
+    if (!g_app.verifyDir.empty() && !allowAnimate) canAnimate = false;
+    if (!canAnimate) {
+        if (maximizeAfter) {
+            RECT des{x, y, x + w, y + h};
+            MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromRect(&des, MONITOR_DEFAULTTONEAREST), &mi);
+            WINDOWPLACEMENT wp{sizeof(wp)}; GetWindowPlacement(slot.hwnd, &wp);
+            wp.rcNormalPosition = RECT{
+                x - (mi.rcWork.left - mi.rcMonitor.left),
+                y - (mi.rcWork.top - mi.rcMonitor.top),
+                x + w - (mi.rcWork.left - mi.rcMonitor.left),
+                y + h - (mi.rcWork.top - mi.rcMonitor.top),
+            };
+            wp.showCmd = SW_SHOWMAXIMIZED;
+            SetWindowPlacement(slot.hwnd, &wp);
+        } else {
+            SetWindowPos(slot.hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return;
+    }
+    slot.anim.active = true;
+    slot.anim.startRc = cur;
+    slot.anim.endRc = RECT{x, y, x + w, y + h};
+    slot.anim.maximizeAfter = maximizeAfter;
+    slot.anim.durationMs = std::max(210.0, std::min(310.0, 190.0 + maxDelta * 0.14));
+    QueryPerformanceCounter(&slot.anim.startQpc);
+    SetTimer(slot.hwnd, TXL_WIN_ANIM_TIMER, 8, nullptr);
+}
+
+static void stepWindowBoundsAnim(WindowSlot& slot) {
+    if (!slot.anim.active || !slot.hwnd || !IsWindow(slot.hwnd)) { cancelWindowAnim(slot); return; }
+    LARGE_INTEGER now{}, freq{};
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    double elapsedMs = freq.QuadPart > 0 ? (double)(now.QuadPart - slot.anim.startQpc.QuadPart) * 1000.0 / (double)freq.QuadPart : slot.anim.durationMs;
+    double t = std::max(0.0, std::min(1.0, elapsedMs / slot.anim.durationMs));
+    double inv = 1.0 - t;
+    double ease = 1.0 - inv * inv * inv * inv; // Quartic ease-out: fast start, feather-soft settle
+    auto lerp = [&](LONG a, LONG b) -> int { return (int)std::lround((double)a + ((double)b - (double)a) * ease); };
+    int cx = lerp(slot.anim.startRc.left, slot.anim.endRc.left);
+    int cy = lerp(slot.anim.startRc.top, slot.anim.endRc.top);
+    int cw = lerp(slot.anim.startRc.right - slot.anim.startRc.left, slot.anim.endRc.right - slot.anim.endRc.left);
+    int ch = lerp(slot.anim.startRc.bottom - slot.anim.startRc.top, slot.anim.endRc.bottom - slot.anim.endRc.top);
+    if (t >= 1.0) {
+        RECT fin = slot.anim.endRc;
+        bool maxAfter = slot.anim.maximizeAfter;
+        cancelWindowAnim(slot);
+        SetWindowPos(slot.hwnd, nullptr, fin.left, fin.top, fin.right - fin.left, fin.bottom - fin.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (maxAfter) ShowWindow(slot.hwnd, SW_MAXIMIZE);
+    } else {
+        SetWindowPos(slot.hwnd, nullptr, cx, cy, std::max(320, cw), std::max(240, ch), SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 static void tileSideBySide() {
     if (!g_app.editorWin.hwnd) return;
     ensurePdfWindowCreated(false);
@@ -428,12 +596,11 @@ static void tileSideBySide() {
     if (g_app.pdfWin.hwnd && g_app.pdfWin.isFullscreen) toggleFullscreen(g_app.pdfWin, false);
     MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromWindow(g_app.editorWin.hwnd, MONITOR_DEFAULTTONEAREST), &mi);
     int l = mi.rcWork.left, t = mi.rcWork.top, w = mi.rcWork.right - l, h = mi.rcWork.bottom - t, hw = w / 2;
-    if (IsZoomed(g_app.editorWin.hwnd)) ShowWindow(g_app.editorWin.hwnd, SW_RESTORE);
-    SetWindowPos(g_app.editorWin.hwnd, nullptr, l, t, hw, h, SWP_NOZORDER);
+    bool anim = g_app.verifyDir.empty();
+    startWindowBoundsAnim(g_app.editorWin, l, t, hw, h, false, anim);
     if (g_app.pdfWin.hwnd) {
-        if (IsZoomed(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, SW_RESTORE);
-        ShowWindow(g_app.pdfWin.hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(g_app.pdfWin.hwnd, nullptr, l + hw, t, w - hw, h, SWP_NOZORDER);
+        if (!IsWindowVisible(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, SW_SHOWNOACTIVATE);
+        startWindowBoundsAnim(g_app.pdfWin, l + hw, t, w - hw, h, false, anim);
     }
 }
 
@@ -449,7 +616,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
         Json res = Json::object();
-        res["version"] = "2.8.0"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
+        res["version"] = "2.0.0"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
             res["initialDoc"] = g_app.preloadCached.initialDoc;
             g_app.preloadCached.hasInitialDoc = false;
@@ -468,7 +635,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         res["dpiScale"] = (double)GetDpiForWindow(slot.hwnd) / 96.0;
         res["allowCapture"] = g_app.allowCapture; res["verifyDir"] = (slot.role == "editor") ? wideToUtf8(g_app.verifyDir) : "";
         { std::lock_guard<std::mutex> lk(g_app.toolsMutex); res["texTools"] = texToolsFlagsJson(g_app.texTools); }
-        res["settings"] = g_app.preloadCached.settings;
+        bool initDark = false;
+        {
+            std::lock_guard<std::mutex> lk(g_settingsMu);
+            res["settings"] = g_app.preloadCached.settings;
+            if (const Json* dk = g_app.preloadCached.settings.get("darkTheme")) initDark = dk->asBool(false);
+        }
+        applyWindowThemeChrome(g_app.editorWin.hwnd, initDark);
+        applyWindowThemeChrome(g_app.pdfWin.hwnd, initDark);
         reply(res);
         if (slot.role == "editor" && !g_app.pendingOpenFiles.empty()) {
             for (const auto& it : g_app.pendingOpenFiles) { Json ev = Json::object(); ev["path"] = it.first; ev["forwardedAtTick"] = it.second; emitEvent(slot, "app.openFile", ev); }
@@ -477,18 +651,19 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return;
     }
 
-    if (m == "window.minimize") { ShowWindow(slot.hwnd, SW_MINIMIZE); return ok(); }
-    if (m == "window.toggleMaximize") { if (slot.isFullscreen) toggleFullscreen(slot, false); else ShowWindow(slot.hwnd, IsZoomed(slot.hwnd) ? SW_RESTORE : SW_MAXIMIZE); return reply(Json((bool)IsZoomed(slot.hwnd))); }
-    if (m == "window.close") { slot.forceClose = true; PostMessageW(slot.hwnd, WM_CLOSE, 0, 0); return ok(); }
-    if (m == "window.startDrag") { if (!slot.isFullscreen) { ReleaseCapture(); SendMessageW(slot.hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0); } return ok(); }
+    if (m == "window.minimize") { cancelWindowAnim(slot); ShowWindow(slot.hwnd, SW_MINIMIZE); return ok(); }
+    if (m == "window.toggleMaximize") { cancelWindowAnim(slot); if (slot.isFullscreen) toggleFullscreen(slot, false); else ShowWindow(slot.hwnd, IsZoomed(slot.hwnd) ? SW_RESTORE : SW_MAXIMIZE); return reply(Json((bool)IsZoomed(slot.hwnd))); }
+    if (m == "window.close") { cancelWindowAnim(slot); slot.forceClose = true; PostMessageW(slot.hwnd, WM_CLOSE, 0, 0); return ok(); }
+    if (m == "window.startDrag") { cancelWindowAnim(slot); if (!slot.isFullscreen) { ReleaseCapture(); SendMessageW(slot.hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0); } return ok(); }
     if (m == "window.startResize") {
+        cancelWindowAnim(slot);
         std::string e = sArg(p, "edge");
         WPARAM sc = e == "top" ? SC_SIZE+WMSZ_TOP : e == "bottom" ? SC_SIZE+WMSZ_BOTTOM : e == "left" ? SC_SIZE+WMSZ_LEFT : e == "right" ? SC_SIZE+WMSZ_RIGHT : 0;
         if (sc && !IsZoomed(slot.hwnd) && !slot.isFullscreen) { ReleaseCapture(); SendMessageW(slot.hwnd, WM_SYSCOMMAND, sc, 0); }
         return ok();
     }
     if (m == "window.setTitle") { SetWindowTextW(slot.hwnd, wArg(p, "title", "TeXline").c_str()); return ok(); }
-    if (m == "window.setFullscreen") { toggleFullscreen(slot, bArg(p, "enabled")); return reply(Json(slot.isFullscreen)); }
+    if (m == "window.setFullscreen") { cancelWindowAnim(slot); toggleFullscreen(slot, bArg(p, "enabled")); return reply(Json(slot.isFullscreen)); }
     if (m == "window.sideBySide") { tileSideBySide(); return ok(); }
     if (m == "window.focusEditor") { focusEditorHwnd(); return ok(); }
     if (m == "window.requestCompile") { emitEvent(g_app.editorWin, "editor.requestCompile", Json::object()); return ok(); }
@@ -528,15 +703,16 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.setBounds") {
         WindowSlot& tgt = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
         if (!tgt.hwnd || !IsWindow(tgt.hwnd) || !p) return reply(Json(false));
-        if (tgt.isFullscreen) toggleFullscreen(tgt, false);
         int x = iArg(p, "x", 40), y = iArg(p, "y", 40), w = iArg(p, "width", 980), h = iArg(p, "height", 740);
-        RECT des{x, y, x + w, y + h}; MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromRect(&des, MONITOR_DEFAULTTONEAREST), &mi);
-        UINT dpi = GetDpiForWindow(tgt.hwnd); int ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
+        RECT des{x, y, x + w, y + h};
+        HMONITOR targetMon = MonitorFromRect(&des, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(targetMon, &mi);
+        UINT dpi = getMonitorDpiSafe(targetMon, tgt.hwnd);
+        int ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
         w = std::max(std::min(ww, MulDiv(520, dpi, 96)), std::min(w, ww)); h = std::max(std::min(wh, MulDiv(420, dpi, 96)), std::min(h, wh));
         x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - w)); y = std::max((int)mi.rcWork.top, std::min(y, (int)mi.rcWork.bottom - h));
-        if (IsZoomed(tgt.hwnd)) ShowWindow(tgt.hwnd, SW_RESTORE);
-        SetWindowPos(tgt.hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        if (bArg(p, "maximized")) ShowWindow(tgt.hwnd, SW_MAXIMIZE);
+        bool wantsAnim = p->get("animate") ? bArg(p, "animate", true) : g_app.verifyDir.empty();
+        startWindowBoundsAnim(tgt, x, y, w, h, bArg(p, "maximized"), wantsAnim);
         return ok();
     }
     if (m == "pdf.print") {
@@ -582,8 +758,9 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             if (!readFileUtf8(wp, disk, rerr, nullptr, &curSha)) return sendError(slot, id, "Cannot verify existing file before save: " + rerr);
             if (curSha != expSha) return conflict(curSha);
         }
-        std::string err; bool exConf = false;
-        if (!writeFileUtf8Atomic(wp, content, err, bom, failEx, &exConf)) return exConf ? conflict() : sendError(slot, id, err);
+        std::string err, actualSha; bool exConf = false;
+        // Write+flush temp first, then re-verify expSha immediately before MoveFileExW to minimize external write race window
+        if (!writeFileUtf8Atomic(wp, content, err, bom, failEx, &exConf, failEx ? "" : expSha, &actualSha)) return exConf ? conflict(actualSha) : sendError(slot, id, err);
         Json r = Json::object(); r["ok"] = true; r["sha256"] = sha256Hex(bom ? (std::string("\xEF\xBB\xBF", 3) + content) : content); r["stat"] = statFileJson(wp);
         return reply(r);
     }
@@ -603,14 +780,65 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "file.isDropboxPath") { Json r = Json::object(); r["isDropbox"] = isDropboxPath(wArg(p, "path")); return reply(r); }
 
     if (m == "settings.save") {
-        if (p) {
-            std::string err; std::error_code ec; fs::create_directories(fs::path(g_app.settingsPath).parent_path(), ec);
-            writeFileUtf8Atomic(g_app.settingsPath, p->dump(), err);
-            g_app.preloadCached.settings = *p;
-            WindowSlot& other = (slot.role == "editor") ? g_app.pdfWin : g_app.editorWin;
-            if (other.hwnd && other.ready) emitEvent(other, "settings.updated", *p);
+        if (!p || p->type != Json::Object) return sendError(slot, id, "Invalid settings payload");
+        Json merged = Json::object();
+        std::string err;
+        {
+            std::lock_guard<std::mutex> lk(g_settingsMu);
+            if (g_app.preloadCached.settings.type == Json::Object) merged = g_app.preloadCached.settings;
+            bool replaceAll = bArg(p, "__replace", false);
+            const Json* patchObj = (p->get("__patch") && p->get("__patch")->type == Json::Object) ? p->get("__patch") : p;
+            if (replaceAll) merged = Json::object();
+            for (const auto& kv : patchObj->obj) {
+                if (kv.first == "__replace" || kv.first == "__patch") continue;
+                merged[kv.first] = kv.second;
+            }
+            std::error_code ec; fs::create_directories(fs::path(g_app.settingsPath).parent_path(), ec);
+            if (!writeFileUtf8Atomic(g_app.settingsPath, merged.dump(), err)) {
+                return sendError(slot, id, err.empty() ? "Failed to save settings" : err);
+            }
+            g_app.preloadCached.settings = merged;
         }
-        return ok();
+        bool darkMode = merged.get("darkTheme") ? merged.get("darkTheme")->asBool(false) : false;
+        applyWindowThemeChrome(g_app.editorWin.hwnd, darkMode);
+        applyWindowThemeChrome(g_app.pdfWin.hwnd, darkMode);
+        WindowSlot& other = (slot.role == "editor") ? g_app.pdfWin : g_app.editorWin;
+        if (other.hwnd && other.ready) emitEvent(other, "settings.updated", merged);
+        return reply(merged);
+    }
+    if (m == "tool.runCustomCommand") {
+        std::string exe = sArg(p, "executable");
+        if (exe.empty() || exe.size() > 512 || exe.find('\0') != std::string::npos || exe.find('\n') != std::string::npos || exe.find('\r') != std::string::npos) {
+            return sendError(slot, id, "Invalid executable path");
+        }
+        std::wstring wd = wArg(p, "workDir");
+        std::error_code ec;
+        if (!wd.empty()) {
+            if (!fs::is_directory(wd, ec)) return sendError(slot, id, "Working directory does not exist");
+            DWORD wa = GetFileAttributesW(wd.c_str());
+            if (wa != INVALID_FILE_ATTRIBUTES && (wa & FILE_ATTRIBUTE_REPARSE_POINT)) return sendError(slot, id, "Unsafe symlink working directory");
+        }
+        std::wstring exeW = utf8ToWide(exe);
+        if (exeW.find_first_of(L"\\/") != std::wstring::npos && fs::path(exeW).is_relative() && !wd.empty()) {
+            fs::path joined = (fs::path(wd) / fs::path(exeW)).lexically_normal();
+            std::wstring relCheck = joined.lexically_relative(fs::path(wd)).wstring();
+            if (relCheck.empty() || relCheck.rfind(L"..", 0) == 0) return sendError(slot, id, "Executable path escapes project directory");
+            exeW = joined.wstring();
+        }
+        std::vector<std::wstring> args;
+        std::wstring stemLow = fs::path(exeW).filename().wstring();
+        std::transform(stemLow.begin(), stemLow.end(), stemLow.begin(), ::towlower);
+        if (stemLow == L"git" || stemLow == L"git.exe") {
+            args.push_back(L"-c"); args.push_back(L"core.hooksPath=NUL");
+            args.push_back(L"-c"); args.push_back(L"core.fsmonitor=false");
+        }
+        if (p && p->get("args") && p->get("args")->type == Json::Array) {
+            for (const auto& it : p->get("args")->arr) args.push_back(utf8ToWide(it.asString()));
+        }
+        DWORD timeoutMs = (DWORD)std::max(1000, std::min(60000, iArg(p, "timeoutMs", 20000)));
+        return runAsyncRpc(slot, id, [exeW = std::move(exeW), args = std::move(args), wd = std::move(wd), in = sArg(p, "stdin"), timeoutMs]() {
+            return runProcessArgs(exeW, args, wd, in, timeoutMs);
+        });
     }
     if (m == "store.readJson") {
         fs::path full; if (!resolveSafeStorePath(g_app.userDataDir, sArg(p, "relPath"), full)) return sendError(slot, id, "Invalid store path");
@@ -629,8 +857,27 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
 
     if (m == "tex.compile") {
         std::string fp = sArg(p, "filePath"); if (fp.empty()) return sendError(slot, id, "Please save the file before compiling");
+        std::wstring fpW = utf8ToWide(fp);
+        std::wstring projDir = wArg(p, "projectDir");
+        if (!projDir.empty()) {
+            std::error_code ec;
+            fs::path baseP = fs::path(projDir).lexically_normal(), tgtP = fs::path(fpW).lexically_normal();
+            fs::path relP = tgtP.lexically_relative(baseP);
+            std::wstring relW = relP.wstring();
+            if (relW.empty() || relW == L"." || relW.rfind(L"..", 0) == 0 || relP.is_absolute()) {
+                return sendError(slot, id, "Profile root escapes project directory");
+            }
+            fs::path cur = baseP;
+            for (const auto& seg : relP) {
+                cur /= seg;
+                DWORD fa = GetFileAttributesW(cur.c_str());
+                if (fa != INVALID_FILE_ATTRIBUTES && (fa & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    return sendError(slot, id, "Profile root traverses a symlink or junction");
+                }
+            }
+        }
         TexToolchain tc = snapshotTexTools();
-        bool started = g_app.compiler.startCompile(tc, utf8ToWide(fp), sArg(p, "engine", "auto"), bArg(p, "writeBack", true),
+        bool started = g_app.compiler.startCompile(tc, fpW, sArg(p, "engine", "auto"), bArg(p, "writeBack", true),
             [](const std::string& ch) { Json ev = Json::object(); ev["chunk"] = ch; emitEvent(g_app.editorWin, "compile.log", ev); },
             [](const CompileResult& r) {
                 Json se = Json::object(); se["compiling"] = false; emitEventAll("compile.state", se);
@@ -828,7 +1075,9 @@ static HWND createNativeWindow(WindowSlot& slot, const wchar_t* title, int x, in
     if (g_app.hIconBig) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(g_app.hIconBig));
     if (g_app.hIconSmall) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_app.hIconSmall));
     DWORD cp = DWMWCP_ROUND_VAL; DwmSetWindowAttribute(hwnd, DWMWA_CORNER_PREF, &cp, sizeof(cp));
-    COLORREF cc = RGB(247, 248, 250); DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR_VAL, &cc, sizeof(cc));
+    bool darkMode = false;
+    { std::lock_guard<std::mutex> lk(g_settingsMu); if (const Json* dt = g_app.preloadCached.settings.get("darkTheme")) darkMode = dt->asBool(false); }
+    applyWindowThemeChrome(hwnd, darkMode);
     MARGINS m{0, 0, 1, 0}; DwmExtendFrameIntoClientArea(hwnd, &m);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
     ShowWindow(hwnd, showCmd); UpdateWindow(hwnd);
@@ -897,12 +1146,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             return hit;
         }
+        case WM_ENTERSIZEMOVE:
+            cancelWindowAnim(*slot);
+            break;
+        case WM_SYSCOMMAND: {
+            WPARAM sc = wParam & 0xFFF0;
+            if (sc == SC_MINIMIZE || sc == SC_MAXIMIZE || sc == SC_RESTORE || sc == SC_MOVE || sc == SC_SIZE) cancelWindowAnim(*slot);
+            break;
+        }
+        case WM_TIMER:
+            if (wParam == TXL_WIN_ANIM_TIMER) { stepWindowBoundsAnim(*slot); return 0; }
+            break;
         case WM_SIZE:
+            if (wParam == SIZE_MAXIMIZED || wParam == SIZE_MINIMIZED) cancelWindowAnim(*slot);
             resizeSlot(*slot);
-            if (slot->webview) { Json st = Json::object(); st["maximized"] = (bool)IsZoomed(hwnd); st["fullscreen"] = slot->isFullscreen; emitEvent(*slot, "window.state", st); }
+            if (!slot->anim.active && slot->webview) { Json st = Json::object(); st["maximized"] = (bool)IsZoomed(hwnd); st["fullscreen"] = slot->isFullscreen; emitEvent(*slot, "window.state", st); }
             return 0;
         case WM_GETMINMAXINFO: { UINT dpi = GetDpiForWindow(hwnd); reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {MulDiv(520, dpi, 96), MulDiv(420, dpi, 96)}; return 0; }
-        case WM_DPICHANGED: { const RECT* s = reinterpret_cast<const RECT*>(lParam); SetWindowPos(hwnd, nullptr, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE); resizeSlot(*slot); return 0; }
+        case WM_DPICHANGED: { cancelWindowAnim(*slot); const RECT* s = reinterpret_cast<const RECT*>(lParam); SetWindowPos(hwnd, nullptr, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE); resizeSlot(*slot); return 0; }
         case WM_DROPFILES: {
             HDROP hd = reinterpret_cast<HDROP>(wParam); wchar_t fb[MAX_PATH * 4]{};
             if (DragQueryFileW(hd, 0, fb, (DWORD)std::size(fb)) > 0) { Json ev = Json::object(); ev["path"] = wideToUtf8(fb); emitEvent(*slot, "file.dropped", ev); }
@@ -921,6 +1182,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (g_app.pdfWin.hwnd) DestroyWindow(g_app.pdfWin.hwnd);
             DestroyWindow(hwnd); return 0;
         case WM_DESTROY:
+            cancelWindowAnim(*slot);
             if (slot->role == "editor") {
                 g_app.shuttingDown.store(true);
                 if (g_app.ipcHwnd) { DestroyWindow(g_app.ipcHwnd); g_app.ipcHwnd = nullptr; }

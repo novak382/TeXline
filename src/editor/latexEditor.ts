@@ -44,6 +44,7 @@ export interface EditorCallbacks {
   onOpenFind: () => void;
   onFormatDocument?: () => void;
   onGotoDefinition?: (pos?: number) => void;
+  onRenameLabel?: () => boolean;
   onDelimiterCycled?: (tierLabel: string) => void;
   onMagicCommentClick?: (action: 'program' | 'root', anchorEl: HTMLElement) => void;
   onReviewInspect?: (id: string) => void;
@@ -350,7 +351,7 @@ export class LatexEditorController {
   private wordWrapEnabled = true;
   private spotlightEnabled = false;
   private liveMathEnabled = false;
-  private inflowPreviewEnabled = true;
+  private inflowPreviewEnabled = false;
   private currentLang: Lang = 'zh';
   private autoWrapEnabled = true;
   private autoIndentEnabled = true;
@@ -396,6 +397,7 @@ export class LatexEditorController {
       { key: 'Mod-h', run: () => { this.callbacks.onOpenFind(); return true; } },
       { key: 'Shift-Alt-f', run: () => { this.callbacks.onFormatDocument?.(); return true; } },
       { key: 'F12', run: (v) => { this.callbacks.onGotoDefinition?.(v.state.selection.main.head); return true; } },
+      { key: 'F2', run: () => Boolean(this.callbacks.onRenameLabel?.()) },
       indentWithTab,
     ]);
 
@@ -480,7 +482,6 @@ export class LatexEditorController {
 
     this.view = new EditorView({ state: EditorState.create({ doc: initialText, extensions: this.baseExtensions }), parent });
     this.completion = new CompletionController(this.view);
-    if (initialText.length <= 200000) this.completion.scanDocumentSymbols(initialText);
     this.refreshOutlineNow();
   }
 

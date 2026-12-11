@@ -34,6 +34,7 @@ export interface PdfViewerCallbacks {
   onPageGeometryChange?: (pageNum: number, meta: PageMeta) => void;
   getLang?: () => Lang;
   isOverlaySuppressed?: () => boolean;
+  isHoverPreviewEnabled?: () => boolean;
 }
 export interface PageMeta {
   pageNum: number; wrap: HTMLDivElement; canvas: HTMLCanvasElement;
@@ -87,7 +88,7 @@ export class PdfViewerController {
       getDoc: () => this.doc,
       getPage: (p) => this.getCachedPage(this.doc!, p),
       getScale: () => this.activeScale,
-      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()),
+      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
       onJumpDest: (dest) => this.goToDest(dest),
     });
     this.onScroll = () => { this.linkPopover.hideNow(); this.reportCurrentPage(); this.scheduleHydrateWindow(); };
@@ -470,7 +471,7 @@ export class PdfViewerController {
       popover: this.linkPopover,
       onJumpDest: (d) => this.goToDest(d),
       onOpenExternal: (u) => this.callbacks.onOpenExternalUrl?.(u),
-      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()),
+      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
     });
     if (this.activeFindQuery) this.applyFindSpanHighlightsForPage(meta, this.activeFindQuery, this.activeFindPage);
   }

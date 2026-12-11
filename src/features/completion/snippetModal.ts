@@ -29,9 +29,14 @@ export function openSnippetManagerModal(ctrl: CompletionController, onClose: () 
 
   const listEl = qs(box, '#snip-list'), prefixEl = qs<HTMLInputElement>(box, '#snip-prefix'), descEl = qs<HTMLInputElement>(box, '#snip-desc');
   const bodyEl = qs<HTMLTextAreaElement>(box, '#snip-body'), errEl = qs(box, '#snip-err'), countEl = qs(box, '#snip-count');
+  const addExBtn = qs<HTMLButtonElement>(box, '#snip-add-examples'), saveBtn = qs<HTMLButtonElement>(box, '#snip-save-item'), delBtn = qs<HTMLButtonElement>(box, '#snip-del-item');
+  let ready = false;
+  const setButtonsEnabled = (en: boolean) => { addExBtn.disabled = !en; saveBtn.disabled = !en; delBtn.disabled = !en; };
+  setButtonsEnabled(false);
 
   const renderList = () => {
     listEl.innerHTML = ''; countEl.textContent = `共 ${list.length} / 128 条片段`;
+    if (!ready) { listEl.innerHTML = `<div style="padding:10px;font-size:12px;color:var(--ink-muted)">正在读取片段…</div>`; return; }
     if (!list.length) listEl.innerHTML = `<div style="padding:10px;font-size:12px;color:var(--ink-muted)">暂无自定义片段</div>`;
     list.forEach((s, idx) => {
       const btn = document.createElement('button');
@@ -44,12 +49,14 @@ export function openSnippetManagerModal(ctrl: CompletionController, onClose: () 
   const resetForm = () => { editingIdx = -1; prefixEl.value = ''; descEl.value = ''; bodyEl.value = ''; errEl.textContent = ''; renderList(); };
 
   qs(box, '#snip-new-item').onclick = resetForm;
-  qs(box, '#snip-add-examples').onclick = async () => {
+  addExBtn.onclick = async () => {
+    if (!ready) return;
     const existing = new Set(list.map((x) => x.prefix));
     for (const ex of EXAMPLE_SNIPPETS) if (!existing.has(ex.prefix) && list.length < 128) list.push({ ...ex });
     await ctrl.saveSnippets(list); renderList();
   };
-  qs(box, '#snip-save-item').onclick = async () => {
+  saveBtn.onclick = async () => {
+    if (!ready) return;
     const cand: UserSnippet = { prefix: prefixEl.value.trim(), description: descEl.value.trim(), body: bodyEl.value };
     if (editingIdx === -1 && list.length >= 128) { errEl.textContent = '最多保存 128 个片段'; return; }
     const err = validateUserSnippet(cand, new Set(list.filter((_, i) => i !== editingIdx).map((x) => x.prefix)));
@@ -57,7 +64,15 @@ export function openSnippetManagerModal(ctrl: CompletionController, onClose: () 
     if (editingIdx === -1) { list.push(cand); editingIdx = list.length - 1; } else list[editingIdx] = cand;
     await ctrl.saveSnippets(list); errEl.textContent = ''; renderList();
   };
-  qs(box, '#snip-del-item').onclick = async () => { if (editingIdx < 0) return; list.splice(editingIdx, 1); await ctrl.saveSnippets(list); resetForm(); };
+  delBtn.onclick = async () => { if (!ready || editingIdx < 0) return; list.splice(editingIdx, 1); await ctrl.saveSnippets(list); resetForm(); };
   qs(box, '#snip-close').onclick = close;
   renderList();
+  void ctrl.ensureSnippetsLoaded().then((res) => {
+    if (!box.isConnected) return;
+    if (!res.ok) { errEl.textContent = '片段文件读取失败，已阻止覆盖保存'; return; }
+    list = res.snippets;
+    ready = true;
+    setButtonsEnabled(true);
+    renderList();
+  });
 }

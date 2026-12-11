@@ -142,13 +142,13 @@ function syncElementLens(el: HTMLElement): void {
   const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
   const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill');
   const isToast = el.classList.contains('toast');
-  const isDark = isToast || Boolean(el.closest('.shell.pdf-night-mode'));
+  const isDark = isToast || Boolean(el.closest('.shell.pdf-night-mode')) || document.documentElement.classList.contains('theme-dark');
   const [bezel, blurPx, spec] = isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]
     : isMenu ? [Math.min(20, h * 0.30), 2.4, 0.96] : isFindBar ? [Math.min(18, h * 0.36), 1.8, 0.98]
     : isDock ? [Math.min(18, h * 0.46), 1.8, 0.98]
     : isToast ? [Math.min(14, h * 0.45), 1.5, 0.78] : [Math.min(15, h * 0.48), 1.2, 1.0];
   const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isDark);
-  if (elAppliedKey.get(el) !== bundle.key) { el.style.setProperty('--lg-lens-url', `url(#${bundle.filterId})`); elAppliedKey.set(el, bundle.key); }
+  if (elAppliedKey.get(el) !== bundle.filterId) { el.style.setProperty('--lg-lens-url', `url(#${bundle.filterId})`); elAppliedKey.set(el, bundle.filterId); }
 }
 
 export function initLiquidGlassMotion(): void {

@@ -1,6 +1,6 @@
 {
-  "name": "texline-v2",
-  "version": "2.6.0",
+  "name": "texline",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {

@@ -15,6 +15,7 @@ export interface ResolvedLabelTarget {
 }
 export interface HoverPeekProvider {
   getLang: () => Lang;
+  isEnabled?: () => boolean;
   getArticleStruct: () => ArticleStructure | null;
   getBibEntries: () => BibPeekEntry[];
   onJumpToLine: (filePath: string, line: number) => void;
@@ -186,6 +187,7 @@ export function pickRefLabelAtColumn(lineText: string, col: number): { label: st
 
 export function createHoverPeekExtension(provider: HoverPeekProvider): Extension {
   return hoverTooltip(async (view: EditorView, pos: number): Promise<Tooltip | null> => {
+    if (provider.isEnabled && !provider.isEnabled()) return null;
     const line = view.state.doc.lineAt(pos), rel = pos - line.from, text = line.text, lang = provider.getLang();
     let m: RegExpExecArray | null;
 
