@@ -1,4 +1,5 @@
 import { bridge } from '../../bridge/nativeBridge';
+import { L, isEnUi } from '../../ui/i18n';
 
 export interface ArticleSection {
   title: string; level: 1 | 2 | 3; filePath: string; line: number; endLine: number;
@@ -13,10 +14,15 @@ export interface ArticleStructure {
   sections: ArticleSection[]; theorems: ArticleTheoremObj[]; customEnvLabels: Record<string, string>;
 }
 
-const DEFAULT_ENV_LABELS: Record<string, string> = {
+const DEFAULT_ENV_LABELS_ZH: Record<string, string> = {
   theorem: '定理', thm: '定理', lemma: '引理', lem: '引理', proposition: '命题', prop: '命题',
   corollary: '推论', cor: '推论', definition: '定义', defn: '定义', def: '定义',
   remark: '注记', rem: '注记', example: '例', ex: '例', proof: '证明', assumption: '假设', claim: '断言', conjecture: '猜想',
+};
+const DEFAULT_ENV_LABELS_EN: Record<string, string> = {
+  theorem: 'Theorem', thm: 'Theorem', lemma: 'Lemma', lem: 'Lemma', proposition: 'Proposition', prop: 'Proposition',
+  corollary: 'Corollary', cor: 'Corollary', definition: 'Definition', defn: 'Definition', def: 'Definition',
+  remark: 'Remark', rem: 'Remark', example: 'Example', ex: 'Example', proof: 'Proof', assumption: 'Assumption', claim: 'Claim', conjecture: 'Conjecture',
 };
 
 const dirOf = (p: string) => p.replace(/[\\/][^\\/]+$/, '');
@@ -48,7 +54,7 @@ export async function analyzeArticleStructure(
   activeContent: string,
   readFileFn?: (absPath: string) => Promise<string | null>,
 ): Promise<ArticleStructure> {
-  const customEnvLabels: Record<string, string> = { ...DEFAULT_ENV_LABELS };
+  const customEnvLabels: Record<string, string> = { ...(isEnUi() ? DEFAULT_ENV_LABELS_EN : DEFAULT_ENV_LABELS_ZH) };
   const rootLines = activeContent.split('\n');
   let isBeamer = false, rootHasDocClass = false;
   for (let i = 0; i < rootLines.length; i++) {
@@ -77,9 +83,9 @@ export async function analyzeArticleStructure(
     if (depth > 3 || files.length > 32) return;
 
     const lines = isRoot ? rootLines : content.split('\n');
-    let inVerbatim = false, currentSection = '导言';
+    let inVerbatim = false, currentSection = L('导言', 'Preamble');
     if (isRoot && rootHasDocClass) {
-      sections.push({ title: '导言', level: 1, filePath, line: 1, endLine: lines.length, isPreamble: true, isExternal: false });
+      sections.push({ title: L('导言', 'Preamble'), level: 1, filePath, line: 1, endLine: lines.length, isPreamble: true, isExternal: false });
     }
     const secRe = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
     const inputRe = /^\s*\\(input|include|subfile)\{([^}]+)\}/;
@@ -96,13 +102,13 @@ export async function analyzeArticleStructure(
       if (/\\begin\{abstract\}/.test(raw)) {
         let endLn = i + 1;
         for (let j = i + 1; j < lines.length; j++) if (lines[j].includes('\\end{abstract}')) { endLn = j + 1; break; }
-        sections.push({ title: '摘要', level: 1, filePath, line: i + 1, endLine: endLn, isAbstract: true, isExternal: !isRoot });
+        sections.push({ title: L('摘要', 'Abstract'), level: 1, filePath, line: i + 1, endLine: endLn, isAbstract: true, isExternal: !isRoot });
         continue;
       }
       const sm = secRe.exec(raw);
       if (sm) {
         const level: 1 | 2 | 3 = sm[1] === 'part' || sm[1] === 'chapter' || sm[1] === 'section' ? 1 : sm[1] === 'subsection' ? 2 : 3;
-        const title = sm[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || '(无标题)';
+        const title = sm[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || L('(无标题)', '(Untitled)');
         currentSection = title;
         sections.push({ title, level, filePath, line: i + 1, endLine: lines.length, cmd: sm[1], starred: Boolean(sm[2]), isExternal: !isRoot });
         continue;

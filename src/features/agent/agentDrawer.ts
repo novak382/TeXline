@@ -48,7 +48,7 @@ const LEGACY_STALE_MODELS = new Set(['gpt-4.1', 'gpt-4o-mini', 'claude-sonnet-4-
 const BACKEND_LABELS: Record<AgentBackendId, string> = {
   codex: 'Codex CLI', claude: 'Claude Code', gemini: 'Gemini CLI',
   openai: 'OpenAI', anthropic: 'Anthropic', gemini_api: 'Google Gemini',
-  deepseek: 'DeepSeek', qwen: '通义千问 Qwen', kimi: 'Kimi', glm: '智谱 GLM',
+  deepseek: 'DeepSeek', qwen: 'Qwen', kimi: 'Kimi', glm: 'GLM',
   openai_compat: 'OpenAI Compatible', ollama: 'Ollama (Local)',
 };
 const EFFORT_LABELS: Record<string, [string, string]> = {

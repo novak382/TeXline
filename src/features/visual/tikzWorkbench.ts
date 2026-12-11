@@ -2,6 +2,7 @@ import { bridge } from '../../bridge/nativeBridge';
 import { openAuthenticPdfTask, renderPdfPageToCanvas } from '../../pdf/pdfViewer';
 import { renderMonoSvg } from '../../ui/icons';
 import { escHtml, mountModal, qs } from '../../ui/dom';
+import { L } from '../../ui/i18n';
 
 const TIKZ_ICONS = {
   point: renderMonoSvg('<circle cx="8" cy="8" r="2"/><path d="M8 2v2m0 8v2M2 8h2m8 0h2"/>'),
@@ -192,14 +193,14 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
   const { box, close } = mountModal({
     boxStyle: 'width:948px;height:664px',
     onClose: () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); },
-    html: `<div class="workbench-head"><strong style="font-size:13.2px;font-weight:600;color:var(--ink-primary)">TikZ 绘图</strong><div class="seg-control" role="tablist"><button type="button" class="active" id="tk-tab-canvas">画布</button><button type="button" id="tk-tab-source">源码</button><button type="button" id="tk-tab-pdf">预览</button></div></div>
+    html: `<div class="workbench-head"><strong style="font-size:13.2px;font-weight:600;color:var(--ink-primary)">${L('TikZ 绘图', 'TikZ Drawing')}</strong><div class="seg-control" role="tablist"><button type="button" class="active" id="tk-tab-canvas">${L('画布', 'Canvas')}</button><button type="button" id="tk-tab-source">${L('源码', 'Source')}</button><button type="button" id="tk-tab-pdf">${L('预览', 'Preview')}</button></div></div>
       <div class="workbench-subbar"><div class="studio-dock">
-        <button class="studio-tool-btn" id="tk-add-pt">${TIKZ_ICONS.point}<span>点</span></button><button class="studio-tool-btn" id="tk-add-seg">${TIKZ_ICONS.segment}<span>连线</span></button><button class="studio-tool-btn" id="tk-add-circ">${TIKZ_ICONS.circle}<span>圆 / 椭圆</span></button><button class="studio-tool-btn" id="tk-add-func">${TIKZ_ICONS.curve}<span>函数曲线</span></button><span class="studio-dock-sep" aria-hidden="true"></span>
-        <button class="studio-tool-btn" id="tk-const-curvept">${TIKZ_ICONS.pointOnCurve}<span>曲线上点</span></button><button class="studio-tool-btn" id="tk-const-tan">${TIKZ_ICONS.tangent}<span>切线</span></button><button class="studio-tool-btn" id="tk-const-int">${TIKZ_ICONS.intersect}<span>交点</span></button><span class="studio-dock-sep" aria-hidden="true"></span>
-        <button class="studio-tool-btn" id="tk-undo">${TIKZ_ICONS.undo}<span>撤销</span></button>
+        <button class="studio-tool-btn" id="tk-add-pt">${TIKZ_ICONS.point}<span>${L('点', 'Point')}</span></button><button class="studio-tool-btn" id="tk-add-seg">${TIKZ_ICONS.segment}<span>${L('连线', 'Segment')}</span></button><button class="studio-tool-btn" id="tk-add-circ">${TIKZ_ICONS.circle}<span>${L('圆 / 椭圆', 'Circle')}</span></button><button class="studio-tool-btn" id="tk-add-func">${TIKZ_ICONS.curve}<span>${L('函数曲线', 'Curve')}</span></button><span class="studio-dock-sep" aria-hidden="true"></span>
+        <button class="studio-tool-btn" id="tk-const-curvept">${TIKZ_ICONS.pointOnCurve}<span>${L('曲线上点', 'On Curve')}</span></button><button class="studio-tool-btn" id="tk-const-tan">${TIKZ_ICONS.tangent}<span>${L('切线', 'Tangent')}</span></button><button class="studio-tool-btn" id="tk-const-int">${TIKZ_ICONS.intersect}<span>${L('交点', 'Intersect')}</span></button><span class="studio-dock-sep" aria-hidden="true"></span>
+        <button class="studio-tool-btn" id="tk-undo">${TIKZ_ICONS.undo}<span>${L('撤销', 'Undo')}</span></button>
       </div></div>
       <div class="workbench-body"><div class="workbench-preview" style="padding:14px;position:relative"><svg id="tk-svg" viewBox="-260 -190 520 380" style="width:100%;height:100%;background:#ffffff;border-radius:9px;box-shadow:var(--shadow-card);cursor:crosshair"></svg><div id="tk-coord-badge" class="tk-coord-badge">x 0.00 · y 0.00</div><textarea id="tk-src" style="display:none;width:100%;height:100%;border:1px solid var(--border);border-radius:9px;padding:12px;background:var(--bg-sidebar);font-family:var(--editor-font);font-size:13px;resize:none;outline:none"></textarea><div id="tk-pdf-box" style="display:none;width:100%;height:100%;overflow:auto;align-items:center;justify-content:center;background:#ffffff;border-radius:9px;box-shadow:var(--shadow-card)"></div></div><div class="workbench-inspector" id="tk-insp"></div></div>
-      <div class="workbench-foot"><span id="tk-status" style="font-size:12px;color:var(--ink-secondary)"></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tk-cancel">取消</button><button class="btn-save" id="tk-apply">应用</button></div></div>`,
+      <div class="workbench-foot"><span id="tk-status" style="font-size:12px;color:var(--ink-secondary)"></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tk-cancel">${L('取消', 'Cancel')}</button><button class="btn-save" id="tk-apply">${L('应用', 'Apply')}</button></div></div>`,
   });
 
   const svgEl = box.querySelector('#tk-svg') as SVGSVGElement, coordBadge = qs(box, '#tk-coord-badge'), srcEl = qs<HTMLTextAreaElement>(box, '#tk-src'), pdfBox = qs(box, '#tk-pdf-box'), inspEl = qs(box, '#tk-insp'), statusEl = qs(box, '#tk-status');
@@ -242,7 +243,7 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
   };
 
   const renderInspector = () => {
-    inspEl.innerHTML = `<div class="settings-section"><div class="settings-group-title">画布与投影</div><div class="settings-card"><div class="settings-card-row"><label class="toggle-row"><span>显示辅助点阵</span><input type="checkbox" id="tki-grid" ${scene.showGrid ? 'checked' : ''} /></label></div><div class="settings-card-row"><label class="toggle-row"><span>空间 XYZ 投影</span><input type="checkbox" id="tki-3d" ${scene.is3d ? 'checked' : ''} /></label></div></div></div>`;
+    inspEl.innerHTML = `<div class="settings-section"><div class="settings-group-title">${L('画布与投影', 'Canvas & Projection')}</div><div class="settings-card"><div class="settings-card-row"><label class="toggle-row"><span>${L('显示辅助点阵', 'Show grid')}</span><input type="checkbox" id="tki-grid" ${scene.showGrid ? 'checked' : ''} /></label></div><div class="settings-card-row"><label class="toggle-row"><span>${L('空间 XYZ 投影', '3D XYZ projection')}</span><input type="checkbox" id="tki-3d" ${scene.is3d ? 'checked' : ''} /></label></div></div></div>`;
     qs<HTMLInputElement>(inspEl, '#tki-grid').onchange = (e) => { scene.showGrid = (e.target as HTMLInputElement).checked; renderCanvas(); };
     qs<HTMLInputElement>(inspEl, '#tki-3d').onchange = (e) => { scene.is3d = (e.target as HTMLInputElement).checked; renderCanvas(); renderInspector(); };
     const pt = selectedPtId ? scene.points.find((q) => q.id === selectedPtId) : null;
@@ -250,19 +251,19 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
     if (pt) {
       const sec = document.createElement('div'); sec.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:10px';
       sec.innerHTML = `
-        <div class="settings-group-title">已选点：${escHtml(pt.name)}</div>
+        <div class="settings-group-title">${L('已选点：', 'Point: ')}${escHtml(pt.name)}</div>
         <div class="settings-field-row">
-          <span class="settings-field-label" style="width:52px;flex-basis:52px">标注</span>
+          <span class="settings-field-label" style="width:58px;flex-basis:58px">${L('标注', 'Label')}</span>
           <input class="settings-search" id="pt-lbl" value="${escHtml(pt.label)}" />
         </div>
         <div class="settings-field-row">
-          <span class="settings-field-label" style="width:52px;flex-basis:52px">X / Y</span>
+          <span class="settings-field-label" style="width:58px;flex-basis:58px">X / Y</span>
           <input type="number" step="0.2" class="settings-num" id="pt-x" value="${fmtNum(pt.x)}" ${pt.isReadOnly ? 'disabled' : ''} />
           <input type="number" step="0.2" class="settings-num" id="pt-y" value="${fmtNum(pt.y)}" ${pt.isReadOnly ? 'disabled' : ''} />
         </div>
-        ${scene.is3d ? `<div class="settings-field-row"><span class="settings-field-label" style="width:52px;flex-basis:52px">Z</span><input type="number" step="0.2" class="settings-num" id="pt-z" value="${fmtNum(pt.z ?? 0)}" /></div>` : ''}
-        ${pt.onCurveId ? `<div class="settings-field-row"><span class="settings-field-label" style="width:52px;flex-basis:52px">曲线参数</span><input type="number" step="5" class="settings-num" id="pt-t" value="${fmtNum(pt.curveParam ?? 0)}" /></div>` : ''}
-        <button class="btn-subtle" id="pt-del" style="color:var(--accent-danger)">删除此点</button>`;
+        ${scene.is3d ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">Z</span><input type="number" step="0.2" class="settings-num" id="pt-z" value="${fmtNum(pt.z ?? 0)}" /></div>` : ''}
+        ${pt.onCurveId ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('曲线参数', 'Param')}</span><input type="number" step="5" class="settings-num" id="pt-t" value="${fmtNum(pt.curveParam ?? 0)}" /></div>` : ''}
+        <button class="btn-subtle" id="pt-del" style="color:var(--accent-danger)">${L('删除此点', 'Delete Point')}</button>`;
       qs<HTMLInputElement>(sec, '#pt-lbl').oninput = (e) => { pt.label = (e.target as HTMLInputElement).value; renderCanvas(); };
       qs<HTMLInputElement>(sec, '#pt-x').oninput = (e) => { pt.x = parseFloat((e.target as HTMLInputElement).value) || 0; renderCanvas(); };
       qs<HTMLInputElement>(sec, '#pt-y').oninput = (e) => { pt.y = parseFloat((e.target as HTMLInputElement).value) || 0; renderCanvas(); };
@@ -273,20 +274,20 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
     } else if (pa) {
       const sec = document.createElement('div'); sec.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:10px';
       sec.innerHTML = `
-        <div class="settings-group-title">已选图形 (${pa.kind})</div>
+        <div class="settings-group-title">${L('已选图形', 'Path')} (${pa.kind})</div>
         <div class="settings-field-row">
-          <span class="settings-field-label" style="width:52px;flex-basis:52px">线型</span>
+          <span class="settings-field-label" style="width:58px;flex-basis:58px">${L('线型', 'Stroke')}</span>
           <select class="settings-select" id="pa-dash">
-            <option value="solid" ${pa.dash === 'solid' ? 'selected' : ''}>实线</option>
-            <option value="dashed" ${pa.dash === 'dashed' ? 'selected' : ''}>虚线</option>
-            <option value="dotted" ${pa.dash === 'dotted' ? 'selected' : ''}>点线</option>
-            <option value="custom" ${pa.dash === 'custom' ? 'selected' : ''}>自定义虚线</option>
+            <option value="solid" ${pa.dash === 'solid' ? 'selected' : ''}>${L('实线', 'Solid')}</option>
+            <option value="dashed" ${pa.dash === 'dashed' ? 'selected' : ''}>${L('虚线', 'Dashed')}</option>
+            <option value="dotted" ${pa.dash === 'dotted' ? 'selected' : ''}>${L('点线', 'Dotted')}</option>
+            <option value="custom" ${pa.dash === 'custom' ? 'selected' : ''}>${L('自定义虚线', 'Custom dash')}</option>
           </select>
         </div>
-        ${pa.dash === 'custom' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:52px;flex-basis:52px">样式</span><input class="settings-search" id="pa-cdash" value="${pa.customDash || 'on 4pt off 2pt'}" /></div>` : ''}
-        ${pa.kind === 'circle' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:52px;flex-basis:52px">半径</span><input type="number" step="0.1" class="settings-num" id="pa-r" value="${pa.r ?? 1}" /></div>` : ''}
-        ${pa.kind === 'func' || pa.kind === 'param' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:52px;flex-basis:52px">表达式</span><input class="settings-search" id="pa-expr" value="${pa.expr || ''}" /></div>` : ''}
-        <button class="btn-subtle" id="pa-del" style="color:var(--accent-danger)">删除图形</button>`;
+        ${pa.dash === 'custom' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('样式', 'Pattern')}</span><input class="settings-search" id="pa-cdash" value="${pa.customDash || 'on 4pt off 2pt'}" /></div>` : ''}
+        ${pa.kind === 'circle' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('半径', 'Radius')}</span><input type="number" step="0.1" class="settings-num" id="pa-r" value="${pa.r ?? 1}" /></div>` : ''}
+        ${pa.kind === 'func' || pa.kind === 'param' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('表达式', 'Expr')}</span><input class="settings-search" id="pa-expr" value="${pa.expr || ''}" /></div>` : ''}
+        <button class="btn-subtle" id="pa-del" style="color:var(--accent-danger)">${L('删除图形', 'Delete Path')}</button>`;
       qs<HTMLSelectElement>(sec, '#pa-dash').onchange = (e) => { pa.dash = (e.target as HTMLSelectElement).value as TikzDashStyle; renderCanvas(); renderInspector(); };
       sec.querySelector<HTMLInputElement>('#pa-cdash')?.addEventListener('input', (e) => { pa.customDash = (e.target as HTMLInputElement).value; renderCanvas(); });
       sec.querySelector<HTMLInputElement>('#pa-r')?.addEventListener('input', (e) => { pa.r = Math.max(0.1, parseFloat((e.target as HTMLInputElement).value) || 1); renderCanvas(); });
@@ -308,28 +309,28 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
   const nextName = () => String.fromCharCode(65 + (scene.points.length % 26)) + (scene.points.length >= 26 ? Math.floor(scene.points.length / 26) : '');
   const pickCurve = () => scene.paths.find((p) => p.id === selectedPathId) || scene.paths.find((p) => p.kind === 'circle' || p.kind === 'ellipse' || p.kind === 'func' || p.kind === 'param');
   qs(box, '#tk-add-pt').onclick = () => { pushUndo(); const name = nextName(), pt: TikzPoint = { id: `pt_${Date.now()}`, name, x: 0.4 * (scene.points.length % 4), y: 0.5, z: scene.is3d ? 0.5 : undefined, label: name, labelDx: 8, labelDy: 8 }; scene.points.push(pt); selectedPtId = pt.id; selectedPathId = null; renderCanvas(); renderInspector(); };
-  qs(box, '#tk-add-seg').onclick = () => { if (scene.points.length < 2) { statusHint = '请先创建至少两个点'; renderCanvas(); return; } pushUndo(); const p: TikzPathObj = { id: `p_${Date.now()}`, kind: 'segment', fromId: scene.points[scene.points.length - 2].id, toId: scene.points[scene.points.length - 1].id, arrow: 'none', dash: 'solid' }; scene.paths.push(p); selectedPathId = p.id; selectedPtId = null; renderCanvas(); renderInspector(); };
+  qs(box, '#tk-add-seg').onclick = () => { if (scene.points.length < 2) { statusHint = L('请先创建至少两个点', 'Create at least two points first'); renderCanvas(); return; } pushUndo(); const p: TikzPathObj = { id: `p_${Date.now()}`, kind: 'segment', fromId: scene.points[scene.points.length - 2].id, toId: scene.points[scene.points.length - 1].id, arrow: 'none', dash: 'solid' }; scene.paths.push(p); selectedPathId = p.id; selectedPtId = null; renderCanvas(); renderInspector(); };
   qs(box, '#tk-add-circ').onclick = () => { pushUndo(); const p: TikzPathObj = { id: `p_${Date.now()}`, kind: 'circle', cx: 0, cy: 0, r: 1.4, dash: 'solid' }; scene.paths.push(p); selectedPathId = p.id; selectedPtId = null; renderCanvas(); renderInspector(); };
   qs(box, '#tk-add-func').onclick = () => { pushUndo(); const p: TikzPathObj = { id: `p_${Date.now()}`, kind: 'func', expr: '0.35*x^2 - 0.8', tMin: -2.5, tMax: 2.5, dash: 'solid' }; scene.paths.push(p); selectedPathId = p.id; selectedPtId = null; renderCanvas(); renderInspector(); };
-  qs(box, '#tk-const-curvept').onclick = () => { const c = pickCurve(); if (!c) { statusHint = '请先添加圆、椭圆或曲线'; renderCanvas(); return; } pushUndo(); const name = nextName(), param = c.kind === 'circle' || c.kind === 'ellipse' ? 45 : 0.8, pos = evalCurve(c, param); const pt: TikzPoint = { id: `pt_${Date.now()}`, name, x: pos.x, y: pos.y, label: name, labelDx: 8, labelDy: 8, onCurveId: c.id, curveParam: param }; scene.points.push(pt); selectedPtId = pt.id; selectedPathId = null; statusHint = `已在曲线 ${c.id} 上创建约束点 ${name}`; renderCanvas(); renderInspector(); };
+  qs(box, '#tk-const-curvept').onclick = () => { const c = pickCurve(); if (!c) { statusHint = L('请先添加圆、椭圆或曲线', 'Add a circle or curve first'); renderCanvas(); return; } pushUndo(); const name = nextName(), param = c.kind === 'circle' || c.kind === 'ellipse' ? 45 : 0.8, pos = evalCurve(c, param); const pt: TikzPoint = { id: `pt_${Date.now()}`, name, x: pos.x, y: pos.y, label: name, labelDx: 8, labelDy: 8, onCurveId: c.id, curveParam: param }; scene.points.push(pt); selectedPtId = pt.id; selectedPathId = null; statusHint = L(`已在曲线 ${c.id} 上创建约束点 ${name}`, `Created point ${name} on ${c.id}`); renderCanvas(); renderInspector(); };
   qs(box, '#tk-const-tan').onclick = () => {
     const ext = selectedPtId ? scene.points.find((q) => q.id === selectedPtId) : null, c = pickCurve();
-    if (!c) { statusHint = '请先添加可微曲线或圆/椭圆'; renderCanvas(); return; }
+    if (!c) { statusHint = L('请先添加可微曲线或圆/椭圆', 'Add a curve or circle first'); renderCanvas(); return; }
     if (ext && !ext.onCurveId) {
-      const cands = computeExternalTangents(ext, c); if (!cands.length) { statusHint = '外点位于曲线内部或无实切线'; renderCanvas(); return; }
+      const cands = computeExternalTangents(ext, c); if (!cands.length) { statusHint = L('外点位于曲线内部或无实切线', 'Point is inside curve or has no real tangent'); renderCanvas(); return; }
       pushUndo(); const name = nextName(), pt: TikzPoint = { id: `pt_${Date.now()}`, name, x: cands[0].x, y: cands[0].y, label: name, labelDx: 8, labelDy: 8, isReadOnly: true };
       scene.points.push(pt); scene.paths.push({ id: `p_${Date.now()}_t`, kind: 'segment', fromId: ext.id, toId: pt.id, dash: 'solid', tangentCurveId: c.id, tangentExternalPtId: ext.id });
-      statusHint = `已从外点 ${ext.name} 构造切点 ${name}`;
-    } else { pushUndo(); const param = ext?.curveParam ?? (c.kind === 'circle' || c.kind === 'ellipse' ? 45 : 0.8); scene.paths.push({ id: `p_${Date.now()}_t`, kind: 'tangent', dash: 'solid', tangentCurveId: c.id, tangentParam: param }); statusHint = `已构造曲线切线 (t=${fmtNum(param)})`; }
+      statusHint = L(`已从外点 ${ext.name} 构造切点 ${name}`, `Constructed tangent ${name} from ${ext.name}`);
+    } else { pushUndo(); const param = ext?.curveParam ?? (c.kind === 'circle' || c.kind === 'ellipse' ? 45 : 0.8); scene.paths.push({ id: `p_${Date.now()}_t`, kind: 'tangent', dash: 'solid', tangentCurveId: c.id, tangentParam: param }); statusHint = L(`已构造曲线切线 (t=${fmtNum(param)})`, `Constructed tangent (t=${fmtNum(param)})`); }
     renderCanvas(); renderInspector();
   };
   qs(box, '#tk-const-int').onclick = () => {
-    if (scene.paths.length < 2) { statusHint = '至少需要两条平面路径才能求交点'; renderCanvas(); return; }
+    if (scene.paths.length < 2) { statusHint = L('至少需要两条平面路径才能求交点', 'Need at least two paths to intersect'); renderCanvas(); return; }
     const pA = scene.paths[scene.paths.length - 2], pB = scene.paths[scene.paths.length - 1], hits = computePolylineIntersections(samplePathPolyline(scene, pA), samplePathPolyline(scene, pB));
-    if (!hits.length) { statusHint = '当前绘制范围内未找到清晰路径交点'; renderCanvas(); return; }
+    if (!hits.length) { statusHint = L('当前绘制范围内未找到清晰路径交点', 'No intersection found in view'); renderCanvas(); return; }
     pushUndo(); const name = nextName();
     scene.points.push({ id: `pt_${Date.now()}`, name, x: hits[0].x, y: hits[0].y, label: name, labelDx: 8, labelDy: 8, isReadOnly: true, constructedSource: `\\path [name intersections={of=${pA.id} and ${pB.id}, by={${name}}}];` });
-    statusHint = `已构造路径交点 ${name}`; renderCanvas(); renderInspector();
+    statusHint = L(`已构造路径交点 ${name}`, `Constructed intersection ${name}`); renderCanvas(); renderInspector();
   };
   qs(box, '#tk-undo').onclick = () => { const prev = undoStack.pop(); if (prev) { Object.assign(scene, JSON.parse(prev)); renderCanvas(); renderInspector(); } };
 
@@ -338,9 +339,9 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
     (['canvas', 'source', 'pdf'] as const).forEach((t) => qs(box, `#tk-tab-${t}`).classList.toggle('active', t === tab));
     svgEl.style.display = tab === 'canvas' ? '' : 'none'; srcEl.style.display = tab === 'source' ? '' : 'none'; pdfBox.style.display = tab === 'pdf' ? 'flex' : 'none';
     if (tab === 'pdf') {
-      pdfBox.innerHTML = `<span style="color:var(--ink-muted);font-size:12.5px">正在使用本地引擎编译 TikZ 预览…</span>`;
+      pdfBox.innerHTML = `<span style="color:var(--ink-muted);font-size:12.5px">${L('正在使用本地引擎编译 TikZ 预览…', 'Compiling TikZ preview…')}</span>`;
       const res = await bridge.invoke<{ ok: boolean; pdfPath?: string }>('tex.compileSnippet', { workDir: opts.workDir, texSource: `\\documentclass[tikz,border=6pt]{standalone}\n\\usetikzlibrary{calc,intersections}\n\\begin{document}\n${srcEl.value}\n\\end{document}\n`, engine: opts.engine, jobTag: 'tikz_preview', baseName: 'tikz_prev' });
-      if (!res?.ok || !res.pdfPath) { pdfBox.innerHTML = `<span style="color:var(--accent-danger);font-size:12.5px">TikZ 预览编译失败，请检查源码页</span>`; return; }
+      if (!res?.ok || !res.pdfPath) { pdfBox.innerHTML = `<span style="color:var(--accent-danger);font-size:12.5px">${L('TikZ 预览编译失败，请检查源码页', 'TikZ preview failed — check Source tab')}</span>`; return; }
       const doc = await openAuthenticPdfTask(res.pdfPath).promise, cv = await renderPdfPageToCanvas(await doc.getPage(1), 1.8);
       doc.destroy(); pdfBox.innerHTML = ''; pdfBox.appendChild(cv);
     }

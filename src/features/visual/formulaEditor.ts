@@ -1,5 +1,6 @@
 import { renderMathToElement } from '../../editor/mathPreview';
 import { mountModal, qs } from '../../ui/dom';
+import { L } from '../../ui/i18n';
 
 export type FormulaEnvKind = 'pmatrix' | 'bmatrix' | 'Bmatrix' | 'vmatrix' | 'Vmatrix' | 'matrix' | 'cases' | 'aligned' | 'align' | 'align*';
 const SUPPORTED_ENVS: FormulaEnvKind[] = ['pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'matrix', 'cases', 'aligned', 'align', 'align*'];
@@ -24,15 +25,15 @@ export function openFormulaWorkbench(opts: { existingSource?: string; insideMath
   const undoStack: string[] = [], pushUndo = () => { undoStack.push(JSON.stringify({ env, rows })); if (undoStack.length > 40) undoStack.shift(); };
 
   const { box, close } = mountModal({
-    html: `<div class="wb-header"><strong class="wb-header-title">公式</strong><div class="wb-toolbar"><button class="btn-subtle" id="fm-add-row">+ 行</button><button class="btn-subtle" id="fm-del-row">− 行</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-add-col">+ 列</button><button class="btn-subtle" id="fm-del-col">− 列</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-undo">撤销</button></div></div>
+    html: `<div class="wb-header"><strong class="wb-header-title">${L('公式', 'Equation')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="fm-add-row">${L('+ 行', '+ Row')}</button><button class="btn-subtle" id="fm-del-row">${L('− 行', '− Row')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-add-col">${L('+ 列', '+ Col')}</button><button class="btn-subtle" id="fm-del-col">${L('− 列', '− Col')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-undo">${L('撤销', 'Undo')}</button></div></div>
       <div class="wb-split">
         <div class="workbench-preview" style="align-items:stretch;justify-content:flex-start;padding:18px;gap:14px"><div id="fm-katex-preview" style="min-height:84px;padding:16px;border-radius:10px;background:#ffffff;box-shadow:var(--shadow-card);display:flex;align-items:center;justify-content:center;overflow-x:auto"></div><div id="fm-grid-wrap" class="wb-table-wrap"></div></div>
         <div class="workbench-inspector">
-          <div class="wb-section"><div class="wb-section-title">环境</div><select class="settings-select" id="fm-env" style="width:100%">${SUPPORTED_ENVS.map((e) => `<option value="${e}" ${e === env ? 'selected' : ''}>${e}</option>`).join('')}</select></div>
+          <div class="wb-section"><div class="wb-section-title">${L('环境', 'Environment')}</div><select class="settings-select" id="fm-env" style="width:100%">${SUPPORTED_ENVS.map((e) => `<option value="${e}" ${e === env ? 'selected' : ''}>${e}</option>`).join('')}</select></div>
           <div class="wb-section"><div class="wb-section-title">LaTeX</div><pre id="fm-code-prev" class="wb-code-preview"></pre></div>
         </div>
       </div>
-      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fm-cancel">取消</button><button class="btn-save" id="fm-apply">应用</button></div></div>`,
+      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fm-cancel">${L('取消', 'Cancel')}</button><button class="btn-save" id="fm-apply">${L('应用', 'Apply')}</button></div></div>`,
   });
 
   const katexEl = qs(box, '#fm-katex-preview'), gridWrap = qs(box, '#fm-grid-wrap'), codePrev = qs(box, '#fm-code-prev');

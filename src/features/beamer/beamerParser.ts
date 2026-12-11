@@ -1,3 +1,5 @@
+import { L, isEnUi } from '../../ui/i18n';
+
 export interface BeamerFrame {
   index: number; title: string; subtitle: string; sectionTitle: string;
   startOffset: number; endOffset: number; startLine: number; endLine: number;
@@ -7,14 +9,18 @@ export interface BeamerFrame {
 export interface BeamerDocMeta { title: string; subtitle: string; author: string; institute: string; date: string; theme: string; colorTheme: string; fontTheme: string; aspectRatio: string; }
 export interface BeamerLayoutCard { id: string; name: string; schematic: string; template: string; isCustom?: boolean; }
 
-export const BUILTIN_BEAMER_LAYOUTS: BeamerLayoutCard[] = [
-  { id: 'bullets', name: '要点列表', schematic: '▪ ────\n▪ ────\n▪ ────', template: `\\begin{frame}{新幻灯片}\n  \\begin{itemize}\n    \\item 要点一\n    \\item 要点二\n    \\item 要点三\n  \\end{itemize}\n\\end{frame}\n` },
-  { id: 'columns', name: '双栏对比', schematic: '┌──┐ ┌──┐\n│  │ │  │\n└──┘ └──┘', template: `\\begin{frame}{双栏对比}\n  \\begin{columns}[T]\n    \\begin{column}{0.48\\textwidth}\n      左侧内容\n    \\end{column}\n    \\begin{column}{0.48\\textwidth}\n      右侧内容\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` },
-  { id: 'figure', name: '图文并排', schematic: '┌──┐ ───\n│图│ ───\n└──┘ ───', template: `\\begin{frame}{图文说明}\n  \\begin{columns}[c]\n    \\begin{column}{0.52\\textwidth}\n      \\centering\n      % \\includegraphics[width=\\linewidth]{figures/example.png}\n      \\fbox{图示区域}\n    \\end{column}\n    \\begin{column}{0.44\\textwidth}\n      \\begin{itemize}\n        \\item 核心现象\n        \\item 结论解读\n      \\end{itemize}\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` },
-  { id: 'formula', name: '核心公式', schematic: '  f(x)=…\n ────────', template: `\\begin{frame}{核心推导}\n  主要恒等式如下：\n  \\begin{align*}\n    \\det(I - u B) &= (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n  \\end{align*}\n\\end{frame}\n` },
-  { id: 'theorem', name: '定理框', schematic: '┌ 定理 ──┐\n│  …    │\n└───────┘', template: `\\begin{frame}{主要定理}\n  \\begin{theorem}[核心估计]\n    在适当正则条件下，估计量满足一致收敛界。\n  \\end{theorem}\n\\end{frame}\n` },
-  { id: 'example', name: '示例卡片', schematic: '┌ 示例 ──┐\n│  …    │\n└───────┘', template: `\\begin{frame}{数值示例}\n  \\begin{example}\n    给定参数 $n = 1000, c = 3$，谱间隙呈现显著分离。\n  \\end{example}\n\\end{frame}\n` },
-];
+export function getBuiltinBeamerLayouts(): BeamerLayoutCard[] {
+  const en = isEnUi();
+  return [
+    { id: 'bullets', name: en ? 'Bullet Points' : '要点列表', schematic: '▪ ────\n▪ ────\n▪ ────', template: en ? `\\begin{frame}{New Slide}\n  \\begin{itemize}\n    \\item First point\n    \\item Second point\n    \\item Third point\n  \\end{itemize}\n\\end{frame}\n` : `\\begin{frame}{新幻灯片}\n  \\begin{itemize}\n    \\item 要点一\n    \\item 要点二\n    \\item 要点三\n  \\end{itemize}\n\\end{frame}\n` },
+    { id: 'columns', name: en ? 'Two Columns' : '双栏对比', schematic: '┌──┐ ┌──┐\n│  │ │  │\n└──┘ └──┘', template: en ? `\\begin{frame}{Comparison}\n  \\begin{columns}[T]\n    \\begin{column}{0.48\\textwidth}\n      Left column\n    \\end{column}\n    \\begin{column}{0.48\\textwidth}\n      Right column\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` : `\\begin{frame}{双栏对比}\n  \\begin{columns}[T]\n    \\begin{column}{0.48\\textwidth}\n      左侧内容\n    \\end{column}\n    \\begin{column}{0.48\\textwidth}\n      右侧内容\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` },
+    { id: 'figure', name: en ? 'Figure & Notes' : '图文并排', schematic: en ? '┌──┐ ───\n│Fg│ ───\n└──┘ ───' : '┌──┐ ───\n│图│ ───\n└──┘ ───', template: en ? `\\begin{frame}{Figure Overview}\n  \\begin{columns}[c]\n    \\begin{column}{0.52\\textwidth}\n      \\centering\n      % \\includegraphics[width=\\linewidth]{figures/example.png}\n      \\fbox{Figure area}\n    \\end{column}\n    \\begin{column}{0.44\\textwidth}\n      \\begin{itemize}\n        \\item Key observation\n        \\item Takeaway\n      \\end{itemize}\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` : `\\begin{frame}{图文说明}\n  \\begin{columns}[c]\n    \\begin{column}{0.52\\textwidth}\n      \\centering\n      % \\includegraphics[width=\\linewidth]{figures/example.png}\n      \\fbox{图示区域}\n    \\end{column}\n    \\begin{column}{0.44\\textwidth}\n      \\begin{itemize}\n        \\item 核心现象\n        \\item 结论解读\n      \\end{itemize}\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` },
+    { id: 'formula', name: en ? 'Key Equation' : '核心公式', schematic: '  f(x)=…\n ────────', template: en ? `\\begin{frame}{Main Identity}\n  The key determinant identity reads:\n  \\begin{align*}\n    \\det(I - u B) &= (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n  \\end{align*}\n\\end{frame}\n` : `\\begin{frame}{核心推导}\n  主要恒等式如下：\n  \\begin{align*}\n    \\det(I - u B) &= (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n  \\end{align*}\n\\end{frame}\n` },
+    { id: 'theorem', name: en ? 'Theorem Box' : '定理框', schematic: en ? '┌ Thm ───┐\n│  …     │\n└────────┘' : '┌ 定理 ──┐\n│  …    │\n└───────┘', template: en ? `\\begin{frame}{Main Theorem}\n  \\begin{theorem}[Spectral Bound]\n    Under regularity conditions, the estimator satisfies a uniform convergence rate.\n  \\end{theorem}\n\\end{frame}\n` : `\\begin{frame}{主要定理}\n  \\begin{theorem}[核心估计]\n    在适当正则条件下，估计量满足一致收敛界。\n  \\end{theorem}\n\\end{frame}\n` },
+    { id: 'example', name: en ? 'Example Card' : '示例卡片', schematic: en ? '┌ Ex ────┐\n│  …     │\n└────────┘' : '┌ 示例 ──┐\n│  …    │\n└───────┘', template: en ? `\\begin{frame}{Numerical Example}\n  \\begin{example}\n    For $n = 1000, c = 3$, the spectral gap cleanly separates from the bulk.\n  \\end{example}\n\\end{frame}\n` : `\\begin{frame}{数值示例}\n  \\begin{example}\n    给定参数 $n = 1000, c = 3$，谱间隙呈现显著分离。\n  \\end{example}\n\\end{frame}\n` },
+  ];
+}
+export const BUILTIN_BEAMER_LAYOUTS: BeamerLayoutCard[] = getBuiltinBeamerLayouts();
 
 export const isBeamerDocument = (text: string) => /\\documentclass(?:\[[^\]]*\])?\{(?:ctex)?beamer\}/.test(text.slice(0, 4096));
 
@@ -86,7 +92,7 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
     if (m[0].startsWith('\\againframe')) {
       const target = (m[1] || '').trim();
       frames.push({
-        index: frames.length + 1, title: `再次显示：${labelTitleMap.get(target) || target}`, subtitle: '', sectionTitle: ctx.sectionTitle,
+        index: frames.length + 1, title: `${L('再次显示：', 'Again: ')}${labelTitleMap.get(target) || target}`, subtitle: '', sectionTitle: ctx.sectionTitle,
         startOffset: m.index, endOffset: m.index + m[0].length, startLine: lineNumberAt(text, m.index), endLine: lineNumberAt(text, m.index + m[0].length),
         isCover: false, isBackup: ctx.isBackup, isAgainFrame: true, againTarget: target, frameLabel: '', hasExplicitLabel: false, estimatedSteps: 1, notes: [], rawSource: m[0],
       });
@@ -105,7 +111,7 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
     }
     if (!title) { const ft = /\\frametitle(?:\[[^\]]*\])?\{/.exec(raw); if (ft) title = extractGroup(raw, ft.index + ft[0].length - 1)?.content.trim() || ''; }
     const isCover = /\\(?:titlepage|maketitle)\b/.test(raw);
-    if (!title) title = isCover ? '封面' : `无标题幻灯片 ${frames.length + 1}`;
+    if (!title) title = isCover ? L('封面', 'Cover') : L(`无标题幻灯片 ${frames.length + 1}`, `Untitled Slide ${frames.length + 1}`);
     if (frameLabel) labelTitleMap.set(frameLabel, title);
     frames.push({
       index: frames.length + 1, title, subtitle, sectionTitle: ctx.sectionTitle, startOffset: m.index, endOffset,

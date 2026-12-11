@@ -1,4 +1,5 @@
 import { bridge } from '../../bridge/nativeBridge';
+import { L } from '../../ui/i18n';
 import type { ArticleTheoremObj } from './articleManager';
 
 export interface PinnedRefTarget {
@@ -15,8 +16,8 @@ export class PinnedReferencePanel {
   private heightPx = 212;
 
   constructor(private rootEl: HTMLElement, private onJump: (filePath: string, line: number) => void) {
-    this.rootEl.innerHTML = `<div class="pinned-ref-resizer" id="pinned-ref-resizer" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="拖动调整固定查阅高度" title="拖动调整高度"></div>
-      <div class="pinned-ref-head"><div class="pinned-ref-meta"><span class="pinned-ref-title" id="pinned-ref-title">固定查阅</span><span class="pinned-ref-badge" id="pinned-ref-badge">源码</span></div><div style="display:flex;gap:4px;align-items:center"><button class="tb-btn" id="pinned-ref-jump" style="height:24px;font-size:12px">转到源码</button><button class="tb-btn" id="pinned-ref-close" style="height:24px;font-size:12px">关闭</button></div></div>
+    this.rootEl.innerHTML = `<div class="pinned-ref-resizer" id="pinned-ref-resizer" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="${L('拖动调整固定查阅高度', 'Resize pinned reference')}" title="${L('拖动调整高度', 'Drag to resize')}"></div>
+      <div class="pinned-ref-head"><div class="pinned-ref-meta"><span class="pinned-ref-title" id="pinned-ref-title">${L('固定查阅', 'Pinned Reference')}</span><span class="pinned-ref-badge" id="pinned-ref-badge">${L('源码', 'Source')}</span></div><div style="display:flex;gap:4px;align-items:center;flex-shrink:0"><button class="tb-btn" id="pinned-ref-jump" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('转到源码', 'Source')}</button><button class="tb-btn" id="pinned-ref-close" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('关闭', 'Close')}</button></div></div>
       <div class="pinned-ref-body" id="pinned-ref-body"></div>`;
     this.titleEl = this.rootEl.querySelector('#pinned-ref-title')!;
     this.badgeEl = this.rootEl.querySelector('#pinned-ref-badge')!;
@@ -52,9 +53,22 @@ export class PinnedReferencePanel {
   public getTarget(): PinnedRefTarget | null { return this.target; }
   public close(): void { this.renderToken++; this.target = null; this.rootEl.classList.remove('visible'); }
 
+  public refreshLanguage(): void {
+    const resizer = this.rootEl.querySelector<HTMLElement>('#pinned-ref-resizer');
+    if (resizer) { resizer.setAttribute('aria-label', L('拖动调整固定查阅高度', 'Resize pinned reference')); resizer.title = L('拖动调整高度', 'Drag to resize'); }
+    this.jumpBtn.textContent = L('转到源码', 'Source');
+    const closeBtn = this.rootEl.querySelector<HTMLElement>('#pinned-ref-close');
+    if (closeBtn) closeBtn.textContent = L('关闭', 'Close');
+    if (this.target) {
+      this.titleEl.textContent = `${L('查阅', 'Ref')} · ${this.target.kind}${this.target.title ? ` (${this.target.title})` : ''}${this.target.label ? ` · ${this.target.label}` : ''}`;
+    } else {
+      this.titleEl.textContent = L('固定查阅', 'Pinned Reference');
+    }
+  }
+
   public async pin(obj: ArticleTheoremObj | PinnedRefTarget, pdfPath: string, isCertifiedClean: boolean): Promise<void> {
     this.target = { kind: 'displayKind' in obj ? obj.displayKind : obj.kind, title: obj.title, label: obj.label, filePath: obj.filePath, startLine: obj.startLine, endLine: obj.endLine, sourceExcerpt: obj.sourceExcerpt };
-    this.titleEl.textContent = `查阅 · ${this.target.kind}${this.target.title ? ` (${this.target.title})` : ''}${this.target.label ? ` · ${this.target.label}` : ''}`;
+    this.refreshLanguage();
     this.jumpBtn.disabled = false; this.rootEl.classList.add('visible');
     await this.refreshContent(pdfPath, isCertifiedClean);
   }
@@ -63,11 +77,11 @@ export class PinnedReferencePanel {
     if (!this.isOpen() || !this.target) return;
     this.renderToken++;
     if (!updatedObj) {
-      this.badgeEl.textContent = '不可用'; this.jumpBtn.disabled = true;
-      this.bodyEl.innerHTML = `<div style="color:var(--ink-muted);padding:10px">未找到查阅对象，它可能已被删除或改名</div>`; return;
+      this.badgeEl.textContent = L('不可用', 'Unavailable'); this.jumpBtn.disabled = true;
+      this.bodyEl.innerHTML = `<div style="color:var(--ink-muted);padding:10px">${L('未找到查阅对象，它可能已被删除或改名', 'Reference target not found — it may have been removed or renamed')}</div>`; return;
     }
     Object.assign(this.target, { startLine: updatedObj.startLine, endLine: updatedObj.endLine, sourceExcerpt: updatedObj.sourceExcerpt });
-    this.jumpBtn.disabled = false; this.showSourceFallback('源码（已编辑）');
+    this.jumpBtn.disabled = false; this.showSourceFallback(L('源码（已编辑）', 'Source (edited)'));
   }
 
   public async refreshAfterCompile(pdfPath: string, updatedObj: ArticleTheoremObj | null): Promise<void> {
@@ -79,7 +93,7 @@ export class PinnedReferencePanel {
   private async refreshContent(pdfPath: string, isCertifiedClean: boolean): Promise<void> {
     if (!this.target) return;
     const token = ++this.renderToken;
-    this.showSourceFallback('源码');
+    this.showSourceFallback(L('源码', 'Source'));
     if (!isCertifiedClean || !pdfPath || !bridge.isNative) return;
     try {
       const startL = Math.max(1, this.target.startLine), endL = Math.max(startL, this.target.endLine);

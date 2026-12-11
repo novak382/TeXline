@@ -268,6 +268,12 @@ static bool resolveSafeStorePath(const std::wstring& userDataDir, const std::str
     return true;
 }
 
+static bool isEnUiFromSettings() {
+    std::lock_guard<std::mutex> lk(g_settingsMu);
+    const Json* v = g_app.preloadCached.settings.get("language");
+    return v && v->asString() == "en";
+}
+
 static bool isRemoteCompileEnabledInSettings() {
     std::lock_guard<std::mutex> lk(g_settingsMu);
     const Json* ext = g_app.preloadCached.settings.get("enabledExtensions");
@@ -478,7 +484,7 @@ static bool buildFileReadJson(const std::wstring& wp, Json& res, std::string& er
     return true;
 }
 
-static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& defName = L"") {
+static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& defName = L"", bool en = false) {
     IFileDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg))) || !dlg) return {};
     if (save) {
@@ -486,24 +492,24 @@ static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& de
         std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
         if (ext == L".pdf") {
             COMDLG_FILTERSPEC flt[] = {{L"PDF Document (*.pdf)", L"*.pdf"}, {L"All Files (*.*)", L"*.*"}};
-            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"导出 PDF 文档"); dlg->SetDefaultExtension(L"pdf");
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Export PDF" : L"导出 PDF 文档"); dlg->SetDefaultExtension(L"pdf");
         } else if (ext == L".md") {
             COMDLG_FILTERSPEC flt[] = {{L"Markdown (*.md)", L"*.md"}, {L"All Files (*.*)", L"*.*"}};
-            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"导出 Markdown"); dlg->SetDefaultExtension(L"md");
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Export Markdown" : L"导出 Markdown"); dlg->SetDefaultExtension(L"md");
         } else if (ext == L".json") {
             COMDLG_FILTERSPEC flt[] = {{L"JSON (*.json)", L"*.json"}, {L"All Files (*.*)", L"*.*"}};
-            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"导出 JSON"); dlg->SetDefaultExtension(L"json");
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Export JSON" : L"导出 JSON"); dlg->SetDefaultExtension(L"json");
         } else if (ext == L".bib") {
             COMDLG_FILTERSPEC flt[] = {{L"BibTeX (*.bib)", L"*.bib"}, {L"All Files (*.*)", L"*.*"}};
-            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"保存 BibTeX 文献库"); dlg->SetDefaultExtension(L"bib");
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Save BibTeX Library" : L"保存 BibTeX 文献库"); dlg->SetDefaultExtension(L"bib");
         } else {
             COMDLG_FILTERSPEC flt[] = {{L"TeX Document (*.tex)", L"*.tex"}, {L"All Files (*.*)", L"*.*"}};
-            dlg->SetFileTypes(2, flt); dlg->SetTitle(L"保存 LaTeX 文档"); dlg->SetDefaultExtension(L"tex");
+            dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Save LaTeX Document" : L"保存 LaTeX 文档"); dlg->SetDefaultExtension(L"tex");
         }
         if (!defName.empty()) dlg->SetFileName(defName.c_str());
     } else {
         COMDLG_FILTERSPEC flt[] = {{L"TeX Documents (*.tex;*.bib;*.cls;*.sty)", L"*.tex;*.bib;*.cls;*.sty"}, {L"All Files (*.*)", L"*.*"}};
-        dlg->SetFileTypes(2, flt); dlg->SetTitle(L"打开 LaTeX 文档");
+        dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Open LaTeX Document" : L"打开 LaTeX 文档");
     }
     std::wstring res;
     if (SUCCEEDED(dlg->Show(owner))) {
@@ -904,7 +910,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     }
     if (m == "file.openDialog" || m == "file.saveDialog") {
         bool sv = (m == "file.saveDialog"); Json r = Json::object();
-        r["path"] = wideToUtf8(showFileDialog(slot.hwnd, sv, sv ? wArg(p, "defaultName", "untitled.tex") : L""));
+        r["path"] = wideToUtf8(showFileDialog(slot.hwnd, sv, sv ? wArg(p, "defaultName", "untitled.tex") : L"", isEnUiFromSettings()));
         return reply(r);
     }
     if (m == "file.read") { Json r; std::string err; return buildFileReadJson(wArg(p, "path"), r, err) ? reply(r) : sendError(slot, id, err); }
@@ -931,8 +937,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "file.revealInExplorer") { if (std::string fp = sArg(p, "path"); !fp.empty()) ShellExecuteW(slot.hwnd, L"open", L"explorer.exe", (L"/select,\"" + utf8ToWide(fp) + L"\"").c_str(), nullptr, SW_SHOWNORMAL); return ok(); }
     if (m == "project.listFiles") return reply(listProjectFilesJson(wArg(p, "dir")));
     if (m == "project.listFigures") { Json r = Json::object(); r["ok"] = true; r["files"] = listFigureFiles(wArg(p, "docDir")); return reply(r); }
-    if (m == "file.pickImages") return reply(showPickImagesDialog(slot.hwnd));
-    if (m == "file.pickFolder") return reply(showPickFolderDialog(slot.hwnd, wArg(p, "title")));
+    if (m == "file.pickImages") return reply(showPickImagesDialog(slot.hwnd, isEnUiFromSettings()));
+    if (m == "file.pickFolder") return reply(showPickFolderDialog(slot.hwnd, wArg(p, "title"), isEnUiFromSettings()));
     if (m == "file.copyAssetToFigures") return reply(copyAssetToFigures(wArg(p, "docDir"), wArg(p, "srcFile")));
     if (m == "file.saveClipboardImage") return reply(saveClipboardImageToFigures(wArg(p, "docDir"), sArg(p, "base64Data"), sArg(p, "ext", "png")));
     if (m == "file.exportCopy") return reply(copyExportFile(wArg(p, "srcPath"), wArg(p, "dstPath"), bArg(p, "overwrite")));
@@ -1175,7 +1181,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         std::wstring wd = wArg(p, "workDir"), np = utf8ToWide(sArg(p, "newPath", sArg(p, "currentPath")));
         std::wstring effWd = wd.empty() ? fs::path(np).parent_path().wstring() : wd;
         bool iso = bArg(p, "isolateCache", false) || isSyncDirFromSettings(effWd);
-        return runAsyncRpc(slot, id, [wd = std::move(effWd), np = std::move(np), op = wArg(p, "oldPath"), gr = sArg(p, "gitRef"), eng = sArg(p, "engine", sArg(p, "preferredEngine", "auto")), ud = g_app.userDataDir, iso]() { return runLatexDiffBuild(snapshotTexTools(), wd, np, op, gr, eng, ud, iso); });
+        bool en = isEnUiFromSettings();
+        return runAsyncRpc(slot, id, [wd = std::move(effWd), np = std::move(np), op = wArg(p, "oldPath"), gr = sArg(p, "gitRef"), eng = sArg(p, "engine", sArg(p, "preferredEngine", "auto")), ud = g_app.userDataDir, iso, en]() { return runLatexDiffBuild(snapshotTexTools(), wd, np, op, gr, eng, ud, iso, en); });
     }
     if (m == "tex.formatLatex") return runAsyncRpc(slot, id, [wd = wArg(p, "workDir"), c = sArg(p, "content"), iw = iArg(p, "indentWidth", 2), ud = g_app.userDataDir, iso = bArg(p, "isolateCache", false) || isSyncDirFromSettings(wArg(p, "workDir"))]() { return formatLatexDocument(snapshotTexTools(), wd, c, iw, ud, iso); });
     if (m == "tex.setBinDir") {
@@ -1378,7 +1385,7 @@ static void ensurePdfWindowCreated(bool focusWindow) {
     int tw = mi.rcWork.right - mi.rcWork.left, th = mi.rcWork.bottom - mi.rcWork.top, pw = std::min(tw / 2, tw - 40);
     g_app.pdfWin.generation.fetch_add(1);
     g_app.pdfWin.ready = false;
-    HWND nh = createNativeWindow(g_app.pdfWin, L"PDF 预览 — TeXline", mi.rcWork.right - pw - 12, mi.rcWork.top + 18, pw, th - 36, focusWindow ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+    HWND nh = createNativeWindow(g_app.pdfWin, isEnUiFromSettings() ? L"PDF Preview — TeXline" : L"PDF 预览 — TeXline", mi.rcWork.right - pw - 12, mi.rcWork.top + 18, pw, th - 36, focusWindow ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
     { std::lock_guard<std::mutex> hlk(g_app.slotHwndMu); g_app.pdfWin.hwnd = nh; }
     if (nh) attachWebViewToSlot(g_app.pdfWin);
 }

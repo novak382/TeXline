@@ -1,5 +1,5 @@
 import { createModalShell, escHtml } from '../../ui/dom';
-import type { Lang } from '../../ui/i18n';
+import { L, type Lang } from '../../ui/i18n';
 
 export interface WordCountSummary {
   words: number;
@@ -58,7 +58,7 @@ export function computeLatexWordCount(source: string): WordCountSummary {
   const markers: { title: string; start: number }[] = [];
   let m: RegExpExecArray | null;
   while ((m = secRe.exec(body)) !== null) {
-    markers.push({ title: m[1].replace(/\\[a-zA-Z]+\s*/g, '').trim() || '(无标题)', start: m.index });
+    markers.push({ title: m[1].replace(/\\[a-zA-Z]+\s*/g, '').trim() || L('(无标题)', '(Untitled)'), start: m.index });
   }
 
   const total = countProseSegment(body);
@@ -66,7 +66,7 @@ export function computeLatexWordCount(source: string): WordCountSummary {
   if (markers.length) {
     if (markers[0].start > 20) {
       const lead = countProseSegment(body.slice(0, markers[0].start));
-      if (lead.totalUnits > 0) sections.push({ title: '摘要 / 引言', ...lead });
+      if (lead.totalUnits > 0) sections.push({ title: L('摘要 / 引言', 'Abstract / Intro'), ...lead });
     }
     for (let i = 0; i < markers.length; i++) {
       const seg = body.slice(markers[i].start, i + 1 < markers.length ? markers[i + 1].start : body.length);

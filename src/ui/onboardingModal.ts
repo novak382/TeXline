@@ -8,8 +8,6 @@ interface OnboardingStep {
   tabEn: string;
   titleZh: string;
   titleEn: string;
-  bodyZh: string;
-  bodyEn: string;
   tone: 'cool' | 'ai' | 'sync' | 'craft' | 'cosmos' | 'warm' | 'setup';
   mediaStem?: string;
 }
@@ -19,10 +17,8 @@ const STEPS: OnboardingStep[] = [
     id: 'workspace',
     tabZh: '写作与预览',
     tabEn: 'Workspace',
-    titleZh: '独立双窗，也能对称单窗',
-    titleEn: 'Dual windows, or twin floating pages',
-    bodyZh: '按屏幕习惯随时切换布局，一键自动多遍编译，悬停引用就能看公式与定理，PDF 严守 TeX 原生字体',
-    bodyEn: 'Switch layouts anytime, resolve citations in one click, peek equations on hover, and read PDFs in true TeX fonts.',
+    titleZh: '双窗独立，也能对称单窗',
+    titleEn: 'Dual windows, or twin pages',
     tone: 'cool',
     mediaStem: 'demo_workspace',
   },
@@ -30,10 +26,8 @@ const STEPS: OnboardingStep[] = [
     id: 'ai',
     tabZh: 'AI 助手',
     tabEn: 'AI Assistant',
-    titleZh: 'AI 帮你改稿，每一处都由你拍板',
-    titleEn: 'AI edits inline, never behind your back',
-    bodyZh: '直连本机 Codex、Claude、Gemini 或常见 API，改动全以行内修订呈现，逐条同意或退回，绝不悄悄覆写原稿',
-    bodyEn: 'Connect your local Codex, Claude, or Gemini CLI—or your own API key. Every edit lands as a tracked change you accept or reject one by one.',
+    titleZh: 'AI 行内改稿，逐条审阅',
+    titleEn: 'Inline AI edits, under your control',
     tone: 'ai',
     mediaStem: 'demo_ai',
   },
@@ -41,10 +35,8 @@ const STEPS: OnboardingStep[] = [
     id: 'sync',
     tabZh: '云盘与协作',
     tabEn: 'Sync & Diff',
-    titleZh: '放进同步盘，也不留一堆临时文件',
-    titleEn: 'Clean cloud sync, effortless reviews',
-    bodyZh: 'Dropbox、OneDrive 里的项目自动在本机隔离编译，满意后一键发布 PDF，还能逐块合并外部改动、出红蓝修订稿与批注',
-    bodyEn: 'Build privately off-folder so Dropbox and OneDrive stay clutter-free, publish finished PDFs in one shortcut, merge external edits hunk by hunk, and export red-blue diffs.',
+    titleZh: '同步盘零污染，一键发布 PDF',
+    titleEn: 'Clean cloud sync, one-key publish',
     tone: 'sync',
     mediaStem: 'demo_sync',
   },
@@ -52,10 +44,8 @@ const STEPS: OnboardingStep[] = [
     id: 'tables',
     tabZh: '表格与多图',
     tabEn: 'Tables & Figures',
-    titleZh: '表格、多图和公式，不用再硬敲代码',
-    titleEn: 'Skip the boilerplate for tables and figures',
-    bodyZh: '从 Excel 复制粘贴就能出规范三线表，拖入图片自动排好子图，也能像填表一样改矩阵，写回干净源码且随时一步撤销',
-    bodyEn: 'Paste straight from Excel into clean booktabs tables, arrange subfigures visually, or edit matrices cell by cell—always writing back clean LaTeX with one-step undo.',
+    titleZh: '表格与多图，所见即所得',
+    titleEn: 'Visual tables and figures',
     tone: 'craft',
     mediaStem: 'demo_tables',
   },
@@ -63,10 +53,8 @@ const STEPS: OnboardingStep[] = [
     id: 'beamer',
     tabZh: '幻灯片',
     tabEn: 'Slides',
-    titleZh: '做 Beamer 幻灯片，像排画册一样直观',
-    titleEn: 'Manage Beamer decks slide by slide',
-    bodyZh: '打开讲稿自动进入幻灯片视图，左侧按页拖拽调序、中间专注改这一页、右侧实时看成片，顺手编排逐步动画与备注',
-    bodyEn: 'Opens straight into a slide studio—reorder frames in the outline, edit one slide at a time beside a live preview, and tune overlays and speaker notes.',
+    titleZh: '按页编排 Beamer 幻灯片',
+    titleEn: 'Slide-by-slide Beamer',
     tone: 'cosmos',
     mediaStem: 'demo_beamer',
   },
@@ -74,21 +62,17 @@ const STEPS: OnboardingStep[] = [
     id: 'focus',
     tabZh: '专注与扩展',
     tabEn: 'Focus & More',
-    titleZh: '按一下 F11，眼前只剩微暖纸面',
-    titleEn: 'Press F11 and let the chrome vanish',
-    bodyZh: '收起所有栏位安心写长文，五万行书稿照样顺滑；暗色主题、SSH 远程编译与投稿打包都收在扩展里，要用再开',
-    bodyEn: 'Write on calm warm paper built to stay fluid across 50,000-line books. Dark themes, SSH remote builds, and submission bundlers stay quiet in Extensions until needed.',
+    titleZh: 'F11 专注写作，扩展按需开启',
+    titleEn: 'F11 focus mode, extensions on demand',
     tone: 'warm',
     mediaStem: 'demo_focus',
   },
   {
     id: 'setup',
-    tabZh: '快速起步',
+    tabZh: '快速开始',
     tabEn: 'Get Started',
-    titleZh: '挑个顺手的开局',
-    titleEn: 'Set up your workspace',
-    bodyZh: '双窗或单窗、浅色或暗色，之后随时都能在设置里切',
-    bodyEn: 'Pick your layout and appearance now—you can switch anytime in Settings.',
+    titleZh: '',
+    titleEn: '',
     tone: 'setup',
   },
 ];
@@ -136,7 +120,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
               </div>
             </div>
           </div>
-          <span class="ob-choice-name">${en ? 'Twin Floating Pages' : '单窗分栏'}</span>
+          <span class="ob-choice-name">${en ? 'Single Window' : '单窗分栏'}</span>
         </button>
       </div>
     </section>
@@ -149,7 +133,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
             <div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i><i class="ob-t-item"></i></div>
             <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i><i class="ob-w-ln w54"></i><i class="ob-w-ln w76"></i></div>
           </div>
-          <span class="ob-choice-name">${en ? 'Cool Light' : '冷白极简'}</span>
+          <span class="ob-choice-name">${en ? 'Light' : '冷白极简'}</span>
         </button>
         <button type="button" class="ob-choice-card${dark ? ' active' : ''}" data-ob-theme="dark" aria-pressed="${dark}">
           <span class="ob-choice-check">${CHECK_SVG}</span>
@@ -157,7 +141,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
             <div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i><i class="ob-t-item"></i></div>
             <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i><i class="ob-w-ln w54"></i><i class="ob-w-ln w76"></i></div>
           </div>
-          <span class="ob-choice-name">${en ? 'Cold Dark' : '冷调暗色'}</span>
+          <span class="ob-choice-name">${en ? 'Dark' : '冷调暗色'}</span>
         </button>
       </div>
     </section>
@@ -197,7 +181,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       <div class="ob-media-layer" id="ob-layer-b"><video class="ob-img" id="ob-img-b" autoplay loop muted playsinline preload="auto"></video></div>
       <div class="ob-setup-stage" id="ob-setup-stage" aria-hidden="true"></div>
     </div>
-    <div class="ob-copy" id="ob-copy"><h2 class="ob-title" id="ob-title"></h2><p class="ob-body" id="ob-body"></p></div>
+    <div class="ob-copy is-compact" id="ob-copy"><h2 class="ob-title" id="ob-title"></h2></div>
     <footer class="ob-foot">
       <button type="button" class="btn-subtle ob-skip" id="ob-skip"></button>
       <div class="ob-dots" id="ob-dots" aria-hidden="true"></div>
@@ -220,7 +204,6 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   const setupStageEl = $('#ob-setup-stage');
   const copyEl = $('#ob-copy');
   const titleEl = $('#ob-title');
-  const bodyEl = $('#ob-body');
   const skipBtn = $<HTMLButtonElement>('#ob-skip');
   const dotsEl = $('#ob-dots');
   const backBtn = $<HTMLButtonElement>('#ob-back');
@@ -402,9 +385,11 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       }
     }
 
-    titleEl.textContent = en ? step.titleEn : step.titleZh;
-    bodyEl.textContent = en ? step.bodyEn : step.bodyZh;
-    if (!instant) {
+    const titleTxt = en ? step.titleEn : step.titleZh;
+    titleEl.textContent = titleTxt;
+    copyEl.style.display = titleTxt ? '' : 'none';
+    copyEl.classList.add('is-compact');
+    if (!instant && titleTxt) {
       copyEl.classList.remove('ob-copy-anim');
       void copyEl.offsetWidth;
       copyEl.classList.add('ob-copy-anim');

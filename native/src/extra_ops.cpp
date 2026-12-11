@@ -576,7 +576,7 @@ static bool isSafeGitRef(const std::string& ref) {
 static Json runLatexdiffPipeline(const TexToolchain& tc, const std::wstring& diffExe, const std::wstring& workDir,
                                  const std::wstring& oldFile, const std::wstring& newFile, const std::vector<std::wstring>& extraFlags,
                                  const std::string& runTag, const std::string& baseName, const std::string& engine, bool tryFlatten,
-                                 const std::wstring& userDataDir = L"", bool isolateCache = false) {
+                                 const std::wstring& userDataDir = L"", bool isolateCache = false, bool en = false) {
     auto t0 = std::chrono::steady_clock::now();
     auto invokeDiff = [&](bool flatten) {
         std::vector<std::wstring> args = {L"--encoding=utf8"};
@@ -609,58 +609,58 @@ static Json runLatexdiffPipeline(const TexToolchain& tc, const std::wstring& dif
     res["pdfPath"] = c1.get("pdfPath") ? c1.get("pdfPath")->asString() : "";
     res["engine"] = eng; res["durationMs"] = (double)ms;
     res["log"] = c1.get("log") ? c1.get("log")->asString() : "";
-    if (!res["ok"].asBool()) res["error"] = c1.get("error") ? c1.get("error")->asString() : "修订稿编译失败，请查看编译日志";
+    if (!res["ok"].asBool()) res["error"] = c1.get("error") ? c1.get("error")->asString() : (en ? "Diff build failed — check compile log" : "修订稿编译失败，请查看编译日志");
     return res;
 }
 
 Json runLatexDiffBuild(const TexToolchain& tc, const std::wstring& workDir, const std::wstring& newPath,
                        const std::wstring& oldPath, const std::string& gitRef, const std::string& engine,
-                       const std::wstring& userDataDir, bool isolateCache) {
+                       const std::wstring& userDataDir, bool isolateCache, bool en) {
     std::wstring diffExe = findBinary(L"latexdiff.exe", tc.binDir);
-    if (diffExe.empty()) return errJson("未找到 latexdiff.exe");
-    if (newPath.empty()) return errJson("当前文件尚未保存");
+    if (diffExe.empty()) return errJson(en ? "latexdiff.exe not found" : "未找到 latexdiff.exe");
+    if (newPath.empty()) return errJson(en ? "Save the current file first" : "当前文件尚未保存");
     std::error_code ec;
     fs::path wDir = workDir.empty() ? fs::path(newPath).parent_path() : fs::path(workDir);
     bool usePrivate = isolateCache && !userDataDir.empty();
     fs::path cacheRoot = usePrivate ? fs::path(resolveBuildCacheDirW(wDir.wstring(), userDataDir, true)) : (wDir / L".texline-cache");
-    if (fs::exists(cacheRoot, ec) && isReparsePoint(cacheRoot)) return errJson("缓存目录安全校验未通过");
+    if (fs::exists(cacheRoot, ec) && isReparsePoint(cacheRoot)) return errJson(en ? "Cache directory security check failed" : "缓存目录安全校验未通过");
     static std::atomic<uint32_t> diffSeq{0};
     std::string runTag = "latexdiff-" + std::to_string(GetTickCount64()) + "-" + std::to_string(++diffSeq);
     fs::path diffDir = cacheRoot / utf8ToWide(runTag); fs::create_directories(diffDir, ec);
-    if (ec || isReparsePoint(diffDir)) return errJson("无法创建修订临时目录");
+    if (ec || isReparsePoint(diffDir)) return errJson(en ? "Failed to create temporary diff directory" : "无法创建修订临时目录");
 
     fs::path resolvedOld;
     if (!gitRef.empty()) {
-        if (!isSafeGitRef(gitRef)) return errJson("非法的 Git 引用名称");
+        if (!isSafeGitRef(gitRef)) return errJson(en ? "Invalid Git reference" : "非法的 Git 引用名称");
         Json rootP = runProcessArgs(L"git.exe", {L"-c", L"core.hooksPath=NUL", L"-c", L"core.fsmonitor=false", L"rev-parse", L"--show-toplevel"}, wDir.wstring(), "", 8000);
-        if (!rootP.get("ok") || !rootP.get("ok")->asBool()) return errJson("当前目录不是 Git 仓库");
+        if (!rootP.get("ok") || !rootP.get("ok")->asBool()) return errJson(en ? "Not a Git repository" : "当前目录不是 Git 仓库");
         std::string gStr = rootP.get("stdout")->asString();
         while (!gStr.empty() && (gStr.back() == '\r' || gStr.back() == '\n' || gStr.back() == ' ')) gStr.pop_back();
         fs::path gitRoot = fs::weakly_canonical(utf8ToWide(gStr), ec), rel = fs::relative(fs::weakly_canonical(fs::path(newPath), ec), gitRoot, ec);
-        if (ec || rel.empty()) return errJson("无法定位文档在 Git 仓库中的相对路径");
+        if (ec || rel.empty()) return errJson(en ? "Could not resolve file path in Git repository" : "无法定位文档在 Git 仓库中的相对路径");
         std::wstring relW = rel.wstring(); std::replace(relW.begin(), relW.end(), L'\\', L'/');
         Json showP = runProcessArgs(L"git.exe", {L"-c", L"core.hooksPath=NUL", L"-c", L"core.fsmonitor=false", L"show", utf8ToWide(gitRef) + L":" + relW}, gitRoot.wstring(), "", 15000);
-        if (!showP.get("ok") || !showP.get("ok")->asBool()) return errJson("读取 Git 历史版本失败：" + (showP.get("stderr") ? showP.get("stderr")->asString() : ""));
+        if (!showP.get("ok") || !showP.get("ok")->asBool()) return errJson((en ? "Failed reading Git revision: " : "读取 Git 历史版本失败：") + (showP.get("stderr") ? showP.get("stderr")->asString() : ""));
         resolvedOld = diffDir / L"old_snapshot.tex";
         const std::string& bytes = showP.get("stdout")->asString();
         std::ofstream ofs(resolvedOld, std::ios::binary | std::ios::trunc); ofs.write(bytes.data(), (std::streamsize)bytes.size()); ofs.flush();
-        if (!ofs.good()) return errJson("写入历史快照失败");
+        if (!ofs.good()) return errJson(en ? "Failed writing historical snapshot" : "写入历史快照失败");
     } else {
         resolvedOld = fs::path(oldPath);
-        if (oldPath.empty() || !fs::is_regular_file(resolvedOld, ec)) return errJson("指定的旧版 .tex 文件不存在");
+        if (oldPath.empty() || !fs::is_regular_file(resolvedOld, ec)) return errJson(en ? "Selected baseline .tex file does not exist" : "指定的旧版 .tex 文件不存在");
     }
-    Json res = runLatexdiffPipeline(tc, diffExe, wDir.wstring(), resolvedOld.wstring(), newPath, {}, runTag, "revision_diff", engine, gitRef.empty(), userDataDir, usePrivate);
+    Json res = runLatexdiffPipeline(tc, diffExe, wDir.wstring(), resolvedOld.wstring(), newPath, {}, runTag, "revision_diff", engine, gitRef.empty(), userDataDir, usePrivate, en);
     std::string texOut = wideToUtf8((diffDir / L"revision_diff.tex").wstring());
     res["texPath"] = texOut; res["diffTexPath"] = texOut;
     return res;
 }
 
-Json showPickImagesDialog(HWND owner) {
+Json showPickImagesDialog(HWND owner, bool en) {
     Json arr = Json::array(); IFileOpenDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg)))) return arr;
     DWORD opts = 0; dlg->GetOptions(&opts); dlg->SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST);
     COMDLG_FILTERSPEC filters[] = {{L"Images & PDF (*.png;*.jpg;*.jpeg;*.pdf)", L"*.png;*.jpg;*.jpeg;*.pdf"}, {L"All Files (*.*)", L"*.*"}};
-    dlg->SetFileTypes(2, filters); dlg->SetTitle(L"选择图片文件");
+    dlg->SetFileTypes(2, filters); dlg->SetTitle(en ? L"Select Images" : L"选择图片文件");
     if (SUCCEEDED(dlg->Show(owner))) {
         IShellItemArray* items = nullptr;
         if (SUCCEEDED(dlg->GetResults(&items)) && items) {
@@ -679,11 +679,11 @@ Json showPickImagesDialog(HWND owner) {
     dlg->Release(); return arr;
 }
 
-Json showPickFolderDialog(HWND owner, const std::wstring& title) {
+Json showPickFolderDialog(HWND owner, const std::wstring& title, bool en) {
     Json res = Json::object(); res["path"] = ""; IFileOpenDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg)))) return res;
     DWORD opts = 0; dlg->GetOptions(&opts); dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST);
-    dlg->SetTitle(title.empty() ? L"选择文件夹" : title.c_str());
+    dlg->SetTitle(title.empty() ? (en ? L"Select Folder" : L"选择文件夹") : title.c_str());
     if (SUCCEEDED(dlg->Show(owner))) {
         IShellItem* it = nullptr;
         if (SUCCEEDED(dlg->GetResult(&it)) && it) {

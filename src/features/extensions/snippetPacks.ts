@@ -1,6 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
-import type { Lang } from '../../ui/i18n';
+import { L, type Lang } from '../../ui/i18n';
 import { CompletionMode, UserSnippet, validateUserSnippet } from '../completion/completionEngine';
 
 export interface SnippetPack {
@@ -19,49 +19,54 @@ export interface SnippetPackStoreData {
   projectOverrides: Record<string, Record<string, ProjectPackOverride>>;
 }
 
-export const BUILTIN_SNIPPET_PACKS: SnippetPack[] = [
-  {
-    id: 'builtin-math-core',
-    name: '数学定理与公式包',
-    description: '定理/引理/证明、多行联立、矩阵与范数缩写',
-    enabledGlobal: true,
-    snippets: [
-      { prefix: 'thm', body: '\\begin{theorem}[${1:Title}]\\label{thm:${2:key}}\n  $3\n\\end{theorem}\n$0', description: '定理环境' },
-      { prefix: 'lem', body: '\\begin{lemma}\\label{lem:${1:key}}\n  $2\n\\end{lemma}\n$0', description: '引理环境' },
-      { prefix: 'pf', body: '\\begin{proof}\n  $1\n\\end{proof}\n$0', description: '证明环境' },
-      { prefix: 'ali', body: '\\begin{align}\\label{eq:${1:key}}\n  $2 &= $3\n\\end{align}\n$0', description: '联立方程' },
-      { prefix: 'pmat', body: '\\begin{pmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{pmatrix}$0', description: '圆括号矩阵' },
-      { prefix: 'cases', body: '\\begin{cases}\n  ${1:x}, & \\text{if } ${2:x > 0}, \\\\\n  ${3:0}, & \\text{otherwise}.\n\\end{cases}$0', description: '分段函数' },
-      { prefix: 'norm', body: '\\left\\| ${1:${TM_SELECTED_TEXT}} \\right\\|_{${2:2}}$0', description: '范数' },
-      { prefix: 'ip', body: '\\langle ${1:u}, ${2:v} \\rangle$0', description: '内积' },
-    ],
-  },
-  {
-    id: 'builtin-physics-q',
-    name: '物理与量子记号包',
-    description: '狄拉克记号、偏导、全导与求值竖线',
-    enabledGlobal: true,
-    snippets: [
-      { prefix: 'bra', body: '\\langle ${1:\\psi} |$0', description: '左矢 bra' },
-      { prefix: 'ket', body: '| ${1:\\psi} \\rangle$0', description: '右矢 ket' },
-      { prefix: 'braket', body: '\\langle ${1:\\phi} | ${2:\\psi} \\rangle$0', description: '内积 braket' },
-      { prefix: 'pdv', body: '\\frac{\\partial ${1:f}}{\\partial ${2:x}}$0', description: '一阶偏导' },
-      { prefix: 'dv', body: '\\frac{\\mathrm{d}${1:y}}{\\mathrm{d}${2:x}}$0', description: '全导数' },
-      { prefix: 'eval', body: '\\left. ${1:${TM_SELECTED_TEXT}} \\right|_{${2:0}}^{${3:1}}$0', description: '上下限求值' },
-    ],
-  },
-  {
-    id: 'builtin-paper-fig',
-    name: '论文插图与表格包',
-    description: '插图、双子图与三线表骨架',
-    enabledGlobal: true,
-    snippets: [
-      { prefix: 'fig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=${1:0.78}\\linewidth]{${2:figures/fig1}}\n  \\caption{${3:Caption}}\n  \\label{fig:${4:key}}\n\\end{figure}\n$0', description: '单图环境' },
-      { prefix: 'subfig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${1:figures/a}}\n    \\caption{${2:Sub A}}\n  \\end{subfigure}\\hfill\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${3:figures/b}}\n    \\caption{${4:Sub B}}\n  \\end{subfigure}\n  \\caption{${5:Main caption}}\n  \\label{fig:${6:key}}\n\\end{figure}\n$0', description: '双子图环境' },
-      { prefix: 'tbl', body: '\\begin{table}[htbp]\n  \\centering\n  \\caption{${1:Table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcc}}\n    \\toprule\n    ${4:Method} & ${5:Metric 1} & ${6:Metric 2} \\\\\n    \\midrule\n    $7 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n$0', description: 'booktabs 三线表' },
-    ],
-  },
-];
+export function getBuiltinSnippetPacks(lang?: Lang): SnippetPack[] {
+  const en = lang ? lang === 'en' : L('zh', 'en') === 'en';
+  return [
+    {
+      id: 'builtin-math-core',
+      name: en ? 'Math Theorems & Equations' : '数学定理与公式包',
+      description: en ? 'Theorems, lemmas, proofs, aligned equations, matrices, and norms' : '定理/引理/证明、多行联立、矩阵与范数缩写',
+      enabledGlobal: true,
+      snippets: [
+        { prefix: 'thm', body: '\\begin{theorem}[${1:Title}]\\label{thm:${2:key}}\n  $3\n\\end{theorem}\n$0', description: en ? 'Theorem' : '定理环境' },
+        { prefix: 'lem', body: '\\begin{lemma}\\label{lem:${1:key}}\n  $2\n\\end{lemma}\n$0', description: en ? 'Lemma' : '引理环境' },
+        { prefix: 'pf', body: '\\begin{proof}\n  $1\n\\end{proof}\n$0', description: en ? 'Proof' : '证明环境' },
+        { prefix: 'ali', body: '\\begin{align}\\label{eq:${1:key}}\n  $2 &= $3\n\\end{align}\n$0', description: en ? 'Aligned equations' : '联立方程' },
+        { prefix: 'pmat', body: '\\begin{pmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{pmatrix}$0', description: en ? 'Parenthesized matrix' : '圆括号矩阵' },
+        { prefix: 'cases', body: '\\begin{cases}\n  ${1:x}, & \\text{if } ${2:x > 0}, \\\\\n  ${3:0}, & \\text{otherwise}.\n\\end{cases}$0', description: en ? 'Piecewise cases' : '分段函数' },
+        { prefix: 'norm', body: '\\left\\| ${1:${TM_SELECTED_TEXT}} \\right\\|_{${2:2}}$0', description: en ? 'Norm' : '范数' },
+        { prefix: 'ip', body: '\\langle ${1:u}, ${2:v} \\rangle$0', description: en ? 'Inner product' : '内积' },
+      ],
+    },
+    {
+      id: 'builtin-physics-q',
+      name: en ? 'Physics & Quantum Notation' : '物理与量子记号包',
+      description: en ? 'Dirac bra-ket, partial/total derivatives, and evaluation bars' : '狄拉克记号、偏导、全导与求值竖线',
+      enabledGlobal: true,
+      snippets: [
+        { prefix: 'bra', body: '\\langle ${1:\\psi} |$0', description: en ? 'Bra vector' : '左矢 bra' },
+        { prefix: 'ket', body: '| ${1:\\psi} \\rangle$0', description: en ? 'Ket vector' : '右矢 ket' },
+        { prefix: 'braket', body: '\\langle ${1:\\phi} | ${2:\\psi} \\rangle$0', description: en ? 'Bra-ket inner product' : '内积 braket' },
+        { prefix: 'pdv', body: '\\frac{\\partial ${1:f}}{\\partial ${2:x}}$0', description: en ? 'Partial derivative' : '一阶偏导' },
+        { prefix: 'dv', body: '\\frac{\\mathrm{d}${1:y}}{\\mathrm{d}${2:x}}$0', description: en ? 'Total derivative' : '全导数' },
+        { prefix: 'eval', body: '\\left. ${1:${TM_SELECTED_TEXT}} \\right|_{${2:0}}^{${3:1}}$0', description: en ? 'Evaluation bar' : '上下限求值' },
+      ],
+    },
+    {
+      id: 'builtin-paper-fig',
+      name: en ? 'Figures & Booktabs Tables' : '论文插图与表格包',
+      description: en ? 'Single figure, two-column subfigures, and booktabs table' : '插图、双子图与三线表骨架',
+      enabledGlobal: true,
+      snippets: [
+        { prefix: 'fig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=${1:0.78}\\linewidth]{${2:figures/fig1}}\n  \\caption{${3:Caption}}\n  \\label{fig:${4:key}}\n\\end{figure}\n$0', description: en ? 'Figure' : '单图环境' },
+        { prefix: 'subfig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${1:figures/a}}\n    \\caption{${2:Sub A}}\n  \\end{subfigure}\\hfill\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${3:figures/b}}\n    \\caption{${4:Sub B}}\n  \\end{subfigure}\n  \\caption{${5:Main caption}}\n  \\label{fig:${6:key}}\n\\end{figure}\n$0', description: en ? 'Two subfigures' : '双子图环境' },
+        { prefix: 'tbl', body: '\\begin{table}[htbp]\n  \\centering\n  \\caption{${1:Table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcc}}\n    \\toprule\n    ${4:Method} & ${5:Metric 1} & ${6:Metric 2} \\\\\n    \\midrule\n    $7 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n$0', description: en ? 'Booktabs table' : 'booktabs 三线表' },
+      ],
+    },
+  ];
+}
+
+export const BUILTIN_SNIPPET_PACKS: SnippetPack[] = getBuiltinSnippetPacks('zh');
 
 export function normalizeProjectDirKey(docDir: string): string {
   return docDir.trim().replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
@@ -121,10 +126,10 @@ function stripJsoncComments(raw: string): string {
   return out.replace(/,\s*([}\]])/g, '$1');
 }
 
-export function parseImportedSnippetPackJson(rawJson: string, fallbackName = '导入片段包'): { ok: boolean; packs: SnippetPack[]; error?: string } {
+export function parseImportedSnippetPackJson(rawJson: string, fallbackName = L('导入片段包', 'Imported Pack')): { ok: boolean; packs: SnippetPack[]; error?: string } {
   let parsed: any;
-  try { parsed = JSON.parse(stripJsoncComments(rawJson)); } catch { return { ok: false, packs: [], error: 'JSON 解析失败' }; }
-  if (!parsed || typeof parsed !== 'object') return { ok: false, packs: [], error: '格式无效' };
+  try { parsed = JSON.parse(stripJsoncComments(rawJson)); } catch { return { ok: false, packs: [], error: L('JSON 解析失败', 'Invalid JSON') }; }
+  if (!parsed || typeof parsed !== 'object') return { ok: false, packs: [], error: L('格式无效', 'Invalid format') };
 
   const packs: SnippetPack[] = [];
   if (Array.isArray(parsed)) {
@@ -171,7 +176,7 @@ export function parseImportedSnippetPackJson(rawJson: string, fallbackName = '�
       packs.push({ id: sanitizePackId('', fallbackName), name: fallbackName.slice(0, 60), enabledGlobal: true, snippets });
     }
   }
-  if (!packs.length) return { ok: false, packs: [], error: '未识别到有效的代码片段条目' };
+  if (!packs.length) return { ok: false, packs: [], error: L('未识别到有效的代码片段条目', 'No valid snippet entries found') };
   return { ok: true, packs };
 }
 
@@ -224,7 +229,7 @@ export async function loadSnippetPackStore(): Promise<{ ok: boolean; data: Snipp
       if (!p || typeof p !== 'object' || !Array.isArray(p.snippets)) continue;
       const snippets = normalizeSnippetList(p.snippets);
       if (!snippets.length) continue;
-      const name = typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 60) : '片段包';
+      const name = typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 60) : L('片段包', 'Snippet Pack');
       packs.push({
         id: sanitizePackId(typeof p.id === 'string' ? p.id : '', name),
         name,
@@ -265,7 +270,7 @@ export async function loadProjectLocalSnippetPacks(docDir: string): Promise<Snip
   if (!bridge.isNative || !docDir) return [];
   const res = await bridge.invoke<{ exists?: boolean; ok?: boolean; content?: string }>('project.readLocalSnippets', { docDir }).catch(() => null);
   if (!res?.exists || !res?.ok || !res.content) return [];
-  const parsed = parseImportedSnippetPackJson(res.content, '项目共享片段');
+  const parsed = parseImportedSnippetPackJson(res.content, L('项目共享片段', 'Project Snippets'));
   return parsed.ok ? parsed.packs : [];
 }
 
@@ -278,6 +283,7 @@ export function openSnippetPacksModal(opts: {
   onToast: (msg: string) => void;
 }): void {
   const en = opts.lang === 'en';
+  const builtinPacks = getBuiltinSnippetPacks(opts.lang);
   const dirKey = opts.docDir ? normalizeProjectDirKey(opts.docDir) : '';
   let store: SnippetPackStoreData = { version: 1, packs: [], projectOverrides: {} };
   let loadedSha = '__ABSENT__';
@@ -296,7 +302,7 @@ export function openSnippetPacksModal(opts: {
       <div id="sp-list" style="display:flex;flex-direction:column;gap:7px;max-height:290px;overflow-y:auto;margin-bottom:12px"></div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <select id="sp-builtin-sel" class="settings-select" style="flex:1 1 200px">
-          ${BUILTIN_SNIPPET_PACKS.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${p.snippets.length})</option>`).join('')}
+          ${builtinPacks.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${p.snippets.length})</option>`).join('')}
         </select>
         <button type="button" class="btn-subtle" id="sp-add-builtin" disabled>${en ? 'Add Built-In Pack' : '导入内置包'}</button>
         <button type="button" class="btn-subtle" id="sp-import-json" disabled>${en ? 'Import .json…' : '导入 .json…'}</button>
@@ -407,7 +413,7 @@ export function openSnippetPacksModal(opts: {
   addBuiltinBtn.addEventListener('click', () => {
     if (!loaded) return;
     errEl.textContent = '';
-    const tpl = BUILTIN_SNIPPET_PACKS.find((p) => p.id === builtinSel.value);
+    const tpl = builtinPacks.find((p) => p.id === builtinSel.value);
     if (!tpl) return;
     if (store.packs.some((p) => p.id === tpl.id)) {
       errEl.textContent = en ? 'Pack already imported' : '该内置片段包已在列表中';

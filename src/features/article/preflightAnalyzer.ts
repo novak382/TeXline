@@ -1,3 +1,5 @@
+import { L } from '../../ui/i18n';
+
 export type PreflightSeverity = 'error' | 'warning' | 'info';
 export type PreflightCategory = 'ref' | 'cite' | 'env' | 'math' | 'typography' | 'figure';
 export interface PreflightFix { label: string; from: number; to: number; replacement: string; expectedOriginal: string; }
@@ -101,9 +103,9 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
         else if (base === 'tikzpicture' || base === 'axis' || base === 'pgfpicture') inTikzEnv = Math.max(0, inTikzEnv - 1);
         let mi = -1;
         for (let s = envStack.length - 1; s >= 0; s--) if (envStack[s].name === name) { mi = s; break; }
-        if (mi === -1) push({ severity: 'error', category: 'env', line: ln, title: `多余的 \\end{${name}}`, detail: `未找到对应的 \\begin{${name}}` });
+        if (mi === -1) push({ severity: 'error', category: 'env', line: ln, title: L(`多余的 \\end{${name}}`, `Extra \\end{${name}}`), detail: L(`未找到对应的 \\begin{${name}}`, `No matching \\begin{${name}}`) });
         else {
-          while (envStack.length - 1 > mi) { const u = envStack.pop()!; push({ severity: 'error', category: 'env', line: u.line, title: `未闭合的 \\begin{${u.name}}`, detail: `在第 ${ln} 行闭合 ${name} 前未闭合` }); }
+          while (envStack.length - 1 > mi) { const u = envStack.pop()!; push({ severity: 'error', category: 'env', line: u.line, title: L(`未闭合的 \\begin{${u.name}}`, `Unclosed \\begin{${u.name}}`), detail: L(`在第 ${ln} 行闭合 ${name} 前未闭合`, `Not closed before \\end{${name}} on line ${ln}`) }); }
           envStack.pop();
         }
       }
@@ -150,11 +152,11 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
       let om: RegExpExecArray | null;
       while ((om = BARE_OP_RE.exec(masked)) !== null) {
         const op = om[1], from = lineOff + mr.start + om.index;
-        push({ severity: 'warning', category: 'math', line: ln, title: `算子未转义：${op}`, detail: `建议写作 \\${op}`, fix: { label: `改为 \\${op}`, from, to: from + op.length, replacement: `\\${op}`, expectedOriginal: op } });
+        push({ severity: 'warning', category: 'math', line: ln, title: L(`算子未转义：${op}`, `Unescaped operator: ${op}`), detail: L(`建议写作 \\${op}`, `Use \\${op}`), fix: { label: L(`改为 \\${op}`, `Use \\${op}`), from, to: from + op.length, replacement: `\\${op}`, expectedOriginal: op } });
       }
       if (CJK_RE.test(masked)) {
-        const sample = masked.match(/[\u4e00-\u9fff\u3400-\u4dbf]+/)?.[0] || '中文';
-        push({ severity: 'warning', category: 'math', line: ln, title: `公式内裸中文：${sample}`, detail: `建议包裹为 \\text{${sample}}` });
+        const sample = masked.match(/[\u4e00-\u9fff\u3400-\u4dbf]+/)?.[0] || L('中文', 'CJK');
+        push({ severity: 'warning', category: 'math', line: ln, title: L(`公式内裸中文：${sample}`, `Bare CJK text in math: ${sample}`), detail: L(`建议包裹为 \\text{${sample}}`, `Wrap with \\text{${sample}}`) });
       }
     }
 
@@ -170,7 +172,7 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
         if (orig.length < 2 || orig[0] !== '"' || orig[orig.length - 1] !== '"') continue;
         const inner = orig.slice(1, -1);
         if (inner.includes('$') || inner.includes('\\')) continue;
-        push({ severity: 'warning', category: 'typography', line: ln, title: `直引号 "${inner.slice(0, 28)}"`, detail: `建议使用 \`\`...''`, fix: { label: `改为 \`\`...''`, from: lineOff + qs, to: lineOff + qe, replacement: `\`\`${inner}''`, expectedOriginal: orig } });
+        push({ severity: 'warning', category: 'typography', line: ln, title: L(`直引号 "${inner.slice(0, 28)}"`, `Straight quotes "${inner.slice(0, 28)}"`), detail: L(`建议使用 \`\`...''`, `Use \`\`...''`), fix: { label: L(`改为 \`\`...''`, `Use \`\`...''`), from: lineOff + qs, to: lineOff + qe, replacement: `\`\`${inner}''`, expectedOriginal: orig } });
       }
     }
 
@@ -181,14 +183,14 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
     englishWords += (stripped.replace(CJK_GLOBAL_RE, ' ').match(/[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g) || []).length;
   }
 
-  for (const u of envStack) push({ severity: 'error', category: 'env', line: u.line, title: `未闭合的 \\begin{${u.name}}`, detail: '至文末未闭合' });
+  for (const u of envStack) push({ severity: 'error', category: 'env', line: u.line, title: L(`未闭合的 \\begin{${u.name}}`, `Unclosed \\begin{${u.name}}`), detail: L('至文末未闭合', 'Still open at end of document') });
   const usedLabels = new Set<string>();
-  for (const r of refUsages) { usedLabels.add(r.key); if (!definedLabels.has(r.key)) push({ severity: 'error', category: 'ref', line: r.line, title: `未定义引用 \\ref{${r.key}}`, detail: `未找到 \\label{${r.key}}` }); }
-  for (const [k, ln] of definedLabels) if (ln > 0 && !usedLabels.has(k)) push({ severity: 'info', category: 'ref', line: ln, title: `未使用的标签 \\label{${k}}`, detail: '未被引用' });
+  for (const r of refUsages) { usedLabels.add(r.key); if (!definedLabels.has(r.key)) push({ severity: 'error', category: 'ref', line: r.line, title: L(`未定义引用 \\ref{${r.key}}`, `Undefined reference \\ref{${r.key}}`), detail: L(`未找到 \\label{${r.key}}`, `\\label{${r.key}} not found`) }); }
+  for (const [k, ln] of definedLabels) if (ln > 0 && !usedLabels.has(k)) push({ severity: 'info', category: 'ref', line: ln, title: L(`未使用的标签 \\label{${k}}`, `Unused label \\label{${k}}`), detail: L('未被引用', 'Never referenced') });
 
   const allBibKeys = new Set<string>([...(input.bibKeys || []), ...extraBibItems]), uniqueCited = new Set<string>();
   const canCheckCites = Boolean(input.hasBibFile) || allBibKeys.size > 0;
-  for (const c of citeUsages) { uniqueCited.add(c.key); if (canCheckCites && !allBibKeys.has(c.key)) push({ severity: 'error', category: 'cite', line: c.line, title: `未定义文献 \\cite{${c.key}}`, detail: `文献库中未找到 "${c.key}"` }); }
+  for (const c of citeUsages) { uniqueCited.add(c.key); if (canCheckCites && !allBibKeys.has(c.key)) push({ severity: 'error', category: 'cite', line: c.line, title: L(`未定义文献 \\cite{${c.key}}`, `Undefined citation \\cite{${c.key}}`), detail: L(`文献库中未找到 "${c.key}"`, `"${c.key}" not found in bibliography`) }); }
 
   if (input.projectFigures) {
     const canon = input.projectFigures.map(normFig), exact = new Set(canon), stems = new Set(canon.map(stripExt)), matched = new Set<string>();
@@ -198,13 +200,13 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
         const pref = gp ? (gp.endsWith('/') ? gp : `${gp}/`).replace(/^\.\//, '').toLowerCase() : '', cand = `${pref}${rn}`, cs = stripExt(cand);
         if (exact.has(cand) || stems.has(cs)) { found = true; matched.add(cand); matched.add(cs); break; }
       }
-      if (!found && !rn.includes('\\')) push({ severity: 'error', category: 'figure', line: inc.line, title: `缺失图片：${inc.raw}`, detail: '未在项目目录中找到' });
+      if (!found && !rn.includes('\\')) push({ severity: 'error', category: 'figure', line: inc.line, title: L(`缺失图片：${inc.raw}`, `Missing figure: ${inc.raw}`), detail: L('未在项目目录中找到', 'Not found in project directory') });
     }
     for (const f of canon) {
       if (!f.startsWith('figures/')) continue;
       const base = f.slice(8);
       if (!matched.has(f) && !matched.has(stripExt(f)) && !matched.has(base) && !matched.has(stripExt(base))) {
-        push({ severity: 'info', category: 'figure', line: 1, title: `未使用的图片：${f}`, detail: '未被 \\includegraphics 引用' });
+        push({ severity: 'info', category: 'figure', line: 1, title: L(`未使用的图片：${f}`, `Unused figure: ${f}`), detail: L('未被 \\includegraphics 引用', 'Not referenced by \\includegraphics') });
       }
     }
   }

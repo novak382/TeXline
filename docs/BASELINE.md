@@ -1,5 +1,17 @@
 # 最近版本与验证基线
 
+## 2026-12-11 2.0.0 正式版（全应用英文化零中文泄漏 + 固定查阅单行排版 + 极简入门指南，已安装）
+
+系统排查并修复英文界面下散落在各工作台、弹窗、补全引擎、状态栏和原生对话框里的中文残留，同时按「少写字、让界面说话」原则进一步极简化入门指南文案：
+
+- **全仓英文化补齐与动态切换同步（[i18n.ts](../src/ui/i18n.ts)、[main.ts](../src/main.ts)、[pinnedRefPanel.ts](../src/features/article/pinnedRefPanel.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)、[main.cpp](../native/src/main.cpp)、[extra_ops.cpp](../native/src/extra_ops.cpp) 等 28 个文件）：**
+  - 在 `i18n.ts` 新增 `isEnUi()` / `L(zh, en)` 并在 `main.ts` 切换语言时同步更新 `document.documentElement.lang`、固定查阅栏、底栏状态历史消息（`setStatus`）、行号、字数徽章、隐藏状态按钮与审阅标签，消除切换语言后旧中文文本滞留；
+  - 完整本地化全部懒加载模块与扩展：Beamer 模式与逐步动画工作台（`beamerMode.ts` / `beamerParser.ts` / `overlayWorkbench.ts`）、可视化对象工作台（`tableEditor.ts` / `formulaEditor.ts` / `figureLayout.ts` / `tikzWorkbench.ts`）、协作与管理弹窗（`gitModal.ts` / `bibModal.ts` / `latexdiffModal.ts` / `envDiagModal.ts` / `projectFilesModal.ts` / `templatesModal.ts` / `collabDrawer.ts`）、稿件检查与文章结构（`preflightAnalyzer.ts` / `articleManager.ts` / `latexEditor.ts` / `annotationManager.ts`）、智能补全与代码片段（`completionEngine.ts` / `snippetModal.ts` / `snippetPacks.ts` / `customCommandsModal.ts` / `wordCount.ts`）以及原生 Win32 文件/目录选择器、PDF 窗标题与 `latexdiff` 报错（`main.cpp` / `extra_ops.cpp`）；
+  - 修复固定查阅栏在英文模式下仍显示中文且「转到源码 / 关闭」折成两行的问题：英文改为 `Ref · ...` 与 `Source / Close`，并加 `white-space: nowrap; flex-shrink: 0` 保证单行对齐（实测按钮高度 `24px`）。
+- **入门指南极简化与术语修正（[onboardingModal.ts](../src/ui/onboardingModal.ts)）：**
+  - 尾页标签由「快速起步」改为「快速开始」，彻底移除 1–6 页副标题说明段落与尾页底部重复标题/副标题，第 1–6 页仅保留单行短标题配 1080p 演示视频，第 7 页由布局与外观缩略卡直接表达。
+- **验收、安装与体积：** 经静态全仓中文泄漏/中文句号扫描（UI 零中文句号）与 150% DPI 隔离隐藏桌面 **25 项完整回归**（含新增 `englishUiZeroLeak` 回归守卫：`allEnglishCleanOk = true`、`chromeNoCjk = true`、`pinEnOk = true`、`pinJumpHeightPx = pinCloseHeightPx = 24`、`settingsEnNoCjk = true`、`obEnNoCjk = true`，以及表格/公式/多图/Git/文献/模板/项目文件/环境诊断/修订对比/代码片段 10 个懒加载弹窗全部 `ok: true, leak: ""`；`onboardingGuide` 中 `setupTabRenamedOk = true`、`noSecondaryBodyOk = true`；其余 24 项回归全部通过，并目检中英引导、暗色尾页、英文固定查阅与英文扩展设置截图；隐藏桌面未替代物理鼠标、真实输入法、前台 DWM 合成与系统原生文件弹窗实机交互）。已原子安装至 `D:\TeXworks-Research\TeXline.exe`（5,812,101 字节，SHA-256 `8A8F2B8534CD9BB623039ECA09B263352630035C96EA787E67CA9AD6C89BA18F`，335 份 `dist/` 资源逐文件 SHA-256 校验一致，未新增快捷方式；回退备份保留于 `D:\TeXworks-Research\validation\v222-i18n-20261211-165427\installed-before`；项目目录实测 **0.286 GB**）。
+
 ## 2026-12-11 2.0.0 正式版（6+1 步动态实录入门指南 + 现代化动效交互 + 工作台细节修复，已安装）
 
 全面翻新首次进入与菜单「入门指南」，以 2.0.0 真机隔离隐藏桌面实录的 12 份 24-bit 高帧率动态 WebP 取代旧版静态配图，同步重构引导弹窗动效与地道中英双语文案，并顺手修复实拍暴露的三处界面细节：

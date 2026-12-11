@@ -2,6 +2,7 @@ import { EditorSelection, Transaction, StateEffect, StateField } from '@codemirr
 import { EditorView, Decoration, DecorationSet } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { bridge } from '../../bridge/nativeBridge';
+import { isEnUi, L } from '../../ui/i18n';
 
 export type CompletionMode = 'off' | 'manual' | 'auto';
 export interface UserSnippet { prefix: string; body: string; description?: string; }
@@ -13,29 +14,29 @@ interface ParsedStop { index: number; from: number; to: number; defaultText: str
 interface ActiveSnippetGroup { index: number; ranges: { from: number; to: number }[]; }
 interface ActiveSnippetSession { groups: ActiveSnippetGroup[]; currentPos: number; suppressMirror: boolean; }
 
-const BUILTIN_COMMANDS: { cmd: string; snippet?: string; detail: string }[] = [
-  ['\\frac', '分式', '\\frac{${1}}{${2}}$0'], ['\\sqrt', '平方根', '\\sqrt{${1}}$0'],
-  ['\\sum', '求和', '\\sum_{${1:i=1}}^{${2:n}}$0'], ['\\prod', '连乘', '\\prod_{${1:i=1}}^{${2:n}}$0'],
-  ['\\int', '积分', '\\int_{${1}}^{${2}}$0'], ['\\lim', '极限', '\\lim_{${1:n \\to \\infty}}$0'],
-  ['\\begin', '环境块', '\\begin{${1:align}}\n  $2\n\\end{$1}$0'], ['\\section', '一级节', '\\section{${1}}$0'],
-  ['\\subsection', '二级节', '\\subsection{${1}}$0'], ['\\subsubsection', '三级节', '\\subsubsection{${1}}$0'],
-  ['\\textbf', '粗体', '\\textbf{${1}}$0'], ['\\textit', '斜体', '\\textit{${1}}$0'], ['\\emph', '强调', '\\emph{${1}}$0'],
-  ['\\texttt', '等宽', '\\texttt{${1}}$0'], ['\\mathbb', '黑板粗体', '\\mathbb{${1:R}}$0'], ['\\mathcal', '花体字母', '\\mathcal{${1:M}}$0'],
-  ['\\mathrm', '正体数学', '\\mathrm{${1}}$0'], ['\\operatorname', '算子名', '\\operatorname{${1}}$0'],
-  ['\\label', '标签', '\\label{${1}}$0'], ['\\ref', '交叉引用', '\\ref{${1}}$0'], ['\\eqref', '公式引用', '\\eqref{${1}}$0'],
-  ['\\cite', '文献引用', '\\cite{${1}}$0'], ['\\left', '自适应括号', '\\left(${1}\\right)$0'],
-  ['\\usepackage', '宏包', '\\usepackage{${1}}$0'], ['\\includegraphics', '插图', '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
-  ['\\le', '≤'], ['\\ge', '≥'], ['\\neq', '≠'], ['\\approx', '≈'], ['\\equiv', '≡'], ['\\in', '∈'], ['\\notin', '∉'],
-  ['\\subset', '⊂'], ['\\subseteq', '⊆'], ['\\cup', '∪'], ['\\cap', '∩'], ['\\to', '→'], ['\\mapsto', '↦'],
-  ['\\implies', '⇒'], ['\\iff', '⇔'], ['\\forall', '∀'], ['\\exists', '∃'], ['\\infty', '∞'], ['\\partial', '∂'],
-  ['\\nabla', '∇'], ['\\cdot', '·'], ['\\times', '×'], ['\\otimes', '⊗'], ['\\oplus', '⊕'], ['\\bigl', '大左括号'], ['\\bigr', '大右括号'],
-  ['\\alpha', 'α'], ['\\beta', 'β'], ['\\gamma', 'γ'], ['\\delta', 'δ'], ['\\epsilon', 'ε'], ['\\varepsilon', 'ε'],
-  ['\\zeta', 'ζ'], ['\\eta', 'η'], ['\\theta', 'θ'], ['\\lambda', 'λ'], ['\\mu', 'μ'], ['\\nu', 'ν'], ['\\xi', 'ξ'],
-  ['\\pi', 'π'], ['\\rho', 'ρ'], ['\\sigma', 'σ'], ['\\tau', 'τ'], ['\\phi', 'φ'], ['\\varphi', 'φ'], ['\\psi', 'ψ'], ['\\omega', 'ω'],
-  ['\\Gamma', 'Γ'], ['\\Delta', 'Δ'], ['\\Theta', 'Θ'], ['\\Lambda', 'Λ'], ['\\Sigma', 'Σ'], ['\\Omega', 'Ω'],
-  ['\\det', '行列式'], ['\\log', '对数'], ['\\exp', '指数'], ['\\sin', '正弦'], ['\\cos', '余弦'], ['\\min', '最小'],
-  ['\\max', '最大'], ['\\sup', '上确界'], ['\\inf', '下确界'], ['\\arg', '幅角'], ['\\dim', '维数'], ['\\ker', '核'],
-].map(([cmd, detail, snippet]) => ({ cmd, detail, snippet }));
+const BUILTIN_COMMANDS: { cmd: string; snippet?: string; detailZh: string; detailEn: string }[] = [
+  ['\\frac', '分式', 'Fraction', '\\frac{${1}}{${2}}$0'], ['\\sqrt', '平方根', 'Square root', '\\sqrt{${1}}$0'],
+  ['\\sum', '求和', 'Sum', '\\sum_{${1:i=1}}^{${2:n}}$0'], ['\\prod', '连乘', 'Product', '\\prod_{${1:i=1}}^{${2:n}}$0'],
+  ['\\int', '积分', 'Integral', '\\int_{${1}}^{${2}}$0'], ['\\lim', '极限', 'Limit', '\\lim_{${1:n \\to \\infty}}$0'],
+  ['\\begin', '环境块', 'Environment', '\\begin{${1:align}}\n  $2\n\\end{$1}$0'], ['\\section', '一级节', 'Section', '\\section{${1}}$0'],
+  ['\\subsection', '二级节', 'Subsection', '\\subsection{${1}}$0'], ['\\subsubsection', '三级节', 'Subsubsection', '\\subsubsection{${1}}$0'],
+  ['\\textbf', '粗体', 'Bold', '\\textbf{${1}}$0'], ['\\textit', '斜体', 'Italic', '\\textit{${1}}$0'], ['\\emph', '强调', 'Emphasis', '\\emph{${1}}$0'],
+  ['\\texttt', '等宽', 'Monospace', '\\texttt{${1}}$0'], ['\\mathbb', '黑板粗体', 'Blackboard bold', '\\mathbb{${1:R}}$0'], ['\\mathcal', '花体字母', 'Calligraphic', '\\mathcal{${1:M}}$0'],
+  ['\\mathrm', '正体数学', 'Upright math', '\\mathrm{${1}}$0'], ['\\operatorname', '算子名', 'Operator name', '\\operatorname{${1}}$0'],
+  ['\\label', '标签', 'Label', '\\label{${1}}$0'], ['\\ref', '交叉引用', 'Reference', '\\ref{${1}}$0'], ['\\eqref', '公式引用', 'Equation ref', '\\eqref{${1}}$0'],
+  ['\\cite', '文献引用', 'Citation', '\\cite{${1}}$0'], ['\\left', '自适应括号', 'Auto-sized delimiters', '\\left(${1}\\right)$0'],
+  ['\\usepackage', '宏包', 'Package', '\\usepackage{${1}}$0'], ['\\includegraphics', '插图', 'Include image', '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
+  ['\\le', '≤', '≤'], ['\\ge', '≥', '≥'], ['\\neq', '≠', '≠'], ['\\approx', '≈', '≈'], ['\\equiv', '≡', '≡'], ['\\in', '∈', '∈'], ['\\notin', '∉', '∉'],
+  ['\\subset', '⊂', '⊂'], ['\\subseteq', '⊆', '⊆'], ['\\cup', '∪', '∪'], ['\\cap', '∩', '∩'], ['\\to', '→', '→'], ['\\mapsto', '↦', '↦'],
+  ['\\implies', '⇒', '⇒'], ['\\iff', '⇔', '⇔'], ['\\forall', '∀', '∀'], ['\\exists', '∃', '∃'], ['\\infty', '∞', '∞'], ['\\partial', '∂', '∂'],
+  ['\\nabla', '∇', '∇'], ['\\cdot', '·', '·'], ['\\times', '×', '×'], ['\\otimes', '⊗', '⊗'], ['\\oplus', '⊕', '⊕'], ['\\bigl', '大左括号', 'Big left'], ['\\bigr', '大右括号', 'Big right'],
+  ['\\alpha', 'α', 'α'], ['\\beta', 'β', 'β'], ['\\gamma', 'γ', 'γ'], ['\\delta', 'δ', 'δ'], ['\\epsilon', 'ε', 'ε'], ['\\varepsilon', 'ε', 'ε'],
+  ['\\zeta', 'ζ', 'ζ'], ['\\eta', 'η', 'η'], ['\\theta', 'θ', 'θ'], ['\\lambda', 'λ', 'λ'], ['\\mu', 'μ', 'μ'], ['\\nu', 'ν', 'ν'], ['\\xi', 'ξ', 'ξ'],
+  ['\\pi', 'π', 'π'], ['\\rho', 'ρ', 'ρ'], ['\\sigma', 'σ', 'σ'], ['\\tau', 'τ', 'τ'], ['\\phi', 'φ', 'φ'], ['\\varphi', 'φ', 'φ'], ['\\psi', 'ψ', 'ψ'], ['\\omega', 'ω', 'ω'],
+  ['\\Gamma', 'Γ', 'Γ'], ['\\Delta', 'Δ', 'Δ'], ['\\Theta', 'Θ', 'Θ'], ['\\Lambda', 'Λ', 'Λ'], ['\\Sigma', 'Σ', 'Σ'], ['\\Omega', 'Ω', 'Ω'],
+  ['\\det', '行列式', 'det'], ['\\log', '对数', 'log'], ['\\exp', '指数', 'exp'], ['\\sin', '正弦', 'sin'], ['\\cos', '余弦', 'cos'], ['\\min', '最小', 'min'],
+  ['\\max', '最大', 'max'], ['\\sup', '上确界', 'sup'], ['\\inf', '下确界', 'inf'], ['\\arg', '幅角', 'arg'], ['\\dim', '维数', 'dim'], ['\\ker', '核', 'ker'],
+].map(([cmd, detailZh, detailEn, snippet]) => ({ cmd, detailZh, detailEn, snippet }));
 
 const BUILTIN_ENVS = 'align align* equation equation* gather gather* multline theorem lemma proposition corollary definition remark proof example itemize enumerate description figure table tabular frame columns column pmatrix bmatrix Bmatrix vmatrix Vmatrix cases aligned tikzpicture abstract'.split(' ');
 
@@ -60,15 +61,15 @@ export const snippetHighlightField = StateField.define<DecorationSet>({
 
 export function validateUserSnippet(s: UserSnippet, existingPrefixes: Set<string>): string | null {
   const prefix = s.prefix.trim();
-  if (!prefix || prefix.length > 64) return '前缀须为 1–64 个字符，例如 ff 或 \\myresult';
-  if (/\s/.test(prefix)) return '前缀不能包含空白字符';
-  if (existingPrefixes.has(prefix)) return `前缀 “${prefix}” 已存在`;
-  if (!s.body) return '请填写片段内容';
-  if (s.body.length > 16384) return '片段不得超过 16384 个字符';
-  if ((s.description || '').length > 200) return '说明最多 200 个字符';
+  if (!prefix || prefix.length > 64) return L('前缀须为 1–64 个字符，例如 ff 或 \\myresult', 'Prefix must be 1–64 characters, e.g. ff or \\myresult');
+  if (/\s/.test(prefix)) return L('前缀不能包含空白字符', 'Prefix cannot contain whitespace');
+  if (existingPrefixes.has(prefix)) return L(`前缀 “${prefix}” 已存在`, `Prefix "${prefix}" already exists`);
+  if (!s.body) return L('请填写片段内容', 'Enter snippet body');
+  if (s.body.length > 16384) return L('片段不得超过 16384 个字符', 'Snippet body cannot exceed 16384 characters');
+  if ((s.description || '').length > 200) return L('说明最多 200 个字符', 'Description cannot exceed 200 characters');
   for (const m of s.body.matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g)) {
     const name = m[1] || m[2];
-    if (name !== 'TM_SELECTED_TEXT') return `不支持的变量 $${name}，仅支持数字字段与 TM_SELECTED_TEXT`;
+    if (name !== 'TM_SELECTED_TEXT') return L(`不支持的变量 $${name}，仅支持数字字段与 TM_SELECTED_TEXT`, `Unsupported variable $${name} — only tabstops and TM_SELECTED_TEXT are supported`);
   }
   return null;
 }
@@ -268,7 +269,7 @@ export class CompletionController {
     if (!sel.empty) {
       if (!manual) { this.closePopup(); return; }
       const snips = this.getEffectiveSnippets().filter((s) => s.body.includes('TM_SELECTED_TEXT')).map((s): CompletionItem =>
-        ({ label: s.prefix, detail: s.description || '选区片段', insertText: s.body, isSnippet: true, kind: 'snippet', usesSelection: true, sortKey: 0 }));
+        ({ label: s.prefix, detail: s.description || L('选区片段', 'Selection snippet'), insertText: s.body, isSnippet: true, kind: 'snippet', usesSelection: true, sortKey: 0 }));
       this.presentCandidates(sel.from, sel.to, snips); return;
     }
     const pos = sel.head, line = state.doc.lineAt(pos), before = line.text.slice(0, pos - line.from);
@@ -277,14 +278,14 @@ export class CompletionController {
     if (refM) {
       const q = refM[1].toLowerCase();
       this.presentCandidates(pos - refM[1].length, pos, this.projectLabels.filter((l) => l.toLowerCase().includes(q)).slice(0, 24)
-        .map((l): CompletionItem => ({ label: l, detail: '标签', insertText: l, isSnippet: false, kind: 'label', sortKey: l.toLowerCase().startsWith(q) ? 0 : 1 })));
+        .map((l): CompletionItem => ({ label: l, detail: L('标签', 'Label'), insertText: l, isSnippet: false, kind: 'label', sortKey: l.toLowerCase().startsWith(q) ? 0 : 1 })));
       return;
     }
     const citeM = /\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
     if (citeM) {
       const q = citeM[1].toLowerCase();
       this.presentCandidates(pos - citeM[1].length, pos, this.projectCites.filter((c) => c.key.toLowerCase().includes(q) || c.title.toLowerCase().includes(q)).slice(0, 24)
-        .map((c): CompletionItem => ({ label: c.key, detail: c.title || '文献', insertText: c.key, isSnippet: false, kind: 'cite', sortKey: c.key.toLowerCase().startsWith(q) ? 0 : 1 })));
+        .map((c): CompletionItem => ({ label: c.key, detail: c.title || L('文献', 'Citation'), insertText: c.key, isSnippet: false, kind: 'cite', sortKey: c.key.toLowerCase().startsWith(q) ? 0 : 1 })));
       return;
     }
     const envM = /\\(?:begin|end)\{([a-zA-Z0-9_*]*)$/.exec(before);
@@ -292,18 +293,19 @@ export class CompletionController {
       const q = envM[1].toLowerCase(), isBegin = before.slice(0, before.length - envM[1].length).endsWith('\\begin{');
       const closeBrace = state.doc.sliceString(pos, pos + 1) === '}';
       this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, this.projectEnvs.filter((e) => e.toLowerCase().startsWith(q)).slice(0, 20)
-        .map((e): CompletionItem => ({ label: e, detail: '环境', insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`, isSnippet: true, kind: 'env', sortKey: e === q ? 0 : 1 })));
+        .map((e): CompletionItem => ({ label: e, detail: L('环境', 'Environment'), insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`, isSnippet: true, kind: 'env', sortKey: e === q ? 0 : 1 })));
       return;
     }
     const cmdM = /(\\[a-zA-Z@*]*)$/.exec(before);
     if (cmdM && (manual || cmdM[1].length >= 2)) {
       const q = cmdM[1], qLow = q.toLowerCase(), cands: CompletionItem[] = [];
+      const en = isEnUi();
       for (const s of this.getEffectiveSnippets()) if (s.prefix.startsWith('\\') && s.prefix.toLowerCase().startsWith(qLow))
-        cands.push({ label: s.prefix, detail: s.description || '片段', insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? -10 : 0 });
+        cands.push({ label: s.prefix, detail: s.description || L('片段', 'Snippet'), insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? -10 : 0 });
       for (const pm of this.projectMacros) if (pm.cmd.toLowerCase().startsWith(qLow))
-        cands.push({ label: pm.args > 0 ? `${pm.cmd}{…}` : pm.cmd, detail: '项目宏', insertText: pm.args > 0 ? pm.cmd + Array.from({ length: pm.args }, (_, i) => `{\${${i + 1}}}`).join('') + '$0' : pm.cmd, isSnippet: pm.args > 0, kind: 'macro', sortKey: pm.cmd === q ? -5 : pm.args > 0 ? 1 : 2 });
+        cands.push({ label: pm.args > 0 ? `${pm.cmd}{…}` : pm.cmd, detail: L('项目宏', 'Macro'), insertText: pm.args > 0 ? pm.cmd + Array.from({ length: pm.args }, (_, i) => `{\${${i + 1}}}`).join('') + '$0' : pm.cmd, isSnippet: pm.args > 0, kind: 'macro', sortKey: pm.cmd === q ? -5 : pm.args > 0 ? 1 : 2 });
       for (const b of BUILTIN_COMMANDS) if (b.cmd.toLowerCase().startsWith(qLow))
-        cands.push({ label: b.snippet ? `${b.cmd}…` : b.cmd, detail: b.detail, insertText: b.snippet || b.cmd, isSnippet: Boolean(b.snippet), kind: 'command', sortKey: (b.cmd === q ? -20 : 10) - Math.min(8, this.usageCounts.get(b.cmd) || 0) + (b.snippet ? -1 : 0) + b.cmd.length * 0.05 });
+        cands.push({ label: b.snippet ? `${b.cmd}…` : b.cmd, detail: en ? b.detailEn : b.detailZh, insertText: b.snippet || b.cmd, isSnippet: Boolean(b.snippet), kind: 'command', sortKey: (b.cmd === q ? -20 : 10) - Math.min(8, this.usageCounts.get(b.cmd) || 0) + (b.snippet ? -1 : 0) + b.cmd.length * 0.05 });
       cands.sort((a, b) => a.sortKey - b.sortKey);
       this.presentCandidates(pos - q.length, pos, cands.slice(0, 18));
       this.mergeExternalCandidates(pos - q.length, pos, qLow, line.number - 1, pos - line.from);
@@ -313,7 +315,7 @@ export class CompletionController {
     if (wordM) {
       const q = wordM[1];
       const matched = this.getEffectiveSnippets().filter((s) => !s.prefix.startsWith('\\') && !s.body.includes('TM_SELECTED_TEXT') && (manual ? s.prefix.startsWith(q) : s.prefix === q))
-        .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || '缩写片段', insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
+        .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || L('缩写片段', 'Snippet'), insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
       if (matched.length) { this.presentCandidates(pos - q.length, pos, matched); return; }
     }
     this.closePopup();

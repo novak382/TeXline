@@ -1,5 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { escHtml, mountModal, qs } from '../../ui/dom';
+import { L } from '../../ui/i18n';
 
 interface FigureEntry { srcPath: string; relPath?: string; caption: string; trim: string; needsImport: boolean; }
 
@@ -28,26 +29,26 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
   }
 
   const { box, close } = mountModal({
-    html: `<div class="wb-header"><strong class="wb-header-title">多图排版</strong><div class="wb-toolbar"><button class="btn-subtle" id="fig-add">添加图片…</button></div></div>
+    html: `<div class="wb-header"><strong class="wb-header-title">${L('多图排版', 'Figure Layout')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="fig-add">${L('添加图片…', 'Add Images…')}</button></div></div>
       <div class="wb-split">
         <div class="workbench-preview" style="align-items:stretch;justify-content:flex-start;padding:16px"><div id="fig-grid" class="fig-preview-grid"></div></div>
         <div class="workbench-inspector">
-          <div class="wb-section"><div class="wb-section-title">整体排版</div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 56px">列数</span><input type="number" id="fig-cols" class="settings-num" min="1" max="4" value="${columns}" /></div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 56px">子图宽</span><div class="settings-field-controls"><input type="number" id="fig-width" class="settings-num" min="0.15" max="1" step="0.02" value="${uniformWidth}" /><span style="font-size:11.5px;color:var(--ink-muted)">\\linewidth</span></div></div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 56px">总标题</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mcap" value="${escHtml(mainCaption)}" /></div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 56px">标签</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mlbl" value="${escHtml(mainLabel)}" placeholder="fig:comparison" /></div>
+          <div class="wb-section"><div class="wb-section-title">${L('整体排版', 'Layout')}</div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('列数', 'Columns')}</span><input type="number" id="fig-cols" class="settings-num" min="1" max="4" value="${columns}" /></div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('子图宽', 'Width')}</span><div class="settings-field-controls"><input type="number" id="fig-width" class="settings-num" min="0.15" max="1" step="0.02" value="${uniformWidth}" /><span style="font-size:11.5px;color:var(--ink-muted)">\\linewidth</span></div></div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('总标题', 'Caption')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mcap" value="${escHtml(mainCaption)}" /></div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('标签', 'Label')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mlbl" value="${escHtml(mainLabel)}" placeholder="fig:comparison" /></div>
           </div>
-          <div class="wb-section"><div class="wb-section-title">选中图片</div><div id="fig-sel-panel" style="display:flex;flex-direction:column;gap:8px"></div></div>
+          <div class="wb-section"><div class="wb-section-title">${L('选中图片', 'Selected')}</div><div id="fig-sel-panel" style="display:flex;flex-direction:column;gap:8px"></div></div>
         </div>
       </div>
-      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fig-cancel">取消</button><button class="btn-save" id="fig-apply">应用</button></div></div>`,
+      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fig-cancel">${L('取消', 'Cancel')}</button><button class="btn-save" id="fig-apply">${L('应用', 'Apply')}</button></div></div>`,
   });
 
   const gridEl = qs(box, '#fig-grid'), selPanel = qs(box, '#fig-sel-panel');
   const render = () => {
     gridEl.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`; gridEl.innerHTML = '';
-    if (!entries.length) gridEl.innerHTML = `<div class="wb-empty" style="grid-column:1/-1;padding:42px">暂无图片</div>`;
+    if (!entries.length) gridEl.innerHTML = `<div class="wb-empty" style="grid-column:1/-1;padding:42px">${L('暂无图片', 'No images')}</div>`;
     entries.forEach((e, idx) => {
       const card = document.createElement('div'); card.className = `fig-card${idx === selectedIdx ? ' active' : ''}`;
       const abs = e.needsImport ? e.srcPath : (opts.docDir && !/^[a-zA-Z]:/.test(e.srcPath) ? `${opts.docDir}\\${e.srcPath.replace(/\//g, '\\')}` : e.srcPath);
@@ -57,10 +58,10 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
       gridEl.appendChild(card);
     });
     const cur = entries[selectedIdx];
-    if (!cur) { selPanel.innerHTML = `<span style="font-size:12px;color:var(--ink-muted)">未选中图片</span>`; return; }
-    selPanel.innerHTML = `<div class="settings-field-row"><span class="settings-field-label" style="width:68px;flex-basis:68px">子图标题</span><input class="settings-search" id="fs-cap" value="${escHtml(cur.caption)}" /></div>
-      <div class="settings-field-row"><span class="settings-field-label" style="width:68px;flex-basis:68px">裁剪</span><input class="settings-search" id="fs-trim" value="${escHtml(cur.trim)}" placeholder="左 下 右 上" /></div>
-      <div style="display:flex;gap:6px"><button class="btn-subtle" id="fs-prev">前移</button><button class="btn-subtle" id="fs-next">后移</button><button class="btn-subtle" id="fs-del" style="color:var(--accent-danger)">移除</button></div>`;
+    if (!cur) { selPanel.innerHTML = `<span style="font-size:12px;color:var(--ink-muted)">${L('未选中图片', 'No image selected')}</span>`; return; }
+    selPanel.innerHTML = `<div class="settings-field-row"><span class="settings-field-label" style="width:68px;flex-basis:68px">${L('子图标题', 'Subcaption')}</span><input class="settings-search" id="fs-cap" value="${escHtml(cur.caption)}" /></div>
+      <div class="settings-field-row"><span class="settings-field-label" style="width:68px;flex-basis:68px">${L('裁剪', 'Trim')}</span><input class="settings-search" id="fs-trim" value="${escHtml(cur.trim)}" placeholder="${L('左 下 右 上', 'l b r t')}" /></div>
+      <div style="display:flex;gap:6px"><button class="btn-subtle" id="fs-prev">${L('前移', 'Move Left')}</button><button class="btn-subtle" id="fs-next">${L('后移', 'Move Right')}</button><button class="btn-subtle" id="fs-del" style="color:var(--accent-danger)">${L('移除', 'Remove')}</button></div>`;
     qs<HTMLInputElement>(selPanel, '#fs-cap').oninput = (e) => { cur.caption = (e.target as HTMLInputElement).value; };
     qs<HTMLInputElement>(selPanel, '#fs-trim').oninput = (e) => { cur.trim = (e.target as HTMLInputElement).value; };
     qs(selPanel, '#fs-prev').onclick = () => { if (selectedIdx > 0) { [entries[selectedIdx - 1], entries[selectedIdx]] = [entries[selectedIdx], entries[selectedIdx - 1]]; selectedIdx--; render(); } };

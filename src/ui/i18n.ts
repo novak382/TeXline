@@ -1,5 +1,13 @@
 export type Lang = 'zh' | 'en';
 
+export function isEnUi(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.lang === 'en';
+}
+
+export function L(zh: string, en: string): string {
+  return isEnUi() ? en : zh;
+}
+
 const PAIRS = {
   untitled: ['未命名.tex', 'Untitled.tex'],
   ready: ['就绪', 'Ready'],

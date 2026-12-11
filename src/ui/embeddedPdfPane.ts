@@ -409,7 +409,8 @@ export class EmbeddedPdfPaneController {
         if (w > 12 && h > 12) {
           this.annManager.openComposerPopover({
             anchorX: wr.left + lx, anchorY: wr.top + ly + h + 8,
-            page, xPt: lx / sc, yPt: ly / sc, wPt: w / sc, hPt: h / sc, excerpt: `[Page ${page} Region]`,
+            page, xPt: lx / sc, yPt: ly / sc, wPt: w / sc, hPt: h / sc,
+            excerpt: this.lang === 'en' ? `[Page ${page} region]` : `[第 ${page} 页框选区域]`,
           });
         }
         return;
@@ -495,6 +496,7 @@ export class EmbeddedPdfPaneController {
     this.selCopyBtn.textContent = l === 'en' ? 'Copy' : '复制';
     this.selAnnBtn.textContent = l === 'en' ? 'Annotate' : '批注';
     this.selSrcBtn.textContent = l === 'en' ? 'Source' : '源码';
+    this.dockEl.setAttribute('aria-label', l === 'en' ? 'PDF controls' : 'PDF 控制栏');
     this.syncStatusChip();
   }
 

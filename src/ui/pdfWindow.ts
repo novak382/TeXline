@@ -505,6 +505,7 @@ export class PdfWindowApp {
     this.selCopyBtn.textContent = l === 'en' ? 'Copy' : '复制';
     this.selAnnBtn.textContent = l === 'en' ? 'Annotate' : '批注';
     this.selSrcBtn.textContent = l === 'en' ? 'Source' : '源码';
+    document.getElementById('pdf-float-dock')?.setAttribute('aria-label', l === 'en' ? 'PDF controls' : 'PDF 控制栏');
     this.syncDockStatus();
   }
 
@@ -669,7 +670,7 @@ export class PdfWindowApp {
       const m = marquee; marquee = null; this.marqueeArmed = false; scrollEl.classList.remove('marquee-active');
       const r = m.wrap.getBoundingClientRect(), cx = Math.max(0, Math.min(r.width, ev.clientX - r.left)), cy = Math.max(0, Math.min(r.height, ev.clientY - r.top));
       m.rectEl.remove(); const scale = this.viewer.getPageMeta(m.page)?.scale || (r.width / 595.28);
-      this.annManager.openComposerPopover({ anchorX: ev.clientX, anchorY: ev.clientY, page: m.page, xPt: Math.min(m.sx, cx) / scale, yPt: Math.min(m.sy, cy) / scale, wPt: Math.max(12, Math.abs(cx - m.sx)) / scale, hPt: Math.max(12, Math.abs(cy - m.sy)) / scale, excerpt: `[第 ${m.page} 页框选区域]` });
+      this.annManager.openComposerPopover({ anchorX: ev.clientX, anchorY: ev.clientY, page: m.page, xPt: Math.min(m.sx, cx) / scale, yPt: Math.min(m.sy, cy) / scale, wPt: Math.max(12, Math.abs(cx - m.sx)) / scale, hPt: Math.max(12, Math.abs(cy - m.sy)) / scale, excerpt: this.lang === 'en' ? `[Page ${m.page} region]` : `[第 ${m.page} 页框选区域]` });
     });
 
     const runFind = async (dir: 1 | -1 = 1) => {

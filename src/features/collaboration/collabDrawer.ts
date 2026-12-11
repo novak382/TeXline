@@ -134,7 +134,7 @@ export class CollabDrawerController {
         this.store.suggestions = this.store.suggestions.filter((s) => !drop.has(s.id));
         this.lastTypedSuggestionId = null;
       }
-      this.host.showToast(saved.error || 'Failed saving suggestions');
+      this.host.showToast(saved.error || (this.host.getLang() === 'en' ? 'Failed saving suggestions' : '保存修订失败'));
     }
     return saved;
   }
@@ -588,7 +588,7 @@ export class CollabDrawerController {
         <div class="sd-section-title">${en ? 'Git Sync' : 'Git 同步'}</div>
         ${this.remoteUrlCache ? `<div class="sd-info-card">
           <div class="sd-info-url">${escHtml(this.remoteUrlCache)}</div>
-          <div class="sd-meta">${en ? 'Branch' : '分支'}：${escHtml(this.remoteBranchCache || 'main')}</div>
+          <div class="sd-meta">${en ? 'Branch: ' : '分支：'}${escHtml(this.remoteBranchCache || 'main')}</div>
           ${isOverleaf ? `<div class="sd-note-warn">${en ? 'Overleaf Git supports a single branch without tags' : 'Overleaf 仅支持单分支同步'}</div>` : ''}
           <div class="sd-bulk-row" style="margin-top:8px">
             <button type="button" class="btn-subtle sd-btn-sm" id="cl-git-pull">${en ? 'Pull' : '拉取'}</button>

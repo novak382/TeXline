@@ -1204,7 +1204,10 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     else if (i === 5) await capture('v2_onboarding_focus.png', 'editor', 160);
   }
   guide.setStep(6); await sleep(320);
-  const setupTitleZh = (document.getElementById('ob-title')?.textContent || '') + (document.getElementById('ob-body')?.textContent || '');
+  const setupTabZh = document.querySelectorAll<HTMLElement>('.ob-tab-btn')[6]?.textContent?.trim() || '';
+  const setupCopyHidden = getComputedStyle(document.getElementById('ob-copy')!).display === 'none';
+  const obNoBodyEl = !document.getElementById('ob-body');
+  const setupTitleZh = (document.getElementById('ob-title')?.textContent || '');
   if (setupTitleZh.includes('。')) obAllZhNoPeriod = false;
   const obSetupCardsCount = document.querySelectorAll('.ob-choice-card').length;
   await capture('v2_onboarding_setup_light.png', 'editor', 180);
@@ -1220,6 +1223,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     opened: true, stepCount: obTabCount, slidingThumbOk: obThumbPresent,
     imgLoaded: obAllMediaLoaded, zhHasNoPeriod: obAllZhNoPeriod,
     noCreditStamp: obNoCreditStamp, setupCardsOk: obSetupCardsCount === 4, liveDarkOk: obLiveDarkOk,
+    setupTabRenamedOk: setupTabZh === '快速开始', noSecondaryBodyOk: obNoBodyEl && setupCopyHidden,
   };
 
   // 16. v2.4 Collaboration, Track Changes, Undo/Redo, Milestones, DPAPI & Agent Hub
@@ -2192,6 +2196,105 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
         defaultDualLazyOk && settingsPickerOk && singleRenderOk && embeddedSyncOk
         && splitResizeOk && focusCoexistOk && toggleSplitOk && switchBackDualOk
       ),
+    };
+  }
+
+  // 25. English UI Zero-CJK-Leak & Pinned Reference Non-Wrapping Guard
+  {
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const prevLang = app.settings.language;
+    app.settings.language = 'en';
+    app.applyLanguageUi();
+    await sleep(160);
+
+    const statusBarText = document.querySelector('.statusbar')?.textContent || '';
+    const sidebarTabsText = document.querySelector('.sidebar-tabs')?.textContent || '';
+    const chromeNoCjk = !cjkRe.test(statusBarText) && !cjkRe.test(sidebarTabsText)
+      && !cjkRe.test(document.getElementById('scope-label')?.textContent || '');
+
+    // Pinned Reference in EN mode: zero CJK + single-line non-wrapping buttons
+    const curTxt = app.editor.getText();
+    const thmPos = curTxt.indexOf('\\begin{theorem}');
+    if (thmPos >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(thmPos + 12) });
+    await app.pinAtCursor();
+    await sleep(500);
+    const pinHeadEl = document.querySelector<HTMLElement>('.pinned-ref-head');
+    const pinHeadText = pinHeadEl?.textContent || '';
+    const pinJumpR = document.getElementById('pinned-ref-jump')?.getBoundingClientRect();
+    const pinCloseR = document.getElementById('pinned-ref-close')?.getBoundingClientRect();
+    const pinEnOk = Boolean(
+      app.pinnedRef?.isOpen()
+      && pinHeadText.startsWith('Ref ·')
+      && !cjkRe.test(document.getElementById('pinned-ref-jump')?.textContent || '')
+      && !cjkRe.test(document.getElementById('pinned-ref-close')?.textContent || '')
+      && pinJumpR && pinJumpR.height > 0 && pinJumpR.height <= 30
+      && pinCloseR && pinCloseR.height > 0 && pinCloseR.height <= 30
+    );
+    await capture('v2_en_pinned_ref.png', 'editor', 160);
+    app.pinnedRef?.close();
+    await sleep(100);
+
+    // Settings -> Extensions in EN mode
+    app.openSettings('extensions');
+    await sleep(180);
+    const settingsText = document.getElementById('settings-backdrop')?.textContent || '';
+    const settingsEnNoCjk = !cjkRe.test(settingsText);
+    await capture('v2_en_settings_ext.png', 'editor', 160);
+    document.getElementById('settings-cancel')?.click();
+    await sleep(100);
+
+    // Check lazy modals in EN mode (ignoring user document text / language selector)
+    const checkModalClean = async (openFn: () => Promise<void> | void): Promise<{ ok: boolean; leak: string }> => {
+      await openFn();
+      await sleep(220);
+      const box = document.querySelector<HTMLElement>('.modal-backdrop.visible:not(#settings-backdrop):not(#palette-backdrop) .workbench-box, .modal-backdrop.visible:not(#settings-backdrop):not(#palette-backdrop) .modal-card');
+      const txt = (box?.textContent || '').replace(/中文/g, '');
+      const m = cjkRe.exec(txt);
+      const leak = m ? txt.slice(Math.max(0, m.index - 16), m.index + 24) : '';
+      box?.querySelector<HTMLButtonElement>('[id$="-close"], [id$="-cancel"], [data-close]')?.click();
+      await sleep(140);
+      return { ok: Boolean(box) && !m, leak };
+    };
+
+    const modalsEn: Record<string, { ok: boolean; leak: string }> = {
+      table: await checkModalClean(() => app.openTableEditor()),
+      formula: await checkModalClean(() => app.openFormulaEditor()),
+      figure: await checkModalClean(() => app.openFigureEditor()),
+      git: await checkModalClean(() => app.openGitModal()),
+      bib: await checkModalClean(() => app.openBibliography()),
+      templates: await checkModalClean(() => app.openTemplates()),
+      projectFiles: await checkModalClean(() => app.openProjectFiles()),
+      envDiag: await checkModalClean(() => app.openEnvDiagnostics()),
+      latexdiff: await checkModalClean(() => app.openLatexDiff()),
+      snippets: await checkModalClean(() => app.openSnippetManager()),
+    };
+
+    // Onboarding Step 7 in EN mode
+    const gEn = await app.openOnboardingGuide();
+    await sleep(260);
+    gEn.setStep(6);
+    await sleep(260);
+    const obEnText = (document.querySelector('.onboarding-box')?.textContent || '').replace(/中文/g, '');
+    const obEnNoCjk = !cjkRe.test(obEnText);
+    await capture('v2_en_onboarding_setup.png', 'editor', 160);
+    gEn.close();
+    await sleep(180);
+
+    // Restore original language
+    app.settings.language = prevLang;
+    app.applyLanguageUi();
+    await sleep(120);
+
+    const allModalsClean = Object.values(modalsEn).every((r) => r.ok);
+    report.tests.englishUiZeroLeak = {
+      chromeNoCjk,
+      pinEnOk,
+      pinJumpHeightPx: Math.round(pinJumpR?.height || 0),
+      pinCloseHeightPx: Math.round(pinCloseR?.height || 0),
+      settingsEnNoCjk,
+      obEnNoCjk,
+      modalsEn,
+      allEnglishCleanOk: Boolean(chromeNoCjk && pinEnOk && settingsEnNoCjk && obEnNoCjk && allModalsClean),
     };
   }
 

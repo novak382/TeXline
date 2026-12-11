@@ -51,7 +51,7 @@ export async function runCustomCommandSpec(spec: CustomCommandSpec, ctx: CustomC
     ctx.onToast(en ? `Applied: ${spec.name}` : `已应用：${spec.name}`);
   } else {
     const outPreview = (res.stdout || '').trim().split(/\r?\n/).find((l) => l.trim().length > 0)?.slice(0, 96);
-    ctx.onToast(outPreview ? `${spec.name}：${outPreview}` : (en ? `Finished: ${spec.name}` : `已完成：${spec.name}`));
+    ctx.onToast(outPreview ? `${spec.name}${en ? ': ' : '：'}${outPreview}` : (en ? `Finished: ${spec.name}` : `已完成：${spec.name}`));
   }
   return true;
 }

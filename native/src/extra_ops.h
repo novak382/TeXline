@@ -20,9 +20,9 @@ Json listFigureFiles(const std::wstring& docDir);
 Json cleanTexCache(const std::wstring& docDir, const std::wstring& userDataDir = L"");
 Json runLatexDiffBuild(const TexToolchain& tc, const std::wstring& workDir, const std::wstring& newPath,
                        const std::wstring& oldPath, const std::string& gitRef, const std::string& engine,
-                       const std::wstring& userDataDir = L"", bool isolateCache = false);
-Json showPickImagesDialog(HWND owner);
-Json showPickFolderDialog(HWND owner, const std::wstring& title);
+                       const std::wstring& userDataDir = L"", bool isolateCache = false, bool en = false);
+Json showPickImagesDialog(HWND owner, bool en = false);
+Json showPickFolderDialog(HWND owner, const std::wstring& title, bool en = false);
 Json projectCreateFile(const std::wstring& path, const std::string& content);
 Json projectRenameMove(const std::wstring& oldPath, const std::wstring& newPath);
 Json projectCopyFile(const std::wstring& srcPath, const std::wstring& dstPath);

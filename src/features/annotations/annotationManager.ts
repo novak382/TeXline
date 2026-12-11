@@ -1,5 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { escHtml } from '../../ui/dom';
+import { L, isEnUi } from '../../ui/i18n';
 
 export interface PdfAnnotation {
   id: number;
@@ -91,7 +92,7 @@ export class PdfAnnotationManager {
       if (this.loadGen !== startGen || this.pdfPath !== targetPdf) return null;
       if (inv.ok && inv.line) { sourceFile = inv.file || ''; sourceLine = inv.line; }
     }
-    const ann: PdfAnnotation = { id: this.nextId++, ...input, excerpt: input.excerpt || '[框选区域]', comment: clean, sourceFile, sourceLine, createdAt: new Date().toISOString() };
+    const ann: PdfAnnotation = { id: this.nextId++, ...input, excerpt: input.excerpt || L('[框选区域]', '[Selected Region]'), comment: clean, sourceFile, sourceLine, createdAt: new Date().toISOString() };
     this.annotations.push(ann); this.draftText = ''; this.annotatedPdfPath = '';
     await this.persist(); this.onChange();
     return ann;
@@ -125,12 +126,12 @@ export class PdfAnnotationManager {
     const gen = this.loadGen;
     const snapPdfPath = this.pdfPath;
     const snapAnns = this.annotations.map((a) => ({ ...a }));
-    if (!snapAnns.length) return { ok: false, error: '当前没有批注' };
+    if (!snapAnns.length) return { ok: false, error: L('当前没有批注', 'No annotations yet') };
     const primary = snapAnns.find((a) => a.sourceFile)?.sourceFile || snapPdfPath.replace(/\.pdf$/i, '.tex');
-    if (!primary) return { ok: false, error: '无法定位原始 .tex 源码' };
+    if (!primary) return { ok: false, error: L('无法定位原始 .tex 源码', 'Could not locate original .tex source') };
     const rd = await bridge.invoke<{ content: string }>('file.read', { path: primary }).catch(() => null);
-    if (gen !== this.loadGen) return { ok: false, error: '文档已切换' };
-    if (!rd?.content) return { ok: false, error: `无法读取原始源码：${primary}` };
+    if (gen !== this.loadGen) return { ok: false, error: L('文档已切换', 'Document changed') };
+    if (!rd?.content) return { ok: false, error: L(`无法读取原始源码：${primary}`, `Could not read source file: ${primary}`) };
 
     const lines = rd.content.split('\n'), byLine = new Map<number, PdfAnnotation[]>();
     const endDocIdx = lines.findIndex((l) => l.includes('\\end{document}'));
@@ -164,15 +165,18 @@ export class PdfAnnotationManager {
     const res = await bridge.invoke<{ ok: boolean; pdfPath?: string }>('tex.compileSnippet', {
       workDir: primary.replace(/[\\/][^\\/]+$/, ''), texSource: out.join('\n'), engine: engine || 'auto', jobTag: 'annotated_build', baseName: 'annotated_preview',
     });
-    if (gen !== this.loadGen) return { ok: false, error: '文档已切换' };
+    if (gen !== this.loadGen) return { ok: false, error: L('文档已切换', 'Document changed') };
     if (res?.ok && res.pdfPath) { this.annotatedPdfPath = res.pdfPath; this.onChange(); return { ok: true, pdfPath: res.pdfPath }; }
-    return { ok: false, error: '批注稿排版失败，请检查批注中的 LaTeX 公式语法' };
+    return { ok: false, error: L('批注稿排版失败，请检查批注中的 LaTeX 公式语法', 'Failed to typeset annotated PDF — check LaTeX math syntax in notes') };
   }
 
   public formatItemizedMarkdown(): string {
-    const parts = [`# 批注意见汇总：${this.pdfPath.split(/[\\/]/).pop() || 'document.pdf'}`, ''];
+    const en = isEnUi();
+    const parts = [en ? `# Annotation Summary: ${this.pdfPath.split(/[\\/]/).pop() || 'document.pdf'}` : `# 批注意见汇总：${this.pdfPath.split(/[\\/]/).pop() || 'document.pdf'}`, ''];
     for (const a of this.annotations) {
-      parts.push(`## 批注 #${a.id}（${a.sourceLine > 0 ? `第 ${a.page} 页 · 源码第 ${a.sourceLine} 行` : `第 ${a.page} 页`}）`);
+      parts.push(en
+        ? `## Note #${a.id} (${a.sourceLine > 0 ? `Page ${a.page} · Source Line ${a.sourceLine}` : `Page ${a.page}`})`
+        : `## 批注 #${a.id}（${a.sourceLine > 0 ? `第 ${a.page} 页 · 源码第 ${a.sourceLine} 行` : `第 ${a.page} 页`}）`);
       if (a.excerpt) parts.push(`> ${a.excerpt.replace(/\n/g, ' ')}`);
       parts.push('', a.comment, '');
     }

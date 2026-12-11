@@ -1,5 +1,6 @@
 import { bridge, ProjectEntry } from '../../bridge/nativeBridge';
 import { escHtml, mountModal, qs } from '../../ui/dom';
+import { L } from '../../ui/i18n';
 
 export function openProjectFilesModal(opts: {
   docDir: string;
@@ -15,16 +16,16 @@ export function openProjectFilesModal(opts: {
     boxStyle: 'width:840px;height:580px',
     html: `
       <div class="wb-header">
-        <strong class="wb-header-title" id="pf-dlg-title">项目文件</strong>
-        <div class="seg-control" role="tablist" aria-label="模式">
-          <button type="button" class="active" id="pf-t-files">文件</button>
-          <button type="button" id="pf-t-search">跨文件查找</button>
+        <strong class="wb-header-title" id="pf-dlg-title">${L('项目文件', 'Project Files')}</strong>
+        <div class="seg-control" role="tablist" aria-label="${L('模式', 'Mode')}">
+          <button type="button" class="active" id="pf-t-files">${L('文件', 'Files')}</button>
+          <button type="button" id="pf-t-search">${L('跨文件查找', 'Search in Files')}</button>
         </div>
       </div>
       <div class="wb-split list-detail" id="pf-body"></div>
       <div class="workbench-foot">
         <span id="pf-status" style="font-size:12px;color:var(--ink-secondary)"></span>
-        <button class="btn-subtle" id="pf-close">关闭</button>
+        <button class="btn-subtle" id="pf-close">${L('关闭', 'Close')}</button>
       </div>`,
   });
   modal.box.setAttribute('aria-labelledby', 'pf-dlg-title');
@@ -51,15 +52,15 @@ export function openProjectFilesModal(opts: {
     const sel = entries.find((e) => e.fullPath.toLowerCase() === selectedPath.toLowerCase()) || entries[0];
     const selRel = sel ? sel.relPath.replace(/\\/g, '/') : '';
     opsEl.innerHTML = `
-      <div class="settings-group-title" style="margin-top:0">新建文件</div>
-      <div style="display:flex;gap:8px"><input class="settings-search" id="pf-new-name" placeholder="sections/method.tex" /><button class="btn-save" id="pf-new-go">新建</button></div>
+      <div class="settings-group-title" style="margin-top:0">${L('新建文件', 'New File')}</div>
+      <div style="display:flex;gap:8px"><input class="settings-search" id="pf-new-name" placeholder="sections/method.tex" /><button class="btn-save" id="pf-new-go">${L('新建', 'Create')}</button></div>
       ${sel ? `
         <div class="settings-group-title">${escHtml(selRel)}</div>
-        <div style="display:flex;gap:8px"><input class="settings-search" id="pf-rename-to" value="${escHtml(selRel)}" /><button class="btn-save" id="pf-rename-go">重命名 / 移动</button></div>
+        <div style="display:flex;gap:8px"><input class="settings-search" id="pf-rename-to" value="${escHtml(selRel)}" /><button class="btn-save" id="pf-rename-go">${L('重命名 / 移动', 'Rename / Move')}</button></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-          <button class="btn-subtle" id="pf-open">打开</button><button class="btn-subtle" id="pf-insert-in">插入 \\input</button>
-          <button class="btn-subtle" id="pf-set-root">设为主文件</button><button class="btn-subtle" id="pf-copy">创建副本</button>
-          <button class="btn-subtle" id="pf-del" style="color:var(--accent-danger)">删除</button>
+          <button class="btn-subtle" id="pf-open">${L('打开', 'Open')}</button><button class="btn-subtle" id="pf-insert-in">${L('插入 \\input', 'Insert \\input')}</button>
+          <button class="btn-subtle" id="pf-set-root">${L('设为主文件', 'Set as Root')}</button><button class="btn-subtle" id="pf-copy">${L('创建副本', 'Duplicate')}</button>
+          <button class="btn-subtle" id="pf-del" style="color:var(--accent-danger)">${L('删除', 'Delete')}</button>
         </div>` : ''}`;
 
     qs(opsEl, '#pf-new-go').addEventListener('click', async () => {
@@ -67,7 +68,7 @@ export function openProjectFilesModal(opts: {
       if (!rel || !opts.docDir) return;
       const full = `${opts.docDir}\\${rel.replace(/\//g, '\\')}`;
       const r = await bridge.invoke<{ ok: boolean; error?: string }>('file.create', { path: full, content: '% New TeX file\n' });
-      statusEl.textContent = r.ok ? `已创建 ${rel}` : `创建失败：${r.error || ''}`;
+      statusEl.textContent = r.ok ? L(`已创建 ${rel}`, `Created ${rel}`) : L(`创建失败：${r.error || ''}`, `Create failed: ${r.error || ''}`);
       if (r.ok) { selectedPath = full; void renderFilesTab(); }
     });
     if (!sel) return;
@@ -76,12 +77,12 @@ export function openProjectFilesModal(opts: {
     qs(opsEl, '#pf-set-root').addEventListener('click', () => { opts.onSetRoot(selRel); modal.close(); });
     qs(opsEl, '#pf-copy').addEventListener('click', async () => {
       const r = await bridge.invoke<{ ok: boolean; error?: string }>('file.copy', { srcPath: sel.fullPath, dstPath: sel.fullPath.replace(/(\.[^.]+)$/, '_copy$1') });
-      statusEl.textContent = r.ok ? '已创建副本' : `复制失败：${r.error || ''}`;
+      statusEl.textContent = r.ok ? L('已创建副本', 'Duplicated') : L(`复制失败：${r.error || ''}`, `Duplicate failed: ${r.error || ''}`);
       if (r.ok) void renderFilesTab();
     });
     qs(opsEl, '#pf-del').addEventListener('click', async () => {
       const r = await bridge.invoke<{ ok: boolean; error?: string }>('file.delete', { path: sel.fullPath });
-      statusEl.textContent = r.ok ? `已删除 ${selRel}` : `删除失败：${r.error || ''}`;
+      statusEl.textContent = r.ok ? L(`已删除 ${selRel}`, `Deleted ${selRel}`) : L(`删除失败：${r.error || ''}`, `Delete failed: ${r.error || ''}`);
       if (r.ok) { selectedPath = opts.currentFilePath; void renderFilesTab(); }
     });
     qs(opsEl, '#pf-rename-go').addEventListener('click', async () => {
@@ -89,7 +90,7 @@ export function openProjectFilesModal(opts: {
       if (!nextRel || nextRel === selRel) return;
       const newFull = `${opts.docDir}\\${nextRel.replace(/\//g, '\\')}`;
       const mv = await bridge.invoke<{ ok: boolean; error?: string }>('file.renameMove', { oldPath: sel.fullPath, newPath: newFull });
-      if (!mv.ok) { statusEl.textContent = `移动失败：${mv.error || ''}`; return; }
+      if (!mv.ok) { statusEl.textContent = L(`移动失败：${mv.error || ''}`, `Move failed: ${mv.error || ''}`); return; }
       const oldNoExt = selRel.replace(/\.(tex|bib)$/i, ''), newNoExt = nextRel.replace(/\.(tex|bib)$/i, '');
       const refCmdRe = /\\(input|include|subfile|bibliography|addbibresource|includegraphics)(\[[^\]]*\])?\{([^}]+)\}/g;
       let updated = 0, skippedConflict = 0;
@@ -119,8 +120,8 @@ export function openProjectFilesModal(opts: {
         }
       }
       statusEl.textContent = skippedConflict
-        ? `已移动至 ${nextRel}，更新 ${updated} 个文件（${skippedConflict} 个因外部冲突跳过）`
-        : `已移动至 ${nextRel}，并自动更新 ${updated} 个 .tex 文件中的引用`;
+        ? L(`已移动至 ${nextRel}，更新 ${updated} 个文件（${skippedConflict} 个因外部冲突跳过）`, `Moved to ${nextRel}, updated ${updated} file(s) (${skippedConflict} skipped due to conflict)`)
+        : L(`已移动至 ${nextRel}，并自动更新 ${updated} 个 .tex 文件中的引用`, `Moved to ${nextRel}, updated references in ${updated} .tex file(s)`);
       selectedPath = newFull;
       void renderFilesTab();
     });
@@ -130,8 +131,8 @@ export function openProjectFilesModal(opts: {
     await refreshList();
     bodyEl.innerHTML = `<div style="flex:1;padding:16px;display:flex;flex-direction:column;gap:10px;min-height:0">
       <div style="display:flex;gap:8px">
-        <input class="settings-search" id="ps-find" placeholder="查找…" /><input class="settings-search" id="ps-repl" placeholder="替换…" />
-        <button class="btn-subtle" id="ps-preview">查找</button><button class="btn-save" id="ps-apply">全部替换</button>
+        <input class="settings-search" id="ps-find" placeholder="${L('查找…', 'Find…')}" /><input class="settings-search" id="ps-repl" placeholder="${L('替换…', 'Replace…')}" />
+        <button class="btn-subtle" id="ps-preview">${L('查找', 'Find')}</button><button class="btn-save" id="ps-apply">${L('全部替换', 'Replace All')}</button>
       </div>
       <div id="ps-results" style="flex:1;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px;background:#fafaf8;font-family:var(--editor-font);font-size:12px"></div>
     </div>`;
@@ -162,8 +163,10 @@ export function openProjectFilesModal(opts: {
         }
       }
       statusEl.textContent = apply
-        ? (conflicts ? `已替换 ${hits} 处（${changed} 个文件，${conflicts} 个因冲突跳过）` : `已替换 ${hits} 处（${changed} 个文件）`)
-        : `找到 ${hits} 处匹配`;
+        ? (conflicts
+            ? L(`已替换 ${hits} 处（${changed} 个文件，${conflicts} 个因冲突跳过）`, `Replaced ${hits} match(es) across ${changed} file(s) (${conflicts} skipped due to conflict)`)
+            : L(`已替换 ${hits} 处（${changed} 个文件）`, `Replaced ${hits} match(es) across ${changed} file(s)`))
+        : L(`找到 ${hits} 处匹配`, `Found ${hits} match(es)`);
     };
     qs(bodyEl, '#ps-preview').addEventListener('click', () => void runScan(false));
     qs(bodyEl, '#ps-apply').addEventListener('click', () => void runScan(true));

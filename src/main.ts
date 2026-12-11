@@ -170,6 +170,11 @@ class TeXEditorApp {
   private statusReviewBtn!: HTMLButtonElement; private statusAgentBtn!: HTMLButtonElement;
   private statusWordCountBtn!: HTMLButtonElement; private statusPublishBtn!: HTMLButtonElement; private statusSepLeft!: HTMLElement;
   private statusMsgEl!: HTMLElement; private statusEngineBtn!: HTMLButtonElement; private statusPosEl!: HTMLElement;
+  private lastStatusRender: ((l: Lang) => string) | null = null;
+  private setStatus(render: (l: Lang) => string): void {
+    this.lastStatusRender = render;
+    if (this.statusMsgEl) this.statusMsgEl.textContent = render(this.lang);
+  }
   private wordCountTimer: number | null = null;
   private snippetPackSyncSeq = 0;
   private projectProfilesByDir = new Map<string, { name: string; rootPath: string; engine: AppSettings['preferredEngine'] } | null>();
@@ -250,7 +255,7 @@ class TeXEditorApp {
         }
         this.dirtySinceCompile = true;
         this.updateDirtyUi(dirty);
-        if (dirty && this.statusMsgEl.textContent === tr(this.lang, 'saved')) this.statusMsgEl.textContent = tr(this.lang, 'ready');
+        if (dirty && this.statusMsgEl.textContent === tr(this.lang, 'saved')) this.setStatus((l) => tr(l, 'ready'));
         if (this.lastExternalSyncSnapshot && this.editor.getDocVersion() !== this.lastExternalSyncSnapshot.syncVersion) {
           this.lastExternalSyncSnapshot = null; this.statusDiffBtn.style.display = 'none';
         }
@@ -286,7 +291,7 @@ class TeXEditorApp {
       onFormatDocument: () => void this.formatCurrentDocument(),
       onGotoDefinition: (pos) => void this.gotoDefinitionAtCursor(pos),
       onRenameLabel: () => { if (!this.isExtEnabled('labelRefactor')) return false; void this.openLabelRefactor(); return true; },
-      onDelimiterCycled: (lbl) => { this.statusMsgEl.textContent = `${this.lang === 'en' ? 'Delimiters' : '括号'} · ${lbl}`; },
+      onDelimiterCycled: (lbl) => { this.setStatus((l) => `${l === 'en' ? 'Delimiters' : '括号'} · ${lbl}`); },
       onMagicCommentClick: (act, el) => act === 'program' ? this.openMagicEnginePopover(el) : void this.openProjectFiles(),
       onReviewInspect: (id) => void this.openCollabDrawerInspect(id),
       onReviewUserSuggest: (edits) => void this.ensureCollabDrawer().then((c) => c.addAuthorSuggestedEdits(edits)),
@@ -313,7 +318,7 @@ class TeXEditorApp {
     this.syncActiveBufferMeta(false);
     this.applySettingsToDom(); this.syncEditorSettings(); this.applyLanguageUi();
     this.updateSidebarVisibility(); this.updateTitleUi();
-    this.statusMsgEl.textContent = tr(this.lang, 'ready');
+    this.setStatus((l) => tr(l, 'ready'));
     if (preloaded?.path) this.editor.focus();
 
     this.startupMetrics.nativeBootMs = Math.round(init?.bootElapsedMs || 0);
@@ -408,10 +413,10 @@ class TeXEditorApp {
     bridge.on('compile.state', (ev: { compiling?: boolean; phase?: string }) => {
       this.embeddedPdf?.setCompiling(Boolean(ev?.compiling), ev?.phase);
       if (!ev?.compiling || !this.isCompiling) return;
-      const en = this.lang === 'en', ph = ev.phase || '';
-      if (ph === 'bibtex') this.statusMsgEl.textContent = en ? 'Bibliography (BibTeX)…' : '正在处理参考文献 (BibTeX)…';
-      else if (ph === 'biber') this.statusMsgEl.textContent = en ? 'Bibliography (Biber)…' : '正在处理参考文献 (Biber)…';
-      else if (ph.startsWith('tex') && ph !== 'tex1') this.statusMsgEl.textContent = en ? `Resolving references (pass ${ph.slice(3)})…` : `正在同步引用 (第 ${ph.slice(3)} 轮)…`;
+      const ph = ev.phase || '';
+      if (ph === 'bibtex') this.setStatus((l) => l === 'en' ? 'Bibliography (BibTeX)…' : '正在处理参考文献 (BibTeX)…');
+      else if (ph === 'biber') this.setStatus((l) => l === 'en' ? 'Bibliography (Biber)…' : '正在处理参考文献 (Biber)…');
+      else if (ph.startsWith('tex') && ph !== 'tex1') this.setStatus((l) => l === 'en' ? `Resolving references (pass ${ph.slice(3)})…` : `正在同步引用 (第 ${ph.slice(3)} 轮)…`);
     });
     bridge.on('compile.done', (ev: CompileDoneEvent) => this.handleCompileDone(ev));
     bridge.on('pdf.externalChanged', (ev: { path?: string }) => {
@@ -765,6 +770,8 @@ class TeXEditorApp {
 
   public applyLanguageUi(): void {
     const l = this.lang;
+    document.documentElement.lang = l;
+    this.pinnedRef?.refreshLanguage();
     const setT = (id: string, key: Parameters<typeof tr>[1]) => { document.getElementById(id)!.textContent = tr(l, key); };
     const setTip = (el: HTMLElement, tip: string, aria = false) => { el.title = tip; if (aria) el.setAttribute('aria-label', tip); };
     setTip(this.sidebarBtn, tr(l, 'sidebarToggleTitle')); setTip(document.getElementById('btn-file-tree')!, tr(l, 'fileTreeTitle'));
@@ -777,16 +784,40 @@ class TeXEditorApp {
     setTip(document.getElementById('focus-menu-btn')!, tr(l, 'menuMoreTitle'), true);
     setTip(document.getElementById('focus-island-pill')!, tr(l, 'focusPillTitle'));
     for (const [id, k] of [['ext-banner-text', 'extBannerText'], ['btn-ext-merge', 'extMerge'], ['btn-ext-keep', 'extKeep'], ['btn-ext-reload', 'extReload'], ['btn-scope-reset', 'scopeReset'], ['diag-tab-issues', 'diagIssues'], ['diag-tab-log', 'diagLog'], ['diag-close', 'diagClose']] as const) setT(id, k);
+    this.fileDirtyEl.setAttribute('aria-label', l === 'en' ? 'Unsaved' : '未保存');
+    this.focusIslandDirtyEl.setAttribute('aria-label', l === 'en' ? 'Unsaved' : '未保存');
+    if (this.scopedHeading) this.scopeBannerTextEl.textContent = tr(l, 'scopeBannerPrefix', { title: this.scopedHeading.title, from: this.scopedHeading.line, to: this.scopedHeading.endLine });
     this.renderExternalBanner();
     this.focusErrBtn.textContent = tr(l, 'focusErrHint');
+    const errN = this.diagnostics.filter((d) => d.severity === 'error').length;
+    if (errN) {
+      this.problemBtn.textContent = tr(l, 'errorPill', { n: errN > 99 ? '99+' : errN });
+      this.problemBtn.title = tr(l, 'errorPillTitle', { n: errN });
+    }
+    this.statusDiffBtn.textContent = tr(l, 'extReviewDiff');
+    if (this.diagDrawerEl.classList.contains('visible')) this.renderDiagBody();
     this.statusEngineBtn.textContent = formatEngineLabel(this.settings.preferredEngine, l);
     this.statusReviewBtn.title = l === 'en' ? 'Review & Collaboration (Ctrl+Shift+R)' : '审阅与协作 (Ctrl+Shift+R)';
     this.updateReviewStatusBadge(this.lastReviewCounts.comments, this.lastReviewCounts.changes);
     this.statusAgentBtn.textContent = 'AI';
     this.statusAgentBtn.title = l === 'en' ? 'AI Assistant (Ctrl+Shift+A)' : 'AI 助手 (Ctrl+Shift+A)';
+    this.syncStatusChromeVisibility();
+    if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
+    if (this.editor?.view) {
+      const st = this.editor.view.state;
+      const sel = st.selection.main;
+      const ln = st.doc.lineAt(sel.head).number;
+      const selChars = sel.empty ? 0 : sel.to - sel.from;
+      const selLines = sel.empty ? 0 : st.doc.lineAt(sel.to).number - st.doc.lineAt(sel.from).number + 1;
+      const selTxt = selChars > 0 ? ' · ' + (selLines > 1 ? tr(l, 'selCharsLines', { chars: selChars, lines: selLines }) : tr(l, 'selChars', { chars: selChars })) : '';
+      this.statusPosEl.textContent = tr(l, 'linePos', { line: ln, total: st.doc.lines }) + selTxt;
+    } else {
+      this.statusPosEl.textContent = tr(l, 'linePos', { line: 1, total: 1 });
+    }
     if (this.collabDrawer?.isVisible()) this.collabDrawer.render();
     if (this.agentDrawer?.isVisible()) this.agentDrawer.render();
-    if (this.statusMsgEl.textContent === '就绪' || this.statusMsgEl.textContent === 'Ready') this.statusMsgEl.textContent = tr(l, 'ready');
+    if (this.lastStatusRender) this.statusMsgEl.textContent = this.lastStatusRender(l);
+    else if (this.statusMsgEl.textContent === '就绪' || this.statusMsgEl.textContent === 'Ready') this.statusMsgEl.textContent = tr(l, 'ready');
     else if (this.statusMsgEl.textContent === '已保存' || this.statusMsgEl.textContent === 'Saved') this.statusMsgEl.textContent = tr(l, 'saved');
     if (!this.currentFilePath) { this.fileNameEl.textContent = tr(l, 'untitled'); this.focusFileSlotEl.dataset.name = tr(l, 'untitled'); fitFocusName(this.focusFileSlotEl); }
     if (!this.beamerCtrl?.isActive()) { this.sidebarEl.innerHTML = this.buildNormalSidebarHtml(); this.bindNormalSidebarRefs(); this.renderSidebar(); }
@@ -1049,7 +1080,10 @@ class TeXEditorApp {
     const hasPendingRev = (this.lastReviewCounts.comments + this.lastReviewCounts.changes) > 0;
     const showRev = Boolean(this.settings.showStatusReview) || hasPendingRev;
     const showAi = Boolean(this.settings.showStatusAi);
-    if (this.statusWordCountBtn) this.statusWordCountBtn.style.display = showWc ? '' : 'none';
+    if (this.statusWordCountBtn) {
+      this.statusWordCountBtn.style.display = showWc ? '' : 'none';
+      if (!showWc) this.statusWordCountBtn.textContent = '';
+    }
     if (this.statusPublishBtn) {
       this.statusPublishBtn.textContent = tr(this.lang, 'statusPublishPending');
       this.statusPublishBtn.style.display = showPub ? '' : 'none';
@@ -1397,7 +1431,8 @@ class TeXEditorApp {
       tab.className = `buffer-tab${isAct ? ' active' : ''}${isDirty ? ' is-dirty' : ''}`;
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(isAct));
       tab.dataset.bufferId = buf.id; tab.title = buf.filePath || base;
-      tab.innerHTML = `<span class="buffer-tab-name">${dirPrefix ? `<span class="buffer-tab-dir">${escHtml(dirPrefix)}</span>` : ''}${escHtml(base)}</span><span class="buffer-tab-tail">${isDirty ? '<span class="buffer-tab-dirty dirty-dot" aria-label="未保存"></span>' : ''}<button type="button" class="buffer-tab-close" title="${closeTitle}" aria-label="${closeTitle}">${ICONS.close}</button></span>`;
+      const unsavedLbl = this.lang === 'en' ? 'Unsaved' : '未保存';
+      tab.innerHTML = `<span class="buffer-tab-name">${dirPrefix ? `<span class="buffer-tab-dir">${escHtml(dirPrefix)}</span>` : ''}${escHtml(base)}</span><span class="buffer-tab-tail">${isDirty ? `<span class="buffer-tab-dirty dirty-dot" aria-label="${unsavedLbl}"></span>` : ''}<button type="button" class="buffer-tab-close" title="${closeTitle}" aria-label="${closeTitle}">${ICONS.close}</button></span>`;
       tab.querySelector('.buffer-tab-close')!.addEventListener('click', (ev) => { ev.stopPropagation(); void this.closeBuffer(buf.id); });
       tab.addEventListener('click', () => { if (!isAct) void this.switchToBuffer(buf.id); });
       tab.addEventListener('auxclick', (ev) => { if (ev.button === 1) { ev.preventDefault(); void this.closeBuffer(buf.id); } });
@@ -1458,7 +1493,7 @@ class TeXEditorApp {
     this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility(); this.pushPdfSyncMeta();
     if (this.isSingleWindowSplitVisible()) void this.syncEmbeddedPdfForCurrentDoc();
     if (this.currentFilePath && this.isDropboxDoc) void this.checkConflictCopiesForActiveDoc();
-    this.updateDirtyUi(this.editor.isDirty(), true); this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.renderBufferTabs();
+    this.updateDirtyUi(this.editor.isDirty(), true); this.setStatus((l) => tr(l, 'ready')); this.renderBufferTabs();
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
     this.snippetPackSyncSeq++;
     this.editor.completion.setPackSnippets([]);
@@ -1588,7 +1623,7 @@ class TeXEditorApp {
     this.editor.completion.setPackSnippets([]);
     void this.syncSnippetPacksForActiveDoc();
     void this.collabDrawer?.loadForCurrentProject();
-    this.updateTitleUi(); this.renderBufferTabs(); this.statusMsgEl.textContent = tr(this.lang, 'ready');
+    this.updateTitleUi(); this.renderBufferTabs(); this.setStatus((l) => tr(l, 'ready'));
     if (showWelcome) void this.showWelcome(); else { this.hideWelcome(); this.editor.focus(); }
     if (this.embeddedPdf) this.embeddedPdf.clear();
     else if (!showWelcome && this.isSingleWindowSplitVisible()) void this.syncEmbeddedPdfForCurrentDoc();
@@ -1775,7 +1810,7 @@ class TeXEditorApp {
       }
       const shouldFold = saved?.preambleFolded !== undefined ? saved.preambleFolded && !isBeamerText(res.content) : this.settings.autoFoldPreamble && !isBeamerText(res.content);
       this.editor.resetDocument(res.content, shouldFold); this.syncActiveBufferMeta(false); this.renderBufferTabs(); this.updateTitleUi();
-      this.statusMsgEl.textContent = tr(this.lang, 'ready'); this.editor.focus();
+      this.setStatus((l) => tr(l, 'ready')); this.editor.focus();
       this.recordRecentFile(res.path);
       await this.finishFileHydration(res.path, res.content, res.existingPdf || '', gen, boundsAlreadyApplied);
       return true;
@@ -1802,7 +1837,7 @@ class TeXEditorApp {
       this.lastKnownMtime = res.stat?.mtimeMs || Date.now(); if (res.sha256) this.lastKnownSha256 = res.sha256;
       this.editor.markSavedVersion(saveVer); this.syncActiveBufferMeta(false); this.texlab?.didSave(targetPath);
       this.externalBannerEl.classList.remove('visible');
-      if (!silent) this.statusMsgEl.textContent = tr(this.lang, 'saved');
+      if (!silent) this.setStatus((l) => tr(l, 'saved'));
       if (!silent && this.settings.autoCompileMode === 'onSave' && !this.isCompiling) void this.compileCurrentFile(false);
       return { ok: true, docGen: saveGen, savedVersion: saveVer, filePath: targetPath };
     } catch (e: any) {
@@ -1873,7 +1908,7 @@ class TeXEditorApp {
       if (this.isDropboxDoc) void this.checkConflictCopiesForActiveDoc();
       if (!prevPath) await this.collabDrawer?.migrateUntitledToSaved(this.getDocDir(), this.getDocRelPath());
       else void this.collabDrawer?.loadForCurrentProject();
-      this.updateTitleUi(); this.statusMsgEl.textContent = tr(this.lang, 'saved');
+      this.updateTitleUi(); this.setStatus((l) => tr(l, 'saved'));
       return true;
     } catch (e: any) { this.showToast(tr(this.lang, 'toastSaveErr', { err: e.message || e })); return false; }
   }
@@ -1913,7 +1948,7 @@ class TeXEditorApp {
             bridge.invoke('window.notifyPdfStale', { stale: true }).catch(() => {});
             this.embeddedPdf?.setStale(true);
           }
-          this.statusMsgEl.textContent = tr(this.lang, 'extSyncedStatus', { add: diff.addedLines, del: diff.removedLines });
+          this.setStatus((l) => tr(l, 'extSyncedStatus', { add: diff.addedLines, del: diff.removedLines }));
           this.statusDiffBtn.textContent = tr(this.lang, 'extReviewDiff'); this.statusDiffBtn.style.display = 'inline-flex';
           void this.refreshArticleAndSymbols();
           if (this.beamerCtrl?.isActive()) this.beamerCtrl.refreshFrames();
@@ -2558,7 +2593,7 @@ class TeXEditorApp {
     this.activeCompileGen = saveRes.docGen; this.activeCompileBufId = this.activeBufferId; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
     this.setCompileUi(true); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none';
-    this.statusMsgEl.textContent = this.lang === 'en' ? `Remote SSH (${cfg.host})…` : `远程编译 (${cfg.host})…`;
+    this.setStatus((l) => l === 'en' ? `Remote SSH (${cfg.host})…` : `远程编译 (${cfg.host})…`);
     try {
       const ev = await bridge.invoke<CompileDoneEvent>('tex.remoteCompile', {
         filePath: saveRes.filePath,
@@ -2575,7 +2610,8 @@ class TeXEditorApp {
       return ev;
     } catch (e: any) {
       this.isCompiling = false; this.setCompileUi(false);
-      this.statusMsgEl.textContent = tr(this.lang, 'compileStartErr', { err: e?.message || e });
+      const errMsg = e?.message || e;
+      this.setStatus((l) => tr(l, 'compileStartErr', { err: errMsg }));
       return null;
     }
   }
@@ -2601,7 +2637,7 @@ class TeXEditorApp {
     if (!saveRes.ok || !saveRes.filePath) { this.isCompiling = false; this.setCompileUi(false); return null; }
     this.activeCompileGen = saveRes.docGen; this.activeCompileBufId = this.activeBufferId; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
     this.setCompileUi(true); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
-    this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.statusMsgEl.textContent = tr(this.lang, 'compiling');
+    this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.setStatus((l) => tr(l, 'compiling'));
     let resolverRef: ((ev: CompileDoneEvent) => void) | null = null;
     const donePromise = new Promise<CompileDoneEvent>((r) => { resolverRef = r; this.compileDoneResolvers.push(r); });
     try {
@@ -2619,11 +2655,14 @@ class TeXEditorApp {
       });
       if (startRes?.started === false) {
         if (resolverRef) this.compileDoneResolvers.splice(this.compileDoneResolvers.indexOf(resolverRef), 1);
-        this.isCompiling = false; this.setCompileUi(false); this.statusMsgEl.textContent = tr(this.lang, 'ready'); return null;
+        this.isCompiling = false; this.setCompileUi(false); this.setStatus((l) => tr(l, 'ready')); return null;
       }
     } catch (e: any) {
       if (resolverRef) this.compileDoneResolvers.splice(this.compileDoneResolvers.indexOf(resolverRef), 1);
-      this.isCompiling = false; this.setCompileUi(false); this.statusMsgEl.textContent = tr(this.lang, 'compileStartErr', { err: e.message || e }); return null;
+      this.isCompiling = false; this.setCompileUi(false);
+      const errMsg = e.message || e;
+      this.setStatus((l) => tr(l, 'compileStartErr', { err: errMsg }));
+      return null;
     }
     const res = await donePromise;
     if (res.ok && res.pdfPath && openPdfAfter && this.docGeneration === saveRes.docGen && this.currentFilePath === saveRes.filePath) await this.openSeparatePdfWindow(false);
@@ -2635,7 +2674,7 @@ class TeXEditorApp {
     if (!bridge.isNative || !this.currentFilePath || this.isCompiling) return;
     const r = await bridge.invoke<{ ok: boolean; error?: string }>('tex.cleanCache', { docDir: this.getDocDir() }).catch(() => ({ ok: false, error: 'RPC error' } as { ok: boolean; error?: string }));
     if (!r.ok && r.error) { this.showToast(r.error); return; }
-    this.statusMsgEl.textContent = tr(this.lang, 'toastCacheCleaned');
+    this.setStatus((l) => tr(l, 'toastCacheCleaned'));
     await this.compileCurrentFile(true);
   }
 
@@ -2667,7 +2706,7 @@ class TeXEditorApp {
     if (unchanged) { this.diagnostics = ev.diagnostics || []; this.applyCombinedDiagnostics(); }
     const errors = (ev.diagnostics || []).filter((d) => d.severity === 'error'), warns = (ev.diagnostics || []).filter((d) => d.severity === 'warning');
     const sec = (ev.durationMs / 1000).toFixed(1);
-    if (ev.cancelled) this.statusMsgEl.textContent = tr(this.lang, 'compileStopped');
+    if (ev.cancelled) this.setStatus((l) => tr(l, 'compileStopped'));
     else if (ev.ok && ev.pdfPath) {
       if (ev.localPdfPath) this.localBuiltPdfPath = ev.localPdfPath;
       if (ev.wroteBack && ev.syncPdfPath) this.syncedPdfPath = ev.syncPdfPath;
@@ -2690,12 +2729,16 @@ class TeXEditorApp {
         const tgt = this.pinnedRef.getTarget();
         void import('./features/article/articleManager').then(({ findTheoremAtLine }) => this.pinnedRef?.refreshAfterCompile(ev.pdfPath, tgt ? findTheoremAtLine(this.articleStruct, tgt.filePath, tgt.startLine) : null).catch(() => {}));
       }
-      const eng = formatEngineLabel(ev.engine, this.lang);
-      this.statusMsgEl.textContent = warns.length ? tr(this.lang, 'compileDoneWarn', { engine: eng, sec, w: warns.length }) : tr(this.lang, 'compileDone', { engine: eng, sec });
+      const rawEng = ev.engine, warnN = warns.length;
+      this.setStatus((l) => {
+        const eng = formatEngineLabel(rawEng, l);
+        return warnN ? tr(l, 'compileDoneWarn', { engine: eng, sec, w: warnN }) : tr(l, 'compileDone', { engine: eng, sec });
+      });
       if (this.settings.autoHideOutput) this.diagDrawerEl.classList.remove('visible');
     } else {
       const n = Math.max(1, errors.length);
-      this.statusMsgEl.textContent = errors.length ? tr(this.lang, 'compileFailedN', { n: errors.length }) : tr(this.lang, 'compileFailed');
+      const errCount = errors.length;
+      this.setStatus((l) => errCount ? tr(l, 'compileFailedN', { n: errCount }) : tr(l, 'compileFailed'));
       this.problemBtn.textContent = tr(this.lang, 'errorPill', { n: n > 99 ? '99+' : n });
       this.problemBtn.title = tr(this.lang, 'errorPillTitle', { n });
       this.problemBtn.style.display = ''; this.focusErrBtn.style.display = '';
@@ -3825,9 +3868,10 @@ class TeXEditorApp {
     const startGen = this.docGeneration, startVer = this.editor.getDocVersion(), orig = this.editor.getText();
     const res = await (await import('./features/lsp/latexFormatter')).formatLatexSource(this.getDocDir(), orig, this.settings.indentWidth, this.isDropboxDoc);
     if (startGen !== this.docGeneration || this.editor.getDocVersion() !== startVer) return { ok: false, usedExternal: res.usedExternal, changed: false };
-    if (!res.changed) { this.statusMsgEl.textContent = tr(this.lang, 'statusFormatUnchanged'); return { ok: true, usedExternal: res.usedExternal, changed: false }; }
+    if (!res.changed) { this.setStatus((l) => tr(l, 'statusFormatUnchanged')); return { ok: true, usedExternal: res.usedExternal, changed: false }; }
     this.editor.replaceRangeAtomic(0, orig.length, res.formatted, Math.min(this.editor.view.state.selection.main.head, res.formatted.length));
-    this.statusMsgEl.textContent = tr(this.lang, res.usedExternal ? 'statusFormattedExt' : 'statusFormattedBuiltin');
+    const usedExt = res.usedExternal;
+    this.setStatus((l) => tr(l, usedExt ? 'statusFormattedExt' : 'statusFormattedBuiltin'));
     return { ok: true, usedExternal: res.usedExternal, changed: true };
   }
 
