@@ -1,0 +1,42 @@
+{
+  "version": "2.0.0",
+  "releaseDate": "2026-12-11",
+  "platform": "Windows 10 / 11 x64",
+  "runtimeFootprint": "~11.5 MB",
+  "exeSizeBytes": 5812101,
+  "exeSizeLabel": "5.8 MB",
+  "githubRepo": "https://github.com/novak382/TeXline",
+  "releasesUrl": "https://github.com/novak382/TeXline/releases",
+  "issuesUrl": "https://github.com/novak382/TeXline/issues",
+  "downloads": {
+    "installer": {
+      "labelEn": "Download for Windows",
+      "labelZh": "下载 Windows 版",
+      "filename": "TeXline-2.0.0-Setup-x64.exe",
+      "url": "https://github.com/novak382/TeXline/releases/latest",
+      "size": "~11.5 MB",
+      "sha256": "Pending final signed/packaged release artifact"
+    },
+    "portable": {
+      "labelEn": "Portable ZIP",
+      "labelZh": "便携版 ZIP",
+      "filename": "TeXline-2.0.0-Portable-x64.zip",
+      "url": "https://github.com/novak382/TeXline/releases/latest",
+      "size": "~11.5 MB",
+      "sha256": "Pending final packaged portable archive"
+    },
+    "coreBinary": {
+      "filename": "TeXline.exe (v2.0.0 native host)",
+      "size": "5,812,101 bytes",
+      "sha256": "F01E48C09AC70A1A9D10C0E4EB0077E2BC98E9382BC3FE9C3566529EB388A5EA"
+    }
+  },
+  "benchmarks": [
+    { "value": "3.7 ms", "key": "typing" },
+    { "value": "0.9 ms", "key": "math" },
+    { "value": "40.6 ms", "key": "pdfJump" },
+    { "value": "1.0 ms", "key": "sidebar" },
+    { "value": "21.1 ms", "key": "replace" },
+    { "value": "11.5 MB", "key": "footprint" }
+  ]
+}

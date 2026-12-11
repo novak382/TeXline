@@ -1,78 +1,32 @@
-<h1 align="center">TeXline</h1>
+# TeXline v2
 
-<p align="center">用 LaTeX 写作，留一些空间给思考。</p>
+[English](README.md) · [高清演示视频 (MP4)](docs/media/TeXline-v2-showcase.mp4)
 
-<p align="center">免费的本地编辑器，用于笔记、文章和 Beamer 讲稿。<br>Windows 10/11 x64<br>English · 简体中文 · 繁體中文</p>
+面向学术论文与 Beamer 讲稿的现代、极简、本地原生 Windows x64 LaTeX 编辑器。**全新独立架构，不再基于 TeXworks 或 Qt。**
 
-<p align="center"><a href="https://github.com/novak382/TeXline/releases/tag/v1.0.0-20261028"><strong>下载 Windows 版</strong></a> &nbsp; · &nbsp; <a href="https://texline.dev/">官网与演示</a> &nbsp; · &nbsp; <a href="README.md">English</a></p>
+- **底层架构：** 原生 Win32 C++20 宿主 + WebView2 (`Chromium / Skia / DirectWrite`) + TypeScript + CodeMirror 6 + KaTeX + PDF.js（完整运行时约 11.5 MB）
+- **克制原则：** 100% 本地离线运行，无内置 AI 与云端依赖，默认关闭补全，无常驻轮询与多余工具栏。
 
-[![TeXline 中的考古笔记与编译后的页面，配有古希腊双耳陶罐图片。](docs/media/showcase/archaeology.png)](https://texline.dev/)
+![TeXline v2.3 界面演示](docs/media/TeXline-v2-showcase.gif)
 
-<p align="center"><sub>考古 · 从源码到页面。</sub></p>
+## 主要能力（v2.3）
 
-TeXline 让正文成为界面的中心，文件仍是普通 LaTeX。使用本地 TeX 环境编译，通过 SyncTeX 往返源码与 PDF，无需注册账号。
+- **冷峻无胶囊常规态 × 冬夜暖灯专注模式：** 常规态采用冷冽中性灰白（`#f7f8fa` 顶栏/侧栏、`#ffffff` 纯白画布、`#0d0f12` 碳黑主墨与冷钴蓝数学定界），单标题栏纯图标、下划线页签、开放式导言行且全局去鼓胀胶囊；仅在 `F11` 专注模式切换为冬夜暖灯手稿纸与暖墨氛围，收起零控件。默认保持连续源码流与不断裂的定理左轨（原位 Live Math 可在设置按需开启）。
+- **外部改稿零轮询同步与逐块审阅合并：** 基于 Win32 `ReadDirectoryChangesW` 实时监测外部文件变化；干净缓冲区自动同步并保持卷动与光标位、支持状态栏一键逐块复核或撤销；有本地改动时进入逐块三选一合并审阅。
+- **导言自定义宏自动注入预览与高效排版：** 解析导言与本地 `\input` 宏定义自动注入 KaTeX 块下预览与公式工作台；提供 `Alt+]` / `Alt+[` 六级括号尺寸循环、剪贴板 `Ctrl+V` 贴图归档、拖拽素材智能插入，以及导言条魔术引擎微控制与一键清理缓存重编。
+- **独立纯白 PDF 双窗与 Pro 阅读工具：** 100% TeX 原样字体保真、离屏双缓冲无白闪重编、保存/停顿静默编译（可选）、项目级双窗位置与阅读记忆、柔和夜间护眼反色、以及 `Alt` 2.5 倍真实矢量高清放大镜。
+- **本地稿件体检与一键 `latexdiff`：** `Ctrl+Shift+L` 毫秒级检查引用/图片/数学算子/引号/`% TODO` 并提供安全自动修复；内置 `latexdiff` 红蓝修订稿生成（Git 历史或本地旧稿，缓存目录隔离编译）。
+- **按需情境工作台与学术全流程：** 表格（Excel 粘贴）、矩阵/公式、多图、TikZ 画布、定理固定 PDF 查阅、Beamer 幻灯片模式、无损 BibTeX/DOI/Zotero、Git 逐块暂存、实时中英双语切换与零控件微暖手稿纸专注模式。
 
-[10 月 28 日维护更新](docs/releases/2026-10-28.md)：修复幻灯片预览大小、页面对应与编辑状态。
+## 构建
 
-## 留下正文，接着写。
+```powershell
+# 1. 构建前端（TypeScript + Vite）
+npm install
+npm run build
 
-编辑全文，或只看当前章节。进入专注模式时，保留章节范围、选区与阅读位置。字体、行距可以自行调整，也可以开启打字机滚动。
+# 2. 构建原生 Win32 C++20 宿主（WSL Ubuntu + MXE mingw-w64，并自动同步 release/dist/）
+python build_native.py
+```
 
-<a href="https://texline.dev/#focus"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/media/showcase/ecology.png"><img src="docs/media/showcase/ecology.gif" alt="生态学笔记从章节大纲进入专注模式，并在当前章节继续写作。"></picture></a>
-
-<p align="center"><sub>生态 · 林冠下的光。</sub></p>
-
-## 查阅时，思路不必离开。
-
-把定理、证明或公式固定在草稿旁。查看它引用了什么、哪些位置引用它，连续查阅后回到原来的写作位置。引用关系来自显式 LaTeX 引用；源码与 PDF 支持双向 SyncTeX 定位。
-
-[![谱界定理固定在证明下方，可在写作时随时对照。](docs/media/showcase/mathematics.png)](https://texline.dev/#writing)
-
-<p align="center"><sub>数学 · 写证明时，定理就在眼前。</sub></p>
-
-## 给讲稿更大的画面。
-
-拖动调整 Beamer 幻灯片顺序，编辑当前页，逐步展示推导。展开预览后，仍能从左侧列表切换幻灯片。
-
-<a href="https://texline.dev/#visual"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/media/showcase/physics.png"><img src="docs/media/showcase/physics.gif" alt="将土星页拖到讲稿开头，逐步展示轨道推导，最后回到展开的土星预览。"></picture></a>
-
-<p align="center"><sub>物理 · 从土星环到轨道运动。</sub></p>
-
-[观看演示](https://texline.dev/) · [下载四组示例](https://texline.dev/samples/showcase-samples.zip) · [图片来源与录制说明](docs/media/README.md)
-
-## 写作中需要的工具
-
-- 可视化排列多图、编辑表格和矩阵、分段及对齐公式，预览后应用。支持的已有内容可再次打开编辑，应用后可撤销。
-- 关联 `.bib` 文件，检索文献、插入引用，并修改已有引用的文献或页码。
-- 改写前为选区保存命名版本，对比后取回需要的内容，恢复操作也可撤销。
-- 保存写作现场，下次恢复章节、光标、选区、固定查阅和 PDF 位置。
-- 编辑 `.tex`、`.bib`、`.sty` 和 `.cls` 文件，跨文件导航、复用模板、审核外部修改，使用内置 Git 流程。
-
-菜单默认保留常用操作，可在设置中自定义。[查看各项功能与入口](docs/FEATURES.md)。
-
-## 从一个文件开始
-
-1. 安装 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)，提供编译引擎与宏包。
-2. 下载 [Windows 安装包](https://github.com/novak382/TeXline/releases/download/v1.0.0-20261028/TeXline-1.0.0-Setup-x64.exe) 或[便携 ZIP](https://github.com/novak382/TeXline/releases/download/v1.0.0-20261028/TeXline-1.0.0-Portable-x64.zip)，打开 `TeXline.exe`。
-3. 打开文件，或从模板开始。选择“编译”即可查看 PDF。
-
-安装包按当前用户安装，不改变文件关联，目前尚未签名。Git 功能需要另外安装 Git。
-
-[安装说明](docs/INSTALL.md) · [第一次写作](docs/FIRST-SESSION.md) · [版本与校验值](https://github.com/novak382/TeXline/releases/tag/v1.0.0-20261028) · [已知限制](docs/KNOWN-LIMITATIONS.md)
-
-## 反馈与参与
-
-欢迎[提交问题](https://github.com/novak382/TeXline/issues)，说明想完成的操作，并附一个可复现的小例子。分享前请去除私人文本和个人路径。开发相关内容见[参与指南](CONTRIBUTING.md)与[构建说明](docs/BUILDING.md)。
-
-## 基于 TeXworks
-
-TeXline 是 [TeXworks](https://github.com/TeXworks/texworks) 的独立衍生项目。保留原作者声明及 GPL-2.0-or-later 授权；此 Qt 6 组合发行版采用 GPLv3 选项。TeXline 新增代码采用 GPL-3.0-or-later，素材和依赖各自遵循其许可。
-
-[许可证](LICENSE) · [上游许可](COPYING) · [第三方声明](THIRD-PARTY-NOTICES.md) · [源码交付](docs/LICENSING.md)
-
-<details>
-<summary>重新构建 1.0</summary>
-
-[发布附件](https://github.com/novak382/TeXline/releases/tag/v1.0.0-20261028)含应用源码、校验值、基础 RebuildKit 和包含已修改 Qt 源码的 1.0.0 SDK 更新包。重建时需要**两份 SDK 归档**，步骤与验证边界见[构建说明](docs/BUILDING.md)。
-
-</details>
+构建产物位于 `release/TeXline-v2.exe`、`release/WebView2Loader.dll` 与 `release/dist/`。

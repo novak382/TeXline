@@ -1,0 +1,2304 @@
+import { EditorSelection } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
+import { bridge } from './bridge/nativeBridge';
+import { wrapSelectionWithBracket, duplicateLines, deleteSelectedLines, toggleLatexComment, smartLatexEnter, toggleInlineDisplayMath } from './editor/latexEditor';
+import { parseSnippetBody } from './features/completion/completionEngine';
+import { parseBeamerFrames } from './features/beamer/beamerParser';
+import { getLastManuscriptBuildMs } from './editor/manuscriptDecorations';
+import { explainTexDiagnostic } from './ui/i18n';
+import { extractLatexMacros } from './editor/macroExtractor';
+import { getDynamicKatexMacros } from './editor/mathPreview';
+import { cycleLatexDelimiterSize } from './editor/delimiterCycle';
+import { computeLineDiffHunks, buildMergedFromHunks, HunkChoice } from './features/collaboration/hunkDiff';
+import { analyzeManuscriptPreflight } from './features/article/preflightAnalyzer';
+import { resolveLabelInText, pickRefLabelAtColumn } from './editor/hoverPeek';
+import { renderMathToElement, loadKatex } from './editor/mathPreview';
+import type { TeXlineAppInstance } from './main';
+
+const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+const joinWinPath = (dir: string, ...parts: string[]) => parts.reduce((acc, p) => `${acc}\\${p.replace(/^[\\/]+/, '')}`, dir.replace(/[\\/]+$/, ''));
+const pct = (arr: number[], p: number) => {
+  if (!arr.length) return 0;
+  const s = arr.slice().sort((a, b) => a - b);
+  return Math.round(s[Math.min(s.length - 1, Math.floor((s.length - 1) * p))] * 100) / 100;
+};
+const statsMs = (arr: number[]) => ({
+  count: arr.length,
+  p50Ms: pct(arr, 0.5),
+  p95Ms: pct(arr, 0.95),
+  maxMs: arr.length ? Math.round(Math.max(...arr) * 100) / 100 : 0,
+  avgMs: arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 100) / 100 : 0,
+});
+
+async function runBookScaleStressSuite(app: TeXlineAppInstance, verifyDir: string, cfg: Record<string, string>): Promise<void> {
+  const out: Record<string, any> = { dpi: window.devicePixelRatio, viewport: { width: window.innerWidth, height: window.innerHeight }, angles: {} };
+  const resetToSingleTab = async (filePath: string) => {
+    await app.openFileByPath(filePath);
+    const keepId = (app as any).activeBufferId;
+    const extras = app.openBuffers.filter((b) => b.id !== keepId).map((b) => b.id);
+    for (const bid of extras) {
+      const idx = app.openBuffers.findIndex((b) => b.id === bid);
+      if (idx >= 0) app.openBuffers.splice(idx, 1);
+    }
+    (app as any).renderBufferTabs?.();
+    await sleep(160);
+  };
+  await loadKatex();
+
+  // Angle 1: 50,000-line (~3.5 MB) Mega-Book Typing, Math & Scroll Stress
+  {
+    const tLoad0 = performance.now();
+    const opened = await app.openFileByPath(cfg.book50kTex);
+    const loadMs = Math.round((performance.now() - tLoad0) * 100) / 100;
+    const totalLines = app.editor.getLineCount();
+    const totalChars = app.editor.getDocLength();
+
+    // Jump to middle (line 25,000) and run 50 rapid prose keystrokes
+    const midLine = Math.min(totalLines, 25000);
+    app.editor.jumpToLine(midLine, false);
+    await sleep(80);
+    const proseTimes: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const pos = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: pos, to: pos, insert: i % 10 === 9 ? ' ' : 'a' }, selection: EditorSelection.cursor(pos + 1) });
+      proseTimes.push(performance.now() - t0);
+    }
+
+    // Move inside inline math on a middle line and run 30 rapid math keystrokes
+    const doc = app.editor.view.state.doc;
+    let mathPos = doc.line(midLine).from;
+    for (let ln = midLine; ln < Math.min(totalLines, midLine + 40); ln++) {
+      const txt = doc.line(ln).text;
+      const dIdx = txt.indexOf('$');
+      if (dIdx >= 0 && txt.indexOf('$', dIdx + 1) > dIdx + 1) { mathPos = doc.line(ln).from + dIdx + 2; break; }
+    }
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(mathPos) });
+    await sleep(60);
+    const mathTimes: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const pos = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: pos, to: pos, insert: '+x' }, selection: EditorSelection.cursor(pos + 2) });
+      mathTimes.push(performance.now() - t0);
+    }
+
+    // 50 rapid cursor + scroll traversals across the 50k-line book
+    const navTimes: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const targetLn = 1 + Math.floor(((i * 997) % Math.max(1, totalLines - 2)));
+      const t0 = performance.now();
+      const lf = app.editor.view.state.doc.line(targetLn).from;
+      app.editor.view.dispatch({ selection: EditorSelection.cursor(lf) });
+      app.editor.setScrollTop((i / 50) * Math.max(1000, app.editor.view.scrollDOM.scrollHeight - 700));
+      app.contextChips.update(app.editor.view, false);
+      navTimes.push(performance.now() - t0);
+    }
+    await sleep(80);
+    const proseStats = statsMs(proseTimes), mathStats = statsMs(mathTimes), navStats = statsMs(navTimes);
+    out.angles.angle1_megaBook50k = {
+      opened, totalLines, totalChars, loadMs,
+      proseKeystrokes: proseStats, mathKeystrokes: mathStats, cursorScrollTraversal: navStats,
+      pass: Boolean(opened && totalLines >= 48000 && proseStats.p95Ms < 16 && mathStats.p95Ms < 16 && navStats.p95Ms < 16),
+    };
+  }
+
+  // Angle 3: Book-Scale Virtualized Sidebar Stress (on the already-loaded 50k book)
+  {
+    const tRef0 = performance.now();
+    await app.refreshArticleAndSymbols();
+    const structMs = Math.round((performance.now() - tRef0) * 100) / 100;
+    const tabStats: Record<string, any> = {};
+    for (const tab of ['sections', 'theorems', 'labels'] as const) {
+      app.settings.sidebarTab = tab;
+      const t0 = performance.now();
+      app.renderSidebar();
+      const renderMs = Math.round((performance.now() - t0) * 100) / 100;
+      tabStats[tab] = { renderMs, ...app.getSidebarDomStats() };
+    }
+    // Verify virtualized sidebar scroll extent actually reaches the very last label (non-shrinking spacers)
+    const sbList = document.getElementById('sidebar-list');
+    let lastLabelReachableOk = false;
+    if (sbList) {
+      sbList.scrollTop = sbList.scrollHeight;
+      sbList.dispatchEvent(new Event('scroll'));
+      await sleep(60);
+      const renderedTexts = Array.from(sbList.querySelectorAll('.sidebar-item')).map((n) => n.textContent || '');
+      lastLabelReachableOk = sbList.scrollHeight >= tabStats.labels.totalItems * 28 && renderedTexts.some((t) => t.includes('eq:e1000'));
+      sbList.scrollTop = 0;
+      sbList.dispatchEvent(new Event('scroll'));
+      await sleep(30);
+    }
+    // Filter typing responsiveness on 3,000 labels
+    const filterInp = document.getElementById('sidebar-filter-input') as HTMLInputElement | null;
+    const filterTimes: number[] = [];
+    if (filterInp) {
+      for (const q of ['eq', 'eq:1', 'eq:12', 'thm', '']) {
+        const t0 = performance.now();
+        filterInp.value = q;
+        filterInp.dispatchEvent(new Event('input'));
+        filterTimes.push(performance.now() - t0);
+      }
+    }
+    app.settings.sidebarTab = 'sections';
+    app.renderSidebar();
+    const maxButtons = Math.max(tabStats.sections.renderedButtons, tabStats.theorems.renderedButtons, tabStats.labels.renderedButtons);
+    out.angles.angle3_virtualSidebar = {
+      structMs, tabStats, filterTyping: statsMs(filterTimes), maxLiveButtons: maxButtons, lastLabelReachableOk,
+      pass: Boolean(tabStats.labels.totalItems >= 2500 && tabStats.labels.virtualized && maxButtons <= 100 && tabStats.labels.renderMs < 20 && lastLabelReachableOk),
+    };
+  }
+
+  // Angle 5: 50,000-Line Find & Replace-All (1,000 Matches) + 1-Step Undo
+  {
+    await app.openFindBar(true);
+    await sleep(60);
+    const findInp = document.getElementById('tl-find-input') as HTMLInputElement | null;
+    const repInp = document.getElementById('tl-replace-input') as HTMLInputElement | null;
+    const repAllBtn = document.getElementById('tl-replace-all') as HTMLButtonElement | null;
+    const findTimes: number[] = [];
+    if (findInp && repInp && repAllBtn) {
+      for (const q of ['S', 'Sp', 'Spe', 'Spec', 'STRESS_TOKEN_ALPHA']) {
+        const t0 = performance.now();
+        findInp.value = q;
+        findInp.dispatchEvent(new Event('input'));
+        findTimes.push(performance.now() - t0);
+      }
+      await sleep(160);
+      repInp.value = 'STRESS_TOKEN_BETA';
+      repInp.dispatchEvent(new Event('input'));
+      const tRep0 = performance.now();
+      repAllBtn.click();
+      const replaceAllMs = Math.round((performance.now() - tRep0) * 100) / 100;
+      const tUndo0 = performance.now();
+      undo(app.editor.view);
+      const undoMs = Math.round((performance.now() - tUndo0) * 100) / 100;
+      const findStats = statsMs(findTimes);
+      out.angles.angle5_findReplace50k = {
+        findTyping: findStats, replaceAllMs, undoMs,
+        pass: Boolean(findStats.p95Ms < 30 && replaceAllMs < 500 && undoMs < 200),
+      };
+    }
+    app.findBar?.close();
+  }
+
+  // Angle 2: 20,000-Char Single Unwrapped Mega-Paragraph + Heavy Math
+  {
+    const opened2 = await app.openFileByPath(cfg.singleLine20kTex);
+    const lineLen = app.editor.view.state.doc.line(Math.min(app.editor.getLineCount(), 4)).length;
+    const midOff = app.editor.view.state.doc.line(Math.min(app.editor.getLineCount(), 4)).from + Math.floor(lineLen / 2);
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(midOff) });
+    await sleep(60);
+    const times2: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const p = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: p, to: p, insert: i % 5 === 0 ? '$y$' : 'z' }, selection: EditorSelection.cursor(p + (i % 5 === 0 ? 3 : 1)) });
+      times2.push(performance.now() - t0);
+    }
+    const s2 = statsMs(times2);
+    out.angles.angle2_singleLine20k = {
+      opened: opened2, lineLen, keystrokes: s2,
+      pass: Boolean(opened2 && lineLen >= 18000 && s2.p95Ms < 16),
+    };
+  }
+
+  // Angle 4: Multi-File Book (15 \input Chapters + 1,500-Entry .bib) Cold vs Warm Cache
+  {
+    const opened4 = await app.openFileByPath(cfg.multiBookTex);
+    app.clearExternalCaches();
+    const tCold0 = performance.now();
+    await app.refreshArticleAndSymbols();
+    const coldMs = Math.round((performance.now() - tCold0) * 100) / 100;
+    const tWarm0 = performance.now();
+    await app.refreshArticleAndSymbols();
+    const warmMs = Math.round((performance.now() - tWarm0) * 100) / 100;
+    out.angles.angle4_multiFileBookCache = {
+      opened: opened4,
+      scannedFiles: app.articleStruct?.files.length || 0,
+      sectionsCount: app.articleStruct?.sections.length || 0,
+      theoremsCount: app.articleStruct?.theorems.length || 0,
+      coldMs, warmMs,
+      pass: Boolean(opened4 && (app.articleStruct?.files.length || 0) >= 15 && warmMs < coldMs && warmMs < 25),
+    };
+  }
+
+  // Angle 6: 150-Page Real Compiled Book PDF Virtualization & LRU Canvas Pool
+  {
+    const pdfPath = cfg.book150pPdf;
+    const pendingPerf = new Map<string, (ev: any) => void>();
+    const unsub = bridge.on('pdf.stateChanged', (ev: any) => {
+      if (ev?.verifyKind === 'pdfPerf' && ev.reqId && pendingPerf.has(ev.reqId)) {
+        const fn = pendingPerf.get(ev.reqId)!; pendingPerf.delete(ev.reqId); fn(ev);
+      }
+    });
+    const sendPdfPerf = (cmd: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom', extra: Record<string, unknown> = {}) =>
+      new Promise<any>((resolve) => {
+        const reqId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const tm = window.setTimeout(() => { pendingPerf.delete(reqId); resolve({ timeout: true }); }, 20000);
+        pendingPerf.set(reqId, (ev) => { window.clearTimeout(tm); resolve(ev); });
+        void bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoPerfCmd: cmd, demoReqId: reqId, ...extra });
+      });
+
+    const tOpen0 = performance.now();
+    await bridge.invoke('window.openPdf', { pdfPath, title: 'book_150p.pdf', focus: false });
+    await sleep(900);
+    const stInit = await sendPdfPerf('stats');
+    const openToFirstPageMs = Math.round((performance.now() - tOpen0) * 100) / 100;
+    const stJump75 = await sendPdfPerf('jump', { demoGoPage: 75 });
+    const stJump150 = await sendPdfPerf('jump', { demoGoPage: 150 });
+    const stJump40 = await sendPdfPerf('jump', { demoGoPage: 40 });
+    const stJump110 = await sendPdfPerf('jump', { demoGoPage: 110 });
+    const stJump1 = await sendPdfPerf('jump', { demoGoPage: 1 });
+    const stZoom = await sendPdfPerf('zoom', { demoZoomScale: 1.35 });
+    const stOverlapZoom = await sendPdfPerf('overlapZoom');
+    const stReload = await sendPdfPerf('reload');
+    unsub();
+
+    const samples = [stInit, stJump75, stJump150, stJump40, stJump110, stJump1, stZoom, stOverlapZoom, stReload];
+    const peakCanvases = Math.max(...samples.map((s) => Number(s?.activeCanvases || 0)));
+    const totalPages = Number(stInit?.totalPages || 0);
+    const overlapZoomHydratedOk = Boolean(!stOverlapZoom?.timeout && !stOverlapZoom?.errMsg && Number(stOverlapZoom?.activeCanvases || 0) > 0);
+    out.angles.angle6_bookPdf150Pages = {
+      totalPages,
+      openToFirstPageMs,
+      jump75Ms: stJump75?.elapsedMs,
+      jump75Page: stJump75?.currentPage,
+      jump150Ms: stJump150?.elapsedMs,
+      jump150Page: stJump150?.currentPage,
+      jump1Ms: stJump1?.elapsedMs,
+      zoomMs: stZoom?.elapsedMs,
+      overlapZoomMs: stOverlapZoom?.elapsedMs,
+      overlapZoomHydratedOk,
+      doubleBufferReloadMs: stReload?.elapsedMs,
+      peakActiveCanvases: peakCanvases,
+      maxHydratedCap: stInit?.maxHydratedCap,
+      finalActiveCanvases: stReload?.activeCanvases,
+      pass: Boolean(
+        totalPages >= 140 && !samples.some((s) => s?.timeout || s?.errMsg)
+        && stJump75?.currentPage === 75 && stJump150?.currentPage === 150
+        && peakCanvases > 0 && peakCanvases <= 20 && overlapZoomHydratedOk
+      ),
+    };
+  }
+
+  out.allPassed = Object.values(out.angles).every((a: any) => Boolean(a?.pass));
+  await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'stress_report.json'), text: JSON.stringify(out, null, 2) });
+  await sleep(120);
+  await bridge.invoke('window.close');
+}
+
+async function runOnboardingRecorder(app: TeXlineAppInstance, verifyDir: string, cfg: Record<string, any>): Promise<void> {
+  const manifest: Record<string, any> = { dpi: window.devicePixelRatio, scenes: {} };
+  const capture = async (rel: string, target: 'editor' | 'pdf' = 'editor', waitMs = 260) => {
+    if (waitMs > 0) await sleep(waitMs);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, rel), target });
+  };
+  const normRect = (el: Element | null) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+    return { x: Number(((r.left + r.width / 2) / w).toFixed(4)), y: Number(((r.top + r.height / 2) / h).toFixed(4)) };
+  };
+  const setWin = async (target: 'editor' | 'pdf', x: number, y: number, width: number, height: number) => {
+    await bridge.invoke('window.setBounds', { target, x, y, width, height, maximized: false, animate: false }).catch(() => {});
+    await sleep(160);
+  };
+  const resetToSingleTab = async (filePath: string) => {
+    await app.openFileByPath(filePath);
+    const keepId = (app as any).activeBufferId;
+    const extras = app.openBuffers.filter((b) => b.id !== keepId).map((b) => b.id);
+    for (const bid of extras) {
+      const idx = app.openBuffers.findIndex((b) => b.id === bid);
+      if (idx >= 0) app.openBuffers.splice(idx, 1);
+    }
+    (app as any).renderBufferTabs?.();
+    await sleep(160);
+  };
+  await loadKatex();
+
+  const langs: Array<'zh' | 'en'> = Array.isArray(cfg.langs) ? cfg.langs : ['zh', 'en'];
+  const baseDir = String(cfg.projectsDir || '');
+
+  for (const lg of langs) {
+    const en = lg === 'en';
+    const sc: Record<string, any> = {};
+    manifest.scenes[lg] = sc;
+
+    // Apply clean light default state for this language
+    app.settings.language = lg;
+    app.settings.darkTheme = false;
+    app.settings.themePalette = 'light-classic';
+    app.settings.enabledExtensions = { ...(app.settings.enabledExtensions || {}), appearanceThemes: false };
+    app.settings.showStatusAi = true;
+    app.settings.autoDetectSlides = true;
+    app.settings.editorHoverPeekEnabled = true;
+    app.settings.pdfHoverPreviewEnabled = true;
+    app.applyLanguageUi();
+    app.applySettingsToDom();
+    app.saveSettings({ language: lg, darkTheme: false, themePalette: 'light-classic', showStatusAi: true, autoDetectSlides: true });
+    await sleep(180);
+
+    const mathTex = joinWinPath(baseDir, 'math', `spectral_${lg}.tex`);
+    const mathPdf = joinWinPath(baseDir, 'math', `spectral_${lg}.pdf`);
+    const diffPdf = joinWinPath(baseDir, 'diff', en ? 'diff_rev_en.pdf' : 'diff_rev.pdf');
+    const archTex = joinWinPath(baseDir, 'arch', `arch_${lg}.tex`);
+    const archPdf = joinWinPath(baseDir, 'arch', `arch_${lg}.pdf`);
+    const astroTex = joinWinPath(baseDir, 'astro', `astro_${lg}.tex`);
+    const humTex = joinWinPath(baseDir, 'hum', `hum_${lg}.tex`);
+
+    // ---------------------------------------------------------
+    // SCENE 1: Workspace (Twin Floating Folio -> Hover Peek -> Pinned PDF Crop + 2.5x Loupe -> Dual Window)
+    // ---------------------------------------------------------
+    await bridge.invoke('window.closePdf').catch(() => {});
+    await app.setWindowLayoutMode('single', false);
+    await setWin('editor', 80, 60, 1380, 820);
+    await resetToSingleTab(mathTex);
+    app.settings.showOutline = false;
+    app.applySettingsToDom();
+    await sleep(360);
+    // Scroll editor so both Eq (1) and Theorem 1 (\eqref{eq:ihara}) are nicely framed
+    app.editor.jumpToLine(28, false);
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(app.editor.getText().indexOf('\\section{') >= 0 ? app.editor.getText().indexOf('\\section{') : 0) });
+    app.editor.setScrollTop(240);
+    // Ensure embedded PDF is rendered cleanly
+    if (app.embeddedPdf) {
+      await app.embeddedPdf.loadPdf(mathPdf);
+      await sleep(480);
+    }
+    await capture(`${lg}_ws_1_single.png`, 'editor', 220);
+
+    // Trigger real CodeMirror hover tooltip on \eqref{eq:ihara}
+    const mathTxt = app.editor.getText();
+    const eqRefIdx = mathTxt.indexOf('\\eqref{eq:ihara}');
+    let hoverPt = { x: 0.28, y: 0.64 };
+    if (eqRefIdx >= 0) {
+      const pos = eqRefIdx + 8;
+      app.editor.view.dispatch({ selection: EditorSelection.cursor(pos) });
+      app.editor.view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
+      await sleep(180);
+      const coords = app.editor.view.coordsAtPos(pos);
+      if (coords) {
+        const cx = (coords.left + coords.right) / 2;
+        const cy = (coords.top + coords.bottom) / 2;
+        hoverPt = { x: Number((cx / window.innerWidth).toFixed(4)), y: Number((cy / window.innerHeight).toFixed(4)) };
+        app.editor.view.contentDOM.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: cx, clientY: cy }));
+        await sleep(520);
+      }
+    }
+    await capture(`${lg}_ws_2_hover.png`, 'editor', 160);
+    // Dismiss hover tooltip cleanly
+    app.editor.view.contentDOM.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, clientX: 2, clientY: 2 }));
+    app.editor.view.contentDOM.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 2, clientY: 2 }));
+    await sleep(180);
+
+    // Pin theorem PDF crop + activate embedded 2.5x vector loupe on equation (1)
+    const thmObj = app.articleStruct?.theorems?.[0];
+    if (thmObj) {
+      const pr = await app.ensurePinnedRef();
+      await pr.pin(thmObj, mathPdf, true);
+      await sleep(480);
+    }
+    const embLoupeBtn = document.getElementById('emb-btn-loupe') as HTMLButtonElement | null;
+    const embScroll = document.getElementById('emb-pdf-scroll');
+    const embPageWrap = document.querySelector<HTMLElement>('#embedded-pdf-pane .pdf-page-wrap[data-page="1"]');
+    let loupePt = { x: 0.75, y: 0.34 };
+    if (embLoupeBtn && embPageWrap && embScroll) {
+      embLoupeBtn.click();
+      await sleep(140);
+      const r = embPageWrap.getBoundingClientRect();
+      const lx = r.left + r.width * 0.50;
+      const ly = r.top + r.height * (en ? 0.385 : 0.365);
+      loupePt = { x: Number((lx / window.innerWidth).toFixed(4)), y: Number((ly / window.innerHeight).toFixed(4)) };
+      (app.embeddedPdf as any)?.updateLoupeAt?.(lx, ly);
+      await sleep(480);
+    }
+    await capture(`${lg}_ws_3_pinned_loupe.png`, 'editor', 180);
+    // Reset pinned ref & loupe
+    if (embLoupeBtn?.classList.contains('active')) embLoupeBtn.click();
+    app.pinnedRef?.close();
+    await sleep(140);
+
+    // Switch to Dual-Window Independent Mode
+    await app.setWindowLayoutMode('dual', false);
+    app.settings.showOutline = true;
+    app.applySettingsToDom();
+    await setWin('editor', 40, 70, 940, 760);
+    await bridge.invoke('window.openPdf', { pdfPath: mathPdf, title: en ? 'spectral_en.pdf' : 'spectral_zh.pdf' }).catch(() => {});
+    await sleep(520);
+    await setWin('pdf', 996, 70, 820, 760);
+    await sleep(360);
+    await bridge.invoke('window.pdfForwardSync', {
+      page: 1, x: 0, y: 0, w: 0, h: 0, demoLoupe: true, demoLoupeX: 0.50, demoLoupeY: en ? 0.39 : 0.38,
+    }).catch(() => {});
+    await sleep(440);
+    await capture(`${lg}_ws_4_dual_ed.png`, 'editor', 140);
+    await capture(`${lg}_ws_4_dual_pdf.png`, 'pdf', 140);
+    await bridge.invoke('window.pdfForwardSync', { page: 1, x: 0, y: 0, w: 0, h: 0, demoLoupe: false }).catch(() => {});
+    sc.workspace = { hoverPt, loupePt };
+
+    // ---------------------------------------------------------
+    // SCENE 2: AI Assistant + Safe Inline Track Changes
+    // ---------------------------------------------------------
+    await bridge.invoke('window.closePdf').catch(() => {});
+    await setWin('editor', 80, 60, 1380, 820);
+    await resetToSingleTab(mathTex);
+    app.settings.showOutline = true;
+    app.applySettingsToDom();
+    await sleep(260);
+    const aiTxt = app.editor.getText();
+    const targetOld = en
+      ? 'Combining~\\eqref{eq:ihara} with concentration bounds yields, in the large-graph limit,'
+      : '结合公式~\\eqref{eq:ihara} 与标准收敛分析，在大样本极限下有';
+    const targetNew = en
+      ? 'Combining the Ihara--Bass identity~\\eqref{eq:ihara} with trace concentration yields'
+      : '结合 Ihara--Bass 恒等式~\\eqref{eq:ihara} 与迹矩集中估计，在 $n \\to \\infty$ 时有';
+    const tFrom = aiTxt.indexOf(targetOld);
+    const tTo = tFrom >= 0 ? tFrom + targetOld.length : Math.min(aiTxt.length, 400);
+    const scopeFrom = Math.max(0, tFrom - 60);
+    const scopeTo = Math.min(aiTxt.length, tTo + 60);
+    if (tFrom >= 0) {
+      app.editor.view.dispatch({ selection: EditorSelection.range(tFrom, tTo), effects: EditorView.scrollIntoView(tFrom, { y: 'center' }) });
+    }
+    await sleep(220);
+    const aiBtnPt = normRect(document.getElementById('btn-status-agent'));
+    await capture(`${lg}_ai_1_base.png`, 'editor', 160);
+
+    // Open real AI Drawer with concise prompt
+    const ag = await app.ensureAgentDrawer();
+    ag.open('assist');
+    await ag.refreshConnections().catch(() => {});
+    const agAny = ag as any;
+    const demoPrompt = en
+      ? 'Tighten the theorem lead-in and cite Ihara--Bass'
+      : '精简定理表述并标明 Ihara--Bass 恒等式';
+    agAny.clis = [
+      { id: 'codex', installed: true, executable: true, authState: 'ready', version: '0.118.0', capabilities: { defaultModel: 'gpt-6.2-sol', defaultEffort: 'high', defaultServiceTier: 'fast', models: [{ id: 'gpt-6.2-sol', name: 'gpt-6.2-sol', efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'high', serviceTiers: [{ id: 'standard', name: 'Standard' }, { id: 'fast', name: 'Fast' }] }] } },
+      { id: 'claude', installed: true, executable: true, authState: 'ready', version: '2.1.0' },
+      { id: 'gemini', installed: true, executable: true, authState: 'ready', version: '0.32.0' },
+    ];
+    agAny.entries = [];
+    agAny.draftPrompt = demoPrompt;
+    ag.render();
+    await sleep(280);
+    const sendPt = normRect(document.getElementById('ag-send'));
+    await capture(`${lg}_ai_2_prompt.png`, 'editor', 160);
+
+    // Render AI response with verified patch card (include excerpt so real routePatchesToReview succeeds!)
+    agAny.draftPrompt = '';
+    agAny.entries = [
+      { id: 'demo_u1', role: 'user', text: demoPrompt },
+      {
+        id: 'demo_a1',
+        role: 'assistant',
+        backendLabel: 'Codex CLI · gpt-6.2-sol',
+        text: en
+          ? 'Tightened the phrasing while keeping \\eqref{eq:ihara} intact. Click Review to check the inline diff.'
+          : '已精简定理表述并保留全部公式标签，点「审阅」可逐条核对行内修订',
+        docPath: app.currentFilePath,
+        docGen: (app as any).docGeneration,
+        docVersion: app.editor.getDocVersion(),
+        scopeFrom,
+        scopeTo,
+        excerpt: aiTxt.slice(scopeFrom, scopeTo),
+        patches: tFrom >= 0 ? [{ from: tFrom, to: tTo, oldText: targetOld, replacement: targetNew, note: en ? 'Tighten statement' : '精简定理表述' }] : [],
+        sentToReview: false,
+      },
+    ];
+    ag.render();
+    const feedEl = document.getElementById('ag-feed');
+    if (feedEl) feedEl.scrollTop = 0;
+    await sleep(280);
+    const reviewBtn = document.querySelector<HTMLButtonElement>('[data-apply-entry="demo_a1"]');
+    const reviewPt = normRect(reviewBtn);
+    await capture(`${lg}_ai_3_reply.png`, 'editor', 160);
+
+    // Route real patch into CodeMirror Inline Track Changes + open Review drawer
+    reviewBtn?.click();
+    await sleep(460);
+    const collab = await app.ensureCollabDrawer();
+    collab.open('changes');
+    if (tFrom >= 0) {
+      app.editor.view.dispatch({ selection: EditorSelection.cursor(tFrom), effects: EditorView.scrollIntoView(tFrom, { y: 'center' }) });
+    }
+    await sleep(340);
+    const acceptBtn = document.querySelector<HTMLButtonElement>('[data-cact="accept"]');
+    const acceptPt = normRect(acceptBtn);
+    await capture(`${lg}_ai_4_track.png`, 'editor', 180);
+
+    // Accept the inline suggestion -> clean LaTeX settled!
+    acceptBtn?.click();
+    await sleep(280);
+    collab.close();
+    await sleep(240);
+    await capture(`${lg}_ai_5_accepted.png`, 'editor', 160);
+    ag.close();
+    agAny.entries = [];
+    sc.ai = { aiBtnPt, sendPt, reviewPt, acceptPt };
+
+    // ---------------------------------------------------------
+    // SCENE 3: Cloud Sync + Hunk Merge + latexdiff + PDF Annotation
+    // ---------------------------------------------------------
+    await resetToSingleTab(mathTex);
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(0) });
+    app.settings.showOutline = true;
+    app.applySettingsToDom();
+    await setWin('editor', 40, 70, 940, 760);
+    await bridge.invoke('window.openPdf', { pdfPath: mathPdf, title: en ? 'spectral.pdf' : 'spectral.pdf' }).catch(() => {});
+    await sleep(460);
+    await setWin('pdf', 996, 70, 820, 760);
+    await sleep(320);
+    const compileBtnEl = document.getElementById('btn-compile');
+    const statusSyncEl = document.getElementById('btn-status-sync');
+    if (compileBtnEl) compileBtnEl.classList.add('is-cloud-sync');
+    if (statusSyncEl) { statusSyncEl.style.display = ''; statusSyncEl.textContent = en ? 'Publish PDF' : '待发布'; statusSyncEl.classList.add('is-pending'); }
+    await capture(`${lg}_sync_1_ed.png`, 'editor', 180);
+    await capture(`${lg}_sync_1_pdf.png`, 'pdf', 140);
+
+    // Open real External Hunk Merge modal on left editor
+    const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
+    const diskVariant = en
+      ? mathTxt
+        .replace('its non-backtracking matrix $B$ satisfies the Ihara--Bass determinant identity:', 'its non-backtracking matrix $B$ satisfies the classical Ihara--Bass determinant identity:')
+        .replace('o_{\\mathbb{P}}(1)', 'O_{\\mathbb{P}}(n^{-1/3})')
+      : mathTxt
+        .replace('其非回溯矩阵 $B$ 满足如下 Ihara--Bass 恒等式：', '其非回溯矩阵 $B$ 在高概率事件下满足经典 Ihara--Bass 恒等式：')
+        .replace('o_{\\mathbb{P}}(1)', 'O_{\\mathbb{P}}(n^{-1/3})');
+    openExternalMergeModal({
+      fileName: en ? 'spectral_en.tex' : 'spectral_zh.tex',
+      currentText: mathTxt,
+      diskText: diskVariant,
+      onJumpToLine: () => {},
+      onApplyMerged: () => {},
+    });
+    await sleep(320);
+    const mergeApplyPt = normRect(document.getElementById('em-apply'));
+    await capture(`${lg}_sync_2_merge_ed.png`, 'editor', 180);
+    document.getElementById('em-apply')?.click();
+    await sleep(220);
+    if (statusSyncEl) { statusSyncEl.textContent = en ? 'Synced' : '已发布'; statusSyncEl.classList.remove('is-pending'); }
+    await capture(`${lg}_sync_3_ed.png`, 'editor', 140);
+
+    // Right PDF flips to authentic compiled latexdiff red-blue PDF
+    await bridge.invoke('window.openPdf', { pdfPath: diffPdf, title: 'diff.pdf' }).catch(() => {});
+    await sleep(560);
+    await capture(`${lg}_sync_3_diff_pdf.png`, 'pdf', 180);
+
+    // Open non-destructive PDF annotation composer on the latexdiff PDF
+    await bridge.invoke('window.pdfForwardSync', {
+      page: 1, x: 0, y: 0, w: 0, h: 0,
+      demoAnnNote: {
+        excerpt: en ? 'O_P(n^{-1/3}) second-order fluctuation bound' : '二阶涨落控制界 O_P(n^{-1/3})',
+        comment: en ? 'Verified against Lemma 2.4 — keep the updated $O_{\\mathbb{P}}(n^{-1/3})$ rate.' : '已核对引理 2.4，保留新的 $O_{\\mathbb{P}}(n^{-1/3})$ 收敛阶',
+        xFrac: 0.22,
+        yFrac: 0.44,
+      },
+    }).catch(() => {});
+    await sleep(420);
+    await capture(`${lg}_sync_4_ann_pdf.png`, 'pdf', 160);
+    await bridge.invoke('window.pdfForwardSync', { page: 1, x: 0, y: 0, w: 0, h: 0, demoAnnNote: false }).catch(() => {});
+    if (compileBtnEl) compileBtnEl.classList.remove('is-cloud-sync');
+    if (statusSyncEl) statusSyncEl.style.display = 'none';
+    sc.sync = { mergeApplyPt };
+
+    // ---------------------------------------------------------
+    // SCENE 4: Visual Table Workbench (Archaeology bronze mirror + IntCal20 + booktabs)
+    // ---------------------------------------------------------
+    await resetToSingleTab(archTex);
+    app.settings.showOutline = false;
+    app.applySettingsToDom();
+    await setWin('editor', 40, 70, 1140, 760);
+    const archTxt = app.editor.getText();
+    const tabPos = archTxt.indexOf('\\begin{tabular}');
+    if (tabPos >= 0) {
+      app.editor.view.dispatch({ selection: EditorSelection.cursor(tabPos + 20), effects: EditorView.scrollIntoView(tabPos, { y: 'center' }) });
+    }
+    await bridge.invoke('window.openPdf', { pdfPath: archPdf, title: en ? 'arch_en.pdf' : 'arch_zh.pdf' }).catch(() => {});
+    await sleep(560);
+    await setWin('pdf', 1200, 70, 820, 760);
+    await sleep(340);
+    await capture(`${lg}_tbl_1_ed.png`, 'editor', 160);
+    await capture(`${lg}_tbl_1_pdf.png`, 'pdf', 160);
+
+    // Open modern 2.0.0 Table Workbench directly on the tabular environment (full 2-column layout > 720 CSS px)
+    const tabEnd = archTxt.indexOf('\\end{tabular}', Math.max(0, tabPos));
+    const tabSpan = tabPos >= 0 && tabEnd > tabPos
+      ? { from: tabPos, to: tabEnd + '\\end{tabular}'.length, raw: archTxt.slice(tabPos, tabEnd + '\\end{tabular}'.length) }
+      : undefined;
+    await app.openTableEditor(tabSpan);
+    await sleep(340);
+    const tblInputs = Array.from(document.querySelectorAll<HTMLInputElement>('.wb-cell-table tr td input'));
+    const editCell = tblInputs[2] || tblInputs[1] || tblInputs[0] || null;
+    const tblCellPt = normRect(editCell);
+    const tblApplyPt = normRect(document.getElementById('tb-apply'));
+    await capture(`${lg}_tbl_2_modal.png`, 'editor', 180);
+
+    // Live cell edit inside Table Workbench
+    if (editCell) {
+      editCell.focus();
+      editCell.value = en ? 'Gallery 170 · North Case' : '170 号展厅 · 北侧展柜';
+      editCell.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await sleep(240);
+    await capture(`${lg}_tbl_3_edited.png`, 'editor', 160);
+
+    // Apply clean booktabs LaTeX back to source
+    document.getElementById('tb-apply')?.click();
+    await sleep(280);
+    await capture(`${lg}_tbl_4_applied_ed.png`, 'editor', 160);
+    sc.tables = { tblCellPt, tblApplyPt };
+
+    // ---------------------------------------------------------
+    // SCENE 5: Beamer Slide Studio (Astrophysics JWST Carina & Stephan's Quintet)
+    // ---------------------------------------------------------
+    await bridge.invoke('window.closePdf').catch(() => {});
+    // 1540px physical @ 150% DPI = 1026 CSS px (> 960px breakpoint so right slide preview is visible!)
+    await setWin('editor', 40, 50, 1540, 860);
+    await resetToSingleTab(astroTex);
+    await sleep(850);
+    const slide2Btn = document.querySelector<HTMLElement>('#bm-frame-list .beamer-frame-row[data-idx="1"]');
+    const bmSlide2Pt = normRect(slide2Btn);
+    await capture(`${lg}_bm_1_slide1.png`, 'editor', 280);
+
+    // Switch to Slide 2 (Stephan's Quintet + Friedmann equation + Planck 2018)
+    slide2Btn?.click();
+    await sleep(700);
+    const bmOverviewBtn = document.getElementById('bm-overview');
+    const bmOverviewPt = normRect(bmOverviewBtn);
+    await capture(`${lg}_bm_2_slide2.png`, 'editor', 240);
+
+    // Open Thumbnail Overview Grid
+    bmOverviewBtn?.click();
+    await sleep(820);
+    await capture(`${lg}_bm_3_overview.png`, 'editor', 220);
+    document.getElementById('bm-ov-close')?.click();
+    await sleep(200);
+    await app.setBeamerMode(false);
+    sc.beamer = { bmSlide2Pt, bmOverviewPt };
+
+    // ---------------------------------------------------------
+    // SCENE 6: Whisper-Warm Focus Mode (F11) -> Cold Dark Obsidian + Extensions
+    // ---------------------------------------------------------
+    await setWin('editor', 80, 60, 1380, 820);
+    await resetToSingleTab(humTex);
+    await sleep(280);
+    app.setFocusMode(true);
+    app.setFocusBarVisible(false);
+    // Scroll down past preamble right into the humanities prose & Ostrom quotation!
+    const humTxt = app.editor.getText();
+    const secHumPos = humTxt.indexOf('\\section{');
+    if (secHumPos >= 0) {
+      app.editor.view.dispatch({ selection: EditorSelection.cursor(secHumPos), effects: EditorView.scrollIntoView(secHumPos, { y: 'start', yMargin: 44 }) });
+    }
+    await sleep(360);
+    await capture(`${lg}_fc_1_calm.png`, 'editor', 180);
+
+    // Hover top edge -> reveal Snell Liquid Glass tri-capsule Focus Island
+    app.setFocusBarVisible(true);
+    await sleep(360);
+    await capture(`${lg}_fc_2_island.png`, 'editor', 180);
+
+    // Exit Focus Mode -> transition into Cold Dark Obsidian Twin-Folio + Extensions
+    app.setFocusMode(false);
+    await sleep(220);
+    await app.setWindowLayoutMode('single', false);
+    await resetToSingleTab(mathTex);
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(0) });
+    app.editor.setScrollTop(240);
+    app.settings.showOutline = false;
+    app.settings.enabledExtensions = { ...(app.settings.enabledExtensions || {}), appearanceThemes: true, remoteCompile: true, submissionBundle: true };
+    app.settings.darkTheme = true;
+    app.settings.themePalette = 'dark-obsidian';
+    app.applySettingsToDom();
+    if (app.embeddedPdf) {
+      await app.embeddedPdf.loadPdf(mathPdf);
+    }
+    await sleep(520);
+    await capture(`${lg}_fc_3_dark_twin.png`, 'editor', 200);
+
+    // Open Settings -> Extensions over Dark Obsidian
+    await app.openSettings('extensions');
+    await sleep(380);
+    await capture(`${lg}_fc_4_dark_ext.png`, 'editor', 180);
+    app.settingsModal?.close();
+    await sleep(140);
+    await app.setWindowLayoutMode('dual', false);
+    sc.focus = { topHoverPt: { x: 0.5, y: 0.04 } };
+  }
+
+  await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'ob_manifest.json'), text: JSON.stringify(manifest, null, 2) });
+  await sleep(140);
+  await bridge.invoke('window.close');
+}
+
+export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const obRecMarker = await bridge.invoke<{ content?: string }>('file.read', { path: joinWinPath(verifyDir, 'ONBOARDING_RECORD.json') }).catch(() => null);
+  if (obRecMarker?.content) {
+    try {
+      const cfg = JSON.parse(obRecMarker.content);
+      await runOnboardingRecorder(app, verifyDir, cfg);
+      return;
+    } catch (err) { console.error('Onboarding recorder error:', err); }
+  }
+  const stressMarker = await bridge.invoke<{ content?: string }>('file.read', { path: joinWinPath(verifyDir, 'STRESS_MODE.json') }).catch(() => null);
+  if (stressMarker?.content) {
+    try {
+      const cfg = JSON.parse(stressMarker.content);
+      await runBookScaleStressSuite(app, verifyDir, cfg);
+      return;
+    } catch { /* fall through to normal verify */ }
+  }
+  const report: Record<string, any> = { dpi: window.devicePixelRatio, viewport: { width: window.innerWidth, height: window.innerHeight }, tests: {} };
+  const capture = async (rel: string, target: 'editor' | 'pdf' = 'editor', waitMs = 200) => {
+    if (waitMs > 0) await sleep(waitMs);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, rel), target });
+  };
+
+  // 0. Welcome Canvas
+  const wv = await app.ensureWelcomeView();
+  const sampleRecent = [app.currentFilePath || 'C:\\Papers\\spectral_gap\\main.tex', 'C:\\Papers\\beamer_talk\\slides.tex'];
+  wv.show(app.lang, sampleRecent, true);
+  await capture('v2_welcome.png', 'editor', 220);
+  const welcomeDemoMissing = !document.getElementById('w-open-demo');
+  const kbdCapCount = document.querySelectorAll('.kbd-cap').length;
+  wv.hide();
+
+  // 1. Pure Uniform Code Mode
+  const docText = app.editor.getText();
+  const secIdx = docText.indexOf('\\section{');
+  if (secIdx >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(secIdx) });
+  await capture('v2_editor_normal.png', 'editor', 260);
+  const headingSpan = document.querySelector('.tl-tok-heading') as HTMLElement | null;
+  const editorLine = document.querySelector('#editor-host .cm-line') as HTMLElement | null;
+  const edHostRect = document.getElementById('editor-host')?.getBoundingClientRect();
+  const lnEl = document.querySelector('#editor-host .cm-lineNumbers .cm-gutterElement') as HTMLElement | null;
+  const gutterLeftOffsetPx = (edHostRect && lnEl) ? Math.round(lnEl.getBoundingClientRect().left - edHostRect.left) : 999;
+  const uniformFontSizeOk = Boolean(headingSpan && editorLine && getComputedStyle(headingSpan).fontSize === getComputedStyle(editorLine).fontSize);
+  const btnEmpty = (id: string) => (document.getElementById(id)?.textContent || '').trim() === '';
+  report.tests.manuscriptUi = {
+    pureUniformCodeMode: document.querySelectorAll('.ms-sec-shell, .ms-h1-promoted, .ms-h2-promoted, .ms-math, .ms-rail-thm, .ms-ref-pill').length === 0 && uniformFontSizeOk && app.settings.editorFontFamily === 'geist-mono',
+    gutterLeftOffsetPx, tightGutterLeftOk: gutterLeftOffsetPx <= 6,
+    preambleExpandedOnOpen: !app.editor.isPreambleFolded(),
+    liveMathDefaultOff: !app.settings.liveMathMode && document.querySelectorAll('.cm-live-math-block').length === 0,
+    option2PureIconHeader: btnEmpty('btn-compile-main') && btnEmpty('btn-pdf-window') && btnEmpty('btn-main-menu'),
+    zeroKbdCaps: kbdCapCount === 0,
+    welcomeDemoRemoved: welcomeDemoMissing,
+    liquidGlassHeaderActive: getComputedStyle(document.querySelector('.chrome-top')!).backdropFilter.includes('blur'),
+    normalChromeBg: getComputedStyle(document.querySelector('.chrome-top')!).backgroundColor,
+    hybridClassOff: !(document.getElementById('shell')?.classList.contains('editor-hybrid') ?? false),
+    extractedMacrosCount: Object.keys(getDynamicKatexMacros()).length,
+  };
+
+  // 1b. In-Flow Math Preview + Ambient Context Chip (default OFF; opt-in test then restore)
+  const alignEqIdx = docText.indexOf('\\det(I - u B)');
+  if (alignEqIdx >= 0) {
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(alignEqIdx + 3) });
+    await sleep(120);
+    const defaultOffOk = !document.querySelector('.cm-inflow-math-preview') && !document.querySelector('.ambient-chip-bar.visible');
+    app.settings.mathPreviewEnabled = true;
+    app.settings.contextChipsEnabled = true;
+    app.syncEditorSettings();
+    app.contextChips.update(app.editor.view, false, true);
+    await sleep(220); await capture('v2_math_preview.png', 'editor', 160);
+    report.tests.mathAndChips = {
+      defaultOffOk,
+      inflowPresent: Boolean(document.querySelector('.cm-inflow-math-preview')),
+      chipVisible: Boolean(document.querySelector('.ambient-chip-bar.visible')),
+      chipLabel: document.querySelector('.ambient-chip-btn')?.textContent || '',
+    };
+    app.settings.mathPreviewEnabled = false;
+    app.settings.contextChipsEnabled = false;
+    app.syncEditorSettings();
+  }
+
+  // 1c. Find Bar
+  const fb = await app.ensureFindBar(); fb.open(true);
+  const findInp = document.getElementById('tl-find-input') as HTMLInputElement | null;
+  if (findInp) { findInp.value = '算子'; findInp.dispatchEvent(new Event('input')); }
+  await capture('v2_find_bar.png', 'editor', 180);
+  report.tests.customFindBar = { matchCount: document.getElementById('tl-find-count')?.textContent || '' };
+  fb.close();
+
+  // 1d. Context Menu
+  const thmIdx0 = docText.indexOf('\\begin{theorem}');
+  if (thmIdx0 >= 0) {
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(thmIdx0 + 20) }); await sleep(160);
+    app.openContextMenu(330, 260); await capture('v2_context_menu.png', 'editor', 180);
+    const ctxLabels = Array.from(document.querySelectorAll('#popover-context .menu-item')).map((n) => n.textContent || '');
+    document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    report.tests.contextMenu = { hasPinInsideTheorem: ctxLabels.some((s) => s.includes('固定查阅')), itemCount: ctxLabels.length };
+  }
+
+  // 1e. Command Palette & Settings
+  app.openCommandPalette('commands'); await capture('v2_command_palette.png', 'editor', 200); app.closeCommandPalette();
+  await app.openSettings('general'); await capture('v2_settings_general.png', 'editor', 200);
+  app.settingsModal?.setTab('writing'); await capture('v2_settings_writing.png', 'editor', 200);
+  app.settingsModal?.setTab('pdf'); await capture('v2_settings_pdf.png', 'editor', 200);
+  app.closeSettings();
+
+  // 1f. Live i18n Switch
+  app.settings.language = 'en'; app.applyLanguageUi();
+  if (secIdx >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(secIdx) });
+  await capture('v2_english_ui.png', 'editor', 220);
+  report.tests.i18nSwitch = {
+    compileTitleEn: document.getElementById('btn-compile-main')?.title || '',
+    menuTitleEn: document.getElementById('btn-main-menu')?.title || '',
+    outlineTabEn: document.querySelector('.sidebar-tab-btn[data-tab="sections"]')?.textContent || '',
+  };
+  app.settings.language = 'zh'; app.applyLanguageUi();
+
+  // 2. Compile + Pure-White PDF + Soft Night + Smart Multi-Pass BibTeX Compile
+  const compileEv = await app.compileCurrentFile(true);
+  report.tests.compile = {
+    ok: Boolean(compileEv?.ok), engine: compileEv?.engine || '', durationMs: compileEv?.durationMs || 0,
+    exitCode: compileEv?.exitCode ?? -1, passes: compileEv?.passes || 1, bibTool: compileEv?.bibTool || '',
+  };
+  await sleep(1400); await capture('v2_pdf_window.png', 'pdf', 200);
+  app.settings.pdfPaperColor = 'night'; app.saveSettings(); await sleep(450); await capture('v2_pdf_night.png', 'pdf', 200);
+  app.settings.pdfPaperColor = 'white'; app.saveSettings(); await sleep(300);
+
+  // 2b. Real one-click smart compile with \cite + \eqref + hyperref + PDF Link Hover Preview + TextLayer Selection
+  const scDir = joinWinPath(verifyDir, 'smart_cite_proj');
+  const scBib = joinWinPath(scDir, 'smart_refs.bib'), scTex = joinWinPath(scDir, 'smart_cite.tex');
+  await bridge.invoke('debug.writeText', { path: scBib, text: '@article{ihara1966,\n  author = {Yasutaka Ihara},\n  title = {On discrete subgroups of the projective linear group},\n  journal = {J. Math. Soc. Japan},\n  year = {1966}\n}\n' });
+  const scBody = '% !TEX program = pdflatex\n\\documentclass[11pt]{article}\n\\usepackage{amsmath,amssymb,amsthm}\n\\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}\n\\newtheorem{theorem}{Theorem}\n\\begin{document}\n\\section{Core Spectral Identity}\nFor a sparse random graph with adjacency matrix $A$, the Ihara--Bass identity holds:\n\\begin{align}\\label{eq:smart}\n  \\det(I - u B) = (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n\\end{align}\nMoreover, the normalized resolvent expands across paths of length $k$:\n\\begin{align}\\label{eq:multi}\n  R(z) &= \\frac{1}{z} \\sum_{k=0}^{\\infty} \\left(\\frac{B}{z}\\right)^k \\\\\n       &= (z I - B)^{-1}, \\qquad |z| > \\rho(B).\n\\end{align}\n\\begin{theorem}[Spectral Radius]\\label{thm:smart}\nThe nonbacktracking eigenvalues satisfy $|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_P(1)$, and the leading eigenvector correlates positively with the latent community labels.\n\\end{theorem}\n\\newpage\n\\section{Applications and Citations}\nAs established in \\cite{ihara1966}, combining Equation~\\eqref{eq:smart} and the resolvent expansion~\\eqref{eq:multi} with Theorem~\\ref{thm:smart} yields sharp spectral gap bounds for community detection in sparse networks.\n\\bibliographystyle{plain}\n\\bibliography{smart_refs}\n\\end{document}\n';
+  await bridge.invoke('debug.writeText', { path: scTex, text: scBody });
+  const mainBufId = app.activeBufferId;
+  await app.openFileByPath(scTex); await sleep(120);
+  const scBufId = app.activeBufferId;
+  const scRes1 = await app.compileCurrentFile(true);
+  const scUnresolved1 = (scRes1?.diagnostics || []).filter((d) => /undefined/i.test(d.message)).length;
+  await sleep(1300);
+
+  // Verify real PDF hyperlink hover preview (equation + multiline align + theorem + cite + night), click-jump+back, multi-page Find cycle, and TextLayer selection pill
+  const pdfHoverByHint: Record<string, any> = {};
+  const pdfFindSteps: any[] = [];
+  let pdfTextSelStat: any = null, pdfJumpStat: any = null, pdfBackStat: any = null, pdfFindClearStat: any = null;
+  const unsubPdfVerify = bridge.on('pdf.stateChanged', (ev: any) => {
+    if (ev?.verifyKind === 'linkHover') pdfHoverByHint[String(ev.hint || '')] = ev;
+    else if (ev?.verifyKind === 'textSelect') pdfTextSelStat = ev;
+    else if (ev?.verifyKind === 'linkJump') pdfJumpStat = ev;
+    else if (ev?.verifyKind === 'linkBack') pdfBackStat = ev;
+    else if (ev?.verifyKind === 'pdfFind') pdfFindSteps.push(ev);
+    else if (ev?.verifyKind === 'pdfFindClear') pdfFindClearStat = ev;
+  });
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoGoPage: 2 });
+  await sleep(340);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'equation.1.1' });
+  await sleep(750);
+  await capture('v2_pdf_link_hover.png', 'pdf', 200);
+  app.settings.pdfPaperColor = 'night'; app.saveSettings(); await sleep(420);
+  await capture('v2_pdf_link_hover_night.png', 'pdf', 200);
+  app.settings.pdfPaperColor = 'white'; app.saveSettings(); await sleep(320);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'equation.1.2' });
+  await sleep(650);
+  await capture('v2_pdf_multi_eq_hover.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'theorem' });
+  await sleep(650);
+  await capture('v2_pdf_thm_hover.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: 'cite' });
+  await sleep(650);
+  await capture('v2_pdf_cite_hover.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoLinkHover: false });
+  await sleep(160);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoTextSelect: true });
+  await sleep(340);
+  await capture('v2_pdf_text_sel_pill.png', 'pdf', 200);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoTextSelect: false });
+  await sleep(160);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoClickLink: 'equation.1.1' });
+  await sleep(780);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoGoBack: true });
+  await sleep(780);
+  // Verify multi-page PDF Find cycling + TextLayer highlights + clean clear
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoFind: 'spectral' });
+  await sleep(360);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoFind: 'spectral' });
+  await sleep(360);
+  await capture('v2_pdf_find_hit.png', 'pdf', 180);
+  await bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoFind: false });
+  await sleep(160);
+  unsubPdfVerify();
+
+  // Verify prose edit stays 1 pass
+  app.editor.setText(scBody.replace('As established in', 'Updated prose: as established in'), false, false);
+  const scRes2 = await app.compileCurrentFile(false);
+  await app.closeBuffer(scBufId);
+  if (app.activeBufferId !== mainBufId) {
+    const idx = app.openBuffers.findIndex((b) => b.id === mainBufId);
+    if (idx >= 0) app.switchToBuffer(mainBufId);
+  }
+  if (compileEv?.pdfPath) await app.openSeparatePdfWindow(false);
+  await sleep(700);
+
+  // Verify Editor \eqref KaTeX hover resolution + cross-file label resolution
+  const resetToSingleTab = async (filePath: string) => {
+    await app.openFileByPath(filePath);
+    const keepId = (app as any).activeBufferId;
+    const extras = app.openBuffers.filter((b) => b.id !== keepId).map((b) => b.id);
+    for (const bid of extras) {
+      const idx = app.openBuffers.findIndex((b) => b.id === bid);
+      if (idx >= 0) app.openBuffers.splice(idx, 1);
+    }
+    (app as any).renderBufferTabs?.();
+    await sleep(160);
+  };
+  await loadKatex();
+  const eqRes = resolveLabelInText(app.editor.getText(), 'eq:ihara');
+  const eqTestEl = document.createElement('div');
+  if (eqRes?.mathTex) renderMathToElement(eqTestEl, { tex: eqRes.mathTex, displayMode: true, from: 0, to: 0 });
+  const editorEqrefKatexOk = Boolean(eqRes?.kind === 'equation' && eqRes.mathTex && eqTestEl.querySelector('.katex'));
+  const subLabelPath = joinWinPath(verifyDir, 'paper_sub_eq.tex');
+  await bridge.invoke('debug.writeText', { path: subLabelPath, text: '\\begin{equation}\\label{eq:cross_file_demo}\n  E = m c^2\n\\end{equation}\n' });
+  (app as any).projectEntries.push({ name: 'paper_sub_eq.tex', relPath: 'paper_sub_eq.tex', fullPath: subLabelPath, isDir: false, depth: 0 });
+  const crossRes = await app.resolveLabelAcrossProject('eq:cross_file_demo');
+  const crossFileLabelOk = Boolean(crossRes?.kind === 'equation' && crossRes.mathTex?.includes('E = m c^2'));
+
+  report.tests.smartCompile = {
+    firstClickOk: Boolean(scRes1?.ok), firstClickPasses: scRes1?.passes || 0, firstClickBibTool: scRes1?.bibTool || '',
+    zeroUnresolvedOnFirstClick: scUnresolved1 === 0,
+    proseEditSinglePassOk: Boolean(scRes2?.ok && scRes2?.passes === 1 && !scRes2?.bibTool),
+    proseEditPasses: scRes2?.passes || 0, proseEditBibTool: scRes2?.bibTool || '',
+  };
+  const eq1 = pdfHoverByHint['equation.1.1'], eq2 = pdfHoverByHint['equation.1.2'], thmH = pdfHoverByHint['theorem'], citeH = pdfHoverByHint['cite'];
+  const pdfFindCycleOk = Boolean(
+    pdfFindSteps.length >= 2 && pdfFindSteps[0]?.matches === 2 && pdfFindSteps[0]?.currentIdx === 1 && pdfFindSteps[0]?.currentPage === 1
+    && pdfFindSteps[1]?.currentIdx === 2 && pdfFindSteps[1]?.currentPage === 2
+    && (pdfFindSteps[1]?.hitsCount || 0) >= 2 && pdfFindClearStat?.hitsLeft === 0
+  );
+  report.tests.pdfLinksAndTextLayer = {
+    pdfLinkCount: eq1?.linkCount || 0,
+    pdfEqHoverShown: Boolean(eq1?.shown),
+    pdfMultiEqHoverShown: Boolean(eq2?.shown),
+    pdfThmHoverShown: Boolean(thmH?.shown),
+    pdfCiteHoverShown: Boolean(citeH?.shown),
+    pdfLinkJumpAndBackOk: Boolean(pdfJumpStat?.clicked && pdfJumpStat?.beforePage === 2 && pdfJumpStat?.afterPage === 1 && pdfJumpStat?.navBackDisabled === false && pdfBackStat?.ok && pdfBackStat?.afterPage === 2),
+    pdfJumpDebug: pdfJumpStat,
+    pdfBackDebug: pdfBackStat,
+    pdfFindCycleOk,
+    pdfTextLayerSpans: pdfTextSelStat?.textLayerSpans || 0,
+    pdfSelPillVisible: Boolean(pdfTextSelStat?.selPillVisible),
+    pdfSelectedText: pdfTextSelStat?.selectedText || '',
+    editorEqrefKatexOk, crossFileLabelOk,
+  };
+
+  // 3. Pinned Reference PDF Crop (exact target theorem bounding check + zero DPI offset)
+  if (thmIdx0 >= 0) {
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(thmIdx0 + 10) });
+    await app.pinAtCursor(); await sleep(650); await capture('v2_pinned_reference.png', 'editor', 200);
+    const pinCard = document.querySelector<HTMLElement>('.pinned-ref-card');
+    const cropPage = Number(pinCard?.dataset.cropPage || '0');
+    const cropYtop = Number(pinCard?.dataset.cropYtop || '0');
+    const cropYbot = Number(pinCard?.dataset.cropYbot || '0');
+    report.tests.pinnedReference = {
+      open: Boolean(app.pinnedRef?.isOpen()),
+      badge: document.getElementById('pinned-ref-badge')?.textContent || '',
+      cropPage, cropYtop, cropYbot,
+      cropTargetedTheoremOk: cropPage === 1 && cropYtop >= 375 && cropYbot > cropYtop + 40 && cropYbot <= 475,
+    };
+    app.pinnedRef?.close();
+  }
+
+  // 4. Forward & Inverse SyncTeX
+  if (compileEv?.ok && app.currentFilePath && app.currentPdfPath && alignEqIdx >= 0) {
+    const fwd = await bridge.invoke<any>('synctex.forward', { texPath: app.currentFilePath, pdfPath: app.currentPdfPath, line: docText.slice(0, alignEqIdx).split('\n').length, col: 2 });
+    const inv = fwd.ok && fwd.page ? await bridge.invoke<any>('synctex.inverse', { pdfPath: app.currentPdfPath, page: fwd.page, x: fwd.x || 120, y: fwd.y || 200 }) : { ok: false };
+    report.tests.synctex = { forward: fwd, inverse: inv };
+  }
+
+  // 5. Inline Diagnostics + Modules Logic + v2.3 Engines
+  app.editor.setDiagnostics([{ file: app.currentFilePath, line: 16, severity: 'error', message: 'Missing $ inserted.' }]);
+  await sleep(120);
+  report.tests.inlineDiagnostics = { diagDotPresent: Boolean(document.querySelector('.tl-diag-dot.is-error')), hasPlainHintZh: Boolean(explainTexDiagnostic('Missing $ inserted.', 'zh')) };
+  app.editor.setDiagnostics([]);
+
+  {
+    const { parseBibEntries, patchBibEntryInSource } = await import('./features/collaboration/bibModal');
+    const { parseSpreadsheetClipboard, generateLatexTable } = await import('./features/visual/tableEditor');
+    const sn1 = parseSnippetBody('\\textbf{${1:${TM_SELECTED_TEXT}}}$0', 'literal $1 text');
+    const sn2 = parseSnippetBody('\\begin{${1:align}}\n  $2\n\\end{$1}$0', '');
+    const tsv = parseSpreadsheetClipboard('A\tB\n10%\t$x_1$');
+    const tblTex = tsv ? generateLatexTable({ rows: tsv, aligns: ['l', 'c'], booktabs: true, wrapTableEnv: false, caption: '', label: '', escapeCells: true }) : '';
+    const bibSample = `% Keep this comment\n@article{Key2025,\n  title = {Old Title},\n  author = {Doe, Jane},\n  customfield = {preserve_me}\n}\n`;
+    const bibE = parseBibEntries(bibSample);
+    const patchedBib = bibE.length ? patchBibEntryInSource(bibSample, bibE[0], { title: 'New Title' }) : '';
+    report.tests.modulesLogic = {
+      snippetSelectedLiteralOk: sn1.text === '\\textbf{literal $1 text}' && sn1.stops.length === 2,
+      snippetLinkedMirrorOk: sn2.text.includes('\\begin{align}') && sn2.text.includes('\\end{align}') && sn2.stops.filter((s) => s.index === 1).length === 2,
+      excelTableEscapeOk: tblTex.includes('10\\% & $x_1$ \\\\') && tblTex.includes('\\toprule'),
+      bibLosslessPatchOk: patchedBib.includes('% Keep this comment') && patchedBib.includes('customfield = {preserve_me}') && patchedBib.includes('title = {New Title}'),
+    };
+
+    const mExt = extractLatexMacros('\\newcommand{\\ip}[2]{\\langle #1, #2 \\rangle}\n\\DeclareMathOperator{\\Spec}{Spec}\n\\newcommand{\\bad}{\\def\\x{1}}');
+    const hSum = computeLineDiffHunks('A\nk\nB', 'a\nk\nb', 1);
+    const mergedBoth = buildMergedFromHunks(hSum, new Map<number, HunkChoice>(hSum.hunks.map((h) => [h.id, 'both'])));
+    const emptyBoth = buildMergedFromHunks(computeLineDiffHunks('', 'A', 1), new Map([[1, 'both']]));
+    const pfFixes = analyzeManuscriptPreflight({ texSource: '\\begin{document}\nThe "quoted $x$ math" and "plain" with $sin(x)$ and \\verb|$cos(y)$|.\n\\end{document}' }).issues.map((i) => i.fix).filter(Boolean);
+    const docDir = app.currentFilePath ? app.currentFilePath.replace(/[\\/][^\\/]+$/, '') : '';
+    const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8bQAAAAASUVORK5CYII=';
+    const clipOk = docDir ? await bridge.invoke<any>('file.saveClipboardImage', { docDir, base64Data: png1x1, ext: 'png' }).catch(() => ({ ok: false })) : { ok: false };
+    const clipBad = docDir ? await bridge.invoke<any>('file.saveClipboardImage', { docDir, base64Data: btoa('not-a-png'), ext: 'png' }).catch(() => ({ ok: false })) : { ok: false };
+    let latexDiffRes: any = { ok: false, skipped: true };
+    if (app.currentFilePath) {
+      const oldTexPath = joinWinPath(verifyDir, 'old_baseline.tex');
+      await bridge.invoke('debug.writeText', { path: oldTexPath, text: docText.replace('非回溯矩阵', '经典旧版非回溯算子') });
+      latexDiffRes = await bridge.invoke<any>('tex.runLatexDiff', { workDir: docDir, newPath: app.currentFilePath, oldPath: oldTexPath, gitRef: '', engine: 'xelatex' }).catch((e: any) => ({ ok: false, error: String(e) }));
+    }
+    report.tests.v23Engines = {
+      macroExtractOk: mExt['\\ip'] === '\\langle #1, #2 \\rangle' && mExt['\\Spec'] === '\\operatorname{Spec}' && !('\\bad' in mExt),
+      hunkBothNoDupOk: mergedBoth === 'A\na\nk\nB\nb' && emptyBoth === 'A',
+      preflightSafeFixesOk: pfFixes.some((f) => f!.replacement === '\\sin' && f!.expectedOriginal === 'sin') && pfFixes.some((f) => f!.replacement === "``plain''" && f!.expectedOriginal === '"plain"') && !pfFixes.some((f) => f!.expectedOriginal.includes('$x$')) && !pfFixes.some((f) => f!.replacement === '\\cos'),
+      clipboardImageOk: Boolean(clipOk?.ok) && String(clipOk?.relPath || '').startsWith('figures/fig-'),
+      clipboardBadRejected: !clipBad?.ok,
+      latexDiffOk: Boolean(latexDiffRes?.ok) && String(latexDiffRes?.pdfPath || '').includes('.texline-cache'),
+      latexDiffMs: latexDiffRes?.durationMs || 0,
+    };
+  }
+
+  // 5c. 2,000-line benchmark
+  {
+    const saved = app.editor.getText();
+    app.editor.setText('\\section{基准测试章节}\n\\begin{theorem}[测试]\\label{thm:bench}\n设 $x > 0$，参考 \\cite{a2024}：\n\\begin{align}\n  f(x) = x^2 + 1.\n\\end{align}\n\\end{theorem}\n\\begin{proof}\n由定义得证。\n\\end{proof}\n\n'.repeat(185), false, false);
+    const full2kMs = Math.round(getLastManuscriptBuildMs(app.editor.view) * 100) / 100;
+    app.editor.view.dispatch({ changes: { from: 25, to: 25, insert: 'a' } });
+    report.tests.manuscriptPerf2k = { lines: app.editor.view.state.doc.lines, fullBuildMs: full2kMs, editMs: Math.round(getLastManuscriptBuildMs(app.editor.view) * 100) / 100 };
+    app.editor.setText(saved, true, app.settings.autoFoldPreamble);
+  }
+
+  // 6. Priority 1 & 3 Editing Ops
+  const backupText = app.editor.getText();
+  {
+    const v = app.editor.view;
+    app.editor.setText('alpha abc omega\nline two\nline three', false, false);
+    v.dispatch({ selection: EditorSelection.range(6, 9) }); wrapSelectionWithBracket(v, '{');
+    const afterBrace = app.editor.getText(), selAfterBrace = v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
+    wrapSelectionWithBracket(v, '('); wrapSelectionWithBracket(v, '['); const afterChain = app.editor.getText();
+    undo(v); const afterOneUndo = app.editor.getText();
+    app.editor.setText('let x+1 be', false, false); v.dispatch({ selection: EditorSelection.range(4, 7) }); wrapSelectionWithBracket(v, '$');
+    const afterDollarWrap = app.editor.getText(), selAfterDollar = v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
+    app.editor.setText('\\begin{theorem}', false, false); v.dispatch({ selection: EditorSelection.cursor(15) }); smartLatexEnter(v, '  ', true);
+    const afterAutoEnv = app.editor.getText();
+    app.editor.setText('see $a^2+b^2=c^2$ end', false, false); v.dispatch({ selection: EditorSelection.cursor(7) }); toggleInlineDisplayMath(v);
+    const afterToggleDisplay = app.editor.getText();
+    app.editor.setText('$(x+y)$', false, false); v.dispatch({ selection: EditorSelection.cursor(3) });
+    cycleLatexDelimiterSize(v, 1); const d1 = app.editor.getText(); cycleLatexDelimiterSize(v, 1); const d2 = app.editor.getText(); undo(v); const dUndo = app.editor.getText();
+    app.editor.setText('$x|y$ and $z|w$', false, false); v.dispatch({ selection: EditorSelection.cursor(7) }); const crossMath = cycleLatexDelimiterSize(v, -1);
+    app.editor.setText('$|a+|xx|+b|$', false, false); v.dispatch({ selection: EditorSelection.cursor(6) }); cycleLatexDelimiterSize(v, 1); const nestedBar = app.editor.getText();
+    app.editor.setText('line A\nline B\nline C', false, false); v.dispatch({ selection: EditorSelection.range(0, 13) });
+    toggleLatexComment(v); const afterCmt = app.editor.getText(); toggleLatexComment(v); const afterUncmt = app.editor.getText();
+    v.dispatch({ selection: EditorSelection.cursor(0) }); duplicateLines(v, 'down'); deleteSelectedLines(v); undo(v); const afterDelUndo = app.editor.getText();
+    report.tests.editingOps = {
+      autoWrapBraceOk: afterBrace.startsWith('alpha {abc} omega') && selAfterBrace === 'abc',
+      autoWrapDollarOk: afterDollarWrap === 'let $x+1$ be' && selAfterDollar === 'x+1',
+      autoWrapChainOk: afterChain.startsWith('alpha {([abc])} omega'), autoWrapOneStepUndoOk: afterOneUndo.startsWith('alpha {(abc)} omega'),
+      autoCloseEnvOk: afterAutoEnv === '\\begin{theorem}\n  \n\\end{theorem}', toggleMathModeOk: afterToggleDisplay.includes('\\[\n  a^2+b^2=c^2\n\\]'),
+      delimiterCycleOk: d1 === '$\\bigl(x+y\\bigr)$' && d2 === '$\\Bigl(x+y\\Bigr)$' && dUndo === '$\\bigl(x+y\\bigr)$',
+      delimiterCrossMathBlocked: !crossMath.cycled, delimiterNestedBarOk: nestedBar === '$|a+\\bigl|xx\\bigr|+b|$',
+      commentToggleOk: afterCmt === '% line A\n% line B\nline C' && afterUncmt === 'line A\nline B\nline C',
+      duplicateDeleteUndoOk: afterDelUndo === 'line A\nline A\nline B\nline C',
+    };
+  }
+
+  // 7. Beamer Mode
+  const sampleBeamer = `% !TEX program = xelatex\n\\documentclass[aspectratio=169]{ctexbeamer}\n\\title{谱方法报告}\n\\begin{document}\n\\begin{frame}\n  \\titlepage\n\\end{frame}\n\\section{理论分析}\n\\begin{frame}{核心定理}\n  \\begin{itemize}\n    \\item<1-> 第一步\n    \\item<2-> 第二步\n  \\end{itemize}\n  \\note{讲者备注草稿}\n\\end{frame}\n\\end{document}\n`;
+  app.editor.setText(sampleBeamer, false, false); await app.setBeamerMode(true); await capture('v2_beamer_mode.png', 'editor', 320);
+  report.tests.beamer = { active: Boolean(app.beamerCtrl?.isActive()), framesCount: parseBeamerFrames(sampleBeamer).length, scopeButtonHidden: document.getElementById('btn-scope')?.style.display === 'none' };
+  await app.setBeamerMode(false); app.editor.setText(backupText, true, app.settings.autoFoldPreamble);
+
+  // 8. Workbenches & v2.3 Modals
+  const capModal = async (openFn: () => Promise<void> | void, img: string, closeSel: string, wait = 240) => {
+    await openFn(); await capture(img, 'editor', wait); document.querySelector(closeSel)?.dispatchEvent(new MouseEvent('click'));
+  };
+  await capModal(() => app.openTikzEditor(), 'v2_tikz_workbench.png', '#tk-cancel', 260);
+  await capModal(() => app.openFormulaEditor(), 'v2_formula_workbench.png', '#fm-cancel', 240);
+  await capModal(() => app.openTableEditor(), 'v2_table_workbench.png', '#tb-cancel', 220);
+  await capModal(() => app.openPreflightCheck(), 'v2_preflight_modal.png', '#pf-close', 320);
+  await capModal(() => app.openLatexDiff(), 'v2_latexdiff_modal.png', '#ld-close', 280);
+  const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
+  await capModal(() => openExternalMergeModal({ fileName: 'sample.tex', currentText: '\\section{收敛性分析}\n设学习率 $\\eta_k = c / k$。\n其余推导保持不变。', diskText: '\\section{收敛性分析}\n设学习率 $\\eta_k = c / \\sqrt{k}$ 满足 Robbins--Monro 条件。\n补充引理~\\ref{lem:step}。\n其余推导保持不变。', mode: 'review-synced', onApplyMerged: () => {} }), 'v2_external_diff_modal.png', '#em-cancel', 240);
+
+  // 9. Env Diagnostics
+  const envDiag = await bridge.invoke<any>('tex.diagnoseEnv').catch(() => null);
+  report.tests.envDiag = { binDir: envDiag?.binDir || '', foundTools: (envDiag?.tools || []).filter((t: any) => t.found).map((t: any) => t.name) };
+
+  // 10. Focus Mode
+  app.setFocusMode(true); await capture('v2_focus_collapsed.png', 'editor', 260);
+  const scroller = document.querySelector('#editor-host .cm-scroller') as HTMLElement | null;
+  if (scroller) scroller.scrollTop = 445;
+  app.setFocusBarVisible(true); await capture('v2_focus_island.png', 'editor', 340);
+  const focusBg = getComputedStyle(document.querySelector('.shell.focus-mode')!).backgroundColor;
+  const focusRgb = (focusBg.match(/\d+/g) || []).map(Number);
+  report.tests.focusMode = {
+    pillTooltip: document.getElementById('focus-island-pill')?.title || '',
+    warmLampActive: focusRgb.length >= 3 && focusRgb[0] > focusRgb[2], focusBg,
+    snellLiquidLensActive: (document.getElementById('focus-island-pill')?.style.getPropertyValue('--lg-lens-url') || '').startsWith('url(#tl-lg-lens-'),
+  };
+  if (scroller) scroller.scrollTop = 0;
+  app.setFocusMode(false);
+
+  // 11-12. Bilingual & Bib/External Banner frames
+  app.settings.language = 'en'; app.applyLanguageUi();
+  const wvEn = await app.ensureWelcomeView(); wvEn.show('en', sampleRecent, true); await capture('v2_welcome_en.png', 'editor', 200); wvEn.hide();
+  if (alignEqIdx >= 0) { app.editor.view.dispatch({ selection: EditorSelection.cursor(alignEqIdx + 3) }); await capture('v2_math_preview_en.png', 'editor', 220); }
+  if (thmIdx0 >= 0) { app.editor.view.dispatch({ selection: EditorSelection.cursor(thmIdx0 + 10) }); await app.pinAtCursor(); await sleep(500); await capture('v2_pinned_reference_en.png', 'editor', 200); app.pinnedRef?.close(); }
+  app.setFocusMode(true); await capture('v2_focus_collapsed_en.png', 'editor', 220); app.setFocusBarVisible(true); await capture('v2_focus_island_en.png', 'editor', 260); app.setFocusMode(false);
+  await app.setBeamerMode(true); await capture('v2_beamer_mode_en.png', 'editor', 260); await app.setBeamerMode(false);
+  app.settings.language = 'zh'; app.applyLanguageUi();
+  await capModal(() => app.openBibliography(), 'v2_bib_modal.png', '#bib-close', 260);
+  document.querySelectorAll('.modal-backdrop').forEach((n) => { if (n.id !== 'palette-backdrop' && n.id !== 'settings-backdrop') n.remove(); });
+  document.getElementById('external-banner')?.classList.add('visible'); await capture('v2_external_banner.png', 'editor', 200); document.getElementById('external-banner')?.classList.remove('visible');
+
+  // 13. Submenu Portal Liquid Glass + Checked Menu Alignment
+  document.getElementById('btn-main-menu')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); await sleep(180);
+  const subTriggers = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-menu .submenu-wrap > .menu-item'));
+  subTriggers[3]?.dispatchEvent(new MouseEvent('click', { bubbles: true })); await sleep(220);
+  const viewSubPortal = document.getElementById('submenu-portal');
+  const checkedItem = viewSubPortal?.querySelector<HTMLElement>('.menu-item.active-check') || null;
+  const uncheckedItem = viewSubPortal?.querySelector<HTMLElement>('.menu-item:not(.active-check)') || null;
+  const checkedSpan = checkedItem?.querySelector<HTMLElement>('span:first-child') || null;
+  const uncheckedSpan = uncheckedItem?.querySelector<HTMLElement>('span:first-child') || null;
+  const menuCheckRightAlignedOk = Boolean(
+    checkedItem && checkedSpan &&
+    getComputedStyle(checkedItem, '::before').content === 'none' &&
+    getComputedStyle(checkedItem, '::after').content !== 'none' &&
+    (!uncheckedSpan || Math.abs(checkedSpan.getBoundingClientRect().left - uncheckedSpan.getBoundingClientRect().left) <= 1.5),
+  );
+  await capture('v2_view_submenu.png', 'editor', 160);
+  subTriggers[subTriggers.length - 1]?.dispatchEvent(new MouseEvent('click', { bubbles: true })); await sleep(280);
+  const subPortal = document.getElementById('submenu-portal');
+  const subItems = subPortal ? Array.from(subPortal.querySelectorAll<HTMLElement>('.menu-item')) : [];
+  const maxItemHeight = subItems.reduce((m, el) => Math.max(m, Math.round(el.getBoundingClientRect().height)), 0);
+  await capture('v2_submenu_glass.png', 'editor', 200);
+  const portalOnBody = Boolean(subPortal && subPortal.parentElement === document.body);
+  const portalVisible = Boolean(subPortal && subPortal.classList.contains('visible'));
+  const subSnellLensAttached = (subPortal ? getComputedStyle(subPortal).getPropertyValue('--lg-lens-url').trim() : '').startsWith('url(#tl-lg-lens-');
+  document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); await sleep(100);
+  report.tests.submenuPortalGlass = {
+    mountedOnBody: portalOnBody && portalVisible, portalOnBody, portalVisible,
+    snellLensAttached: subSnellLensAttached, menuCheckRightAlignedOk,
+    itemCount: subItems.length, maxItemHeight, singleLineOk: maxItemHeight > 0 && maxItemHeight <= 36,
+  };
+
+  // 14. Onboarding Showcase (2.0 Animated 6+1 Steps + Quick Setup)
+  const guide = await app.openOnboardingGuide(); await sleep(400);
+  const obNoCreditStamp = !document.getElementById('ob-credit');
+  const obTabCount = document.querySelectorAll('.ob-tab-btn').length;
+  const obThumbPresent = Boolean(document.getElementById('ob-tab-thumb'));
+  let obAllZhNoPeriod = true;
+  let obAllMediaLoaded = true;
+  for (let i = 0; i < 6; i++) {
+    guide.setStep(i); await sleep(340);
+    const t = (document.getElementById('ob-title')?.textContent || '') + (document.getElementById('ob-body')?.textContent || '');
+    if (t.includes('。')) obAllZhNoPeriod = false;
+    const activeMedia = document.querySelector<HTMLVideoElement | HTMLImageElement>('.ob-media-layer.active .ob-img');
+    const mediaReady = activeMedia instanceof HTMLVideoElement
+      ? Boolean(activeMedia.getAttribute('src') && activeMedia.poster && !activeMedia.error)
+      : Boolean(activeMedia && activeMedia.complete && activeMedia.naturalWidth > 0);
+    if (!mediaReady) obAllMediaLoaded = false;
+    if (i === 0) await capture('v2_onboarding_zh.png', 'editor', 160);
+    else if (i === 1) await capture('v2_onboarding_ai.png', 'editor', 160);
+    else if (i === 2) await capture('v2_onboarding_sync.png', 'editor', 160);
+    else if (i === 3) await capture('v2_onboarding_tables.png', 'editor', 160);
+    else if (i === 4) await capture('v2_onboarding_beamer.png', 'editor', 160);
+    else if (i === 5) await capture('v2_onboarding_focus.png', 'editor', 160);
+  }
+  guide.setStep(6); await sleep(320);
+  const setupTabZh = document.querySelectorAll<HTMLElement>('.ob-tab-btn')[6]?.textContent?.trim() || '';
+  const setupCopyHidden = getComputedStyle(document.getElementById('ob-copy')!).display === 'none';
+  const obNoBodyEl = !document.getElementById('ob-body');
+  const setupTitleZh = (document.getElementById('ob-title')?.textContent || '');
+  if (setupTitleZh.includes('。')) obAllZhNoPeriod = false;
+  const obSetupCardsCount = document.querySelectorAll('.ob-choice-card').length;
+  await capture('v2_onboarding_setup_light.png', 'editor', 180);
+  // Test live Dark Mode toggle inside Step 7 and restore
+  document.querySelector<HTMLButtonElement>('[data-ob-theme="dark"]')?.click(); await sleep(280);
+  const obLiveDarkOk = document.documentElement.classList.contains('theme-dark');
+  await capture('v2_onboarding_setup_dark.png', 'editor', 180);
+  document.querySelector<HTMLButtonElement>('[data-ob-theme="light"]')?.click(); await sleep(220);
+  guide.setStep(0); document.querySelector<HTMLButtonElement>('.ob-lang-btn[data-lang="en"]')?.click(); await sleep(320);
+  await capture('v2_onboarding_en.png', 'editor', 180);
+  document.querySelector<HTMLButtonElement>('.ob-lang-btn[data-lang="zh"]')?.click(); await sleep(140); guide.close(); await sleep(220);
+  report.tests.onboardingGuide = {
+    opened: true, stepCount: obTabCount, slidingThumbOk: obThumbPresent,
+    imgLoaded: obAllMediaLoaded, zhHasNoPeriod: obAllZhNoPeriod,
+    noCreditStamp: obNoCreditStamp, setupCardsOk: obSetupCardsCount === 4, liveDarkOk: obLiveDarkOk,
+    setupTabRenamedOk: setupTabZh === '快速开始', noSecondaryBodyOk: obNoBodyEl && setupCopyHidden,
+  };
+
+  // 16. v2.4 Collaboration, Track Changes, Undo/Redo, Milestones, DPAPI & Agent Hub
+  const dpapiTest = await bridge.invoke<{ ok: boolean; ciphertextDiffers?: boolean }>('agent.dpapiSelfTest').catch(() => ({ ok: false, ciphertextDiffers: false }));
+  const credSetOk = await bridge.invoke<{ ok: boolean }>('agent.credSet', { profileId: 'verify_ephemeral', secret: 'sk-verify-sentinel-999', origin: 'https://api.openai.com/v1' }).then((r) => Boolean(r?.ok)).catch(() => false);
+  const credSt1 = await bridge.invoke<{ statuses?: Record<string, boolean> }>('agent.credStatus', { profileIds: ['verify_ephemeral'] }).catch(() => null);
+  await bridge.invoke('agent.credDelete', { profileId: 'verify_ephemeral' }).catch(() => {});
+  const credSt2 = await bridge.invoke<{ statuses?: Record<string, boolean> }>('agent.credStatus', { profileIds: ['verify_ephemeral'] }).catch(() => null);
+  const badGitBlocked = (await Promise.all([
+    bridge.invoke('git.run', { workDir: verifyDir, args: ['-c', 'core.fsmonitor=calc', 'status'] }).then(() => false).catch(() => true),
+    bridge.invoke('git.run', { workDir: verifyDir, args: ['config', 'core.fsmonitor', 'calc'] }).then(() => false).catch(() => true),
+    bridge.invoke('git.run', { workDir: verifyDir, args: ['reset', '--hard', 'HEAD'] }).then(() => false).catch(() => true),
+  ])).every(Boolean);
+
+  const { resolveTextAnchor, createTextAnchor } = await import('./features/collaboration/reviewModel');
+  const dupBefore = 'Alpha preface: target phrase here! End one.\n\nBeta preface: target phrase here! End two.';
+  const idx2 = dupBefore.lastIndexOf('target phrase');
+  const dupAnchor = createTextAnchor(dupBefore, idx2, idx2 + 13, 'main.tex');
+  const dupSwapped = 'Beta preface: target phrase here! End two.\n\nAlpha preface: target phrase here! End one.';
+  const dupRes = resolveTextAnchor(dupSwapped, dupAnchor);
+  const anchorMovedDupOk = dupRes.status === 'anchored' && dupRes.from === dupSwapped.indexOf('target phrase');
+  const emptyDocAnchorOk = resolveTextAnchor('', createTextAnchor('', 0, 0, 'main.tex')).status === 'anchored';
+
+  const beforeRevText = app.editor.getText();
+  const { extractVerifiedAgentEdits } = await import('./features/agent/agentProtocol');
+  const { reviewStateField } = await import('./editor/reviewExtension');
+  const mockOut = `建议补充说明。\n\`\`\`texline-edits\n${JSON.stringify({ edits: [{ old: 'Ihara--Bass 恒等式', replacement: '经典 Ihara--Bass 行列式恒等式', note: '补充术语' }, { old: 'o_{\\mathbb{P}}(1)', replacement: 'O_{\\mathbb{P}}(n^{-1/3})', note: '紧致收敛阶' }] })}\n\`\`\``;
+  const collab = await app.ensureCollabDrawer();
+  const parsedAgent = extractVerifiedAgentEdits(mockOut, beforeRevText, 0, beforeRevText.length);
+  await collab.addBatchSuggestions(parsedAgent.patches, 'agent', { id: 'agent', display: 'Codex CLI' });
+  await sleep(220); await capture('v2_collab_track_changes.png', 'editor', 220);
+
+  const readDiskSug = async (id: string) => {
+    const r = await bridge.invoke<{ exists: boolean; content: string }>('collab.readJson', { docDir: collab.store.getDocDir(), relPath: 'suggestions.json' }).catch(() => null);
+    try { return r?.exists ? (JSON.parse(r.content).suggestions?.find((s: any) => s.id === id)?.status || '') : ''; } catch { return ''; }
+  };
+  const firstSug = collab.store.suggestions.find((s) => s.status === 'pending');
+  const accRes = firstSug ? app.editor.acceptSuggestion(firstSug.id) : { ok: false };
+  if (firstSug && accRes.ok) { firstSug.status = 'accepted'; await collab.store.saveSuggestions(); }
+  const textAfterAccept = app.editor.getText();
+  app.editor.undo(); await sleep(240);
+  const textAfterUndo = app.editor.getText();
+  const inEdAfterUndo = Boolean(firstSug && app.editor.view.state.field(reviewStateField, false)?.suggestions.some((s) => s.id === firstSug.id));
+  const diskAfterUndo = firstSug ? await readDiskSug(firstSug.id) : '';
+  app.editor.redo(); await sleep(240);
+  const textAfterRedo = app.editor.getText(), diskAfterRedo = firstSug ? await readDiskSug(firstSug.id) : '';
+  app.editor.undo(); await sleep(240);
+
+  const msRes = await collab.store.createMilestone('main.tex', '投稿终稿基线', { id: 'local-author', display: 'Jieyang' });
+  await app.openCollabDrawer('timeline'); await sleep(220); await capture('v2_collab_timeline.png', 'editor', 200);
+  await app.openCollabDrawer('sync'); await sleep(220); await capture('v2_collab_sync.png', 'editor', 200);
+  app.setFocusMode(true); await sleep(160); const focusClosedDrawers = !collab.isVisible() && !app.agentDrawer?.isVisible(); app.setFocusMode(false); await sleep(120);
+  app.editor.rejectAllSuggestions(); collab.store.suggestions = []; await collab.store.saveSuggestions(); collab.syncDecorations();
+
+  const cliDisc = await bridge.invoke<{ clis?: { id: string; installed: boolean; authState: string; capabilities?: { models?: unknown[]; fromPlanCache?: boolean } }[] }>('agent.discoverClis').catch(() => ({ clis: [] }));
+  await app.openAgentDrawer('assist');
+  await app.agentDrawer?.refreshConnections(true);
+  await capture('v2_agent_assist.png', 'editor', 220);
+  const inlineModelCount = document.querySelectorAll('#ag-inline-model option').length;
+  const inlineEffortCount = document.querySelectorAll('#ag-inline-effort option').length;
+  const inlineTierPresent = Boolean(document.getElementById('ag-inline-tier'));
+  const codexInfo = (cliDisc?.clis || []).find((c) => c.id === 'codex');
+  const cliPlanCatalogOk = Boolean((codexInfo?.capabilities?.models?.length || 0) > 0 && inlineModelCount > 0 && inlineEffortCount > 0);
+  const agAny = app.agentDrawer as any;
+  let agentStartedStreamOk = false;
+  if (agAny) {
+    const prevEntries = agAny.entries.slice();
+    agAny.entries = [{ id: 't_bot', role: 'assistant', text: '', backendLabel: 'Codex CLI', docPath: app.currentFilePath, docGen: (app as any).docGeneration, docVersion: app.editor.getDocVersion(), scopeFrom: 0, scopeTo: 0 }];
+    agAny.activeJobId = 't_job'; agAny.activeEntryId = 't_bot';
+    agAny.handleStreamEvent({ jobId: 't_job', kind: 'started' });
+    const aliveAfterStarted = agAny.activeJobId === 't_job';
+    agAny.handleStreamEvent({ jobId: 't_job', kind: 'delta', text: 'OK' });
+    agAny.handleStreamEvent({ jobId: 't_job', kind: 'done', text: 'OK' });
+    agentStartedStreamOk = aliveAfterStarted && agAny.activeJobId === null && agAny.entries[0]?.text === 'OK';
+    agAny.entries = prevEntries; agAny.render();
+  }
+  await app.openAgentDrawer('accounts'); await sleep(550);
+  const provVals = Array.from(document.querySelectorAll<HTMLOptionElement>('#ag-http-prov option')).map((o) => o.value);
+  const cnProvidersOk = ['deepseek', 'qwen', 'kimi', 'glm'].every((p) => provVals.includes(p));
+  document.querySelector<HTMLButtonElement>('[data-cli-install="gemini"]')?.click(); await sleep(100);
+  const geminiInstallGuideOk = (document.querySelector('.ag-cli-cmd')?.textContent || '').includes('@google/gemini-cli');
+  const defaultHttpModelVal = (document.getElementById('ag-http-model') as HTMLInputElement | null)?.value || '';
+  const presetOpts = Array.from(document.querySelectorAll<HTMLOptionElement>('#ag-model-presets option')).map((o) => o.value);
+  await capture('v2_agent_accounts.png', 'editor', 220); app.agentDrawer?.close();
+
+  const winCloseBtn = document.getElementById('win-close');
+  const winCloseSt = winCloseBtn ? getComputedStyle(winCloseBtn) : null;
+  const winCloseRoundedOk = Boolean(winCloseBtn && winCloseSt && parseFloat(winCloseSt.borderRadius) >= 6 && Math.round(winCloseBtn.getBoundingClientRect().height) <= 30);
+  const welcomeEmblemMatchesIconOk = Boolean(document.querySelector('.welcome-emblem #tl-w-paper'));
+
+  // Regression: dirty editor + unchanged disk SHA must NOT trigger false external-change banner
+  const preExtText = app.editor.getText();
+  app.editor.replaceRangeAtomic(0, 0, '% local-accepted-edit\n');
+  document.getElementById('external-banner')?.classList.remove('visible');
+  await (app as any).handleExternalChange();
+  const noFalseExtOnSameShaOk = !document.getElementById('external-banner')?.classList.contains('visible');
+  app.editor.undo();
+  if (app.editor.getText() !== preExtText) app.editor.setText(preExtText, true, false);
+
+  // Regression: project file popover items must NOT shrink vertically when many files exist
+  const pfTmp = document.createElement('button'); pfTmp.className = 'project-file-item';
+  document.getElementById('popover-project')?.appendChild(pfTmp);
+  const projItemNoShrinkOk = getComputedStyle(pfTmp).flexShrink === '0';
+  pfTmp.remove();
+
+  report.tests.v24CollabAndAgent = {
+    dpapiSelfTestOk: Boolean(dpapiTest?.ok && dpapiTest?.ciphertextDiffers),
+    credRoundTripOk: Boolean(credSetOk && credSt1?.statuses?.verify_ephemeral === true && credSt2?.statuses?.verify_ephemeral === false),
+    badGitOverrideBlocked: badGitBlocked, anchorMovedDupOk, emptyDocAnchorOk,
+    agentPatchParsedCount: parsedAgent.patches.length, agentStartedStreamOk, cnProvidersOk, geminiInstallGuideOk,
+    cliPlanCatalogOk, inlineModelCount, inlineEffortCount, inlineTierPresent,
+    winCloseRoundedOk, welcomeEmblemMatchesIconOk, noFalseExtOnSameShaOk, projItemNoShrinkOk,
+    trackChangeAcceptOk: Boolean(accRes.ok),
+    trackChangeOneStepUndoOk: textAfterUndo === beforeRevText && textAfterAccept !== beforeRevText && inEdAfterUndo && diskAfterUndo === 'pending',
+    trackChangeRedoAcceptedDiskOk: textAfterRedo === textAfterAccept && diskAfterRedo === 'accepted',
+    milestoneSavedOk: Boolean(msRes.ok), milestoneError: msRes.error || '', focusClosedDrawers,
+    detectedClis: (cliDisc?.clis || []).filter((c) => c.installed).map((c) => `${c.id}:${c.authState}`),
+  };
+
+  // 17. v2.5 Multi-Buffer Tabs + Formatter + LSP + F12 + 2026 Models + v2.6 StartupPerf
+  const tabsEl = document.getElementById('buffer-tabs');
+  const singleFileTabHidden = Boolean(tabsEl && getComputedStyle(tabsEl).display === 'none' && app.openBuffers.length === 1);
+  const extraTexPath = joinWinPath(verifyDir, 'sections_extra.tex');
+  await bridge.invoke('debug.writeText', { path: extraTexPath, text: '% !TEX root = main.tex\n\\section{补充引理与数值细节}\n\\begin{lemma}[集中界]\\label{lem:conc}\n对于稀疏随机图，定义特征值扰动界 $\\delta_n = n^{-1/3}$。\n\\end{lemma}\n参见引理~\\ref{lem:conc}。\n' });
+  const buf1Orig = app.editor.getText(), buf1Marker = '% unsaved-buffer-1-marker\n';
+  app.editor.replaceRangeAtomic(0, 0, buf1Marker);
+  const buf1Id = app.activeBufferId;
+  await app.openFileByPath(extraTexPath); await sleep(220);
+  const buf2Id = app.activeBufferId, twoTabsVisible = Boolean(tabsEl && getComputedStyle(tabsEl).display === 'flex' && app.openBuffers.length === 2);
+  const tabRect = tabsEl?.getBoundingClientRect();
+  const tabBarHeight = tabRect ? Math.round(tabRect.height) : 0, tabBarTop = tabRect ? Math.round(tabRect.top) : 0;
+  await capture('v2_multi_tabs.png', 'editor', 200);
+  app.setFocusMode(true); await sleep(140); const focusHidesMultiTabs = Boolean(tabsEl && getComputedStyle(tabsEl).display === 'none'); app.setFocusMode(false); await sleep(140);
+  app.editor.replaceRangeAtomic(0, 0, '% unsaved-buffer-2-marker\n');
+  app.cycleBuffer(1); await sleep(200);
+  const switchedBackToBuf1 = app.activeBufferId === buf1Id && app.editor.getText().startsWith(buf1Marker) && app.editor.isDirty();
+  app.editor.undo(); await sleep(120); const buf1UndoPreserved = app.editor.getText() === buf1Orig;
+
+  const checkGoto = async (needle: string, offset: number, expectLine: string) => {
+    const pos = app.editor.getText().indexOf(needle);
+    if (pos < 0) return false;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(pos + offset) });
+    return Boolean((await app.gotoDefinitionAtCursor(pos + offset)) && app.editor.view.state.doc.line(app.editor.getCurrentLineCol().line).text.includes(expectLine));
+  };
+  const gotoDefOk = await checkGoto('\\eqref{eq:ihara}', 8, '\\label{eq:ihara}');
+  const gotoMacroDefOk = await checkGoto('\\ip{u}{v}', 1, '\\newcommand{\\ip}');
+  await app.closeBuffer(buf2Id); await sleep(140);
+  const closedBackToSingleHidden = Boolean(tabsEl && getComputedStyle(tabsEl).display === 'none' && app.openBuffers.length === 1);
+
+  const { formatLatexBuiltin } = await import('./features/lsp/latexFormatter');
+  const builtinFormatted = formatLatexBuiltin('\\begin{theorem}\n$a+b=c$\n\\begin{verbatim}\nraw  keep\n\\end{verbatim}\n\\end{theorem}\n', 2);
+  const unindented = '\\documentclass{article}\n\\begin{document}\n\\begin{theorem}\n$x^2 + y^2 = z^2$\n\\end{theorem}\n\\end{document}\n';
+  app.editor.setText(unindented, false, false);
+  const fmtRes = await app.formatCurrentDocument();
+  const extFmtIndentedOk = fmtRes.ok && fmtRes.changed && app.editor.getText().includes('  $x^2 + y^2 = z^2$');
+  app.editor.undo(); await sleep(100);
+  const fmtOneStepUndoOk = app.editor.getText() === unindented;
+  app.editor.setText(buf1Orig, true, false);
+
+  const lspStat = await (await app.ensureTexlab()).probeStatus();
+  const diagNames: string[] = (envDiag?.tools || []).map((t: any) => t.name);
+  const warmA = joinWinPath(verifyDir, 'warm_a.tex'), warmB = joinWinPath(verifyDir, 'warm_b.tex');
+  await Promise.all([
+    bridge.invoke('debug.writeText', { path: warmA, text: '\\documentclass{article}\n\\begin{document}Warm A\\end{document}\n' }),
+    bridge.invoke('debug.writeText', { path: warmB, text: '\\documentclass{article}\n\\begin{document}Warm B\\end{document}\n' }),
+  ]);
+  const [wOkA, wOkB] = await Promise.all([app.enqueueForwardedOpen(warmA), app.enqueueForwardedOpen(warmB)]);
+  const bothWarmOpened = wOkA && wOkB && app.openBuffers.some((b) => b.filePath.toLowerCase() === warmA.toLowerCase()) && app.openBuffers.some((b) => b.filePath.toLowerCase() === warmB.toLowerCase());
+  for (const p of [warmB, warmA]) {
+    const tb = app.openBuffers.find((b) => b.filePath.toLowerCase() === p.toLowerCase());
+    if (tb) await app.closeBuffer(tb.id);
+  }
+  report.tests.startupPerf = { ...app.startupMetrics, firstPaintMeasuredOk: app.startupMetrics.firstEditorPaintMs > 0, rapidWarmOpenSerializedOk: bothWarmOpened };
+  report.tests.v25TabsLspModels = {
+    singleFileTabHidden, twoTabsVisible, tabBarHeight, tabBarTop, tabBarVisibleBelowHeader: tabBarTop >= 40 && tabBarHeight >= 30,
+    focusHidesMultiTabs, switchedBackToBuf1, buf1UndoPreserved, closedBackToSingleHidden, gotoDefOk, gotoMacroDefOk,
+    latexindentUsedExternal: fmtRes.usedExternal, extFmtIndentedOk, fmtOneStepUndoOk,
+    builtinFmtOk: builtinFormatted.includes('  $a+b=c$') && builtinFormatted.includes('\nraw  keep\n'),
+    lspAvailable: lspStat.available, lspRunning: lspStat.running,
+    envDiagHasFormatAndLsp: diagNames.includes('latexindent') && diagNames.includes('texlab'),
+    defaultHttpModelVal, updated2026ModelsOk: defaultHttpModelVal === 'gpt-6.2-sol' && presetOpts.includes('gpt-6.2-sol') && presetOpts.includes('gpt-6.2-astra'),
+  };
+
+  // 18. v2.7.5 Maturity & Ultra-Modern Polish Checks
+  const pfMain = analyzeManuscriptPreflight({ texSource: buf1Orig });
+  const preflightRefCountOk = pfMain.stats.refs >= 1 && pfMain.stats.labels >= 2;
+  // Verify Settings capsule switch radius, indent searchability, empty search state & v2.7 version
+  await app.openSettings('general'); await sleep(120);
+  const swEl = document.querySelector<HTMLInputElement>('.toggle-row input[type="checkbox"]');
+  const capsuleSwitchRadiusOk = Boolean(swEl && parseFloat(getComputedStyle(swEl).borderTopLeftRadius || '0') >= 9);
+  const setSearch = document.getElementById('settings-search') as HTMLInputElement | null;
+  let settingsIndentSearchOk = false, settingsEmptySearchOk = false, settingsVersion27Ok = false;
+  if (setSearch) {
+    setSearch.value = '缩进'; setSearch.dispatchEvent(new Event('input')); await sleep(60);
+    settingsIndentSearchOk = (document.getElementById('settings-page')?.textContent || '').includes('缩进');
+    setSearch.value = 'zzzz_no_setting_match'; setSearch.dispatchEvent(new Event('input')); await sleep(60);
+    settingsEmptySearchOk = Boolean(document.querySelector('#settings-page .settings-empty'));
+    setSearch.value = ''; setSearch.dispatchEvent(new Event('input'));
+  }
+  app.settingsModal?.setTab('advanced'); await sleep(60);
+  settingsVersion27Ok = /TeXline 2\.0\.0/.test(document.getElementById('settings-page')?.textContent || '');
+  app.closeSettings();
+  // Verify modal Escape layering (Esc closes top modal ONLY, leaving underlying drawer open)
+  const { mountModal } = await import('./ui/dom');
+  const cdLayer = await app.ensureCollabDrawer();
+  cdLayer.open('comments'); await sleep(80);
+  const topM = mountModal({ boxStyle: 'width:320px;height:120px', html: '<div style="padding:14px">Layer Test</div>' });
+  await sleep(60);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await sleep(60);
+  const modalClosedOnlyOk = !topM.backdrop.isConnected && cdLayer.isVisible();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await sleep(60);
+  const secondEscClosedDrawerOk = !cdLayer.isVisible();
+  // Verify unified AI composer & dirty dot marker
+  const agLayer = await app.ensureAgentDrawer();
+  agLayer.open('assist'); await sleep(100);
+  const agentUnifiedComposerOk = Boolean(document.querySelector('.ag-composer-shell #ag-prompt-in') && document.querySelector('.ag-composer-shell #ag-send'));
+  agLayer.close();
+  const dirtyDotUiOk = Boolean(document.getElementById('file-dirty')?.classList.contains('dirty-dot') && (document.getElementById('file-dirty')?.textContent || '') === '');
+
+  report.tests.v275MaturityPolish = {
+    preflightRefCountOk, capsuleSwitchRadiusOk, settingsIndentSearchOk, settingsEmptySearchOk, settingsVersion27Ok,
+    modalEscapeLayeringOk: modalClosedOnlyOk && secondEscClosedDrawerOk,
+    agentUnifiedComposerOk, dirtyDotUiOk,
+  };
+
+  // 19. v2.7.6 Deep Debug Regression Checks
+  const vhostTexResp = app.currentFilePath
+    ? await fetch(`https://texline.pdf/file?path=${encodeURIComponent(app.currentFilePath)}&t=${Date.now()}`).catch(() => null)
+    : null;
+  const vhostPdfResp = app.currentPdfPath
+    ? await fetch(`https://texline.pdf/file?path=${encodeURIComponent(app.currentPdfPath)}&t=${Date.now()}`).catch(() => null)
+    : null;
+  const virtualHostExtBlockedOk = Boolean(vhostTexResp && vhostTexResp.status === 403 && vhostPdfResp && vhostPdfResp.status === 200);
+
+  const crefLine = 'See \\cref{eq:first, eq:second} here.';
+  const hitFirst = pickRefLabelAtColumn(crefLine, crefLine.indexOf('eq:first') + 3);
+  const hitSecond = pickRefLabelAtColumn(crefLine, crefLine.indexOf('eq:second') + 4);
+  const multiLabelHoverOk = Boolean(hitFirst?.label === 'eq:first' && hitSecond?.label === 'eq:second');
+
+  // Verify clean-buffer compile does NOT rewrite .tex to disk (preserves mtime)
+  let cleanCompileNoRewriteOk = false;
+  if (app.currentFilePath && !app.editor.isDirty()) {
+    const stBefore = await bridge.invoke<{ exists: boolean; mtimeMs?: number }>('file.stat', { path: app.currentFilePath }).catch(() => ({ exists: false, mtimeMs: 0 }));
+    await sleep(60);
+    const cleanComp = await app.compileCurrentFile(false);
+    const stAfter = await bridge.invoke<{ exists: boolean; mtimeMs?: number }>('file.stat', { path: app.currentFilePath }).catch(() => ({ exists: false, mtimeMs: -1 }));
+    cleanCompileNoRewriteOk = Boolean(cleanComp?.ok && stBefore.exists && stAfter.exists && stBefore.mtimeMs === stAfter.mtimeMs);
+  }
+
+  // Verify PdfAnnotationManager deletedStack isolation + English pdflatex annotated PDF build
+  const { PdfAnnotationManager } = await import('./features/annotations/annotationManager');
+  const annMgr = new PdfAnnotationManager(() => {});
+  const enTexPath = joinWinPath(verifyDir, 'en_ann_test.tex');
+  const enPdfPath = joinWinPath(verifyDir, 'en_ann_test.pdf');
+  const otherPdfPath = joinWinPath(verifyDir, 'other_ann_test.pdf');
+  await bridge.invoke('debug.writeText', {
+    path: enTexPath,
+    text: '\\documentclass[11pt]{article}\n\\begin{document}\nHello English paper with $x^2 + y^2 = 1$.\n\\end{document}\n',
+  });
+  await annMgr.loadForPdf(enPdfPath);
+  const addedEn = await annMgr.addAnnotation({ page: 1, xPt: 72, yPt: 72, wPt: 80, hPt: 14, excerpt: 'Hello English', comment: 'Verify $x^2 + y^2 = 1$' });
+  const enBuildRes = addedEn ? await annMgr.buildAnnotatedPdf('pdflatex') : { ok: false };
+  const annEnglishPdflatexOk = Boolean(enBuildRes.ok && enBuildRes.pdfPath);
+  if (addedEn) await annMgr.deleteAnnotation(addedEn.id);
+  const hadUndoBeforeSwitch = annMgr.canUndoDelete();
+  await annMgr.loadForPdf(otherPdfPath);
+  const annDeletedStackIsolatedOk = hadUndoBeforeSwitch && !annMgr.canUndoDelete();
+
+  // Verify clean external sync updates buffer meta across tab switch (no stale re-prompt)
+  const extTabPath = joinWinPath(verifyDir, 'ext_meta_sync.tex');
+  await bridge.invoke('debug.writeText', { path: extTabPath, text: '\\documentclass{article}\n\\begin{document}V1\\end{document}\n' });
+  await app.openFileByPath(extTabPath);
+  const extBufId = app.activeBufferId;
+  await bridge.invoke('debug.writeText', { path: extTabPath, text: '\\documentclass{article}\n\\begin{document}V2-Synced\\end{document}\n' });
+  await (app as any).handleExternalChange();
+  const extSyncedV2 = app.editor.getText().includes('V2-Synced');
+  const prevMainId = app.openBuffers.find((b) => b.id !== extBufId)?.id;
+  if (prevMainId) {
+    app.switchToBuffer(prevMainId);
+    app.switchToBuffer(extBufId);
+  }
+  await (app as any).handleExternalChange();
+  const cleanExtSyncPreservesMetaOk = extSyncedV2 && !document.getElementById('external-banner')?.classList.contains('visible');
+  await app.closeBuffer(extBufId);
+
+  const cliDiscoverRes = await bridge.invoke<{ clis?: unknown[]; ollamaModels?: unknown[] }>('agent.discoverClis').catch(() => null);
+  const ollamaDiscoverRpcOk = Boolean(cliDiscoverRes && Array.isArray(cliDiscoverRes.clis) && Array.isArray(cliDiscoverRes.ollamaModels));
+
+  report.tests.v276DeepDebug = {
+    virtualHostExtBlockedOk,
+    multiLabelHoverOk,
+    cleanCompileNoRewriteOk,
+    annEnglishPdflatexOk,
+    annDeletedStackIsolatedOk,
+    cleanExtSyncPreservesMetaOk,
+    ollamaDiscoverRpcOk,
+  };
+
+  // 20. v2.7.7 Vetted GPT Audit Regression Checks
+  const vhostNulResp = app.currentFilePath
+    ? await fetch(`https://texline.pdf/file?path=${encodeURIComponent(app.currentFilePath)}%00.pdf&t=${Date.now()}`).catch(() => null)
+    : null;
+  const vhostNulBypassBlockedOk = Boolean(vhostNulResp && vhostNulResp.status === 403);
+  const multiLabelTokenRangeOk = Boolean(hitFirst && hitSecond && hitFirst.end < hitSecond.start);
+
+  const { parseExistingTabular } = await import('./features/visual/tableEditor');
+  const txParsed = parseExistingTabular('\\begin{tabularx}{\\linewidth}{lX}\n\\toprule\nMethod & Note \\\\\n\\midrule\nOurs & Fast \\\\\n\\bottomrule\n\\end{tabularx}');
+  const tabularxParsedOk = Boolean(txParsed && txParsed.rows.length === 2 && txParsed.rows[1][0] === 'Ours');
+
+  // Verify active snippet session on longer Tab A does NOT corrupt dirty tracking on shorter Tab B
+  const shortTabPath = joinWinPath(verifyDir, 'short_snip_tab.tex');
+  await bridge.invoke('debug.writeText', { path: shortTabPath, text: 'Short' });
+  const lenA = app.editor.getText().length;
+  app.editor.completion.insertSnippetAt(lenA, lenA, '\\textbf{$1}$0');
+  const prevTabAId = app.activeBufferId;
+  await app.openFileByPath(shortTabPath);
+  const shortBufId = app.activeBufferId;
+  app.editor.view.dispatch({ changes: { from: 0, to: 0, insert: 'X' } });
+  const snippetSwitchDirtySafeOk = app.editor.isDirty() && !app.editor.completion.hasActiveSnippet();
+  await app.closeBuffer(shortBufId);
+  if (app.activeBufferId !== prevTabAId) await app.switchToBuffer(prevTabAId);
+  // Restore clean undo on Tab A
+  undo(app.editor.view);
+
+  // Verify English pdflatex annotated build with commented % \usepackage{ctex} and note on final line before \end{document}
+  const enCmtTex = joinWinPath(verifyDir, 'en_cmt_ann.tex');
+  const enCmtPdf = joinWinPath(verifyDir, 'en_cmt_ann.pdf');
+  await bridge.invoke('debug.writeText', {
+    path: enCmtTex,
+    text: '\\documentclass[11pt]{article}\n% \\usepackage{ctex}\n\\begin{document}\nFinal paragraph line.\n\\end{document}\n',
+  });
+  const annMgr2 = new PdfAnnotationManager(() => {});
+  await annMgr2.loadForPdf(enCmtPdf);
+  await annMgr2.addAnnotation({ page: 1, xPt: 72, yPt: 72, wPt: 80, hPt: 14, excerpt: 'Final', comment: 'End note $a+b$' });
+  const enCmtRes = await annMgr2.buildAnnotatedPdf('pdflatex');
+  const annCommentedCtexAndEndDocOk = Boolean(enCmtRes.ok && enCmtRes.pdfPath);
+
+  report.tests.v277VettedGptAudit = {
+    vhostNulBypassBlockedOk,
+    multiLabelTokenRangeOk,
+    tabularxParsedOk,
+    snippetSwitchDirtySafeOk,
+    annCommentedCtexAndEndDocOk,
+  };
+
+  // 21. v2.8.0 Compact Book-Scale Performance & Safety Regression Guard
+  {
+    const savedDoc = app.editor.getText();
+    const block20k: string[] = ['\\documentclass[11pt]{book}', '\\begin{document}'];
+    for (let i = 1; i <= 1500; i++) {
+      if (i % 10 === 1) block20k.push(`\\section{Book Section ${i}}`);
+      block20k.push(`\\begin{theorem}\\label{thm:perf_${i}} For $n=${i}$ we have $\\lambda_2(B) \\le \\sqrt{\\rho(B)}$.\\end{theorem}`);
+      for (let p = 0; p < 12; p++) {
+        block20k.push(`Prose line ${p + 1} for item ${i} discussing spectral gaps and resolvent bounds $f_${i}(x) = x^2 + ${p}$ in sparse random graphs.`);
+      }
+      block20k.push('');
+    }
+    block20k.push('\\end{document}');
+    app.editor.resetDocument(block20k.join('\n'), false);
+    await sleep(50);
+    const lines20k = app.editor.getLineCount();
+    const midOff = app.editor.view.state.doc.line(Math.floor(lines20k / 2)).from + 12;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(midOff) });
+    const ks20k: number[] = [];
+    for (let i = 0; i < 25; i++) {
+      const p = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: p, to: p, insert: 'k' }, selection: EditorSelection.cursor(p + 1) });
+      ks20k.push(performance.now() - t0);
+    }
+    const prevTab = app.settings.sidebarTab;
+    app.settings.sidebarTab = 'labels';
+    const tSb0 = performance.now();
+    app.renderSidebar();
+    const sbRenderMs = Math.round((performance.now() - tSb0) * 100) / 100;
+    const sbStats = app.getSidebarDomStats();
+    const sbListEl = document.getElementById('sidebar-list');
+    let sidebarScrollReachEndOk = false;
+    if (sbListEl) {
+      sbListEl.scrollTop = sbListEl.scrollHeight;
+      sbListEl.dispatchEvent(new Event('scroll'));
+      await sleep(50);
+      const texts = Array.from(sbListEl.querySelectorAll('.sidebar-item')).map((n) => n.textContent || '');
+      sidebarScrollReachEndOk = sbListEl.scrollHeight >= sbStats.totalItems * 28 && texts.includes('thm:perf_1500');
+      sbListEl.scrollTop = 0;
+    }
+    app.settings.sidebarTab = prevTab;
+
+    // 20k single unwrapped paragraph guard
+    const unit20k = 'Analyzing spectral gap bounds $\\ip{u}{v} = \\sum_{i=1}^n u_i v_i$ and $\\Spec(B)$ in sparse networks. ';
+    const hugeLine = unit20k.repeat(205);
+    app.editor.resetDocument(`\\documentclass{article}\n\\begin{document}\n${hugeLine}\n\\end{document}\n`, false);
+    await sleep(50);
+    const lp = app.editor.view.state.doc.line(3).from + 10000;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(lp) });
+    const ksSingle: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      const p = app.editor.view.state.selection.main.head;
+      const t0 = performance.now();
+      app.editor.view.dispatch({ changes: { from: p, to: p, insert: 'q' }, selection: EditorSelection.cursor(p + 1) });
+      ksSingle.push(performance.now() - t0);
+    }
+
+    // Large-doc Unicode case-folding Replace All safety guard (U+0130 İ expands on toLowerCase)
+    app.editor.resetDocument(`İ abc! ${'z'.repeat(210000)}`, false);
+    await app.openFindBar(true);
+    const fInp = document.getElementById('tl-find-input') as HTMLInputElement | null;
+    const rInp = document.getElementById('tl-replace-input') as HTMLInputElement | null;
+    const rAll = document.getElementById('tl-replace-all') as HTMLButtonElement | null;
+    let replaceAllUnicodeSafeOk = false;
+    if (fInp && rInp && rAll) {
+      fInp.value = 'abc'; fInp.dispatchEvent(new Event('input'));
+      rInp.value = 'X'; rInp.dispatchEvent(new Event('input'));
+      rAll.click();
+      replaceAllUnicodeSafeOk = app.editor.view.state.doc.sliceString(0, 6) === 'İ X! z';
+    }
+    app.findBar?.close();
+
+    app.editor.resetDocument(savedDoc, false);
+    const ks20kStats = statsMs(ks20k), ksSingleStats = statsMs(ksSingle);
+    report.tests.v280BookScalePerf = {
+      lines20k,
+      keystroke20kP95Ms: ks20kStats.p95Ms,
+      singleLine20kP95Ms: ksSingleStats.p95Ms,
+      sidebarLabelsTotal: sbStats.totalItems,
+      sidebarLiveButtons: sbStats.renderedButtons,
+      sidebarVirtualized: sbStats.virtualized,
+      sidebarRenderMs: sbRenderMs,
+      sidebarScrollReachEndOk,
+      replaceAllUnicodeSafeOk,
+      allPerfGuardsOk: Boolean(
+        lines20k >= 20000 && ks20kStats.p95Ms < 16 && ksSingleStats.p95Ms < 16
+        && sbStats.virtualized && sbStats.renderedButtons <= 100 && sbRenderMs < 20
+        && sidebarScrollReachEndOk && replaceAllUnicodeSafeOk
+      ),
+    };
+  }
+
+  // 22. TeXline 2.0.0 Defaults (AI & Beamer Default-ON; Custom Commands, Snippet Packs & Appearance Themes Default-OFF), Motion & Debug Guards
+  {
+    const mathDefaultOff = app.settings.mathPreviewEnabled === false;
+    const chipsDefaultOff = app.settings.contextChipsEnabled === false;
+    const autoSlidesDefaultOn = app.settings.autoDetectSlides === true;
+    const texlabDefaultOff = app.settings.texlabEnabled === false;
+    const aiBtnEl = document.getElementById('status-agent-btn');
+    const statusAiDefaultOn = app.settings.showStatusAi === true && Boolean(aiBtnEl) && getComputedStyle(aiBtnEl!).display !== 'none';
+    const newExtsDefaultOff = !app.isExtEnabled('customCommands') && !app.isExtEnabled('snippetPacks') && !app.isExtEnabled('appearanceThemes');
+
+    // Settings -> Extensions tab & global search for disabled extensions
+    await app.openSettings('extensions');
+    await sleep(160);
+    await capture('v2_settings_extensions.png', 'editor', 160);
+    const extRowsCount = document.querySelectorAll('#settings-page .ext-row-head').length;
+    const sInp = document.getElementById('settings-search') as HTMLInputElement | null;
+    let searchDisabledExtOk = false;
+    if (sInp) {
+      sInp.value = '片段包'; sInp.dispatchEvent(new Event('input')); await sleep(60);
+      searchDisabledExtOk = (document.getElementById('settings-page')?.textContent || '').includes('片段包');
+      sInp.value = ''; sInp.dispatchEvent(new Event('input'));
+    }
+    app.closeSettings();
+
+    // Capture the 3 new extension configuration modals cleanly for visual QA
+    await app.openAppearanceThemes();
+    await sleep(180);
+    await capture('v2_modal_appearance.png', 'editor', 160);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+
+    await app.openSnippetPacks();
+    await sleep(220);
+    await capture('v2_modal_snippets.png', 'editor', 160);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+
+    await app.openCustomCommands();
+    await sleep(180);
+    document.querySelector<HTMLButtonElement>('#cc-preset')?.click();
+    await sleep(80);
+    await capture('v2_modal_commands.png', 'editor', 160);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+
+    // Opt-in Appearance Themes (Obsidian Dark + Nord Frost clean captures, then @import block + real :root --accent-cool override + full OFF cleanup)
+    app.settings.enabledExtensions = { ...app.settings.enabledExtensions, appearanceThemes: true };
+    app.settings.themePalette = 'dark-obsidian';
+    app.settings.darkTheme = true;
+    app.settings.customCss = '';
+    app.applySettingsToDom();
+    await capture('v2_editor_dark.png', 'editor', 180);
+    const darkBg = getComputedStyle(document.getElementById('shell')!).backgroundColor;
+
+    app.settings.themePalette = 'nord-frost';
+    app.applySettingsToDom();
+    await capture('v2_theme_nord.png', 'editor', 160);
+    const nordBg = getComputedStyle(document.getElementById('shell')!).backgroundColor;
+
+    app.settings.customCss = '@import url("//blocked.example.com/x.css");\n:root { --accent-cool: rgb(234, 88, 12); }\n';
+    app.applySettingsToDom();
+    const cssTagText = document.getElementById('texline-custom-css')?.textContent || '';
+    const externalImportBlocked = !cssTagText.includes('blocked.example.com');
+    const overriddenAccent = getComputedStyle(document.getElementById('shell')!).getPropertyValue('--accent-cool').trim();
+    const customCssOverridesPaletteOk = overriddenAccent === 'rgb(234, 88, 12)';
+
+    // Turning appearanceThemes OFF must remove theme-dark, palette-* and #texline-custom-css cleanly
+    app.settings.enabledExtensions = { ...app.settings.enabledExtensions, appearanceThemes: false };
+    app.applySettingsToDom();
+    const cleanedOffOk = !document.documentElement.classList.contains('theme-dark')
+      && !document.documentElement.classList.contains('palette-nord-frost')
+      && !document.getElementById('texline-custom-css');
+    app.settings.themePalette = 'light-classic';
+    app.settings.darkTheme = false;
+    app.settings.customCss = '';
+    const appearanceThemesOk = darkBg === 'rgb(22, 25, 31)' && nordBg === 'rgb(33, 40, 54)'
+      && customCssOverridesPaletteOk && externalImportBlocked && cleanedOffOk;
+
+    // Importable & Per-Project Snippet Packs (VS Code JSONC with comments + cases brace safety + per-project overrides + live popup close on OFF)
+    const { parseImportedSnippetPackJson, resolveActivePackSnippets, BUILTIN_SNIPPET_PACKS } = await import('./features/extensions/snippetPacks');
+    const vscodeJsonc = `{\n  // VS Code snippet comment\n  "Hilbert Norm": { "prefix": ["hnorm", "hn"], "body": ["\\\\|\${1:x}\\\\|_{H}\$0"], "description": "Hilbert 范数", },\n}`;
+    const parsedVsc = parseImportedSnippetPackJson(vscodeJsonc, 'VSCodePack');
+    const casesSnip = BUILTIN_SNIPPET_PACKS[0].snippets.find((s) => s.prefix === 'cases');
+    const casesNoNestedBraceOk = Boolean(casesSnip && !/\$\{\d+:[^}]*\{/.test(casesSnip.body));
+    const storeMock = {
+      version: 1 as const,
+      packs: [
+        { ...BUILTIN_SNIPPET_PACKS[0], enabledGlobal: false },
+        ...(parsedVsc.packs.map((p) => ({ ...p, enabledGlobal: true }))),
+      ],
+      projectOverrides: {
+        'c:\\proj\\alpha': { [BUILTIN_SNIPPET_PACKS[0].id]: 'enable' as const },
+        'c:\\proj\\beta': { [parsedVsc.packs[0]?.id || '']: 'disable' as const },
+      },
+    };
+    const alphaSnips = resolveActivePackSnippets(storeMock, 'C:/Proj/Alpha/');
+    const betaSnips = resolveActivePackSnippets(storeMock, 'C:\\proj\\beta');
+    const alphaHasThm = alphaSnips.some((s) => s.prefix === 'thm') && alphaSnips.some((s) => s.prefix === 'hnorm');
+    const betaDisabledVsc = !betaSnips.some((s) => s.prefix === 'hnorm') && !betaSnips.some((s) => s.prefix === 'thm');
+    // Verify CompletionController integration + live popup auto-close when packs are cleared
+    app.editor.completion.setPackSnippets(alphaSnips);
+    const prevCompMode = app.editor.completion.getMode();
+    app.editor.completion.setMode('manual');
+    const origTextForSp = app.editor.getText();
+    app.editor.view.dispatch({ changes: { from: 0, to: origTextForSp.length, insert: 'hnorm' }, selection: EditorSelection.cursor(5) });
+    app.editor.completion.trigger(true);
+    const packPopupShown = app.editor.completion.isPopupVisible();
+    // Clearing packs while popup is visible must immediately close the stale popup
+    app.editor.completion.setPackSnippets([]);
+    const packAutoClosedPopupOk = !app.editor.completion.isPopupVisible();
+    app.editor.completion.trigger(true);
+    const packClearedOff = !app.editor.completion.isPopupVisible();
+    app.editor.completion.setMode(prevCompMode);
+    app.editor.view.dispatch({ changes: { from: 0, to: 5, insert: origTextForSp }, selection: EditorSelection.cursor(0) });
+    const snippetPacksOk = parsedVsc.ok && parsedVsc.packs[0]?.snippets.length === 2 && casesNoNestedBraceOk
+      && alphaHasThm && betaDisabledVsc && packPopupShown && packAutoClosedPopupOk && packClearedOff;
+
+    // Verify all other extension engines + GPT-audit edge-case guards
+    const { computeLatexWordCount } = await import('./features/extensions/wordCount');
+    const wcRes = computeLatexWordCount('\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nHello world \\(a+b\\) $x+y=z$ 测试字数𠀀 % ignored\n\\end{document}');
+    const wordCountEngineOk = wcRes.words === 3 && wcRes.cjkChars === 5 && wcRes.sections.length === 1;
+
+    const { parseUnifiedDiff, matchUnifiedHunksToDoc } = await import('./features/extensions/patchImport');
+    const pDoc = 'line 1\nalpha old\nline 3\n';
+    const pHunks = parseUnifiedDiff('--- a/main.tex\n+++ b/main.tex\n@@ -1,3 +1,3 @@\n line 1\n-alpha old\n+alpha new\n line 3\n--- a/other.tex\n+++ b/other.tex\n@@ -1,0 +2,1 @@\n+extra\n');
+    const pMatch = matchUnifiedHunksToDoc(pDoc, pHunks, 'zh', 'main.tex');
+    const pInsHunks = parseUnifiedDiff('@@ -1,0 +2,1 @@\n+inserted\n');
+    const pInsMatch = matchUnifiedHunksToDoc('A\nB\n', pInsHunks, 'zh');
+    const patchImportParseMatchOk = pMatch.length === 2 && pMatch[0].ok && !pMatch[1].ok
+      && Boolean(pMatch[0].patch?.replacement.includes('alpha new'))
+      && pInsMatch.length === 1 && pInsMatch[0].ok && pInsMatch[0].patch?.from === 2;
+
+    const { extractLabelAtCursor, findLabelOccurrencesInText, applyOccurrencesToText } = await import('./features/extensions/labelRefactor');
+    const lrSample = '\\begin{equation}\\label{eq:old}\\end{equation}\n% \\begin{verbatim}\n% \\eqref{eq:old}\nSee \\cref{eq:keep, eq:old, eq:old2} and \\hyperref[eq:old]{Eq}.\n';
+    const extractedKey = extractLabelAtCursor('See \\cref{eq:keep, eq:old, eq:old2}.', 22);
+    const lrHits = findLabelOccurrencesInText(lrSample, 'eq:old', 'a.tex', 'a.tex');
+    const lrApplied = applyOccurrencesToText(lrSample, lrHits, 'eq:new', 'eq:old') || '';
+    const labelRefactorMultiKeyOk = extractedKey === 'eq:old' && lrHits.length === 3
+      && lrApplied.includes('\\label{eq:new}') && lrApplied.includes('\\cref{eq:keep, eq:new, eq:old2}')
+      && lrApplied.includes('\\hyperref[eq:new]{Eq}') && lrApplied.includes('% \\eqref{eq:old}');
+
+    const { collectSubmissionDependencies, stripLatexCommentsSafe } = await import('./features/extensions/submissionBundle');
+    const subDeps = await collectSubmissionDependencies(app.currentFilePath, app.editor.getText());
+    const safeStrip = stripLatexCommentsSafe('\\url{https://a.org/x%20y}\n\\verb|50%|\nfoo%\nbar % real comment\n% full comment\n');
+    const submissionDepCollectOk = subDeps.length >= 1 && subDeps[0].kind === 'tex'
+      && safeStrip.includes('\\url{https://a.org/x%20y}') && safeStrip.includes('\\verb|50%|')
+      && safeStrip.includes('foo%\nbar') && !safeStrip.includes('real comment') && !safeStrip.includes('full comment');
+
+    // Native tool.runCustomCommand: test extensionless `python` trim preset with stdin & preserved trailing newline!
+    type CmdRes = { ok?: boolean; exitCode?: number; stdout?: string; stdoutUtf8Valid?: boolean };
+    const cmdRes: CmdRes = await bridge.invoke<CmdRes>('tool.runCustomCommand', {
+      executable: 'python',
+      args: ['-X', 'utf8', '-c', 'import re, sys; sys.stdin.reconfigure(encoding="utf-8", newline=""); sys.stdout.reconfigure(encoding="utf-8", newline=""); sys.stdout.write(re.sub(r"[ \\t]+(?=\\r?\\n|$)", "", sys.stdin.read()))'],
+      workDir: '',
+      stdin: 'alpha   \n中文\t\n',
+      timeoutMs: 8000,
+    }).catch((): CmdRes => ({ ok: false }));
+    const customCommandNativeRunOk = Boolean(cmdRes?.ok && cmdRes.exitCode === 0 && cmdRes.stdoutUtf8Valid !== false && cmdRes.stdout === 'alpha\n中文\n');
+
+    const origBounds = await bridge.invoke<any>('window.getBounds', { target: 'editor' }).catch(() => null);
+    let smoothWindowGlideOk = false;
+    if (origBounds?.open) {
+      await bridge.invoke('window.setBounds', { target: 'editor', x: origBounds.x + 24, y: origBounds.y + 12, width: origBounds.width, height: origBounds.height, animate: true });
+      await sleep(360);
+      const movedBounds = await bridge.invoke<any>('window.getBounds', { target: 'editor' }).catch(() => null);
+      smoothWindowGlideOk = Boolean(movedBounds?.open && Math.abs(movedBounds.x - (origBounds.x + 24)) <= 4);
+      await bridge.invoke('window.setBounds', { target: 'editor', x: origBounds.x, y: origBounds.y, width: origBounds.width, height: origBounds.height, animate: false });
+    }
+
+    const patchRes = await bridge.invoke<any>('settings.save', { __patch: { pdfPaperColor: 'cool' } }).catch(() => null);
+    const patchRes2 = await bridge.invoke<any>('settings.save', { __patch: { pdfFitMode: 'fitPage' } }).catch(() => null);
+    const settingsPatchMergeOk = Boolean(patchRes2 && patchRes2.pdfPaperColor === 'cool' && patchRes2.pdfFitMode === 'fitPage');
+    await bridge.invoke('settings.save', { __patch: { pdfPaperColor: 'white', pdfFitMode: 'fitWidth' } }).catch(() => {});
+
+    report.tests.v200ReleaseMotionAndExtensions = {
+      defaultsBalancedOk: Boolean(mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOn && texlabDefaultOff && statusAiDefaultOn && newExtsDefaultOff),
+      extensionsTabRenderedOk: extRowsCount >= 15 && searchDisabledExtOk,
+      appearanceThemesOk,
+      snippetPacksOk,
+      wordCountEngineOk,
+      patchImportParseMatchOk,
+      labelRefactorMultiKeyOk,
+      submissionDepCollectOk,
+      customCommandNativeRunOk,
+      smoothWindowGlideOk,
+      settingsPatchMergeOk,
+      allV200Ok: Boolean(
+        mathDefaultOff && chipsDefaultOff && autoSlidesDefaultOn && texlabDefaultOff && statusAiDefaultOn && newExtsDefaultOff
+        && extRowsCount >= 15 && searchDisabledExtOk && appearanceThemesOk && snippetPacksOk
+        && wordCountEngineOk && patchImportParseMatchOk && labelRefactorMultiKeyOk
+        && submissionDepCollectOk && customCommandNativeRunOk && smoothWindowGlideOk && settingsPatchMergeOk
+      ),
+    };
+  }
+
+  // 23. Cloud-Sync Collaboration Workflow (Zero-pollution private build cache, cloud badge, zero-recompile publish, conflict copies, last-published diff, remote SSH guard)
+  {
+    const origPath = app.currentFilePath;
+    const syncDir = joinWinPath(verifyDir, 'Dropbox\\sync_paper');
+    const syncTex = joinWinPath(syncDir, 'main.tex');
+    const syncSourceV1 = [
+      '% !TEX program = pdflatex',
+      '\\documentclass{article}',
+      '\\begin{document}',
+      '\\section{Cloud Sync Baseline}',
+      'Zero pollution local preview test with equation $a^2 + b^2 = c^2$.',
+      '\\end{document}',
+      '',
+    ].join('\n');
+    await bridge.invoke('debug.writeText', { path: syncTex, text: syncSourceV1 });
+    await app.openFileByPath(syncTex);
+    await sleep(220);
+
+    const dbxInfo = await bridge.invoke<any>('file.isDropboxPath', { path: syncTex }).catch(() => null);
+    const syncDetectedOk = Boolean(dbxInfo?.isSync && dbxInfo?.provider === 'dropbox');
+
+    // Compile in default local-only mode -> private cache under userDataDir/build-cache, ZERO .texline-cache & ZERO main.pdf in Dropbox!
+    const syncComp = await app.compileCurrentFile(false);
+    const cacheInDropbox = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, '.texline-cache') }).catch(() => ({ exists: true }));
+    const pdfInDropboxBefore = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, 'main.pdf') }).catch(() => ({ exists: true }));
+    const zeroPollutionOk = Boolean(syncComp?.ok && syncComp.localPdfPath?.toLowerCase().includes('build-cache') && !cacheInDropbox?.exists && !pdfInDropboxBefore?.exists);
+
+    // SyncTeX forward & inverse against private-cache PDF (also assert resolved target file identity!)
+    const fwdSync = syncComp?.localPdfPath
+      ? await bridge.invoke<any>('synctex.forward', { texPath: syncTex, pdfPath: syncComp.localPdfPath, line: 5, col: 0 }).catch(() => null)
+      : null;
+    const invSync = (syncComp?.localPdfPath && fwdSync?.ok)
+      ? await bridge.invoke<any>('synctex.inverse', { pdfPath: syncComp.localPdfPath, page: fwdSync.page || 1, x: fwdSync.x || 72, y: fwdSync.y || 72, fallbackDocDir: syncDir }).catch(() => null)
+      : null;
+    const privateSynctexOk = Boolean(fwdSync?.ok && invSync?.ok && invSync.line >= 4 && String(invSync.file || '').toLowerCase().endsWith('main.tex'));
+
+    // Quiet status publish action visible in local-only pending state
+    const pubBtn = document.getElementById('status-publish-btn') as HTMLButtonElement | null;
+    const publishStatusVisibleOk = Boolean(pubBtn && pubBtn.style.display !== 'none' && pubBtn.textContent?.trim() === '待发布');
+
+    // Switch to auto-writeback -> verify cloud play icon on #btn-compile-main & capture visual QA screenshot
+    document.getElementById('status-engine-btn')?.click();
+    await sleep(120);
+    const wbMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item')).find((b) => (b.textContent || '').includes('写回同步目录'));
+    wbMenuBtn?.click();
+    await sleep(120);
+    const cloudBadgeOk = Boolean(document.querySelector('#btn-compile-main .compile-glyph-cloud'));
+    await capture('v2_sync_cloud_badge.png', 'editor', 140);
+
+    // Switch back to local-only and verify real Pre-Publish Guard + zero-recompile publish (PDF only, no .synctex.gz) + durable last-published snapshot survives Clean Cache!
+    document.getElementById('status-engine-btn')?.click();
+    await sleep(100);
+    const locMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item')).find((b) => (b.textContent || '').includes('仅本机预览'));
+    locMenuBtn?.click();
+    await sleep(100);
+    // Edit buffer to trigger Pre-Publish Guard, then click "Publish Anyway"
+    const origSyncDocLen = app.editor.getText().length;
+    app.editor.view.dispatch({ changes: { from: origSyncDocLen, to: origSyncDocLen, insert: '% dirty-check\n' } });
+    const pubPromise = app.publishCurrentPdf(false);
+    await sleep(120);
+    const guardBtn = document.getElementById('pub-force') as HTMLButtonElement | null;
+    const publishGuardTriggeredOk = Boolean(guardBtn);
+    guardBtn?.click();
+    const pubOk = await pubPromise;
+    app.editor.view.dispatch({ changes: { from: origSyncDocLen, to: app.editor.getText().length, insert: '' } });
+
+    const pdfInDropboxAfter = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, 'main.pdf') }).catch(() => ({ exists: false }));
+    const synctexInDropbox = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, 'main.synctex.gz') }).catch(() => ({ exists: true }));
+    // Clean Cache must NOT delete durable last-published snapshot under sync-history!
+    await bridge.invoke('tex.cleanCache', { docDir: syncDir }).catch(() => null);
+    const snapInfo = await bridge.invoke<any>('tex.getLastPublishedSnapshot', { rootTexPath: syncTex, isolateCache: true }).catch(() => null);
+    const publishBtnHiddenAfter = Boolean(pubBtn && pubBtn.style.display === 'none');
+    const publishZeroRecompileOk = Boolean(publishGuardTriggeredOk && pubOk && pdfInDropboxAfter?.exists && !synctexInDropbox?.exists && snapInfo?.exists && publishBtnHiddenAfter);
+
+    // Conflicted copy detection via real FileWatcher (ignores main-v2.tex and main (conflict of interest).tex, detects Dropbox & Syncthing copies) + SHA-verified durable archive
+    const conflictPath = joinWinPath(syncDir, "main (Alice's conflicted copy 2026-12-11).tex");
+    const benignPath = joinWinPath(syncDir, 'main-v2.tex');
+    const benignTitlePath = joinWinPath(syncDir, 'main (conflict of interest).tex');
+    await bridge.invoke('debug.writeText', { path: benignPath, text: syncSourceV1 });
+    await bridge.invoke('debug.writeText', { path: benignTitlePath, text: syncSourceV1 });
+    await bridge.invoke('debug.writeText', { path: conflictPath, text: syncSourceV1.replace('Baseline', 'Alice Edit') });
+    await sleep(650); // Allow FileWatcher settling debounce to fire file.conflictDetected automatically
+    const conflictBannerVisible = document.getElementById('external-banner')?.classList.contains('visible')
+      && (document.getElementById('ext-banner-text')?.textContent || '').includes('冲突副本');
+    const foundConflicts = await app.checkConflictCopiesForActiveDoc(false);
+    const confRead = await bridge.invoke<any>('file.read', { path: conflictPath }).catch(() => null);
+    const archRes = await bridge.invoke<any>('file.archiveConflictCopy', {
+      conflictPath, workDir: syncDir, activeTexPath: syncTex, expectedSha256: confRead?.sha256 || '',
+    }).catch(() => null);
+    const conflictRemovedStat = await bridge.invoke<any>('file.stat', { path: conflictPath }).catch(() => ({ exists: true }));
+    const archivedSurvivesClean = archRes?.archivedPath
+      ? (await bridge.invoke<any>('file.stat', { path: archRes.archivedPath }).catch(() => ({ exists: false })))?.exists
+      : false;
+    const conflictCopyOk = Boolean(foundConflicts.length === 1 && foundConflicts[0].name.includes('conflicted copy') && conflictBannerVisible && archRes?.ok && !conflictRemovedStat?.exists && archivedSurvivesClean);
+
+    // Latexdiff against durable last-published snapshot with isolateCache -> builds PDF AND still ZERO .texline-cache in Dropbox!
+    await bridge.invoke('debug.writeText', { path: syncTex, text: syncSourceV1.replace('Zero pollution', 'Updated zero pollution') });
+    const diffRes = await bridge.invoke<any>('tex.runLatexDiff', {
+      workDir: syncDir, newPath: syncTex, oldPath: snapInfo?.snapshotPath || '', gitRef: '', engine: 'pdflatex', isolateCache: true,
+    }).catch(() => null);
+    const cacheInDropboxAfterDiff = await bridge.invoke<any>('file.stat', { path: joinWinPath(syncDir, '.texline-cache') }).catch(() => ({ exists: true }));
+    const diffIsolatedOk = Boolean(diffRes?.ok && diffRes.pdfPath && !cacheInDropboxAfterDiff?.exists);
+
+    // Remote SSH extension default OFF (native opt-in gate blocks RPC!) + modal visual capture + strict SSH host/root injection rejection when enabled
+    const remoteDefaultOffOk = !app.isExtEnabled('remoteCompile');
+    const blockedWhenDisabledRes = await bridge.invoke<any>('tex.remoteTest', { host: 'lab-server', port: 22, remoteRoot: '~/paper', engine: 'xelatex' }).catch(() => null);
+    await app.openRemoteCompileConfig();
+    await sleep(160);
+    await capture('v2_modal_remote.png', 'editor', 140);
+    document.querySelector<HTMLButtonElement>('.workbench-foot [data-close]')?.click();
+    await sleep(100);
+    // Temporarily enable remoteCompile natively to test actual host/root injection validation
+    await bridge.invoke('settings.save', { __patch: { enabledExtensions: { ...(app.settings.enabledExtensions || {}), remoteCompile: true } } }).catch(() => {});
+    const badHostRes = await bridge.invoke<any>('tex.remoteTest', { host: '-oProxyCommand=calc', port: 22, remoteRoot: '~/paper', engine: 'xelatex' }).catch(() => null);
+    const badRootRes = await bridge.invoke<any>('tex.remoteTest', { host: 'lab-server', port: 22, remoteRoot: '~/paper;rm -rf /', engine: 'xelatex' }).catch(() => null);
+    await bridge.invoke('settings.save', { __patch: { enabledExtensions: { ...(app.settings.enabledExtensions || {}), remoteCompile: false } } }).catch(() => {});
+    const remoteValidationOk = Boolean(
+      remoteDefaultOffOk && blockedWhenDisabledRes?.ok === false
+      && badHostRes?.ok === false && String(badHostRes?.error || '').includes('host')
+      && badRootRes?.ok === false && String(badRootRes?.error || '').includes('directory')
+    );
+
+    // Restore original document cleanly
+    if (origPath) await app.openFileByPath(origPath);
+
+    report.tests.v210CloudSyncWorkflow = {
+      syncDetectedOk,
+      zeroPollutionOk,
+      privateSynctexOk,
+      publishStatusVisibleOk,
+      cloudBadgeOk,
+      publishZeroRecompileOk,
+      conflictCopyOk,
+      diffIsolatedOk,
+      remoteValidationOk,
+      allSyncWorkflowOk: Boolean(
+        syncDetectedOk && zeroPollutionOk && privateSynctexOk && publishStatusVisibleOk
+        && cloudBadgeOk && publishZeroRecompileOk && conflictCopyOk && diffIsolatedOk && remoteValidationOk
+      ),
+    };
+  }
+
+  // 24. v2.2.0 Dual-Window Default + Natural Single-Window Split Layout & Visual Redesign
+  {
+    const embPaneEl = document.getElementById('embedded-pdf-pane');
+    const resizerEl = document.getElementById('split-resizer');
+    const defaultDualLazyOk = Boolean(
+      (app.settings.windowLayoutMode || 'dual') === 'dual'
+      && app.embeddedPdf === null
+      && embPaneEl && embPaneEl.offsetWidth === 0
+    );
+
+    // Settings -> General visual layout picker capture
+    await app.openSettings('general');
+    await sleep(160);
+    const dualCard = document.querySelector<HTMLElement>('.layout-card[data-layout="dual"]');
+    const singleCard = document.querySelector<HTMLElement>('.layout-card[data-layout="single"]');
+    const settingsPickerOk = Boolean(dualCard?.classList.contains('selected') && singleCard && !singleCard.classList.contains('selected'));
+    await capture('v2_settings_general.png', 'editor', 150);
+    app.closeSettings();
+    await sleep(100);
+
+    // Ensure clean compiled state & single clean tab so single-window captures show real studio state
+    while (app.openBuffers.length > 1) {
+      const other = app.openBuffers.find((b) => b.id !== app.activeBufferId);
+      if (!other) break;
+      await app.closeBuffer(other.id);
+    }
+    await app.compileCurrentFile(false);
+    const prevEdBounds = await bridge.invoke<any>('window.getBounds', { target: 'editor' }).catch(() => null);
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 60, y: 40, width: 1360, height: 840, maximized: false, animate: false }).catch(() => {});
+    await sleep(220);
+
+    await app.setWindowLayoutMode('single', true);
+    await sleep(500);
+    const pdfWinAfterSingle = await bridge.invoke<any>('window.getBounds', { target: 'pdf' }).catch(() => ({ open: true }));
+    const singleTopbarsCount = document.querySelectorAll('.chrome-top').length;
+    const embW = embPaneEl?.offsetWidth || 0;
+    const embCanvas = document.querySelector<HTMLCanvasElement>('#emb-pdf-scroll .pdf-page-wrap canvas');
+    const dockEl = document.getElementById('emb-pdf-dock');
+    const topbarEl = document.getElementById('chrome-top');
+    const edPaneEl = document.getElementById('editor-pane');
+    const embRect = embPaneEl?.getBoundingClientRect();
+    const dockRect = dockEl?.getBoundingClientRect();
+    const topbarRect = topbarEl?.getBoundingClientRect();
+    const edRect = edPaneEl?.getBoundingClientRect();
+    const noTopbarOverlapOk = Boolean(topbarRect && edRect && embRect && edRect.top >= topbarRect.bottom - 1 && embRect.top >= topbarRect.bottom - 1);
+    const twinTopAlignedOk = Boolean(edRect && embRect && Math.abs(edRect.top - embRect.top) <= 1);
+    const twinBottomAlignedOk = Boolean(edRect && embRect && Math.abs(edRect.bottom - embRect.bottom) <= 1);
+    const twinEqualWidthOk = Boolean(edRect && embRect && Math.abs(edRect.width - embRect.width) <= 2);
+    const twinRadiusMatchOk = Boolean(
+      edPaneEl && embPaneEl
+      && getComputedStyle(edPaneEl).borderRadius === '14px'
+      && getComputedStyle(embPaneEl).borderRadius === '14px'
+    );
+    const embPageWrap = document.querySelector<HTMLElement>('#emb-pdf-scroll .pdf-page-wrap');
+    const embPageFlushTopOk = Boolean(embRect && embPageWrap && Math.abs(embPageWrap.getBoundingClientRect().top - embRect.top) <= 1);
+    const dockInsidePaneOk = Boolean(embRect && dockRect && dockRect.left >= embRect.left - 1 && dockRect.right <= embRect.right + 1);
+    const singleRenderOk = Boolean(
+      !pdfWinAfterSingle?.open
+      && singleTopbarsCount === 1
+      && noTopbarOverlapOk
+      && twinTopAlignedOk && twinBottomAlignedOk && twinEqualWidthOk && twinRadiusMatchOk && embPageFlushTopOk
+      && embW >= 320
+      && embCanvas && embCanvas.width > 0
+      && dockInsidePaneOk
+    );
+    await capture('v2_single_window_light.png', 'editor', 180);
+
+    // Wide desktop 3-column single-window studio capture (inline sidebar + floating source sheet + floating PDF gallery)
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 20, y: 20, width: 1760, height: 920, maximized: false, animate: false }).catch(() => {});
+    await sleep(160);
+    if (document.getElementById('sidebar')?.classList.contains('hidden')) {
+      document.getElementById('btn-sidebar')?.click();
+      await sleep(260);
+    }
+    await app.embeddedPdf?.refit();
+    await sleep(240);
+    await capture('v2_single_window_wide_sidebar.png', 'editor', 180);
+    // Return to compact 2-column width for subsequent dark capture
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 60, y: 40, width: 1360, height: 840, maximized: false, animate: false }).catch(() => {});
+    if (!document.getElementById('sidebar')?.classList.contains('hidden')) {
+      document.getElementById('btn-sidebar')?.click();
+      await sleep(220);
+    }
+    await app.embeddedPdf?.refit();
+    await sleep(200);
+
+    // Forward SyncTeX directly into embedded pane without spawning separate PDF window
+    app.editor.jumpToLine(Math.min(18, app.editor.getLineCount()), false);
+    const fwdOk = await app.triggerForwardSync();
+    await sleep(160);
+    const pdfWinAfterSync = await bridge.invoke<any>('window.getBounds', { target: 'pdf' }).catch(() => ({ open: true }));
+    const syncHlInEmb = Boolean(document.querySelector('#emb-pdf-scroll .pdf-synctex-highlight'));
+    const embeddedSyncOk = Boolean(fwdOk && syncHlInEmb && !pdfWinAfterSync?.open);
+
+    // Split ratio drag/update + pointer capture cancel cleanup + double-click reset to 0.50
+    app.setSplitRatio(0.42, true);
+    await sleep(80);
+    const ratioCustom = app.settings.singleWindowSplitRatio;
+    resizerEl?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: 500 }));
+    resizerEl?.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 1 }));
+    await sleep(40);
+    const pointerDragResetOk = Boolean(
+      resizerEl && !resizerEl.classList.contains('dragging')
+      && !document.getElementById('workspace')?.classList.contains('is-resizing-split')
+    );
+    resizerEl?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await sleep(80);
+    const splitResizeOk = Math.abs(ratioCustom - 0.42) < 0.01 && Math.abs(app.settings.singleWindowSplitRatio - 0.50) < 0.01 && pointerDragResetOk;
+
+    // Focus Mode cleanly hides embedded split and restores + resyncs on exit
+    app.setFocusMode(true);
+    await sleep(120);
+    const hiddenInFocus = (embPaneEl?.offsetWidth || 0) === 0;
+    app.setFocusMode(false);
+    await sleep(180);
+    const restoredAfterFocus = (embPaneEl?.offsetWidth || 0) >= 320;
+    const focusPdfSyncedOk = Boolean(!app.currentPdfPath || app.embeddedPdf?.getCurrentPdfPath() === app.currentPdfPath);
+    const focusCoexistOk = Boolean(hiddenInFocus && restoredAfterFocus && focusPdfSyncedOk);
+
+    // Toggle PDF split closed and back open via topbar toggle
+    await app.toggleSingleWindowPdf(false);
+    await sleep(120);
+    const hiddenByToggle = (embPaneEl?.offsetWidth || 0) === 0;
+    await app.toggleSingleWindowPdf(true);
+    await sleep(220);
+    const reopenedByToggle = (embPaneEl?.offsetWidth || 0) >= 320;
+    const toggleSplitOk = Boolean(hiddenByToggle && reopenedByToggle);
+
+    // Dark Obsidian palette capture in Single-Window Mode
+    const prevExt = { ...(app.settings.enabledExtensions || {}) };
+    const prevDark = app.settings.darkTheme;
+    const prevPal = app.settings.themePalette;
+    app.settings.enabledExtensions = { ...prevExt, appearanceThemes: true };
+    app.settings.darkTheme = true;
+    app.settings.themePalette = 'dark-obsidian';
+    app.applySettingsToDom();
+    await sleep(200);
+    const darkDeskBg = getComputedStyle(document.getElementById('shell')!).backgroundColor;
+    const editorSheetRadius = getComputedStyle(document.getElementById('editor-pane')!).borderRadius;
+    await capture('v2_single_window_dark.png', 'editor', 180);
+    app.settings.enabledExtensions = prevExt;
+    app.settings.darkTheme = prevDark;
+    app.settings.themePalette = prevPal;
+    app.applySettingsToDom();
+    await sleep(120);
+
+    // Switch cleanly back to Dual-Window default and verify zero dual-window regressions
+    await app.setWindowLayoutMode('dual', true);
+    await sleep(180);
+    if (prevEdBounds?.open) {
+      await bridge.invoke('window.setBounds', {
+        target: 'editor', x: prevEdBounds.x, y: prevEdBounds.y, width: prevEdBounds.width, height: prevEdBounds.height,
+        maximized: Boolean(prevEdBounds.maximized), animate: false,
+      }).catch(() => {});
+    }
+    await sleep(120);
+    await app.openFindBar(false);
+    await sleep(60);
+    const dualFindRect = document.querySelector<HTMLElement>('.tl-find-bar')?.getBoundingClientRect();
+    const dualTopRect = document.getElementById('chrome-top')?.getBoundingClientRect();
+    const dualFindBarNonOverlapOk = Boolean(
+      dualFindRect && dualTopRect && dualFindRect.top >= dualTopRect.bottom - 1
+      && document.getElementById('diag-drawer')?.parentElement?.id === 'shell'
+    );
+    app.findBar?.close();
+    const switchBackDualOk = Boolean(app.settings.windowLayoutMode === 'dual' && (embPaneEl?.offsetWidth || 0) === 0 && dualFindBarNonOverlapOk);
+
+    report.tests.v220WindowLayoutModes = {
+      defaultDualLazyOk,
+      settingsPickerOk,
+      singleTopbarsCount,
+      edWidthPx: Math.round(edRect?.width || 0),
+      embWidthPx: embW,
+      edHeightPx: Math.round(edRect?.height || 0),
+      embHeightPx: Math.round(embRect?.height || 0),
+      twinTopAlignedOk,
+      twinBottomAlignedOk,
+      twinEqualWidthOk,
+      twinRadiusMatchOk,
+      embPageFlushTopOk,
+      dockInsidePaneOk,
+      singleRenderOk,
+      embeddedSyncOk,
+      pointerDragResetOk,
+      splitResizeOk,
+      focusCoexistOk,
+      toggleSplitOk,
+      darkDeskBg,
+      editorSheetRadius,
+      dualFindBarNonOverlapOk,
+      switchBackDualOk,
+      allWindowLayoutOk: Boolean(
+        defaultDualLazyOk && settingsPickerOk && singleRenderOk && embeddedSyncOk
+        && splitResizeOk && focusCoexistOk && toggleSplitOk && switchBackDualOk
+      ),
+    };
+  }
+
+  // 25. English UI Zero-CJK-Leak & Pinned Reference Non-Wrapping Guard
+  {
+    const cjkRe = /[\u4e00-\u9fff]/;
+    const prevLang = app.settings.language;
+    app.settings.language = 'en';
+    app.applyLanguageUi();
+    await sleep(160);
+
+    const statusBarText = document.querySelector('.statusbar')?.textContent || '';
+    const sidebarTabsText = document.querySelector('.sidebar-tabs')?.textContent || '';
+    const chromeNoCjk = !cjkRe.test(statusBarText) && !cjkRe.test(sidebarTabsText)
+      && !cjkRe.test(document.getElementById('scope-label')?.textContent || '');
+
+    // Pinned Reference in EN mode: zero CJK + single-line non-wrapping buttons
+    const curTxt = app.editor.getText();
+    const thmPos = curTxt.indexOf('\\begin{theorem}');
+    if (thmPos >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(thmPos + 12) });
+    await app.pinAtCursor();
+    await sleep(500);
+    const pinHeadEl = document.querySelector<HTMLElement>('.pinned-ref-head');
+    const pinHeadText = pinHeadEl?.textContent || '';
+    const pinJumpR = document.getElementById('pinned-ref-jump')?.getBoundingClientRect();
+    const pinCloseR = document.getElementById('pinned-ref-close')?.getBoundingClientRect();
+    const pinEnOk = Boolean(
+      app.pinnedRef?.isOpen()
+      && pinHeadText.startsWith('Ref ·')
+      && !cjkRe.test(document.getElementById('pinned-ref-jump')?.textContent || '')
+      && !cjkRe.test(document.getElementById('pinned-ref-close')?.textContent || '')
+      && pinJumpR && pinJumpR.height > 0 && pinJumpR.height <= 30
+      && pinCloseR && pinCloseR.height > 0 && pinCloseR.height <= 30
+    );
+    await capture('v2_en_pinned_ref.png', 'editor', 160);
+    app.pinnedRef?.close();
+    await sleep(100);
+
+    // Settings -> Extensions in EN mode
+    app.openSettings('extensions');
+    await sleep(180);
+    const settingsText = document.getElementById('settings-backdrop')?.textContent || '';
+    const settingsEnNoCjk = !cjkRe.test(settingsText);
+    await capture('v2_en_settings_ext.png', 'editor', 160);
+    document.getElementById('settings-cancel')?.click();
+    await sleep(100);
+
+    // Check lazy modals in EN mode (ignoring user document text / language selector)
+    const checkModalClean = async (openFn: () => Promise<void> | void): Promise<{ ok: boolean; leak: string }> => {
+      await openFn();
+      await sleep(220);
+      const box = document.querySelector<HTMLElement>('.modal-backdrop.visible:not(#settings-backdrop):not(#palette-backdrop) .workbench-box, .modal-backdrop.visible:not(#settings-backdrop):not(#palette-backdrop) .modal-card');
+      const txt = (box?.textContent || '').replace(/中文/g, '');
+      const m = cjkRe.exec(txt);
+      const leak = m ? txt.slice(Math.max(0, m.index - 16), m.index + 24) : '';
+      box?.querySelector<HTMLButtonElement>('[id$="-close"], [id$="-cancel"], [data-close]')?.click();
+      await sleep(140);
+      return { ok: Boolean(box) && !m, leak };
+    };
+
+    const modalsEn: Record<string, { ok: boolean; leak: string }> = {
+      table: await checkModalClean(() => app.openTableEditor()),
+      formula: await checkModalClean(() => app.openFormulaEditor()),
+      figure: await checkModalClean(() => app.openFigureEditor()),
+      git: await checkModalClean(() => app.openGitModal()),
+      bib: await checkModalClean(() => app.openBibliography()),
+      templates: await checkModalClean(() => app.openTemplates()),
+      projectFiles: await checkModalClean(() => app.openProjectFiles()),
+      envDiag: await checkModalClean(() => app.openEnvDiagnostics()),
+      latexdiff: await checkModalClean(() => app.openLatexDiff()),
+      snippets: await checkModalClean(() => app.openSnippetManager()),
+    };
+
+    // Onboarding Step 7 in EN mode
+    const gEn = await app.openOnboardingGuide();
+    await sleep(260);
+    gEn.setStep(6);
+    await sleep(260);
+    const obEnText = (document.querySelector('.onboarding-box')?.textContent || '').replace(/中文/g, '');
+    const obEnNoCjk = !cjkRe.test(obEnText);
+    await capture('v2_en_onboarding_setup.png', 'editor', 160);
+    gEn.close();
+    await sleep(180);
+
+    // Restore original language
+    app.settings.language = prevLang;
+    app.applyLanguageUi();
+    await sleep(120);
+
+    const allModalsClean = Object.values(modalsEn).every((r) => r.ok);
+    report.tests.englishUiZeroLeak = {
+      chromeNoCjk,
+      pinEnOk,
+      pinJumpHeightPx: Math.round(pinJumpR?.height || 0),
+      pinCloseHeightPx: Math.round(pinCloseR?.height || 0),
+      settingsEnNoCjk,
+      obEnNoCjk,
+      modalsEn,
+      allEnglishCleanOk: Boolean(chromeNoCjk && pinEnOk && settingsEnNoCjk && obEnNoCjk && allModalsClean),
+    };
+  }
+
+  await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'verify_report.json'), text: JSON.stringify(report, null, 2) });
+  await sleep(120);
+  await bridge.invoke('window.close');
+}

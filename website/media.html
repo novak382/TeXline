@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>Demos &amp; Credits — TeXline 2.0</title>
+  <meta name="description" content="Real TeXline 2.0 application captures, animated demos, and open-access academic image and dataset attributions.">
+  <link rel="canonical" href="https://texline.dev/media.html">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="stylesheet" href="styles/site.css">
+  <script type="module" src="scripts/site.js"></script>
+</head>
+<body data-page="media">
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav-pill glass-surface" data-glass="nav" aria-label="Main navigation">
+      <a class="brand" href="./" aria-label="TeXline home">
+        <img class="brand-mark" src="assets/icon.svg" alt="" width="24" height="24">
+        <span>TeXline</span>
+      </a>
+      <div class="nav-links">
+        <a href="./" data-i18n="footerOverview">Overview</a>
+        <a href="release.html" data-i18n="footerRelease">Release &amp; SHA-256</a>
+        <a href="media.html" class="active" data-i18n="footerMedia">Demos &amp; credits</a>
+      </div>
+      <div class="nav-controls">
+        <div class="seg-track" id="lang-seg" role="group" aria-label="Language">
+          <div class="seg-thumb" aria-hidden="true"></div>
+          <button type="button" class="seg-btn active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="seg-btn" data-lang="zh" id="lang-zh-btn" aria-pressed="false">ZH</button>
+        </div>
+        <button type="button" class="icon-btn" id="theme-toggle-btn" aria-label="Toggle theme">
+          <svg viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="3.6"/>
+            <path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/>
+          </svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" class="subpage-main">
+    <div class="wrap">
+      <header class="subpage-head">
+        <p class="eyebrow">REAL CAPTURES · OPEN ACCESS CREDITS</p>
+        <div data-lang-block="en">
+          <h1>Real application frames.<br>Transparent sources.</h1>
+          <p>Every interface capture on this site comes directly from the running Windows TeXline 2.0.0 binary at 150% DPI without visual retouching.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h1>全站均为 2.0 真机实拍<br>素材来源公开可查</h1>
+          <p>本站展示的所有应用截图与引导动图均采集自 150% DPI 下真实运行的 Windows 版 TeXline 2.0.0，不做后期修图伪造。</p>
+        </div>
+      </header>
+
+      <div class="media-gallery-grid">
+        <article class="studio-card">
+          <div class="studio-card-shot">
+            <img src="assets/media/theme_light-classic_en.webp" data-theme-gallery="light-classic" alt="Cool Silver" loading="lazy">
+          </div>
+          <div class="studio-card-copy">
+            <h3>Cool Silver</h3>
+          </div>
+        </article>
+
+        <article class="studio-card">
+          <div class="studio-card-shot">
+            <img src="assets/media/theme_paper-sepia_en.webp" data-theme-gallery="paper-sepia" alt="Archival Paper" loading="lazy">
+          </div>
+          <div class="studio-card-copy">
+            <h3>Archival Paper</h3>
+          </div>
+        </article>
+
+        <article class="studio-card">
+          <div class="studio-card-shot">
+            <img src="assets/media/theme_dark-obsidian_en.webp" data-theme-gallery="dark-obsidian" alt="Obsidian Dark" loading="lazy">
+          </div>
+          <div class="studio-card-copy">
+            <h3>Obsidian Dark</h3>
+          </div>
+        </article>
+
+        <article class="studio-card">
+          <div class="studio-card-shot">
+            <img src="assets/media/theme_nord-frost_en.webp" data-theme-gallery="nord-frost" alt="Nord Frost" loading="lazy">
+          </div>
+          <div class="studio-card-copy">
+            <h3>Nord Frost</h3>
+          </div>
+        </article>
+      </div>
+
+      <section class="doc-section">
+        <h2>Sample Document &amp; Image Attributions</h2>
+        <p>Sample manuscripts shown in onboarding demos are independent demonstration drafts; original mathematical and physical derivations are dedicated to CC0 for TeXline.</p>
+        <ul>
+          <li><strong>Astrophysics Imagery (JWST):</strong> James Webb Space Telescope NIRCam/MIRI public-release observations by NASA, ESA, CSA, and STScI — Carina Nebula <em>Cosmic Cliffs</em> (<a href="https://esawebb.org/images/weic2205a/" target="_blank" rel="noopener">weic2205a</a>) and Stephan's Quintet (<a href="https://esawebb.org/images/weic2208a/" target="_blank" rel="noopener">weic2208a</a>), CC BY 4.0 / public domain. Cosmological parameters from Planck Collaboration (2020), <em>A&amp;A</em> 641, A6.</li>
+          <li><strong>Archaeological Plate &amp; Calibration Curve:</strong> The Metropolitan Museum of Art, <em>Bronze mirror</em>, Etruscan, ca. 450–420 BCE, acc. 22.139.84 (<a href="https://www.metmuseum.org/art/collection/search/251256" target="_blank" rel="noopener">Met Open Access CC0</a>). Radiocarbon curve plotted via <code>pgfplots</code> from IntCal20 (Reimer et al., 2020, <em>Radiocarbon</em> 62(4), 725–757).</li>
+          <li><strong>Recomputed Table Data:</strong> Palmer Station LTER <em>palmerpenguins</em> CC0 dataset (Gorman, Williams &amp; Fraser, 2014; Horst, Hill &amp; Gorman).</li>
+          <li><strong>Humanities &amp; Institutional History Bibliography:</strong> Elinor Ostrom (1990), <em>Governing the Commons</em> (Cambridge University Press) and Ostrom (2009), <em>Science</em> 325(5939), 419–422, independently paraphrased for citation and Focus Mode demonstration.</li>
+        </ul>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-inner">
+        <a class="brand" href="./">
+          <img class="brand-mark" src="assets/icon.svg" alt="" width="22" height="22">
+          <span>TeXline</span>
+        </a>
+        <div class="footer-links">
+          <a href="./" data-i18n="footerOverview">Overview</a>
+          <a href="release.html" data-i18n="footerRelease">Release</a>
+          <a href="https://github.com/novak382/TeXline" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

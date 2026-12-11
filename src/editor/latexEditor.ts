@@ -1,0 +1,749 @@
+import {
+  EditorSelection, EditorState, Compartment, StateEffect, StateField, RangeSetBuilder, Text, Transaction,
+} from '@codemirror/state';
+import {
+  EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
+  drawSelection, dropCursor, Decoration, DecorationSet, ViewPlugin, ViewUpdate,
+} from '@codemirror/view';
+import {
+  defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory,
+  moveLineUp, moveLineDown, undo, redo, selectAll, insertNewline,
+} from '@codemirror/commands';
+import { bracketMatching, indentUnit, indentOnInput, foldGutter } from '@codemirror/language';
+import { search } from '@codemirror/search';
+import { texlineSyntaxExtension } from './latexLanguage';
+import {
+  livingManuscriptExtension, setManuscriptScopeEffect, setPreambleFoldedEffect,
+  setPreambleLangEffect, preambleFoldField,
+} from './manuscriptDecorations';
+import { findMathAtCursorInDoc, liveMathExtension, setLiveMathConfigEffect, bumpMathMacrosEffect } from './mathPreview';
+import { createHoverPeekExtension, HoverPeekProvider } from './hoverPeek';
+import { createInlineDiagnosticsExtension, setDiagnosticsEffect } from './diagnostics';
+import { cycleLatexDelimiterSize } from './delimiterCycle';
+import { L } from '../ui/i18n';
+import { CompletionController, CompletionMode, snippetHighlightField } from '../features/completion/completionEngine';
+import {
+  ActiveCommentMarker, ActiveSuggestionItem, CapturedSuggestChange, ReviewExtensionHost,
+  acceptAllSuggestionsAtomic, acceptSingleSuggestion, rejectAllSuggestionsAtomic,
+  rejectSingleSuggestion, reviewStateField, setReviewItemsEffect, setSuggestingModeEffect,
+} from './reviewExtension';
+import type { Diagnostic } from '../bridge/nativeBridge';
+import type { Lang } from '../ui/i18n';
+
+export interface OutlineHeading { title: string; level: 1 | 2 | 3; line: number; endLine: number; cmd?: string; starred?: boolean; isPreamble?: boolean; }
+export interface LabelAnchor { name: string; line: number; }
+export interface CursorStats { line: number; totalLines: number; col: number; selectedChars: number; selectedLines: number; }
+export interface EditorBufferSnapshot { state: EditorState; currentVersion: number; savedVersion: number; scrollTop: number; scopeRange: { fromLine: number; toLine: number } | null; }
+export interface EditorCallbacks {
+  onDocChange: (dirty: boolean) => void;
+  onCursorStats: (stats: CursorStats) => void;
+  onOutlineChange: (headings: OutlineHeading[], labels: LabelAnchor[], activeHeading: OutlineHeading | null) => void;
+  onActiveHeadingChange?: (activeHeading: OutlineHeading | null) => void;
+  onCursorActivity?: () => void;
+  onUserKeystroke: () => void;
+  onContextMenu: (x: number, y: number) => void;
+  onOpenFind: () => void;
+  onFormatDocument?: () => void;
+  onGotoDefinition?: (pos?: number) => void;
+  onRenameLabel?: () => boolean;
+  onDelimiterCycled?: (tierLabel: string) => void;
+  onMagicCommentClick?: (action: 'program' | 'root', anchorEl: HTMLElement) => void;
+  onReviewInspect?: (id: string) => void;
+  onReviewUserSuggest?: (edits: CapturedSuggestChange[]) => void;
+  onReviewStatusTransitions?: (transitions: { id: string; status: 'pending' | 'accepted' | 'rejected' }[]) => void;
+  hoverPeek: HoverPeekProvider;
+}
+
+const WRAP_PAIRS: Record<string, string> = { '{': '}', '(': ')', '[': ']', '$': '$' };
+const BLOCK_ENV_RE = /^\s*\\(begin|end)\{(theorem|lemma|proposition|corollary|proof|definition|remark|example|equation\*?|align\*?|gather\*?|multline\*?|abstract)\}/;
+const setPulseLineEffect = StateEffect.define<number | null>();
+const setScopeRangeEffect = StateEffect.define<{ fromLine: number; toLine: number } | null>();
+
+function selectedLineSpan(state: EditorState) {
+  const sel = state.selection.main;
+  const startLine = state.doc.lineAt(sel.from);
+  const endPos = sel.to > sel.from && state.doc.lineAt(sel.to).from === sel.to ? sel.to - 1 : sel.to;
+  return { sel, startLine, endLine: state.doc.lineAt(Math.max(sel.from, endPos)) };
+}
+
+const pulseLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    let next = decos.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setPulseLineEffect)) {
+        next = e.value == null || e.value < 1 || e.value > tr.state.doc.lines
+          ? Decoration.none
+          : Decoration.set([Decoration.line({ class: 'cm-synctex-pulse' }).range(tr.state.doc.line(e.value).from)]);
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const scopeField = StateField.define<{ range: { fromLine: number; toLine: number } | null; decos: DecorationSet }>({
+  create: () => ({ range: null, decos: Decoration.none }),
+  update(val, tr) {
+    let range = val.range, changed = tr.docChanged;
+    for (const e of tr.effects) if (e.is(setScopeRangeEffect)) { range = e.value; changed = true; }
+    if (!changed) return val;
+    if (!range) return { range: null, decos: Decoration.none };
+    const doc = tr.state.doc;
+    const fromLn = Math.max(1, Math.min(range.fromLine, doc.lines));
+    const toLn = Math.max(fromLn, Math.min(range.toLine, doc.lines));
+    const b = new RangeSetBuilder<Decoration>(), hide = Decoration.replace({ block: true });
+    if (fromLn > 1) b.add(0, doc.line(fromLn).from - 1, hide);
+    if (toLn < doc.lines) b.add(doc.line(toLn).to + 1, doc.length, hide);
+    return { range, decos: b.finish() };
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
+});
+
+function computeActiveSemanticBlock(state: EditorState): { startLine: number; endLine: number } {
+  const doc = state.doc, cur = doc.lineAt(state.selection.main.head).number;
+  let envStart = -1, envName = '', depth = 0;
+  for (let ln = cur; ln >= 1 && ln >= cur - 120; ln--) {
+    const m = BLOCK_ENV_RE.exec(doc.line(ln).text);
+    if (!m) continue;
+    if (m[1] === 'end' && ln !== cur) depth++;
+    else if (m[1] === 'begin') { if (depth === 0) { envStart = ln; envName = m[2]; break; } depth--; }
+  }
+  if (envStart !== -1) {
+    const endToken = `\\end{${envName}}`;
+    for (let ln = cur; ln <= doc.lines && ln <= cur + 160; ln++) {
+      if (doc.line(ln).text.includes(endToken)) return { startLine: envStart, endLine: ln };
+    }
+  }
+  let start = cur, end = cur;
+  while (start > 1 && doc.line(start - 1).text.trim() !== '') start--;
+  while (end < doc.lines && doc.line(end + 1).text.trim() !== '') end++;
+  return { startLine: start, endLine: end };
+}
+
+function buildSpotlightPlugin() {
+  return ViewPlugin.fromClass(class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) { this.decorations = this.compute(view); }
+    update(u: ViewUpdate) { if (u.docChanged || u.selectionSet || u.viewportChanged) this.decorations = this.compute(u.view); }
+    compute(view: EditorView): DecorationSet {
+      const { startLine, endLine } = computeActiveSemanticBlock(view.state);
+      const b = new RangeSetBuilder<Decoration>(), dim = Decoration.line({ class: 'cm-spotlight-dim' });
+      for (const { from, to } of view.visibleRanges) {
+        for (let ln = view.state.doc.lineAt(from).number; ln <= view.state.doc.lineAt(to).number; ln++) {
+          if (ln < startLine || ln > endLine) { const f = view.state.doc.line(ln).from; b.add(f, f, dim); }
+        }
+      }
+      return b.finish();
+    }
+  }, { decorations: (v) => v.decorations });
+}
+
+export function toggleLatexComment(view: EditorView): boolean {
+  const { state } = view, { startLine, endLine } = selectedLineSpan(state);
+  let allCommented = true, hasNonBlank = false;
+  for (let ln = startLine.number; ln <= endLine.number; ln++) {
+    const txt = state.doc.line(ln).text;
+    if (!txt.trim()) continue;
+    hasNonBlank = true;
+    if (!/^\s*%/.test(txt)) { allCommented = false; break; }
+  }
+  if (!hasNonBlank) allCommented = /^\s*%/.test(startLine.text);
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (let ln = startLine.number; ln <= endLine.number; ln++) {
+    const line = state.doc.line(ln);
+    if (allCommented) {
+      const m = /^(\s*)% ?/.exec(line.text);
+      if (m) changes.push({ from: line.from + m[1].length, to: line.from + m[0].length, insert: '' });
+    } else if (line.text.trim() || startLine.number === endLine.number) {
+      const ind = (/^(\s*)/.exec(line.text)?.[1] || '').length;
+      changes.push({ from: line.from + ind, to: line.from + ind, insert: '% ' });
+    }
+  }
+  if (!changes.length) return false;
+  view.dispatch({ changes, annotations: [Transaction.userEvent.of('input.comment'), isolateHistory.of('full')] });
+  return true;
+}
+
+export function duplicateLines(view: EditorView, direction: 'down' | 'up' = 'down'): boolean {
+  const { state } = view, { sel, startLine, endLine } = selectedLineSpan(state);
+  const block = state.doc.sliceString(startLine.from, endLine.to);
+  const shift = direction === 'down' ? block.length + 1 : 0;
+  view.dispatch({
+    changes: direction === 'down'
+      ? { from: endLine.to, to: endLine.to, insert: '\n' + block }
+      : { from: startLine.from, to: startLine.from, insert: block + '\n' },
+    selection: EditorSelection.range(sel.anchor + shift, sel.head + shift),
+    annotations: [Transaction.userEvent.of('input.duplicate'), isolateHistory.of('full')],
+  });
+  return true;
+}
+
+export function deleteSelectedLines(view: EditorView): boolean {
+  const { state } = view, { startLine, endLine } = selectedLineSpan(state);
+  const from = endLine.number < state.doc.lines || startLine.number === 1 ? startLine.from : startLine.from - 1;
+  const to = endLine.number < state.doc.lines ? endLine.to + 1 : endLine.to;
+  view.dispatch({
+    changes: { from, to, insert: '' },
+    selection: EditorSelection.cursor(Math.max(0, Math.min(from, state.doc.length - (to - from)))),
+    annotations: [Transaction.userEvent.of('delete.line'), isolateHistory.of('full')],
+  });
+  return true;
+}
+
+export function wrapSelectionWithBracket(view: EditorView, openChar: string): boolean {
+  const closeChar = WRAP_PAIRS[openChar];
+  if (!closeChar || view.composing) return false;
+  const { state } = view, ranges = state.selection.ranges;
+  if (ranges.every((r) => r.empty)) return false;
+  let delta = 0;
+  const changes: { from: number; to: number; insert: string }[] = [];
+  const nextRanges: { anchor: number; head: number }[] = [];
+  for (const r of ranges) {
+    if (r.empty) {
+      changes.push({ from: r.from, to: r.to, insert: openChar });
+      nextRanges.push({ anchor: r.from + delta + 1, head: r.from + delta + 1 });
+      delta += 1;
+    } else {
+      changes.push({ from: r.from, to: r.to, insert: openChar + state.doc.sliceString(r.from, r.to) + closeChar });
+      const nf = r.from + delta + 1, nt = r.to + delta + 1;
+      delta += 2;
+      nextRanges.push(r.anchor <= r.head ? { anchor: nf, head: nt } : { anchor: nt, head: nf });
+    }
+  }
+  view.dispatch({
+    changes,
+    selection: EditorSelection.create(nextRanges.map((nr) => EditorSelection.range(nr.anchor, nr.head)), state.selection.mainIndex),
+    annotations: [Transaction.userEvent.of('input.wrap'), isolateHistory.of('full')],
+  });
+  return true;
+}
+
+export function smartLatexEnter(view: EditorView, indentStr: string, autoIndent: boolean): boolean {
+  const { state } = view, sel = state.selection.main;
+  if (!sel.empty) return false;
+  const line = state.doc.lineAt(sel.head), col = sel.head - line.from;
+  const m = /^(\s*)\\begin\{([a-zA-Z*]+)\}(?:\[[^\]]*\])?(?:\\label\{[^}]*\})?\s*$/.exec(line.text.slice(0, col));
+  if (m && line.text.slice(col).trim() === '') {
+    const [, baseIndent, envName] = m, endTag = `\\end{${envName}}`;
+    let balance = 1;
+    for (let ln = line.number + 1; ln <= Math.min(state.doc.lines, line.number + 60); ln++) {
+      const t = state.doc.line(ln).text;
+      if (t.includes(`\\begin{${envName}}`)) balance++;
+      if (t.includes(endTag) && --balance === 0) break;
+    }
+    if (balance > 0) {
+      const inner = autoIndent ? baseIndent + indentStr : baseIndent;
+      view.dispatch({
+        changes: { from: sel.head, to: sel.head, insert: `\n${inner}\n${baseIndent}${endTag}` },
+        selection: EditorSelection.cursor(sel.head + 1 + inner.length),
+        annotations: [Transaction.userEvent.of('input.autoenv'), isolateHistory.of('full')],
+      });
+      return true;
+    }
+  }
+  return !autoIndent ? insertNewline(view) : false;
+}
+
+export function toggleInlineDisplayMath(view: EditorView): boolean {
+  const block = findMathAtCursorInDoc(view.state.doc, view.state.selection.main.head);
+  if (!block) return false;
+  const raw = view.state.sliceDoc(block.from, block.to);
+  let insert = '', curOffset = 1;
+  if (raw.startsWith('\\[') && raw.endsWith('\\]')) {
+    insert = `$${raw.slice(2, -2).trim().replace(/\s*\n\s*/g, ' ')}$`;
+  } else if (raw.startsWith('$') && !raw.startsWith('$$') && raw.endsWith('$')) {
+    insert = `\n\\[\n  ${raw.slice(1, -1).trim()}\n\\]\n`;
+    curOffset = 6;
+  } else return false;
+  view.dispatch({
+    changes: { from: block.from, to: block.to, insert },
+    selection: EditorSelection.cursor(block.from + curOffset),
+    annotations: [Transaction.userEvent.of('input.mathToggle'), isolateHistory.of('full')],
+  });
+  return true;
+}
+
+const OUTLINE_LINE_RE = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
+const LABEL_LINE_RE = /\\label\{([^}]+)\}/g;
+
+export function extractOutlineAndLabelsFromDoc(doc: Text): { headings: OutlineHeading[]; labels: LabelAnchor[]; sig: string } {
+  const headings: OutlineHeading[] = [], labels: LabelAnchor[] = [];
+  const totalLines = doc.lines;
+  const iter = doc.iterLines();
+  let ln = 0, hasDocClass = false, pastPreamble = false;
+  while (!iter.next().done) {
+    ln++;
+    const line = iter.value;
+    if (line.indexOf('\\') === -1) continue;
+    if (line.trimStart().startsWith('%')) continue;
+    if (!pastPreamble && line.includes('\\begin{document}')) pastPreamble = true;
+    if (!pastPreamble && !hasDocClass && line.includes('\\documentclass')) {
+      hasDocClass = true;
+      headings.push({ title: L('导言', 'Preamble'), level: 1, line: 1, endLine: totalLines, isPreamble: true });
+    }
+    const m = OUTLINE_LINE_RE.exec(line);
+    if (m) {
+      const level: 1 | 2 | 3 = m[1] === 'part' || m[1] === 'chapter' || m[1] === 'section' ? 1 : m[1] === 'subsection' ? 2 : 3;
+      const title = m[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || L('(无标题)', '(Untitled)');
+      headings.push({ title, level, line: ln, endLine: totalLines, cmd: m[1], starred: Boolean(m[2]) });
+    }
+    if (line.includes('\\label{')) {
+      LABEL_LINE_RE.lastIndex = 0;
+      let lm: RegExpExecArray | null;
+      while ((lm = LABEL_LINE_RE.exec(line)) !== null) labels.push({ name: lm[1], line: ln });
+    }
+  }
+  for (let i = 0; i < headings.length; i++) {
+    headings[i].endLine = i + 1 < headings.length ? Math.max(headings[i].line, headings[i + 1].line - 1) : totalLines;
+  }
+  let hHash = 2166136261;
+  const mix = (s: string) => { for (let i = 0; i < s.length; i++) hHash = Math.imul(hHash ^ s.charCodeAt(i), 16777619); };
+  for (const h of headings) mix(`${h.line}:${h.endLine}:${h.level}:${h.cmd || ''}:${h.starred ? 1 : 0}:${h.isPreamble ? 1 : 0}:${h.title}|`);
+  for (const lb of labels) mix(`L${lb.line}:${lb.name}|`);
+  return { headings, labels, sig: `${headings.length}:${labels.length}:${(hHash >>> 0).toString(16)}` };
+}
+
+export function extractOutline(text: string): OutlineHeading[] {
+  return extractOutlineAndLabelsFromDoc(Text.of(text.split('\n'))).headings;
+}
+
+export function extractLabels(text: string): LabelAnchor[] {
+  return extractOutlineAndLabelsFromDoc(Text.of(text.split('\n'))).labels;
+}
+
+const selectionContrastPlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = this.build(view); }
+  update(u: ViewUpdate) { if (u.selectionSet || u.docChanged || u.viewportChanged) this.decorations = this.build(u.view); }
+  build(view: EditorView): DecorationSet {
+    const ranges = view.state.selection.ranges.filter((r) => !r.empty);
+    if (!ranges.length) return Decoration.none;
+    const doc = view.state.doc, mark = Decoration.mark({ class: 'cm-sel-ink' }), lineMark = Decoration.line({ class: 'cm-has-sel' });
+    const items: { from: number; to: number; deco: Decoration }[] = [], seen = new Set<number>();
+    for (const vr of view.visibleRanges) {
+      for (const r of ranges) {
+        const from = Math.max(r.from, vr.from), to = Math.min(r.to, vr.to);
+        if (to <= from) continue;
+        items.push({ from, to, deco: mark });
+        for (let ln = doc.lineAt(from).number; ln <= doc.lineAt(Math.max(from, to - 1)).number; ln++) {
+          if (!seen.has(ln)) { seen.add(ln); const lf = doc.line(ln).from; items.push({ from: lf, to: lf, deco: lineMark }); }
+        }
+      }
+    }
+    items.sort((a, b) => a.from - b.from || (a.from === a.to ? -1 : b.from === b.to ? 1 : a.to - b.to));
+    const b = new RangeSetBuilder<Decoration>();
+    for (const it of items) b.add(it.from, it.to, it.deco);
+    return b.finish();
+  }
+}, { decorations: (v) => v.decorations });
+
+export class LatexEditorController {
+  public readonly view: EditorView;
+  public readonly completion: CompletionController;
+  private lineNumComp = new Compartment();
+  private wrapComp = new Compartment();
+  private indentComp = new Compartment();
+  private autoIndentComp = new Compartment();
+  private spotlightComp = new Compartment();
+  private reviewHost: ReviewExtensionHost;
+  private baseExtensions: any[] = [];
+  private lineNumbersVisible = true;
+  private wordWrapEnabled = true;
+  private spotlightEnabled = false;
+  private liveMathEnabled = false;
+  private inflowPreviewEnabled = false;
+  private currentLang: Lang = 'zh';
+  private autoWrapEnabled = true;
+  private autoIndentEnabled = true;
+  private indentStr = '  ';
+  private typewriterEnabled = false;
+  private currentScopeRange: { fromLine: number; toLine: number } | null = null;
+  private savedVersion = 0;
+  private currentVersion = 0;
+  private pulseTimer: number | null = null;
+  private outlineTimer: number | null = null;
+  private outlineIdleId: number | null = null;
+  private lastOutlineSig = '';
+  private cachedHeadings: OutlineHeading[] = [];
+  private cachedLabels: LabelAnchor[] = [];
+  private callbacks: EditorCallbacks;
+
+  constructor(parent: HTMLElement, initialText: string, callbacks: EditorCallbacks) {
+    this.callbacks = callbacks;
+    this.reviewHost = new ReviewExtensionHost({
+      onInspectItem: (id) => this.callbacks.onReviewInspect?.(id),
+      onUserSuggestEdits: (edits) => this.callbacks.onReviewUserSuggest?.(edits),
+      onReviewStatusTransitions: (tr) => this.callbacks.onReviewStatusTransitions?.(tr),
+    });
+
+    const cycle = (v: EditorView, dir: 1 | -1) => {
+      const r = cycleLatexDelimiterSize(v, dir);
+      if (r.cycled) this.callbacks.onDelimiterCycled?.(r.tierLabel);
+      return r.cycled;
+    };
+
+    const customKeymap = keymap.of([
+      { key: 'Enter', run: (v) => smartLatexEnter(v, this.indentStr, this.autoIndentEnabled) },
+      { key: 'Alt-ArrowUp', run: moveLineUp },
+      { key: 'Alt-ArrowDown', run: moveLineDown },
+      { key: 'Shift-Alt-ArrowDown', run: (v) => duplicateLines(v, 'down') },
+      { key: 'Shift-Alt-ArrowUp', run: (v) => duplicateLines(v, 'up') },
+      { key: 'Mod-Shift-k', run: deleteSelectedLines },
+      { key: 'Mod-/', run: toggleLatexComment },
+      { key: 'Mod-Shift-m', run: toggleInlineDisplayMath },
+      { key: 'Alt-]', run: (v) => cycle(v, 1) },
+      { key: 'Alt-[', run: (v) => cycle(v, -1) },
+      { key: 'Mod-f', run: () => { this.callbacks.onOpenFind(); return true; } },
+      { key: 'Mod-h', run: () => { this.callbacks.onOpenFind(); return true; } },
+      { key: 'Shift-Alt-f', run: () => { this.callbacks.onFormatDocument?.(); return true; } },
+      { key: 'F12', run: (v) => { this.callbacks.onGotoDefinition?.(v.state.selection.main.head); return true; } },
+      { key: 'F2', run: () => Boolean(this.callbacks.onRenameLabel?.()) },
+      indentWithTab,
+    ]);
+
+    const wrapInputHandler = EditorView.inputHandler.of((view, _from, _to, text) =>
+      this.autoWrapEnabled && !view.composing && text.length === 1 && text in WRAP_PAIRS && !view.state.selection.main.empty
+        ? wrapSelectionWithBracket(view, text) : false
+    );
+
+    const domHandlers = EditorView.domEventHandlers({
+      keydown: (ev, view) => {
+        if (this.completion?.handleKeyDown(ev)) return true;
+        if (this.currentScopeRange && (ev.ctrlKey || ev.metaKey)) {
+          const doc = view.state.doc;
+          const fromPos = doc.line(Math.max(1, Math.min(this.currentScopeRange.fromLine, doc.lines))).from;
+          const toPos = doc.line(Math.max(1, Math.min(this.currentScopeRange.toLine, doc.lines))).to;
+          if (ev.key.toLowerCase() === 'a') { ev.preventDefault(); view.dispatch({ selection: EditorSelection.range(fromPos, toPos) }); return true; }
+          if (ev.key === 'Home' || ev.key === 'End') {
+            ev.preventDefault();
+            const pos = ev.key === 'Home' ? fromPos : toPos;
+            view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos) });
+            return true;
+          }
+        }
+        if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1) this.callbacks.onUserKeystroke();
+        if (this.autoWrapEnabled && !ev.isComposing && !view.composing && !ev.ctrlKey && !ev.metaKey && !ev.altKey
+            && ev.key in WRAP_PAIRS && !view.state.selection.main.empty) {
+          ev.preventDefault();
+          return wrapSelectionWithBracket(view, ev.key);
+        }
+        return false;
+      },
+      mousedown: (ev, view) => {
+        const btn = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.cm-magic-btn');
+        if (btn && (btn.dataset.magicAction === 'program' || btn.dataset.magicAction === 'root')) {
+          ev.preventDefault(); ev.stopPropagation();
+          this.callbacks.onMagicCommentClick?.(btn.dataset.magicAction, btn);
+          return true;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.button === 0 && !ev.altKey && !ev.shiftKey && this.callbacks.onGotoDefinition) {
+          const pos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
+          if (pos != null) { ev.preventDefault(); this.callbacks.onGotoDefinition(pos); return true; }
+        }
+        return false;
+      },
+      contextmenu: (ev) => { ev.preventDefault(); this.callbacks.onContextMenu(ev.clientX, ev.clientY); return true; },
+      scroll: () => { this.callbacks.onCursorActivity?.(); return false; },
+    });
+
+    const updateListener = EditorView.updateListener.of((u) => {
+      if (u.docChanged) {
+        this.currentVersion++;
+        this.callbacks.onDocChange(this.currentVersion !== this.savedVersion);
+        this.scheduleOutlineUpdate();
+      }
+      if (this.completion) {
+        try { for (const tr of u.transactions) this.completion.handleDocUpdate(tr); }
+        catch { this.completion.resetForDocumentSwitch(); }
+      }
+      if (u.docChanged || u.selectionSet || u.geometryChanged) {
+        this.emitCursorStats();
+        this.emitActiveHeading(false);
+        this.callbacks.onCursorActivity?.();
+        if (this.typewriterEnabled && u.selectionSet) {
+          const head = u.state.selection.main.head;
+          window.requestAnimationFrame(() => this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'center' }) }));
+        }
+      }
+    });
+
+    this.baseExtensions = [
+      createInlineDiagnosticsExtension(callbacks.hoverPeek.getLang), this.reviewHost.createExtension(),
+      this.lineNumComp.of(lineNumbers()), foldGutter({ openText: '▾', closedText: '▸' }),
+      highlightActiveLineGutter(), highlightActiveLine(), history(), drawSelection(), dropCursor(),
+      this.indentComp.of(indentUnit.of('  ')), this.autoIndentComp.of(indentOnInput()),
+      bracketMatching(), this.wrapComp.of(EditorView.lineWrapping),
+      search({ createPanel: () => ({ dom: document.createElement('div'), top: true }) }),
+      ...texlineSyntaxExtension, livingManuscriptExtension, liveMathExtension,
+      createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, scopeField,
+      snippetHighlightField, selectionContrastPlugin, this.spotlightComp.of([]),
+      wrapInputHandler, domHandlers, customKeymap, keymap.of([...defaultKeymap, ...historyKeymap]), updateListener,
+    ];
+
+    this.view = new EditorView({ state: EditorState.create({ doc: initialText, extensions: this.baseExtensions }), parent });
+    this.completion = new CompletionController(this.view);
+    this.refreshOutlineNow();
+  }
+
+  private reapplyCompartments(extraEffects: StateEffect<unknown>[] = []): void {
+    this.view.dispatch({
+      effects: [
+        this.lineNumComp.reconfigure(this.lineNumbersVisible ? lineNumbers() : []),
+        this.wrapComp.reconfigure(this.wordWrapEnabled ? EditorView.lineWrapping : []),
+        this.autoIndentComp.reconfigure(this.autoIndentEnabled ? indentOnInput() : []),
+        this.indentComp.reconfigure(indentUnit.of(this.indentStr)),
+        this.spotlightComp.reconfigure(this.spotlightEnabled ? buildSpotlightPlugin() : []),
+        setLiveMathConfigEffect.of({ liveMathEnabled: this.liveMathEnabled, inflowPreviewEnabled: this.inflowPreviewEnabled }),
+        setPreambleLangEffect.of(this.currentLang),
+        ...extraEffects,
+      ],
+    });
+    this.reviewHost.syncPresentation(this.view);
+  }
+
+  private refreshOutlineNow(): void {
+    const parsed = extractOutlineAndLabelsFromDoc(this.view.state.doc);
+    this.cachedHeadings = parsed.headings;
+    this.cachedLabels = parsed.labels;
+    this.lastOutlineSig = parsed.sig;
+    this.emitCursorStats();
+    this.emitActiveHeading(true);
+  }
+
+  setCompletionMode(mode: CompletionMode): void { this.completion.setMode(mode); }
+  setReviewItems(suggestions: ActiveSuggestionItem[], comments: ActiveCommentMarker[], activeId?: string | null): void {
+    this.view.dispatch({ effects: setReviewItemsEffect.of({ suggestions, comments, activeId }) });
+  }
+  setReviewPresentationVisible(visible: boolean): void { this.reviewHost.setPresentationVisible(this.view, visible); }
+  setSuggestingMode(enabled: boolean): void { this.view.dispatch({ effects: setSuggestingModeEffect.of(enabled) }); }
+  isSuggestingMode(): boolean { return Boolean(this.view.state.field(reviewStateField, false)?.suggestingMode); }
+  acceptSuggestion(id: string) { return acceptSingleSuggestion(this.view, id); }
+  rejectSuggestion(id: string) { return rejectSingleSuggestion(this.view, id); }
+  acceptAllSuggestions() { return acceptAllSuggestionsAtomic(this.view); }
+  rejectAllSuggestions() { return rejectAllSuggestionsAtomic(this.view); }
+  refreshCompletionSymbols(bibTexts: string[] = []): void { this.completion.scanDocumentSymbols(this.getText(), bibTexts); }
+  getText(): string { return this.view.state.doc.toString(); }
+  getDocLength(): number { return this.view.state.doc.length; }
+  getLineCount(): number { return this.view.state.doc.lines; }
+
+  jumpToOffset(from: number, to: number): void {
+    const len = this.view.state.doc.length, a = Math.max(0, Math.min(from, len)), b = Math.max(a, Math.min(to, len));
+    this.view.dispatch({ selection: EditorSelection.range(a, b), effects: EditorView.scrollIntoView(a, { y: 'center' }) });
+    this.view.focus();
+  }
+
+  captureBufferState(): EditorBufferSnapshot {
+    return {
+      state: this.view.state, currentVersion: this.currentVersion, savedVersion: this.savedVersion,
+      scrollTop: this.view.scrollDOM.scrollTop, scopeRange: this.currentScopeRange ? { ...this.currentScopeRange } : null,
+    };
+  }
+
+  restoreBufferState(snap: EditorBufferSnapshot): void {
+    this.completion.resetForDocumentSwitch();
+    if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
+    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
+    this.currentVersion = snap.currentVersion; this.savedVersion = snap.savedVersion;
+    this.currentScopeRange = snap.scopeRange ? { ...snap.scopeRange } : null;
+    this.view.setState(snap.state);
+    this.reapplyCompartments();
+    this.refreshOutlineNow();
+    window.requestAnimationFrame(() => this.setScrollTop(snap.scrollTop));
+  }
+
+  resetDocument(text: string, foldPreamble = false): void {
+    this.completion.resetForDocumentSwitch();
+    if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
+    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
+    this.currentScopeRange = null; this.currentVersion = 0; this.savedVersion = 0;
+    this.view.setState(EditorState.create({ doc: text, extensions: this.baseExtensions }));
+    this.reapplyCompartments([setPreambleFoldedEffect.of(foldPreamble), setDiagnosticsEffect.of([])]);
+    this.callbacks.onDocChange(false);
+    this.refreshOutlineNow();
+  }
+
+  setText(text: string, markClean = true, foldPreamble = false): void {
+    this.view.dispatch({
+      changes: { from: 0, to: this.view.state.doc.length, insert: text },
+      selection: EditorSelection.cursor(0),
+      effects: [setScopeRangeEffect.of(null), setManuscriptScopeEffect.of(null), setDiagnosticsEffect.of([]), setPreambleFoldedEffect.of(foldPreamble)],
+    });
+    if (markClean) { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
+    this.refreshOutlineNow();
+  }
+
+  markSaved(): void { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
+  getDocVersion(): number { return this.currentVersion; }
+  markSavedVersion(version: number): void { this.savedVersion = version; this.callbacks.onDocChange(this.currentVersion !== this.savedVersion); }
+  isDirty(): boolean { return this.currentVersion !== this.savedVersion; }
+
+  setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? lineNumbers() : []) }); }
+  setWordWrap(v: boolean): void { this.wordWrapEnabled = v; this.view.dispatch({ effects: this.wrapComp.reconfigure(v ? EditorView.lineWrapping : []) }); }
+  setAutoIndent(v: boolean): void { this.autoIndentEnabled = v; this.view.dispatch({ effects: this.autoIndentComp.reconfigure(v ? indentOnInput() : []) }); }
+  setIndentWidth(w: number): void { this.indentStr = ' '.repeat(Math.max(1, Math.min(8, w))); this.view.dispatch({ effects: this.indentComp.reconfigure(indentUnit.of(this.indentStr)) }); }
+  setSpotlightEnabled(v: boolean): void { this.spotlightEnabled = v; this.view.dispatch({ effects: this.spotlightComp.reconfigure(v ? buildSpotlightPlugin() : []) }); }
+  setTypewriterEnabled(v: boolean): void { this.typewriterEnabled = v; }
+  setAutoWrapEnabled(v: boolean): void { this.autoWrapEnabled = v; }
+  setMathDisplayConfig(liveMathEnabled: boolean, inflowPreviewEnabled: boolean): void {
+    this.liveMathEnabled = liveMathEnabled; this.inflowPreviewEnabled = inflowPreviewEnabled;
+    this.view.dispatch({ effects: setLiveMathConfigEffect.of({ liveMathEnabled, inflowPreviewEnabled }) });
+  }
+  bumpMathMacros(version: number): void { this.view.dispatch({ effects: bumpMathMacrosEffect.of(version) }); }
+  cycleDelimiterSize(dir: 1 | -1) { const r = cycleLatexDelimiterSize(this.view, dir); this.view.focus(); return r; }
+
+  applyExternalSync(nextText: string, markClean = true): void {
+    const prevScroll = this.view.scrollDOM.scrollTop, prevPos = this.getCurrentLineCol();
+    this.view.dispatch({
+      changes: { from: 0, to: this.view.state.doc.length, insert: nextText },
+      annotations: [Transaction.userEvent.of('input.externalSync'), isolateHistory.of('full')],
+    });
+    const doc = this.view.state.doc, lineObj = doc.line(Math.max(1, Math.min(prevPos.line, doc.lines)));
+    this.view.dispatch({ selection: EditorSelection.cursor(Math.min(lineObj.to, lineObj.from + prevPos.col)) });
+    if (markClean) { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
+    this.refreshOutlineNow();
+    window.requestAnimationFrame(() => this.setScrollTop(prevScroll));
+  }
+
+  updateMagicComment(key: 'program' | 'root', value: string): void {
+    const doc = this.view.state.doc, nextLine = `% !TEX ${key} = ${value}`;
+    const re = key === 'program' ? /^%\s*!TEX\s+(?:TS-)?program\s*=/i : /^%\s*!TEX\s+root\s*=/i;
+    for (let ln = 1; ln <= Math.min(doc.lines, 15); ln++) {
+      const lineObj = doc.line(ln);
+      if (re.test(lineObj.text)) {
+        this.view.dispatch({ changes: { from: lineObj.from, to: lineObj.to, insert: nextLine }, annotations: [Transaction.userEvent.of('input.magic'), isolateHistory.of('full')] });
+        return;
+      }
+    }
+    this.view.dispatch({ changes: { from: 0, to: 0, insert: `${nextLine}\n` }, annotations: [Transaction.userEvent.of('input.magic'), isolateHistory.of('full')] });
+  }
+
+  applyBatchEditsAtomic(edits: { from: number; to: number; replacement: string; expectedOriginal?: string }[], expectedVersion?: number): boolean {
+    if (!edits.length || (expectedVersion !== undefined && this.currentVersion !== expectedVersion)) return false;
+    const doc = this.view.state.doc;
+    for (const e of edits) {
+      if (e.from < 0 || e.to > doc.length || e.to < e.from) return false;
+      if (e.expectedOriginal !== undefined && doc.sliceString(e.from, e.to) !== e.expectedOriginal) return false;
+    }
+    this.view.dispatch({
+      changes: edits.map((e) => ({ from: e.from, to: e.to, insert: e.replacement })),
+      annotations: [Transaction.userEvent.of('input.preflightFix'), isolateHistory.of('full')],
+    });
+    this.view.focus();
+    return true;
+  }
+
+  getScrollTop(): number { return this.view.scrollDOM.scrollTop; }
+  setScrollTop(top: number): void {
+    const maxTop = Math.max(0, this.view.scrollDOM.scrollHeight - this.view.scrollDOM.clientHeight);
+    this.view.scrollDOM.scrollTop = Math.max(0, Math.min(maxTop, top));
+  }
+  setCursorPosition(lineNo: number, col = 0): void {
+    const doc = this.view.state.doc, line = doc.line(Math.max(1, Math.min(lineNo, doc.lines)));
+    this.view.dispatch({ selection: EditorSelection.cursor(Math.min(line.to, line.from + Math.max(0, col))) });
+  }
+  setPreambleFolded(folded: boolean): void { this.view.dispatch({ effects: setPreambleFoldedEffect.of(folded) }); }
+  isPreambleFolded(): boolean { return Boolean(this.view.state.field(preambleFoldField, false)?.folded); }
+  togglePreambleFold(): boolean { const next = !this.isPreambleFolded(); this.setPreambleFolded(next); return next; }
+  setLanguage(lang: Lang): void { this.currentLang = lang; this.view.dispatch({ effects: setPreambleLangEffect.of(lang) }); }
+  setDiagnostics(diags: Diagnostic[]): void { this.view.dispatch({ effects: setDiagnosticsEffect.of(diags) }); }
+  setSectionScope(range: { fromLine: number; toLine: number } | null): void {
+    this.currentScopeRange = range;
+    this.view.dispatch({ effects: [setScopeRangeEffect.of(range), setManuscriptScopeEffect.of(range)] });
+    if (range) this.jumpToLine(range.fromLine, false);
+  }
+
+  replaceRangeAtomic(from: number, to: number, insert: string, cursorPos?: number): void {
+    const insLen = this.view.state.toText(insert).length;
+    const nextLen = this.view.state.doc.length - (to - from) + insLen;
+    this.view.dispatch({
+      changes: { from, to, insert },
+      selection: EditorSelection.cursor(Math.max(0, Math.min(cursorPos ?? from + insLen, nextLen))),
+      annotations: [Transaction.userEvent.of('input.apply'), isolateHistory.of('full')],
+    });
+    this.view.focus();
+  }
+
+  getHeadings(): OutlineHeading[] { return this.cachedHeadings; }
+  getLabels(): LabelAnchor[] { return this.cachedLabels; }
+  getCurrentHeading(): OutlineHeading | null {
+    const hs = this.cachedHeadings;
+    if (!hs.length) return null;
+    const curLine = this.view.state.doc.lineAt(this.view.state.selection.main.head).number;
+    let lo = 0, hi = hs.length - 1, ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (hs[mid].line <= curLine) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return ans >= 0 ? hs[ans] : null;
+  }
+  getCurrentLineCol(): { line: number; col: number } {
+    const pos = this.view.state.selection.main.head, lineObj = this.view.state.doc.lineAt(pos);
+    return { line: lineObj.number, col: pos - lineObj.from };
+  }
+
+  jumpToLine(lineNo: number, pulse = true): void {
+    const clamped = Math.max(1, Math.min(lineNo, this.view.state.doc.lines)), line = this.view.state.doc.line(clamped);
+    const effects: any[] = [EditorView.scrollIntoView(line.from, { y: 'center' }), ...(pulse ? [setPulseLineEffect.of(clamped)] : [])];
+    const pf = this.view.state.field(preambleFoldField, false);
+    if (pf?.folded && pf.range && clamped <= pf.range.endLine) effects.push(setPreambleFoldedEffect.of(false));
+    this.view.dispatch({ selection: EditorSelection.cursor(line.from), effects });
+    this.view.focus();
+    if (pulse) {
+      if (this.pulseTimer) window.clearTimeout(this.pulseTimer);
+      this.pulseTimer = window.setTimeout(() => this.view.dispatch({ effects: setPulseLineEffect.of(null) }), 1300);
+    }
+  }
+
+  openFind(): void { this.callbacks.onOpenFind(); }
+  undo(): void { undo(this.view); this.view.focus(); }
+  redo(): void { redo(this.view); this.view.focus(); }
+  selectAll(): void { selectAll(this.view); this.view.focus(); }
+  moveLineUp(): void { moveLineUp(this.view); this.view.focus(); }
+  moveLineDown(): void { moveLineDown(this.view); this.view.focus(); }
+  duplicateDown(): void { duplicateLines(this.view, 'down'); this.view.focus(); }
+  deleteLine(): void { deleteSelectedLines(this.view); this.view.focus(); }
+  toggleComment(): void { toggleLatexComment(this.view); this.view.focus(); }
+  toggleMathMode(): boolean { const ok = toggleInlineDisplayMath(this.view); this.view.focus(); return ok; }
+  focus(): void { this.view.focus(); }
+
+  private emitCursorStats(): void {
+    const { state } = this.view, sel = state.selection.main, headLine = state.doc.lineAt(sel.head);
+    this.callbacks.onCursorStats({
+      line: headLine.number, totalLines: state.doc.lines, col: sel.head - headLine.from + 1,
+      selectedChars: Math.abs(sel.to - sel.from),
+      selectedLines: sel.empty ? 0 : state.doc.lineAt(sel.to).number - state.doc.lineAt(sel.from).number + 1,
+    });
+  }
+
+  private scheduleOutlineUpdate(): void {
+    if (this.outlineTimer) window.clearTimeout(this.outlineTimer);
+    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') {
+      (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null;
+    }
+    const lines = this.view.state.doc.lines;
+    const delay = lines > 20000 ? 800 : lines > 5000 ? 420 : 180;
+    const run = () => {
+      const parsed = extractOutlineAndLabelsFromDoc(this.view.state.doc);
+      this.cachedHeadings = parsed.headings;
+      this.cachedLabels = parsed.labels;
+      const changed = parsed.sig !== this.lastOutlineSig;
+      this.lastOutlineSig = parsed.sig;
+      this.emitActiveHeading(changed);
+    };
+    this.outlineTimer = window.setTimeout(() => {
+      this.outlineTimer = null;
+      if (lines > 5000 && typeof (window as any).requestIdleCallback === 'function') {
+        this.outlineIdleId = (window as any).requestIdleCallback(() => { this.outlineIdleId = null; run(); }, { timeout: 600 });
+      } else {
+        run();
+      }
+    }, delay);
+  }
+
+  private emitActiveHeading(structureChanged = true): void {
+    const active = this.getCurrentHeading();
+    if (structureChanged || !this.callbacks.onActiveHeadingChange) this.callbacks.onOutlineChange(this.cachedHeadings, this.cachedLabels, active);
+    else this.callbacks.onActiveHeadingChange(active);
+  }
+}

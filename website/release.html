@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>TeXline 2.0.0 — Release, Checksums &amp; Source</title>
+  <meta name="description" content="TeXline 2.0.0 for Windows 10/11 x64: native Win32 C++20 runtime, SHA-256 verification, build instructions, and known limits.">
+  <link rel="canonical" href="https://texline.dev/release.html">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="stylesheet" href="styles/site.css">
+  <script type="module" src="scripts/site.js"></script>
+</head>
+<body data-page="release">
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav-pill glass-surface" data-glass="nav" aria-label="Main navigation">
+      <a class="brand" href="./" aria-label="TeXline home">
+        <img class="brand-mark" src="assets/icon.svg" alt="" width="24" height="24">
+        <span>TeXline</span>
+      </a>
+      <div class="nav-links">
+        <a href="./" data-i18n="footerOverview">Overview</a>
+        <a href="release.html" class="active" data-i18n="footerRelease">Release &amp; SHA-256</a>
+        <a href="media.html" data-i18n="footerMedia">Demos &amp; credits</a>
+      </div>
+      <div class="nav-controls">
+        <div class="seg-track" id="lang-seg" role="group" aria-label="Language">
+          <div class="seg-thumb" aria-hidden="true"></div>
+          <button type="button" class="seg-btn active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="seg-btn" data-lang="zh" id="lang-zh-btn" aria-pressed="false">ZH</button>
+        </div>
+        <button type="button" class="icon-btn" id="theme-toggle-btn" aria-label="Toggle theme">
+          <svg viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="3.6"/>
+            <path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/>
+          </svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" class="subpage-main">
+    <div class="wrap">
+      <div data-lang-block="en">
+        <header class="subpage-head">
+          <p class="eyebrow">WINDOWS 10 / 11 X64 · RELEASE 2.0.0</p>
+          <h1>Release notes &amp; SHA-256</h1>
+          <p>TeXline 2.0 is a native Win32 C++20 + WebView2 LaTeX editor for Windows 10/11 x64. Requires a local <a href="https://tug.org/texlive/" target="_blank" rel="noopener">TeX Live</a> or <a href="https://miktex.org/" target="_blank" rel="noopener">MiKTeX</a> installation.</p>
+        </header>
+
+        <section class="doc-section" id="downloads">
+          <h2>Packages &amp; binary identity</h2>
+          <p>Download URLs and final installer archives are controlled from <code>data/release.json</code> and published through <a href="https://github.com/novak382/TeXline/releases" target="_blank" rel="noopener">GitHub Releases</a>.</p>
+          <table class="release-table">
+            <thead>
+              <tr><th>Artifact</th><th>Size</th><th>SHA-256</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>TeXline.exe</code> (v2.0.0 native host)</td>
+                <td data-release-size>5,812,101 bytes</td>
+                <td><code id="release-core-sha" data-release-sha>F01E48C09AC70A1A9D10C0E4EB0077E2BC98E9382BC3FE9C3566529EB388A5EA</code></td>
+              </tr>
+              <tr>
+                <td>Complete runtime (<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>)</td>
+                <td>~11.5 MB</td>
+                <td>335 verified frontend/font/cmap assets</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="code-block">Get-FileHash .\TeXline.exe -Algorithm SHA256</div>
+          <p>Unsigned Windows release: Windows SmartScreen may show an unrecognized publisher prompt on first launch. Verify the SHA-256 checksum above before running.</p>
+        </section>
+
+        <section class="doc-section">
+          <h2>What is new in 2.0.0</h2>
+          <ul>
+            <li><strong>Native Win32 C++20 + WebView2 architecture:</strong> Completely independent of Qt and TeXworks; ~11.5 MB full footprint with self-hosted Geist &amp; Geist Mono typography.</li>
+            <li><strong>Dual Windows &amp; Twin Floating Pages:</strong> Default independent Source and PDF windows with zero split-pane load, plus optional symmetric 50/50 floating folios with 14px corners and a floating Snell liquid glass PDF dock.</li>
+            <li><strong>Post-AI Authoring &amp; Zero-Polling Sync:</strong> Inline Track Changes for Codex, Claude, Gemini CLI, Ollama, and DPAPI-encrypted API providers; Win32 <code>ReadDirectoryChangesW</code> watcher and private off-folder cloud sync build caches for Dropbox / OneDrive / Syncthing.</li>
+            <li><strong>Book-Scale Performance:</strong> Verified on a 49,531-line / 8.18 MB book (3.7 ms typing p95, 0.9 ms inside math), 2,500-label virtual sidebar (1.0 ms), and 150-page compiled PDF (40.6 ms jump, 16-page GPU canvas cap).</li>
+            <li><strong>17 Modular Opt-In Extensions:</strong> Six curated appearance palettes + custom CSS injection, VS Code compatible snippet packs, cross-file label rename, arXiv clean bundler, SSH remote compilation, and unified <code>.patch</code> import.</li>
+          </ul>
+        </section>
+
+        <section class="doc-section">
+          <h2>Build from source</h2>
+          <div class="code-block">npm install &amp;&amp; npm run build<br>python build_native.py</div>
+          <p>Requires Node.js 20+ for the TypeScript + Vite frontend and WSL Ubuntu with MXE <code>x86_64-w64-mingw32.static-g++</code> for the native Win32 C++20 host. Output lands in <code>release/</code>.</p>
+        </section>
+
+        <section class="doc-section">
+          <h2>System requirements &amp; known limits</h2>
+          <p>Targets Windows 10/11 x64 with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11). Automated verification runs on an isolated 150% DPI desktop; physical mouse drag feel, live CJK IME candidate windows, foreground DWM composition, and multi-monitor hot-plugging remain best validated interactively on your machine.</p>
+        </section>
+      </div>
+
+      <div data-lang-block="zh" hidden>
+        <header class="subpage-head">
+          <p class="eyebrow">WINDOWS 10 / 11 X64 · 2.0.0 正式版</p>
+          <h1>版本说明与 SHA-256 校验</h1>
+          <p>TeXline 2.0 是面向 Windows 10/11 x64 的原生 Win32 C++20 + WebView2 LaTeX 编辑器，需搭配本机 <a href="https://tug.org/texlive/" target="_blank" rel="noopener">TeX Live</a> 或 <a href="https://miktex.org/" target="_blank" rel="noopener">MiKTeX</a> 使用。</p>
+        </header>
+
+        <section class="doc-section">
+          <h2>构建产物与二进制校验</h2>
+          <p>下载链接与安装包清单统一由 <code>data/release.json</code> 管理，并同步发布至 <a href="https://github.com/novak382/TeXline/releases" target="_blank" rel="noopener">GitHub Releases</a>。</p>
+          <table class="release-table">
+            <thead>
+              <tr><th>产物</th><th>体积</th><th>SHA-256</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>TeXline.exe</code>（v2.0.0 原生宿主）</td>
+                <td data-release-size-zh>5,812,101 字节</td>
+                <td><code data-release-sha>F01E48C09AC70A1A9D10C0E4EB0077E2BC98E9382BC3FE9C3566529EB388A5EA</code></td>
+              </tr>
+              <tr>
+                <td>完整运行时（<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>）</td>
+                <td>约 11.5 MB</td>
+                <td>335 份逐文件校验的前端、字体与离线 cmaps 资源</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="code-block">Get-FileHash .\TeXline.exe -Algorithm SHA256</div>
+          <p>未购买商业代码签名证书，Windows SmartScreen 首次运行可能提示未知发布者；运行前请先对照上方 SHA-256 校验值。</p>
+        </section>
+
+        <section class="doc-section">
+          <h2>2.0.0 核心更新</h2>
+          <ul>
+            <li><strong>全新原生 Win32 C++20 + WebView2 架构：</strong> 彻底脱离 Qt 与 TeXworks，完整体积约 11.5 MB，内嵌 Geist 与 Geist Mono 字体。</li>
+            <li><strong>默认独立双窗 + 可选对称双悬浮纸页：</strong> 双窗下零分栏内存开销；单窗下左右 50/50 等宽等高、四角 14px 圆角配底部物理 Snell 液态玻璃控制岛。</li>
+            <li><strong>AI 行内修订与云端同步工作流：</strong> 直连本机 Codex、Claude、Gemini CLI、Ollama 与 DPAPI 加密 API，所有修改走逐块审阅；Dropbox / OneDrive / Syncthing 目录自动隔离本地构建缓存，<code>Ctrl+Shift+T</code> 零重编一键原子发布 PDF。</li>
+            <li><strong>五万行书稿级压测通过：</strong> 49,531 行 / 8.18 MB 书稿正文敲击 p95 3.7 ms（公式内 0.9 ms），2,500 标签虚拟侧栏 1.0 ms，150 页书稿 PDF 跳页 40.6 ms 且活跃 GPU 画布封顶 16 页。</li>
+            <li><strong>17 项按需零负担扩展：</strong> 六套精调色板与自定义 CSS、VS Code 兼容片段包、跨文件标签重构、arXiv 投稿干净打包、SSH 远程编译与外部 <code>.patch</code> 导入审阅。</li>
+          </ul>
+        </section>
+
+        <section class="doc-section">
+          <h2>从源码构建</h2>
+          <div class="code-block">npm install &amp;&amp; npm run build<br>python build_native.py</div>
+          <p>前端需 Node.js 20+，原生宿主需 WSL Ubuntu 与 MXE <code>x86_64-w64-mingw32.static-g++</code>，产物输出至 <code>release/</code> 目录。</p>
+        </section>
+
+        <section class="doc-section">
+          <h2>运行环境与已知边界</h2>
+          <p>支持 Windows 10/11 x64（依赖系统内置或已安装的 WebView2 Runtime）。自动化回归在 150% DPI 隔离桌面完成，物理鼠标拖拽阻尼、真实中文输入法候选窗、前台 DWM 合成与多屏热插拔仍以真机交互体验为准。</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-inner">
+        <a class="brand" href="./">
+          <img class="brand-mark" src="assets/icon.svg" alt="" width="22" height="22">
+          <span>TeXline</span>
+        </a>
+        <div class="footer-links">
+          <a href="./" data-i18n="footerOverview">Overview</a>
+          <a href="media.html" data-i18n="footerMedia">Credits</a>
+          <a href="https://github.com/novak382/TeXline" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

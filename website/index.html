@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>TeXline — LaTeX, with room to think</title>
+  <meta name="description" content="A quiet Windows workspace for LaTeX. Dual windows or twin floating pages, inline AI review, clean cloud sync, and Focus Mode.">
+  <meta property="og:title" content="TeXline — LaTeX, with room to think">
+  <meta property="og:description" content="Dual windows or twin floating pages, inline AI review, clean cloud sync, and Focus Mode.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://texline.dev/assets/media/theme_light-classic_en.webp">
+  <meta property="og:url" content="https://texline.dev/">
+  <link rel="canonical" href="https://texline.dev/">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="stylesheet" href="styles/site.css">
+  <script type="module" src="scripts/site.js"></script>
+</head>
+<body data-page="home">
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+  <div class="scroll-progress-rail" aria-hidden="true"><div class="scroll-progress-bar" id="scroll-progress-bar"></div></div>
+
+  <!-- FLOATING SNELL LIQUID GLASS HEADER -->
+  <header class="site-header">
+    <nav class="nav-pill glass-surface" data-glass="nav" aria-label="Main navigation">
+      <a class="brand" href="#top" aria-label="TeXline home">
+        <img class="brand-mark" src="assets/icon.svg" alt="" width="24" height="24">
+        <span>TeXline</span>
+      </a>
+
+      <div class="nav-links">
+        <div class="nav-spy-pill" id="nav-spy-pill" aria-hidden="true"></div>
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="#focus" data-i18n="navFocus">Focus</a>
+        <a href="#themes" data-i18n="navThemes">Themes</a>
+        <a href="#download" data-i18n="navDownload">Download</a>
+      </div>
+
+      <div class="nav-controls">
+        <div class="seg-track" id="lang-seg" role="group" aria-label="Language">
+          <div class="seg-thumb" aria-hidden="true"></div>
+          <button type="button" class="seg-btn active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="seg-btn" data-lang="zh" id="lang-zh-btn" aria-pressed="false">ZH</button>
+        </div>
+        <button type="button" class="icon-btn" id="theme-toggle-btn" aria-label="Toggle theme">
+          <svg viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="3.6"/>
+            <path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/>
+          </svg>
+        </button>
+        <a class="btn-primary btn-sm" href="#download" data-i18n="navDownload">Download</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- BEAT 1: PURE HERO -->
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <canvas class="hero-caustic-canvas" id="hero-caustic-canvas" aria-hidden="true"></canvas>
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <h1 id="hero-title" class="hero-stagger" data-delay="1">
+            <span data-i18n="heroTitle1">LaTeX, with</span><br>
+            <span class="muted-line" data-i18n="heroTitle2">room to think.</span>
+          </h1>
+          <div class="hero-actions hero-stagger" data-delay="2">
+            <a class="btn-primary btn-magnetic" href="#download" data-i18n="heroCta">Download for Windows</a>
+            <p class="hero-meta" data-i18n="heroMeta">Windows 10/11 x64 · Free &amp; open source</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="wrap-wide hero-stage-outer hero-stagger" data-delay="3">
+        <div class="cinema-frame-shell" id="hero-cinema-shell">
+          <video id="hero-workspace-video" data-chapter-video="workspace" src="assets/media/demo_workspace_en.mp4" poster="assets/media/demo_workspace_en_poster.webp" width="1920" height="1080" autoplay muted playsinline loop preload="auto"></video>
+          <div class="optical-rim-glint" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BEAT 2: 5-SCENE SPATIAL & OPTICAL THEATRE -->
+    <section class="theatre-section" id="features" aria-label="Features">
+      <div class="theatre-ambient" id="theatre-ambient" aria-hidden="true"></div>
+      <div class="wrap-wide">
+        <div class="theatre-nav-row" data-reveal>
+          <div class="glass-switcher glass-surface" data-glass="capsule">
+            <div class="seg-track" id="theatre-seg" role="tablist" aria-label="Features">
+              <div class="seg-thumb" aria-hidden="true"></div>
+              <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-i18n="tabAi">AI</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabSync">Sync</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabTables">Tables</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabBeamer">Beamer</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabDual">Windows</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="theatre-stage-wrap" data-reveal>
+          <div class="theatre-deck-viewport">
+            <div class="theatre-stage" id="theatre-stage">
+              <div class="theatre-slide active">
+                <video data-chapter-video="ai" src="assets/media/demo_ai_en.mp4" poster="assets/media/demo_ai_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="metadata"></video>
+              </div>
+              <div class="theatre-slide">
+                <video data-chapter-video="sync" src="assets/media/demo_sync_en.mp4" poster="assets/media/demo_sync_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              </div>
+              <div class="theatre-slide">
+                <video data-chapter-video="tables" src="assets/media/demo_tables_en.mp4" poster="assets/media/demo_tables_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              </div>
+              <div class="theatre-slide">
+                <video data-chapter-video="beamer" src="assets/media/demo_beamer_en.mp4" poster="assets/media/demo_beamer_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              </div>
+              <div class="theatre-slide">
+                <video data-chapter-video="workspace" src="assets/media/demo_workspace_en.mp4" poster="assets/media/demo_workspace_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              </div>
+              <canvas class="theatre-refract-canvas" id="theatre-refract-canvas" aria-hidden="true"></canvas>
+              <div class="theatre-progress-track" id="theatre-progress-track" role="slider" aria-label="Playback position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+                <div class="theatre-progress-rail">
+                  <div class="theatre-progress-fill" id="theatre-progress-fill"></div>
+                  <div class="theatre-progress-thumb" id="theatre-progress-thumb" aria-hidden="true"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="theatre-caption-bar">
+            <div class="theatre-caption-copy" id="theatre-caption-copy">
+              <h2 id="theatre-cap-title"></h2>
+              <p id="theatre-cap-body"></p>
+            </div>
+            <div class="theatre-arrows">
+              <button type="button" class="circle-nav-btn btn-magnetic" id="theatre-prev" aria-label="Previous">
+                <svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
+              </button>
+              <button type="button" class="circle-nav-btn btn-magnetic" id="theatre-next" aria-label="Next">
+                <svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BEAT 3: WHISPER-WARM FOCUS SANCTUARY -->
+    <section class="focus-band" id="focus" aria-labelledby="focus-title">
+      <div class="wrap-wide">
+        <h2 class="band-title" id="focus-title" data-reveal data-i18n="focusTitle">Press F11. Everything vanishes.</h2>
+
+        <div data-reveal>
+          <div class="focus-frame" id="focus-frame">
+            <video id="focus-demo-video" data-chapter-video="focus" src="assets/media/demo_focus_en.mp4" poster="assets/media/demo_focus_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="metadata"></video>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BEAT 4: SIX THEMES (2K RETINA WEBGL2 SHOCKWAVE + OPTICAL GLASS PRISM SPLIT) -->
+    <section class="themes-band" id="themes" aria-labelledby="pal-title">
+      <div class="themes-ambient" id="themes-ambient" aria-hidden="true"></div>
+      <div class="wrap-wide">
+        <h2 class="band-title" id="pal-title" data-reveal data-i18n="palTitle">Six themes.</h2>
+
+        <div class="theme-showcase-shell" id="theme-showcase-shell" data-reveal>
+          <img class="theme-shot active" id="theme-shot-a" src="assets/media/theme_light-classic_en.webp" alt="TeXline theme showcase" width="2240" height="1260">
+          <img class="theme-shot" id="theme-shot-b" src="assets/media/theme_light-classic_en.webp" alt="" aria-hidden="true" width="2240" height="1260">
+          <canvas class="theme-optical-canvas" id="theme-optical-canvas" aria-hidden="true"></canvas>
+          <div class="theme-split-seam" id="theme-split-seam" role="slider" aria-label="Compare themes" aria-valuemin="0" aria-valuemax="100" aria-valuenow="34" tabindex="0">
+            <span class="theme-split-grip" aria-hidden="true">
+              <svg viewBox="0 0 18 14"><path d="M6.2 3.2 2.4 7l3.8 3.8M11.8 3.2 15.6 7l-3.8 3.8"/></svg>
+            </span>
+          </div>
+          <div class="optical-rim-glint" aria-hidden="true"></div>
+        </div>
+
+        <div class="palette-row" id="palette-row" role="radiogroup" aria-label="Color themes" data-reveal></div>
+      </div>
+    </section>
+
+    <!-- BEAT 5: QUIET DOWNLOAD -->
+    <section class="download-band" id="download" aria-labelledby="dl-title">
+      <div class="wrap" data-reveal>
+        <h2 id="dl-title" data-i18n="dlTitle">Download TeXline.</h2>
+        <div class="dl-btns">
+          <a class="btn-primary btn-magnetic" data-dl="installer" href="https://github.com/novak382/TeXline/releases/latest" target="_blank" rel="noopener" data-i18n="dlPrimary">Download for Windows</a>
+          <a class="btn-secondary" data-dl="portable" href="https://github.com/novak382/TeXline/releases/latest" target="_blank" rel="noopener" data-i18n="dlPortable">Portable ZIP</a>
+        </div>
+        <div class="dl-links">
+          <a href="release.html" data-i18n="dlReleaseLink">Release &amp; SHA-256</a>
+          <span>·</span>
+          <a href="https://github.com/novak382/TeXline" target="_blank" rel="noopener" data-i18n="dlGithubLink">GitHub</a>
+          <span>·</span>
+          <a href="media.html" data-i18n="dlMediaLink">Credits</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-inner">
+        <a class="brand" href="#top">
+          <img class="brand-mark" src="assets/icon.svg" alt="" width="22" height="22">
+          <span>TeXline</span>
+        </a>
+        <div class="footer-links">
+          <a href="https://github.com/novak382/TeXline" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/novak382/TeXline/issues" target="_blank" rel="noopener" data-i18n="footerIssues">Issues</a>
+          <a href="release.html" data-i18n="footerRelease">Release</a>
+          <a href="media.html" data-i18n="footerMedia">Credits</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

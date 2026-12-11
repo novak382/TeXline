@@ -1,0 +1,254 @@
+export interface TexTools { pdflatex: boolean; xelatex: boolean; lualatex: boolean; latexmk: boolean; synctex: boolean; }
+export interface FileStat { exists: boolean; mtimeMs?: number; size?: number; }
+export interface ProjectEntry { name: string; relPath: string; fullPath: string; isDir: boolean; depth: number; }
+export interface Diagnostic { file: string; line: number; severity: 'error' | 'warning'; message: string; }
+export interface CompileDoneEvent {
+  ok: boolean; cancelled: boolean; exitCode: number; durationMs: number;
+  engine: string; rootPath: string; pdfPath: string; log: string; diagnostics: Diagnostic[];
+  passes?: number; bibTool?: string;
+  localPdfPath?: string; syncPdfPath?: string; cacheDir?: string; wroteBack?: boolean;
+}
+export interface SyncFolderInfo {
+  isDropbox: boolean;
+  isSync: boolean;
+  provider: string;
+  rootDir: string;
+}
+export interface SyncProjectPolicy {
+  mode: 'local-only' | 'auto-writeback';
+  includeSynctex?: boolean;
+  followSyncPdf?: boolean;
+}
+export interface RemoteCompileConfig {
+  host: string;
+  port: number;
+  remoteRoot: string;
+  engine: 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
+  syncMode: 'shared-cloud' | 'scp-upload';
+}
+export interface ConflictCopyEntry { name: string; path: string; mtimeMs: number; size: number; }
+export interface PdfSyncMetaPayload {
+  isSyncDoc: boolean;
+  localPdfPath: string;
+  syncPdfPath: string;
+  activeSource: 'local' | 'sync';
+  pendingPublish: boolean;
+  synctexPdfPath?: string;
+  docDir?: string;
+}
+export interface SynctexForwardResult { ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number; error?: string; }
+export interface SynctexInverseResult { ok: boolean; file?: string; line?: number; col?: number; error?: string; }
+export interface WindowBounds {
+  x: number; y: number; width: number; height: number; maximized: boolean; open?: boolean;
+  workLeft?: number; workTop?: number; workWidth?: number; workHeight?: number;
+}
+export interface CollabFileEntry { relPath: string; size: number; sha256: string; }
+export interface CliModelOption {
+  id: string; name: string; defaultEffort?: string;
+  efforts: string[]; serviceTiers: { id: string; name: string }[];
+}
+export interface CliCapabilities {
+  fromPlanCache: boolean; defaultModel: string; defaultEffort: string; defaultServiceTier: string;
+  models: CliModelOption[];
+}
+export interface CliAgentInfo {
+  id: 'codex' | 'claude' | 'gemini'; installed: boolean; executable: boolean;
+  executablePath: string; version: string; authState: 'ready' | 'signed_out' | 'unknown' | 'missing'; detail: string;
+  capabilities?: CliCapabilities;
+}
+export interface AgentStreamEvent { jobId: string; kind: 'started' | 'delta' | 'done' | 'error' | 'cancelled'; text?: string; error?: string; }
+export interface PreloadedDoc { path: string; content: string; sha256?: string; hasBom?: boolean; stat?: FileStat; existingPdf?: string; }
+
+export type PdfPaperColor = 'white' | 'warm' | 'cool' | 'sage' | 'night';
+export type PdfFitMode = 'fitContent' | 'fitWidth' | 'fitPage' | 'actual';
+export type WindowLayoutMode = 'dual' | 'single';
+export type AutoCompileMode = 'manual' | 'onSave' | 'onPause';
+export type EditorFontStyle = 'editorial-sans' | 'editorial-serif' | 'geist-mono' | 'jetbrains-mono' | 'consolas';
+
+export type ThemePaletteId = 'light-classic' | 'dark-obsidian' | 'nord-frost' | 'slate-ink' | 'forest-night' | 'paper-sepia';
+
+export interface CustomCommandSpec {
+  id: string;
+  name: string;
+  executable: string;
+  args: string[];
+  scope: 'file' | 'selection' | 'document';
+  replaceOutput?: boolean;
+}
+
+export interface AppSettings {
+  settingsSchemaVersion?: number;
+  onboardingCompleted?: boolean;
+  authorName?: string;
+  agentBackend?: 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama';
+  agentModel?: string;
+  agentEffort?: string;
+  agentServiceTier?: 'standard' | 'fast' | 'flex';
+  agentCompatUrl?: string;
+  agentOllamaUrl?: string;
+  language: 'zh' | 'en';
+  reduceMotion: boolean;
+  darkTheme: boolean;
+  themePalette: ThemePaletteId;
+  customCss: string;
+  autoDetectSlides: boolean;
+  startupAction: 'blank' | 'template' | 'open';
+  openPdfOnStart: boolean;
+  showRecentOnBlank: boolean;
+  recentFiles: string[];
+  editorFontFamily: EditorFontStyle;
+  editorFontSize: number;
+  editorLineHeight: number;
+  showLineNumbers: boolean;
+  wordWrap: boolean;
+  autoIndent: boolean;
+  indentWidth: number;
+  highlightCurrentLine: boolean;
+  focusShowLineNumbers: boolean;
+  focusPaperWarm: boolean;
+  focusMaxWidth: number;
+  spotlightEnabled: boolean;
+  typewriterMode: boolean;
+  autoWrapBrackets: boolean;
+  mathPreviewEnabled: boolean;
+  contextChipsEnabled: boolean;
+  editorHoverPeekEnabled: boolean;
+  pdfHoverPreviewEnabled: boolean;
+  texlabEnabled: boolean;
+  showStatusReview: boolean;
+  showStatusAi: boolean;
+  liveMathMode: boolean;
+  autoFoldPreamble: boolean;
+  completionMode: 'off' | 'manual' | 'auto';
+  pdfPaperColor: PdfPaperColor;
+  pdfFitMode: PdfFitMode;
+  windowLayoutMode: WindowLayoutMode;
+  singleWindowSplitRatio: number;
+  singleWindowPdfVisible: boolean;
+  showOutline: boolean;
+  sidebarTab: 'sections' | 'theorems' | 'files' | 'labels';
+  preferredEngine: 'auto' | 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
+  autoCompileMode: AutoCompileMode;
+  rememberWorkspaceLayout: boolean;
+  autoHideOutput: boolean;
+  enabledExtensions: Record<string, boolean>;
+  customCommands: CustomCommandSpec[];
+  syncCustomDirs?: string[];
+  syncProjectPolicies?: Record<string, SyncProjectPolicy>;
+  syncIncludeSynctexDefault?: boolean;
+  remoteCompileConfig?: RemoteCompileConfig;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  settingsSchemaVersion: 4, onboardingCompleted: false, language: 'zh', reduceMotion: false,
+  darkTheme: false, themePalette: 'light-classic', customCss: '',
+  autoDetectSlides: true, startupAction: 'blank', openPdfOnStart: false, showRecentOnBlank: true, recentFiles: [],
+  editorFontFamily: 'geist-mono', editorFontSize: 14, editorLineHeight: 1.65,
+  showLineNumbers: true, wordWrap: true, autoIndent: true, indentWidth: 2, highlightCurrentLine: true,
+  focusShowLineNumbers: false, focusPaperWarm: true, focusMaxWidth: 760, spotlightEnabled: false,
+  typewriterMode: false, autoWrapBrackets: true, mathPreviewEnabled: false, contextChipsEnabled: false,
+  editorHoverPeekEnabled: true, pdfHoverPreviewEnabled: true, texlabEnabled: false,
+  showStatusReview: false, showStatusAi: true, liveMathMode: false,
+  autoFoldPreamble: false, completionMode: 'off',
+  pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
+  windowLayoutMode: 'dual', singleWindowSplitRatio: 0.50, singleWindowPdfVisible: true,
+  showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',
+  rememberWorkspaceLayout: true, autoHideOutput: true,
+  enabledExtensions: {}, customCommands: [],
+  syncCustomDirs: [], syncProjectPolicies: {}, syncIncludeSynctexDefault: false,
+  remoteCompileConfig: { host: '', port: 22, remoteRoot: '', engine: 'xelatex', syncMode: 'shared-cloud' },
+};
+
+export interface AppInitPayload {
+  version: string;
+  role: 'editor' | 'pdf';
+  initialFile: string;
+  initialDoc?: PreloadedDoc;
+  pendingPdfRestore?: Record<string, unknown>;
+  pendingForwardSync?: { page: number; x: number; y: number; w: number; h: number };
+  pendingPdfSyncMeta?: PdfSyncMetaPayload;
+  bootElapsedMs?: number;
+  activePdfPath: string;
+  activePdfTitle: string;
+  maximized: boolean;
+  fullscreen: boolean;
+  dpiScale: number;
+  allowCapture: boolean;
+  verifyDir: string;
+  texTools: TexTools;
+  settings: Partial<AppSettings>;
+}
+
+declare global {
+  interface Window {
+    chrome?: {
+      webview?: {
+        postMessage(msg: unknown): void;
+        addEventListener(type: 'message', listener: (ev: { data: unknown }) => void): void;
+      };
+    };
+  }
+}
+
+type EventHandler = (data: any) => void;
+const BUFFERED_STARTUP_EVENTS = new Set(['app.openFile', 'pdf.load', 'pdf.restoreState', 'pdf.highlightSync', 'pdf.syncMeta', 'pdf.externalChanged', 'settings.updated']);
+
+export class NativeBridge {
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private listeners = new Map<string, Set<EventHandler>>();
+  private earlyEventQueue = new Map<string, any[]>();
+  public readonly isNative = Boolean(window.chrome?.webview);
+
+  constructor() {
+    window.chrome?.webview?.addEventListener('message', (ev) => {
+      const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if ('event' in msg) {
+        const set = this.listeners.get(msg.event);
+        if (set && set.size > 0) {
+          set.forEach((fn) => fn(msg.data));
+        } else if (BUFFERED_STARTUP_EVENTS.has(msg.event)) {
+          const q = this.earlyEventQueue.get(msg.event) || [];
+          if (q.length < 16) q.push(msg.data);
+          this.earlyEventQueue.set(msg.event, q);
+        }
+        return;
+      }
+      if ('id' in msg) {
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(String(msg.error)));
+        else entry.resolve(msg.result);
+      }
+    });
+  }
+
+  invoke<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (!window.chrome?.webview) return Promise.reject(new Error(`Native host unavailable (${method})`));
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      window.chrome!.webview!.postMessage({ id, method, params });
+    });
+  }
+
+  on(event: string, handler: EventHandler): () => void {
+    let set = this.listeners.get(event);
+    if (!set) { set = new Set(); this.listeners.set(event, set); }
+    set.add(handler);
+    const queued = this.earlyEventQueue.get(event);
+    if (queued?.length) {
+      this.earlyEventQueue.delete(event);
+      queueMicrotask(() => {
+        for (const payload of queued) {
+          if (set!.has(handler)) handler(payload);
+        }
+      });
+    }
+    return () => set!.delete(handler);
+  }
+}
+
+export const bridge = new NativeBridge();

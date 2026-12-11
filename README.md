@@ -1,78 +1,32 @@
-<h1 align="center">TeXline</h1>
+# TeXline v2
 
-<p align="center">LaTeX, with room to think.</p>
+[简体中文](README.zh-CN.md) · [Showcase Video (MP4)](docs/media/TeXline-v2-showcase.mp4)
 
-<p align="center">A free, local editor for notes, papers and Beamer talks.<br>Windows 10/11 x64<br>English · 简体中文 · 繁體中文</p>
+A modern, quiet, local-first Windows x64 LaTeX editor built completely from scratch — **no longer based on TeXworks or Qt**.
 
-<p align="center"><a href="https://github.com/novak382/TeXline/releases/tag/v1.0.0-20261028"><strong>Download</strong></a> &nbsp; · &nbsp; <a href="https://texline.dev/">Website</a> &nbsp; · &nbsp; <a href="README.zh-CN.md">简体中文</a></p>
+- **Runtime:** Native Win32 C++20 host + WebView2 (`Chromium / Skia / DirectWrite`) + TypeScript + CodeMirror 6 + KaTeX + PDF.js (~11.5 MB total footprint)
+- **Zero AI / Zero Cloud / Zero Bloat:** 100% offline local editing, completion off by default, zero background polling, zero permanent toolbar clutter.
 
-[![An archaeology note and its compiled page in TeXline, with a photograph of an Attic amphora.](docs/media/showcase/archaeology.png)](https://texline.dev/)
+![TeXline v2.3 Showcase](docs/media/TeXline-v2-showcase.gif)
 
-<p align="center"><sub>Archaeology · From source to page.</sub></p>
+## Key Capabilities (v2.3)
 
-TeXline gives your writing room while keeping ordinary LaTeX files underneath. Edit locally, compile with your own TeX installation, and move between source and PDF with SyncTeX. No account is needed.
+- **Cold Achromatic Normal Mode × Warm-Lamp Focus Sanctuary:** Cool neutral normal chrome (`#f7f8fa` / `#ffffff` / `#0d0f12`), single borderless pure-icon titlebar (`topNonClientHeightPx = 0`), flat underline tabs, open preamble bar, muted plain-text shortcuts, and zero bloated capsules; warmth is reserved exclusively for `F11` Focus Mode (`#f8f2e7` lamp-lit manuscript with zero idle controls). Continuous unbroken source stream by default (in-place Live Math optional).
+- **Zero-Polling External Sync & Selective Hunk Merge:** Native Win32 `ReadDirectoryChangesW` watcher seamlessly syncs clean buffers while preserving scroll/cursor with 1-click status-bar hunk review, or opens per-hunk 3-way selective merge when local edits exist.
+- **Custom Macro KaTeX Preview & Authoring Speedups:** Extracts `\newcommand`, `\DeclareMathOperator`, and `\def` macros from preambles and local `\input` files into KaTeX previews and the Formula Studio; adds 6-tier delimiter cycling (`Alt+]` / `Alt+[`), clipboard image paste (`Ctrl+V` -> `figures/`), drag-and-drop asset filing, preamble magic-engine controls, and cache clean/rebuild.
+- **Separate Pure-White PDF Window & Pro Reader:** 100% TeX font fidelity (`useSystemFonts: false`, offline `cmaps` & `standard_fonts`), flicker-free offscreen double-buffered refresh, optional quiet auto-typeset, per-project dual-window geometry & reading-state memory, calibrated soft-invert night mode, and an `Alt`-hold 2.5× true vector loupe.
+- **Pre-Flight Manuscript Check & One-Click `latexdiff`:** Sub-millisecond static manuscript check (`Ctrl+Shift+L`) with safe auto-fixes, plus isolated `latexdiff` red/blue revision PDF generation against Git history or local `.tex` baselines.
+- **Complete On-Demand Research Suite:** Table (Excel paste), Formula/Matrix, Multi-Figure, TikZ Canvas, Pinned Certified PDF Theorem Reference, Beamer Slide Mode, lossless BibTeX/DOI/Zotero, Git staging, full bilingual UI switching, and zero-control Focus Mode.
 
-[28 October maintenance update](docs/releases/2026-10-28.md): Beamer preview sizing, frame mapping and slide editing fixes.
+## Build
 
-## Just you. And the next sentence.
+```powershell
+# 1. Frontend (TypeScript + Vite)
+npm install
+npm run build
 
-Work on one section or the whole file. Enter focus mode without losing your section, selection or reading position. Choose your font and line spacing; turn on typewriter scrolling if it suits you.
+# 2. Native Win32 C++20 Host (WSL Ubuntu + MXE mingw-w64; auto-syncs release/dist/)
+python build_native.py
+```
 
-<a href="https://texline.dev/#focus"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/media/showcase/ecology.png"><img src="docs/media/showcase/ecology.gif" alt="An ecology note moves from the document outline into focus mode, then writing continues in the current section."></picture></a>
-
-<p align="center"><sub>Ecology · Light beneath the canopy.</sub></p>
-
-## Keep the idea in view.
-
-Pin a theorem, proof or equation beside your draft. Follow its explicit references, see where it is cited, and return to where you were writing. Source and PDF stay connected through bidirectional SyncTeX.
-
-[![A spectral bound stays visible beneath the proof being written in TeXline.](docs/media/showcase/mathematics.png)](https://texline.dev/#writing)
-
-<p align="center"><sub>Mathematics · A proof, with its reference in reach.</sub></p>
-
-## Give your talk room to breathe.
-
-Drag Beamer slides into order, edit the current frame and reveal an argument one step at a time. Expand the preview to read your slides while keeping the slide list in reach.
-
-<a href="https://texline.dev/#visual"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/media/showcase/physics.png"><img src="docs/media/showcase/physics.gif" alt="The Saturn slide is dragged to the start of a Beamer talk, an orbital derivation is revealed in steps, and the expanded Saturn preview returns."></picture></a>
-
-<p align="center"><sub>Physics · From Saturn’s rings to orbital motion.</sub></p>
-
-[Watch the demos](https://texline.dev/) · [Try the four sample projects](https://texline.dev/samples/showcase-samples.zip) · [Image credits & recording details](docs/media/README.md)
-
-## Tools for the rest of the work
-
-- Arrange multi-panel figures, edit table cells and shape matrices, cases or aligned equations with a preview. Reopen supported content to revise it; applying an edit is undoable.
-- Link a `.bib` file, search your bibliography, insert a citation and edit its references or page details later.
-- Keep a named version of a passage before rewriting. Compare it with the current text and restore what you need, with undo.
-- Save a writing session and return to your section, cursor, selection, pinned reading and PDF position.
-- Work across `.tex`, `.bib`, `.sty` and `.cls` files, reuse templates, review external changes and use the built-in Git workflow.
-
-Menus start with the essentials and can be customized in settings. [Find each feature and its entry point](docs/FEATURES.md).
-
-## Start with one file
-
-1. Install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/). TeXline uses your local engines and packages.
-2. Get the [Windows installer](https://github.com/novak382/TeXline/releases/download/v1.0.0-20261028/TeXline-1.0.0-Setup-x64.exe) or [portable ZIP](https://github.com/novak382/TeXline/releases/download/v1.0.0-20261028/TeXline-1.0.0-Portable-x64.zip), then open `TeXline.exe`.
-3. Open a file or start from a template. Choose **Compile** to see the PDF.
-
-The installer works per user and leaves file associations unchanged. The Windows package is currently unsigned. Git features require a separate Git installation.
-
-[Installation](docs/INSTALL.md) · [First writing session](docs/FIRST-SESSION.md) · [Release & checksums](https://github.com/novak382/TeXline/releases/tag/v1.0.0-20261028) · [Known limitations](docs/KNOWN-LIMITATIONS.md)
-
-## Feedback and contributing
-
-[Open an issue](https://github.com/novak382/TeXline/issues) with what you were trying to do and a small example that reproduces the problem. Remove private text and personal paths before sharing. See [contributing](CONTRIBUTING.md) and [building from source](docs/BUILDING.md) for development.
-
-## Built on TeXworks
-
-TeXline is an independent derivative of [TeXworks](https://github.com/TeXworks/texworks). Original authors’ notices and GPL-2.0-or-later grants are preserved; this combined Qt 6 distribution uses the GPLv3 option. TeXline additions are GPL-3.0-or-later. Assets and dependencies retain their own terms.
-
-[License](LICENSE) · [Upstream license](COPYING) · [Third-party notices](THIRD-PARTY-NOTICES.md) · [Source delivery](docs/LICENSING.md)
-
-<details>
-<summary>Rebuilding the 1.0 release</summary>
-
-The [release assets](https://github.com/novak382/TeXline/releases/tag/v1.0.0-20261028) include the application source, checksums, the base RebuildKit and the 1.0.0 SDK update containing the modified Qt sources. Use **both SDK archives**. See [build instructions](docs/BUILDING.md) for reconstruction steps and verification boundaries.
-
-</details>
+Output lands in `release/TeXline-v2.exe`, `release/WebView2Loader.dll`, and `release/dist/`.
