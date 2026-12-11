@@ -51,6 +51,7 @@
   --bg-canvas: #ffffff;
   --bg-focus: #fcfaf6;
   --bg-gallery: #edeff3;
+  --bg-pdf-desk: #edeff3;
   --bg-elevated: #ffffff;
   --bg-floating: rgba(255, 255, 255, 0.96);
   --bg-subtle: #f1f3f6;
@@ -973,7 +974,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 .status-zoom-btn:hover { background: var(--bg-hover); color: var(--ink-primary); }
 .status-sep { width: 1px; height: 10px; background: rgba(15, 23, 42, 0.10); }
-.shell.focus-mode .chrome-top, .shell.focus-mode .sidebar, .shell.focus-mode .statusbar, .shell.focus-mode .diag-drawer, .shell.focus-mode .scope-banner, .shell.focus-mode .external-banner, .shell.focus-mode .pinned-ref-drawer, .shell.focus-mode .beamer-preview-pane {
+.shell.focus-mode .chrome-top, .shell.focus-mode .sidebar, .shell.focus-mode .statusbar, .shell.focus-mode .diag-drawer, .shell.focus-mode .scope-banner, .shell.focus-mode .external-banner, .shell.focus-mode .pinned-ref-drawer, .shell.focus-mode .beamer-preview-pane, .shell.focus-mode .split-resizer, .shell.focus-mode .embedded-pdf-pane {
   display: none !important;
 }
 .shell.focus-mode, .shell.focus-mode .workspace, .shell.focus-mode .editor-pane {
@@ -1737,7 +1738,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .focus-cap-left .tb-btn, .focus-cap-right .win-btn { border-radius: 11px; }
 .ambient-chip-btn { height: 25px; padding: 0 10px; border-radius: 12.5px; color: var(--ink-primary); }
 .ambient-chip-btn:hover { background: linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.24) 100%); }
-.tl-find-bar { position: absolute; top: 52px; right: 16px; border-radius: 18px; padding: 8px 10px; }
+.tl-find-bar { position: absolute; top: 12px; right: 14px; border-radius: 18px; padding: 8px 10px; z-index: 65; }
+.buffer-tabs.visible ~ .tl-find-bar { top: 44px; }
 .tl-find-input { background: rgba(255, 255, 255, 0.44); border-color: rgba(15, 23, 42, 0.14); border-radius: 9px; }
 .tl-find-input:focus { background: rgba(255, 255, 255, 0.78); }
 .tl-find-act-btn { background: rgba(255, 255, 255, 0.40); border-color: rgba(15, 23, 42, 0.14); border-radius: 9px; }
@@ -1834,8 +1836,10 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 .shell:not(.focus-mode) .sidebar, .shell:not(.focus-mode) .beamer-preview-pane { padding-top: 42px; }
 .shell:not(.focus-mode) #editor-host .cm-content { padding-top: 58px; }
-.shell:not(.focus-mode) .editor-pane > .buffer-tabs.visible { margin-top: 42px; }
-.shell:not(.focus-mode) .editor-pane:has(> .buffer-tabs.visible) #editor-host .cm-content { padding-top: 16px; }
+.shell:not(.focus-mode):not(.single-window-mode) .editor-pane > .external-banner.visible { margin-top: 42px; }
+.shell:not(.focus-mode):not(.single-window-mode) .editor-pane:not(:has(> .external-banner.visible)) > .scope-banner.visible { margin-top: 42px; }
+.shell:not(.focus-mode):not(.single-window-mode) .editor-pane:not(:has(> .external-banner.visible)):not(:has(> .scope-banner.visible)) > .buffer-tabs.visible { margin-top: 42px; }
+.shell:not(.focus-mode):not(.single-window-mode) .editor-pane:has(> :is(.external-banner.visible, .scope-banner.visible, .buffer-tabs.visible)) #editor-host .cm-content { padding-top: 16px; }
 .shell:not(.focus-mode) .editor-pane:has(> .buffer-tabs.visible) .tl-find-bar { top: 86px; }
 .shell:not(.focus-mode) .welcome-overlay { padding-top: 70px; }
 .shell:not(.focus-mode) .external-banner.visible, .shell:not(.focus-mode) .scope-banner.visible {
@@ -2274,6 +2278,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   color-scheme: dark;
   --bg-canvas: #111317;
   --bg-chrome: #16191f;
+  --bg-gallery: #0d1015;
+  --bg-pdf-desk: #0c0e12;
   --bg-subtle: #1d212a;
   --bg-floating: rgba(24, 28, 36, 0.88);
   --bg-hover: rgba(255, 255, 255, 0.068);
@@ -2424,7 +2430,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .at-swatch-name { font-size: 12px; font-weight: 500; color: var(--ink-primary); padding: 0 2px; }
 
 :root:where(.theme-dark.palette-nord-frost) {
-  --bg-canvas: #1b212c; --bg-chrome: #212836; --bg-subtle: #283142;
+  --bg-canvas: #1b212c; --bg-chrome: #212836; --bg-subtle: #283142; --bg-pdf-desk: #141922;
   --accent-cool: #88c0d0; --tex-delimiter: #88c0d0; --tex-delimiter-tint: rgba(136, 192, 208, 0.14);
   --tex-section: #81a1c1; --tex-env: #a3be8c; --tex-macro: #8fbcbb; --tex-ref: #b48ead;
   --lg-bar-fill: linear-gradient(180deg, rgba(33, 40, 54, 0.90) 0%, rgba(27, 33, 44, 0.80) 100%);
@@ -2433,7 +2439,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   --lg-modal-fill: linear-gradient(180deg, rgba(34, 41, 56, 0.94) 0%, rgba(27, 33, 44, 0.90) 100%);
 }
 :root:where(.theme-dark.palette-slate-ink) {
-  --bg-canvas: #141923; --bg-chrome: #1a202d; --bg-subtle: #222a3a;
+  --bg-canvas: #141923; --bg-chrome: #1a202d; --bg-subtle: #222a3a; --bg-pdf-desk: #0e131c;
   --accent-cool: #818cf8; --tex-delimiter: #818cf8; --tex-delimiter-tint: rgba(129, 140, 248, 0.14);
   --tex-section: #a5b4fc; --tex-env: #67e8f9; --tex-macro: #7dd3fc; --tex-ref: #c4b5fd;
   --lg-bar-fill: linear-gradient(180deg, rgba(26, 32, 45, 0.90) 0%, rgba(20, 25, 35, 0.80) 100%);
@@ -2442,7 +2448,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   --lg-modal-fill: linear-gradient(180deg, rgba(27, 34, 48, 0.94) 0%, rgba(20, 25, 35, 0.90) 100%);
 }
 :root:where(.theme-dark.palette-forest-night) {
-  --bg-canvas: #121917; --bg-chrome: #17201d; --bg-subtle: #1e2a26;
+  --bg-canvas: #121917; --bg-chrome: #17201d; --bg-subtle: #1e2a26; --bg-pdf-desk: #0c1210;
   --accent-cool: #34d399; --tex-delimiter: #34d399; --tex-delimiter-tint: rgba(52, 211, 153, 0.14);
   --tex-section: #6ee7b7; --tex-env: #5eead4; --tex-macro: #a7f3d0; --tex-ref: #93c5fd;
   --lg-bar-fill: linear-gradient(180deg, rgba(23, 32, 29, 0.90) 0%, rgba(18, 25, 23, 0.80) 100%);
@@ -2451,7 +2457,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   --lg-modal-fill: linear-gradient(180deg, rgba(24, 34, 31, 0.94) 0%, rgba(18, 25, 23, 0.90) 100%);
 }
 :root:where(.palette-paper-sepia) {
-  --bg-canvas: #f7f3ea; --bg-chrome: #f0eadc; --bg-subtle: #e9e1cf;
+  --bg-canvas: #f7f3ea; --bg-chrome: #f0eadc; --bg-subtle: #e9e1cf; --bg-pdf-desk: #e9e2d3;
   --ink-primary: #231e18; --ink-secondary: #5a5045; --ink-muted: #887c6e;
   --border: rgba(58, 44, 28, 0.10); --border-strong: rgba(58, 44, 28, 0.18);
   --accent-cool: #9a5b25; --tex-prose: #231e18; --tex-comment: #8b7f70;
@@ -2463,3 +2469,308 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   --lg-menu-fill: linear-gradient(180deg, rgba(249, 245, 236, 0.92) 0%, rgba(242, 236, 224, 0.84) 100%);
   --lg-modal-fill: linear-gradient(180deg, rgba(250, 246, 238, 0.94) 0%, rgba(243, 238, 227, 0.88) 100%);
 }
+
+/* === SINGLE-WINDOW INTEGRATED STUDIO (APPLE SPATIAL FLOATING-SHEET ARCHITECTURE) === */
+.split-stage {
+  flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; position: relative; overflow: hidden;
+}
+.split-resizer, .embedded-pdf-pane { display: none; }
+
+/* Continuous architectural studio canvas: dissolve heavy top/bottom slabs & sidebar walls */
+.shell.single-window-mode:not(.focus-mode) {
+  background: var(--bg-pdf-desk);
+}
+.shell.single-window-mode.welcome-open:not(.focus-mode) {
+  background: var(--bg-canvas);
+}
+.shell.single-window-mode:not(.focus-mode) .beamer-preview-pane.visible {
+  border-left: 0; border-radius: 13px; margin-left: 10px; overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), 0 10px 28px -12px rgba(15, 23, 42, 0.09), 0 0 0 0.5px rgba(15, 23, 42, 0.075);
+}
+.shell.single-window-mode:not(.focus-mode) > .chrome-top {
+  position: relative; top: auto; left: auto; right: auto; flex: 0 0 42px;
+  background: transparent;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  border-bottom-color: transparent;
+  box-shadow: none;
+  height: 42px; padding: 0 10px;
+}
+.shell.single-window-mode:not(.focus-mode) > .workspace {
+  background: transparent;
+}
+.shell.single-window-mode:not(.focus-mode) > .statusbar {
+  background: transparent; border-top-color: transparent;
+  height: 24px; padding: 0 14px;
+}
+.shell.single-window-mode:not(.focus-mode) .sidebar {
+  width: 204px; flex: 0 0 204px;
+  background: transparent; border-right-color: transparent;
+  padding: 2px 0 4px 6px;
+}
+.shell.single-window-mode:not(.focus-mode) .sidebar > * { min-width: 198px; }
+.shell.single-window-mode:not(.focus-mode) .sidebar.hidden { width: 0; flex-basis: 0; padding: 0; }
+.shell.single-window-mode:not(.focus-mode) .beamer-preview-pane { padding-top: 0; }
+.shell.single-window-mode:not(.focus-mode) #editor-host .cm-content { padding-top: 14px; }
+.shell.single-window-mode:not(.focus-mode) .editor-pane > .buffer-tabs {
+  background: color-mix(in srgb, var(--bg-chrome) 52%, var(--bg-canvas));
+}
+.shell.single-window-mode:not(.focus-mode) .sidebar-tabs-head {
+  border-bottom-color: transparent; padding: 0 6px 0 8px; height: 32px;
+}
+.shell.single-window-mode:not(.focus-mode) .sidebar-tab-btn.active {
+  border-bottom-color: transparent; background: rgba(15, 23, 42, 0.065);
+  border-radius: 7px; height: 24px; align-self: center;
+}
+.shell.single-window-mode:not(.focus-mode) .sidebar-item {
+  border-radius: 8px;
+}
+.shell.single-window-mode:not(.focus-mode) .sidebar-item.active {
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 0 0 0.5px rgba(15, 23, 42, 0.06);
+}
+
+/* Floating elevated Source Paper sheet (concentric 13px radius, tactile ambient depth) */
+.shell.single-window-mode:not(.focus-mode):not(.welcome-open) .split-stage {
+  padding: 2px 8px 4px 8px;
+}
+.shell.single-window-mode:not(.focus-mode):not(.welcome-open) .sidebar:not(.hidden) + .split-stage {
+  padding-left: 4px;
+}
+.shell.single-window-mode:not(.focus-mode):not(.welcome-open) .editor-pane {
+  border-radius: 13px;
+  background: var(--bg-canvas);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), 0 10px 28px -12px rgba(15, 23, 42, 0.09), 0 0 0 0.5px rgba(15, 23, 42, 0.075);
+  transition: box-shadow 0.22s ease, background-color 0.28s ease;
+}
+.shell.single-window-mode:not(.focus-mode):not(.welcome-open) .editor-pane:focus-within {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.055), 0 12px 32px -12px rgba(15, 23, 42, 0.11), 0 0 0 0.5px rgba(15, 23, 42, 0.10);
+}
+.shell.single-window-mode.single-pdf-open:not(.focus-mode):not(.beamer-active):not(.welcome-open) .editor-pane {
+  flex: var(--split-left, 52) 1 0; min-width: 260px;
+}
+
+/* Spatial breathable channel resizer: pure calm air at rest, frosted tactile pill on hover/drag */
+.shell.single-window-mode.single-pdf-open:not(.focus-mode):not(.beamer-active):not(.welcome-open) .split-resizer {
+  display: block; flex: 0 0 12px; width: 12px; position: relative; z-index: 25;
+  background: transparent; cursor: col-resize; touch-action: none;
+}
+.split-resizer::before {
+  content: ''; position: absolute; top: 0; bottom: 0; left: -3px; right: -3px;
+}
+.split-resizer::after {
+  content: ''; position: absolute; top: 50%; left: 50%; width: 3.5px; height: 42px;
+  border-radius: 99px; background: rgba(15, 23, 42, 0.20); opacity: 0; pointer-events: none;
+  transform: translate(-50%, -50%) scaleY(0.68);
+  transition: opacity 0.18s ease, transform 0.2s var(--spring), background-color 0.16s ease, width 0.14s ease;
+}
+.split-resizer:hover::after {
+  opacity: 0.9; transform: translate(-50%, -50%) scaleY(1);
+}
+.split-resizer.dragging::after {
+  opacity: 1; width: 4px; background: var(--accent-cool); transform: translate(-50%, -50%) scaleY(1.08);
+}
+.shell.is-resizing-split { user-select: none; cursor: col-resize; }
+.shell.is-resizing-split .editor-pane, .shell.is-resizing-split .embedded-pdf-pane { transition: none !important; }
+
+@keyframes embPaneEnter {
+  from { opacity: 0; transform: translateX(12px) scale(0.992); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+.shell.single-window-mode.single-pdf-open:not(.focus-mode):not(.beamer-active):not(.welcome-open) .embedded-pdf-pane {
+  display: flex; flex: var(--split-right, 48) 1 0; min-width: 260px; min-height: 0; position: relative;
+  overflow: hidden; border-radius: 13px;
+  container-type: inline-size; container-name: emb-pdf;
+  animation: embPaneEnter 0.24s var(--ease-out);
+}
+:root.reduce-motion .embedded-pdf-pane { animation: none !important; }
+
+.shell.single-window-mode.single-pdf-open:not(.focus-mode) #editor-host .cm-line {
+  padding-right: 16px;
+}
+.shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window {
+  background: rgba(255, 255, 255, 0.78); color: var(--ink-primary);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+}
+.shell.single-window-mode.single-pdf-open .side-drawer {
+  top: 46px; right: 10px; bottom: 28px; width: clamp(360px, 43vw, 460px); border-radius: 14px;
+}
+
+@media (max-width: 840px) {
+  .shell.single-window-mode.single-pdf-open:not(.focus-mode):not(.beamer-active):not(.welcome-open) .sidebar:not(.hidden) {
+    position: absolute; top: 2px; bottom: 4px; left: 8px; z-index: 48;
+    border-radius: 13px; background: var(--lg-menu-fill);
+    backdrop-filter: blur(18px) saturate(165%); -webkit-backdrop-filter: blur(18px) saturate(165%);
+    box-shadow: 0 16px 40px -10px rgba(15, 23, 42, 0.22), 0 0 0 0.5px rgba(15, 23, 42, 0.09);
+  }
+}
+
+/* Right Proof Gallery sits natively on the exact same studio canvas */
+.emb-pdf-stage {
+  width: 100%; height: 100%; background: transparent; position: relative;
+  display: flex; flex-direction: column; overflow: hidden; border-radius: 13px;
+  transition: background-color 0.22s ease;
+}
+.emb-pdf-stage.tint-night { background: #11141b; }
+.emb-pdf-scroll {
+  padding: 2px 8px 80px; gap: 18px;
+}
+.emb-pdf-stage .pdf-page-wrap {
+  border-radius: 7px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 10px 28px -10px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(15, 23, 42, 0.06);
+}
+
+/* Architectural Ghost Proof Sheet empty state */
+.emb-pdf-empty {
+  position: absolute; inset: 0; z-index: 20; display: none; flex-direction: column;
+  align-items: center; justify-content: center; padding: 24px;
+  color: var(--ink-muted); pointer-events: none;
+}
+.emb-pdf-empty.visible { display: flex; pointer-events: auto; }
+.emb-empty-sheet-card {
+  width: min(300px, 78%); aspect-ratio: 210 / 260; border-radius: 11px;
+  border: 1px dashed rgba(15, 23, 42, 0.14);
+  background: color-mix(in srgb, var(--bg-canvas) 54%, transparent);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: 24px; text-align: center;
+}
+.emb-empty-svg { filter: drop-shadow(0 6px 16px rgba(15, 23, 42, 0.06)); }
+.emb-empty-title {
+  font-size: 13px; font-weight: 500; color: var(--ink-secondary); letter-spacing: -0.01em;
+}
+.emb-empty-btn { height: 30px; padding: 0 15px; font-size: 12.2px; border-radius: 8px; }
+
+/* Minimal contextual floating top pills (invisible when clean & synced) */
+.emb-top-pills {
+  position: absolute; top: 10px; left: 12px; right: 12px; z-index: 55;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  pointer-events: none;
+}
+.emb-top-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.emb-top-pill {
+  pointer-events: auto; isolation: isolate; background: var(--lg-dock-fill);
+  backdrop-filter: var(--lg-lens-url, blur(8px) saturate(170%));
+  -webkit-backdrop-filter: var(--lg-lens-url, blur(8px) saturate(170%));
+  border: 0; border-radius: 15px; box-shadow: var(--lg-crystal-shadow);
+  color: var(--ink-primary); font-size: 11.6px; font-weight: 500;
+}
+.emb-diff-pill {
+  display: none; align-items: center; height: 28px; padding: 0 12px; cursor: pointer;
+  color: var(--accent-cool); transition: transform 0.12s ease, opacity 0.14s ease;
+}
+.emb-diff-pill.visible { display: inline-flex; animation: popReveal 0.14s var(--spring); }
+.emb-diff-pill:hover { transform: translateY(-0.5px); }
+.emb-ann-seg {
+  display: none; height: 28px; padding: 2px; gap: 2px; align-items: center;
+}
+.emb-ann-seg.visible { display: inline-flex; animation: popReveal 0.14s var(--spring); }
+.emb-ann-seg button {
+  height: 24px; padding: 0 10px; border: 0; border-radius: 12px; background: transparent;
+  color: var(--ink-secondary); font-size: 11.5px; font-weight: 500; cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.emb-ann-seg button.active { background: rgba(255, 255, 255, 0.88); color: var(--ink-primary); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.emb-status-chip {
+  display: none; align-items: center; height: 27px; padding: 0 11px; margin-left: auto;
+  color: var(--ink-secondary); cursor: default; white-space: nowrap;
+  transition: color 0.14s ease, transform 0.12s ease;
+}
+.emb-status-chip.visible { display: inline-flex; animation: popReveal 0.14s var(--spring); }
+.emb-status-chip.is-actionable { cursor: pointer; color: var(--ink-primary); }
+.emb-status-chip.is-accent { color: var(--accent-cool); }
+.emb-status-chip.is-actionable:hover { transform: translateY(-0.5px); }
+
+.emb-pdf-find-bar {
+  position: absolute; top: 10px; right: 12px; z-index: 70; max-width: calc(100% - 24px);
+}
+.emb-pdf-find-bar .pdf-find-input { width: 176px; }
+.emb-pdf-dock {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60;
+  height: 36px; padding: 0 6px; border-radius: 18px; max-width: calc(100% - 20px);
+  opacity: 0.94; transition: opacity 0.18s ease, transform 0.18s var(--spring);
+}
+.emb-pdf-dock:hover, .emb-pdf-dock:focus-within { opacity: 1; }
+.emb-pdf-dock.emb-dock-hidden { display: none; }
+.emb-pdf-dock .pdf-dock-btn.active { background: rgba(37, 99, 235, 0.13); color: var(--accent-cool); }
+.emb-auto-hide { display: none !important; }
+.emb-pdf-stage .pdf-loupe { width: 224px; height: 156px; }
+
+@container emb-pdf (max-width: 440px) {
+  .emb-pdf-scroll { padding: 6px 8px 76px; gap: 14px; }
+  .emb-pdf-dock .emb-zoom-step { display: none; }
+  .emb-pdf-dock .pdf-dock-sep { margin: 0 2px; }
+  .emb-pdf-find-bar .pdf-find-input { width: 132px; }
+}
+
+/* Dark & Night-Tint Optical Cohesion for Single-Window Studio */
+:root.theme-dark .shell.single-window-mode:not(.focus-mode) > .chrome-top {
+  box-shadow: none; background: transparent;
+}
+:root.theme-dark .shell.single-window-mode:not(.focus-mode):not(.welcome-open) .editor-pane {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), 0 12px 32px -12px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.085), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+:root.theme-dark .shell.single-window-mode:not(.focus-mode) .sidebar-item.active {
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+}
+:root.theme-dark .shell.single-window-mode:not(.focus-mode) .sidebar-tab-btn.active {
+  background: rgba(255, 255, 255, 0.09);
+}
+:root.theme-dark .shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window {
+  background: rgba(255, 255, 255, 0.11); color: var(--ink-primary);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+}
+:root.theme-dark .split-resizer::after { background: rgba(255, 255, 255, 0.24); }
+:root.theme-dark .emb-empty-sheet-card {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.025);
+}
+:root.theme-dark .emb-pdf-stage .pdf-page-wrap {
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+.emb-pdf-stage.tint-night {
+  --lg-dock-fill: linear-gradient(180deg, rgba(28, 34, 46, 0.88) 0%, rgba(19, 23, 32, 0.80) 100%);
+  --lg-menu-fill: linear-gradient(180deg, rgba(26, 31, 41, 0.90) 0%, rgba(19, 23, 31, 0.84) 100%);
+  --lg-crystal-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --ink-primary: #e6ebf2; --ink-secondary: #a1aec2; --ink-muted: #7e8ca0;
+}
+.emb-pdf-stage.tint-night .pdf-dock-btn:hover:not(:disabled),
+.emb-pdf-stage.tint-night .pdf-dock-zoom:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }
+.emb-pdf-stage.tint-night .pdf-dock-sep,
+.emb-pdf-stage.tint-night .pdf-sel-sep { background: rgba(255, 255, 255, 0.14); }
+.emb-pdf-stage.tint-night .pdf-page-input,
+.emb-pdf-stage.tint-night .pdf-find-input { color: #f8fafc; }
+.emb-pdf-stage.tint-night .pdf-find-input { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.16); }
+.emb-pdf-stage.tint-night .pdf-find-go { background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.18); color: #f1f5f9; }
+.emb-pdf-stage.tint-night .emb-ann-seg button.active { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
+.emb-pdf-stage.tint-night .popover .menu-item { color: #e2e8f0; }
+.emb-pdf-stage.tint-night .popover .menu-item:hover { background: rgba(255, 255, 255, 0.10); }
+.emb-pdf-stage.tint-night .popover .popover-sep { background: rgba(255, 255, 255, 0.12); }
+
+:root.theme-dark .emb-ann-seg button.active { background: rgba(255, 255, 255, 0.13); color: var(--ink-primary); }
+:root.theme-dark .pdf-dock-btn:hover:not(:disabled),
+:root.theme-dark .pdf-dock-zoom:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }
+:root.theme-dark .pdf-dock-sep, :root.theme-dark .pdf-sel-sep { background: rgba(255, 255, 255, 0.14); }
+:root.theme-dark .pdf-sel-btn:hover { background: rgba(255, 255, 255, 0.10); color: #93c5fd; }
+:root.theme-dark .emb-empty-svg { filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.45)); }
+
+/* === SETTINGS: ARCHITECTURAL WINDOW LAYOUT PICKER === */
+.layout-picker-row { display: flex; flex-direction: column; gap: 9px; padding: 2px 0; }
+.layout-picker-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.layout-card {
+  display: flex; flex-direction: column; gap: 7px; padding: 9px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--bg-canvas); cursor: pointer; text-align: left;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+.layout-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.layout-card.selected {
+  border-color: var(--accent-cool);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 20%, transparent);
+}
+.layout-card-thumb {
+  width: 100%; height: 54px; border-radius: 6px; background: var(--bg-subtle);
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  border: 1px solid var(--border);
+}
+.layout-card-thumb svg { width: 100%; height: 100%; display: block; }
+.layout-card-name { font-size: 12.2px; font-weight: 500; color: var(--ink-primary); padding: 0 2px; }

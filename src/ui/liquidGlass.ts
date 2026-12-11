@@ -2,7 +2,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const LIQUID_LENS_SELECTOR = [
   '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
-  '.focus-capsule', '.ambient-chip-btn',
+  '.emb-top-pill', '.focus-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
   '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast',
 ].join(',');
@@ -140,9 +140,9 @@ function syncElementLens(el: HTMLElement): void {
   const isPalette = el.classList.contains('palette-box');
   const isMenu = el.classList.contains('popover') || el.classList.contains('submenu-panel') || el.classList.contains('completion-popup') || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip') || el.classList.contains('pdf-link-preview');
   const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
-  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill');
+  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill');
   const isToast = el.classList.contains('toast');
-  const isDark = isToast || Boolean(el.closest('.shell.pdf-night-mode')) || document.documentElement.classList.contains('theme-dark');
+  const isDark = isToast || Boolean(el.closest('.shell.pdf-night-mode, .pdf-window-body.tint-night')) || document.documentElement.classList.contains('theme-dark');
   const [bezel, blurPx, spec] = isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]
     : isMenu ? [Math.min(20, h * 0.30), 2.4, 0.96] : isFindBar ? [Math.min(18, h * 0.36), 1.8, 0.98]
     : isDock ? [Math.min(18, h * 0.46), 1.8, 0.98]

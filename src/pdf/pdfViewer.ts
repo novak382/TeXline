@@ -110,8 +110,9 @@ export class PdfViewerController {
 
     this.ro = new ResizeObserver(() => {
       if (this.destroyed || this.fitMode === 'actual' || !this.doc) return;
+      if (this.scrollEl.clientWidth < 120 || this.scrollEl.clientHeight < 120) return;
       if (this.resizeTimer) window.clearTimeout(this.resizeTimer);
-      this.resizeTimer = window.setTimeout(() => { if (!this.destroyed) void this.renderAllPages(true, false); }, 130);
+      this.resizeTimer = window.setTimeout(() => { if (!this.destroyed && this.scrollEl.clientWidth >= 120) void this.renderAllPages(true, false); }, 130);
     });
     this.ro.observe(this.scrollEl);
   }
@@ -411,7 +412,8 @@ export class PdfViewerController {
   }
 
   private computeScale(baseW: number, baseH: number): number {
-    const availW = Math.max(200, this.scrollEl.clientWidth - 44), availH = Math.max(200, this.scrollEl.clientHeight - 40);
+    const padX = this.scrollEl.classList.contains('emb-pdf-scroll') ? 22 : 44;
+    const availW = Math.max(200, this.scrollEl.clientWidth - padX), availH = Math.max(200, this.scrollEl.clientHeight - 40);
     if (this.fitMode === 'fitWidth') return Math.max(0.45, Math.min(2.8, availW / baseW));
     if (this.fitMode === 'fitContent') return Math.max(0.45, Math.min(2.8, (availW / baseW) * 1.16));
     if (this.fitMode === 'fitPage') return Math.max(0.4, Math.min(2.8, Math.min(availW / baseW, availH / baseH)));

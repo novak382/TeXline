@@ -839,6 +839,7 @@ export class PdfWindowApp {
     }
     add(l === 'en' ? 'Find' : '查找', 'Ctrl+F', () => this.toggleFindBar(true));
     add(tr(l, 'menuSideBySide'), '', () => bridge.invoke('window.sideBySide').catch(() => {}));
+    add(tr(l, 'menuSwitchSingle'), '', () => bridge.invoke('window.requestLayoutMode', { mode: 'single' }).catch(() => {}));
     add(l === 'en' ? 'Print / Open Externally…' : '打印 / 系统打开…', '', () => bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {}));
     sep();
     add(l === 'en' ? 'Box Annotation…' : '框选批注…', '', () => {

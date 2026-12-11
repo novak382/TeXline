@@ -1492,6 +1492,165 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     };
   }
 
+  // 24. v2.2.0 Dual-Window Default + Natural Single-Window Split Layout & Visual Redesign
+  {
+    const embPaneEl = document.getElementById('embedded-pdf-pane');
+    const resizerEl = document.getElementById('split-resizer');
+    const defaultDualLazyOk = Boolean(
+      (app.settings.windowLayoutMode || 'dual') === 'dual'
+      && app.embeddedPdf === null
+      && embPaneEl && embPaneEl.offsetWidth === 0
+    );
+
+    // Settings -> General visual layout picker capture
+    await app.openSettings('general');
+    await sleep(160);
+    const dualCard = document.querySelector<HTMLElement>('.layout-card[data-layout="dual"]');
+    const singleCard = document.querySelector<HTMLElement>('.layout-card[data-layout="single"]');
+    const settingsPickerOk = Boolean(dualCard?.classList.contains('selected') && singleCard && !singleCard.classList.contains('selected'));
+    await capture('v2_settings_general.png', 'editor', 150);
+    app.closeSettings();
+    await sleep(100);
+
+    // Ensure clean compiled state & single clean tab so single-window captures show real studio state
+    while (app.openBuffers.length > 1) {
+      const other = app.openBuffers.find((b) => b.id !== app.activeBufferId);
+      if (!other) break;
+      await app.closeBuffer(other.id);
+    }
+    await app.compileCurrentFile(false);
+    const prevEdBounds = await bridge.invoke<any>('window.getBounds', { target: 'editor' }).catch(() => null);
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 60, y: 40, width: 1360, height: 840, maximized: false, animate: false }).catch(() => {});
+    await sleep(220);
+
+    await app.setWindowLayoutMode('single', true);
+    await sleep(500);
+    const pdfWinAfterSingle = await bridge.invoke<any>('window.getBounds', { target: 'pdf' }).catch(() => ({ open: true }));
+    const singleTopbarsCount = document.querySelectorAll('.chrome-top').length;
+    const embW = embPaneEl?.offsetWidth || 0;
+    const embCanvas = document.querySelector<HTMLCanvasElement>('#emb-pdf-scroll .pdf-page-wrap canvas');
+    const dockEl = document.getElementById('emb-pdf-dock');
+    const topbarEl = document.getElementById('chrome-top');
+    const edPaneEl = document.getElementById('editor-pane');
+    const embRect = embPaneEl?.getBoundingClientRect();
+    const dockRect = dockEl?.getBoundingClientRect();
+    const topbarRect = topbarEl?.getBoundingClientRect();
+    const edRect = edPaneEl?.getBoundingClientRect();
+    const noTopbarOverlapOk = Boolean(topbarRect && edRect && embRect && edRect.top >= topbarRect.bottom - 1 && embRect.top >= topbarRect.bottom - 1);
+    const dockInsidePaneOk = Boolean(embRect && dockRect && dockRect.left >= embRect.left - 1 && dockRect.right <= embRect.right + 1);
+    const singleRenderOk = Boolean(
+      !pdfWinAfterSingle?.open
+      && singleTopbarsCount === 1
+      && noTopbarOverlapOk
+      && embW >= 320
+      && embCanvas && embCanvas.width > 0
+      && dockInsidePaneOk
+    );
+    await capture('v2_single_window_light.png', 'editor', 180);
+
+    // Wide desktop 3-column single-window studio capture (inline sidebar + floating source sheet + floating PDF gallery)
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 20, y: 20, width: 1760, height: 920, maximized: false, animate: false }).catch(() => {});
+    await sleep(160);
+    if (document.getElementById('sidebar')?.classList.contains('hidden')) {
+      document.getElementById('btn-sidebar')?.click();
+      await sleep(260);
+    }
+    await app.embeddedPdf?.refit();
+    await sleep(240);
+    await capture('v2_single_window_wide_sidebar.png', 'editor', 180);
+    // Return to compact 2-column width for subsequent dark capture
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 60, y: 40, width: 1360, height: 840, maximized: false, animate: false }).catch(() => {});
+    if (!document.getElementById('sidebar')?.classList.contains('hidden')) {
+      document.getElementById('btn-sidebar')?.click();
+      await sleep(220);
+    }
+    await app.embeddedPdf?.refit();
+    await sleep(200);
+
+    // Forward SyncTeX directly into embedded pane without spawning separate PDF window
+    app.editor.jumpToLine(Math.min(18, app.editor.getLineCount()), false);
+    const fwdOk = await app.triggerForwardSync();
+    await sleep(160);
+    const pdfWinAfterSync = await bridge.invoke<any>('window.getBounds', { target: 'pdf' }).catch(() => ({ open: true }));
+    const syncHlInEmb = Boolean(document.querySelector('#emb-pdf-scroll .pdf-synctex-highlight'));
+    const embeddedSyncOk = Boolean(fwdOk && syncHlInEmb && !pdfWinAfterSync?.open);
+
+    // Split ratio drag/update + double-click reset to 0.52
+    app.setSplitRatio(0.42, true);
+    await sleep(80);
+    const ratioCustom = app.settings.singleWindowSplitRatio;
+    resizerEl?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await sleep(80);
+    const splitResizeOk = Math.abs(ratioCustom - 0.42) < 0.01 && Math.abs(app.settings.singleWindowSplitRatio - 0.52) < 0.01;
+
+    // Focus Mode cleanly hides embedded split and restores on exit
+    app.setFocusMode(true);
+    await sleep(120);
+    const hiddenInFocus = (embPaneEl?.offsetWidth || 0) === 0;
+    app.setFocusMode(false);
+    await sleep(160);
+    const restoredAfterFocus = (embPaneEl?.offsetWidth || 0) >= 320;
+    const focusCoexistOk = Boolean(hiddenInFocus && restoredAfterFocus);
+
+    // Toggle PDF split closed and back open via topbar toggle
+    await app.toggleSingleWindowPdf(false);
+    await sleep(120);
+    const hiddenByToggle = (embPaneEl?.offsetWidth || 0) === 0;
+    await app.toggleSingleWindowPdf(true);
+    await sleep(220);
+    const reopenedByToggle = (embPaneEl?.offsetWidth || 0) >= 320;
+    const toggleSplitOk = Boolean(hiddenByToggle && reopenedByToggle);
+
+    // Dark Obsidian palette capture in Single-Window Mode
+    const prevExt = { ...(app.settings.enabledExtensions || {}) };
+    const prevDark = app.settings.darkTheme;
+    const prevPal = app.settings.themePalette;
+    app.settings.enabledExtensions = { ...prevExt, appearanceThemes: true };
+    app.settings.darkTheme = true;
+    app.settings.themePalette = 'dark-obsidian';
+    app.applySettingsToDom();
+    await sleep(200);
+    const darkDeskBg = getComputedStyle(document.getElementById('shell')!).backgroundColor;
+    const editorSheetRadius = getComputedStyle(document.getElementById('editor-pane')!).borderRadius;
+    await capture('v2_single_window_dark.png', 'editor', 180);
+    app.settings.enabledExtensions = prevExt;
+    app.settings.darkTheme = prevDark;
+    app.settings.themePalette = prevPal;
+    app.applySettingsToDom();
+    await sleep(120);
+
+    // Switch cleanly back to Dual-Window default
+    await app.setWindowLayoutMode('dual', true);
+    await sleep(180);
+    if (prevEdBounds?.open) {
+      await bridge.invoke('window.setBounds', {
+        target: 'editor', x: prevEdBounds.x, y: prevEdBounds.y, width: prevEdBounds.width, height: prevEdBounds.height,
+        maximized: Boolean(prevEdBounds.maximized), animate: false,
+      }).catch(() => {});
+    }
+    const switchBackDualOk = Boolean(app.settings.windowLayoutMode === 'dual' && (embPaneEl?.offsetWidth || 0) === 0);
+
+    report.tests.v220WindowLayoutModes = {
+      defaultDualLazyOk,
+      settingsPickerOk,
+      singleTopbarsCount,
+      embWidthPx: embW,
+      dockInsidePaneOk,
+      singleRenderOk,
+      embeddedSyncOk,
+      splitResizeOk,
+      focusCoexistOk,
+      toggleSplitOk,
+      darkDeskBg,
+      editorSheetRadius,
+      switchBackDualOk,
+      allWindowLayoutOk: Boolean(
+        defaultDualLazyOk && settingsPickerOk && singleRenderOk && embeddedSyncOk
+        && splitResizeOk && focusCoexistOk && toggleSplitOk && switchBackDualOk
+      ),
+    };
+  }
+
   await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'verify_report.json'), text: JSON.stringify(report, null, 2) });
   await sleep(120);
   await bridge.invoke('window.close');

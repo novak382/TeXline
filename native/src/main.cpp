@@ -203,6 +203,7 @@ struct AppState {
     std::mutex slotHwndMu, rpcDrainMu;
     std::condition_variable rpcDrainCv;
     std::atomic<int> activeRpcWorkers{0};
+    std::atomic<bool> pdfWatcherTargetsEditor{false};
     HANDLE singleInstanceMutex = nullptr;
     TexToolchain texTools; CompileManager compiler;
     std::future<PreloadData> preloadFuture; PreloadData preloadCached;
@@ -787,6 +788,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.requestCompile") { emitEvent(g_app.editorWin, "editor.requestCompile", Json::object()); return ok(); }
     if (m == "window.requestPublishPdf") { emitEvent(g_app.editorWin, "editor.requestPublishPdf", p ? *p : Json::object()); return ok(); }
     if (m == "window.requestPdfSource") { emitEvent(g_app.editorWin, "editor.requestPdfSource", p ? *p : Json::object()); return ok(); }
+    if (m == "window.requestLayoutMode") { focusEditorHwnd(); emitEvent(g_app.editorWin, "editor.requestLayoutMode", p ? *p : Json::object()); return ok(); }
+    if (m == "window.closePdf") { if (g_app.pdfWin.hwnd && IsWindow(g_app.pdfWin.hwnd)) DestroyWindow(g_app.pdfWin.hwnd); return ok(); }
     if (m == "window.syncPdfMeta") {
         if (p) {
             if (g_app.pdfWin.ready.load()) { emitEvent(g_app.pdfWin, "pdf.syncMeta", *p); g_app.hasPendingPdfSyncMeta = false; }
@@ -797,11 +800,20 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "pdf.watch") {
         std::string pp = sArg(p, "path");
         bool isSync = bArg(p, "isSync", false);
-        if (pp.empty()) g_app.pdfWatcher.stop();
-        else g_app.pdfWatcher.watch(utf8ToWide(pp), [](const std::wstring& cp) {
-            Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = statFileJson(cp);
-            if (g_app.pdfWin.ready.load()) emitEvent(g_app.pdfWin, "pdf.externalChanged", ev);
-        }, isSync);
+        bool toEditor = (sArg(p, "target", slot.role) == "editor");
+        if (pp.empty()) {
+            if (toEditor == g_app.pdfWatcherTargetsEditor.load() || slot.role == "editor") {
+                g_app.pdfWatcherTargetsEditor.store(false);
+                g_app.pdfWatcher.stop();
+            }
+        } else {
+            g_app.pdfWatcherTargetsEditor.store(toEditor);
+            g_app.pdfWatcher.watch(utf8ToWide(pp), [toEditor](const std::wstring& cp) {
+                Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = statFileJson(cp);
+                WindowSlot& dst = toEditor ? g_app.editorWin : g_app.pdfWin;
+                if (dst.ready.load()) emitEvent(dst, "pdf.externalChanged", ev);
+            }, isSync);
+        }
         return ok();
     }
     if (m == "window.notifyPdfStale") { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.stale", p ? *p : Json::object()); return ok(); }
@@ -835,12 +847,13 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         Json r = Json::object(); r["ok"] = true;
         if (!tgt.hwnd || !IsWindow(tgt.hwnd)) { r["open"] = false; return reply(r); }
         bool maxd = IsZoomed(tgt.hwnd), mini = IsIconic(tgt.hwnd); RECT rc{};
+        MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromWindow(tgt.hwnd, MONITOR_DEFAULTTONEAREST), &mi);
         if (maxd || mini) {
             WINDOWPLACEMENT wp{sizeof(wp)}; GetWindowPlacement(tgt.hwnd, &wp); rc = wp.rcNormalPosition;
-            MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(MonitorFromWindow(tgt.hwnd, MONITOR_DEFAULTTONEAREST), &mi);
             OffsetRect(&rc, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
         } else GetWindowRect(tgt.hwnd, &rc);
         r["open"] = true; r["x"] = (int)rc.left; r["y"] = (int)rc.top; r["width"] = (int)(rc.right - rc.left); r["height"] = (int)(rc.bottom - rc.top); r["maximized"] = maxd;
+        r["workLeft"] = (int)mi.rcWork.left; r["workTop"] = (int)mi.rcWork.top; r["workWidth"] = (int)(mi.rcWork.right - mi.rcWork.left); r["workHeight"] = (int)(mi.rcWork.bottom - mi.rcWork.top);
         return reply(r);
     }
     if (m == "window.setBounds") {
@@ -1445,7 +1458,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_DESTROY:
             cancelWindowAnim(*slot);
             if (slot->role == "pdf") {
-                g_app.pdfWatcher.stop();
+                if (!g_app.pdfWatcherTargetsEditor.load()) g_app.pdfWatcher.stop();
             }
             if (slot->role == "editor") {
                 g_app.shuttingDown.store(true);

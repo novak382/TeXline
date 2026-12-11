@@ -38,7 +38,10 @@ export interface PdfSyncMetaPayload {
 }
 export interface SynctexForwardResult { ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number; error?: string; }
 export interface SynctexInverseResult { ok: boolean; file?: string; line?: number; col?: number; error?: string; }
-export interface WindowBounds { x: number; y: number; width: number; height: number; maximized: boolean; open?: boolean; }
+export interface WindowBounds {
+  x: number; y: number; width: number; height: number; maximized: boolean; open?: boolean;
+  workLeft?: number; workTop?: number; workWidth?: number; workHeight?: number;
+}
 export interface CollabFileEntry { relPath: string; size: number; sha256: string; }
 export interface CliModelOption {
   id: string; name: string; defaultEffort?: string;
@@ -58,6 +61,7 @@ export interface PreloadedDoc { path: string; content: string; sha256?: string; 
 
 export type PdfPaperColor = 'white' | 'warm' | 'cool' | 'sage' | 'night';
 export type PdfFitMode = 'fitContent' | 'fitWidth' | 'fitPage' | 'actual';
+export type WindowLayoutMode = 'dual' | 'single';
 export type AutoCompileMode = 'manual' | 'onSave' | 'onPause';
 export type EditorFontStyle = 'editorial-sans' | 'editorial-serif' | 'geist-mono' | 'jetbrains-mono' | 'consolas';
 
@@ -118,6 +122,9 @@ export interface AppSettings {
   completionMode: 'off' | 'manual' | 'auto';
   pdfPaperColor: PdfPaperColor;
   pdfFitMode: PdfFitMode;
+  windowLayoutMode: WindowLayoutMode;
+  singleWindowSplitRatio: number;
+  singleWindowPdfVisible: boolean;
   showOutline: boolean;
   sidebarTab: 'sections' | 'theorems' | 'files' | 'labels';
   preferredEngine: 'auto' | 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
@@ -144,6 +151,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showStatusReview: false, showStatusAi: true, liveMathMode: false,
   autoFoldPreamble: false, completionMode: 'off',
   pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
+  windowLayoutMode: 'dual', singleWindowSplitRatio: 0.52, singleWindowPdfVisible: true,
   showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',
   rememberWorkspaceLayout: true, autoHideOutput: true,
   enabledExtensions: {}, customCommands: [],

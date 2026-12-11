@@ -134,6 +134,43 @@ export class SettingsModalController {
       selectRow(base.card, '语言 Language 简体中文 English', tr(l, 'setLanguage'), 180, this.draft.language, [['zh', '简体中文'], ['en', 'English']], (v) => {
         this.draft.language = v as 'zh' | 'en'; this.mountFrame(); this.renderRail(); this.renderPage();
       });
+      row(base.card, '窗口布局 双窗 单窗 分栏 window layout dual single split', (r) => {
+        const cur = this.draft.windowLayoutMode || 'dual';
+        const dualSvg = `<svg viewBox="0 0 120 54" fill="none" aria-hidden="true">
+          <rect x="8" y="8" width="48" height="38" rx="4.5" fill="var(--bg-canvas)" stroke="var(--border-strong)" stroke-width="1"/>
+          <path d="M14 17h18M14 23h28M14 29h24M14 35h16" stroke="var(--ink-muted)" stroke-opacity="0.55" stroke-width="1.6" stroke-linecap="round"/>
+          <rect x="64" y="8" width="48" height="38" rx="4.5" fill="var(--bg-pdf-desk)" stroke="var(--border-strong)" stroke-width="1"/>
+          <rect x="75" y="13" width="26" height="28" rx="2" fill="var(--bg-canvas)" stroke="var(--border)" stroke-width="0.9"/>
+          <path d="M80 20h16M80 25h14M80 30h11" stroke="var(--accent-cool)" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>`;
+        const singleSvg = `<svg viewBox="0 0 120 54" fill="none" aria-hidden="true">
+          <rect x="10" y="7" width="100" height="40" rx="6" fill="var(--bg-pdf-desk)" stroke="var(--border-strong)" stroke-width="1"/>
+          <circle cx="17" cy="12" r="1.4" fill="var(--ink-muted)" fill-opacity="0.4"/>
+          <rect x="23" y="10.8" width="16" height="2.4" rx="1.2" fill="var(--ink-muted)" fill-opacity="0.32"/>
+          <rect x="93" y="10.5" width="11" height="3" rx="1.5" fill="var(--accent-cool)" fill-opacity="0.55"/>
+          <rect x="15" y="17" width="44" height="25.5" rx="4" fill="var(--bg-canvas)" stroke="var(--border)" stroke-width="0.75"/>
+          <path d="M21 23h16M21 28.5h26M21 34h21" stroke="var(--ink-muted)" stroke-opacity="0.52" stroke-width="1.45" stroke-linecap="round"/>
+          <rect x="65" y="17" width="38" height="25.5" rx="3.2" fill="var(--bg-canvas)" stroke="var(--border)" stroke-width="0.75"/>
+          <path d="M71 23.5h20M71 28.5h24M71 33.5h15" stroke="var(--accent-cool)" stroke-opacity="0.55" stroke-width="1.35" stroke-linecap="round"/>
+        </svg>`;
+        r.innerHTML = `<div class="layout-picker-row">
+          <span class="settings-field-label">${tr(l, 'setWindowLayout')}</span>
+          <div class="layout-picker-grid" role="radiogroup">
+            <button type="button" class="layout-card${cur === 'dual' ? ' selected' : ''}" data-layout="dual" role="radio" aria-checked="${cur === 'dual'}">
+              <div class="layout-card-thumb">${dualSvg}</div>
+              <span class="layout-card-name">${tr(l, 'setLayoutDual')}</span>
+            </button>
+            <button type="button" class="layout-card${cur === 'single' ? ' selected' : ''}" data-layout="single" role="radio" aria-checked="${cur === 'single'}">
+              <div class="layout-card-thumb">${singleSvg}</div>
+              <span class="layout-card-name">${tr(l, 'setLayoutSingle')}</span>
+            </button>
+          </div>
+        </div>`;
+        r.querySelectorAll<HTMLButtonElement>('.layout-card').forEach((btn) => btn.addEventListener('click', () => {
+          this.draft.windowLayoutMode = (btn.dataset.layout === 'single' ? 'single' : 'dual');
+          this.renderPage();
+        }));
+      });
       toggle(base.card, tr(l, 'setReduceMotion'), this.draft.reduceMotion, (v) => (this.draft.reduceMotion = v));
       toggle(base.card, tr(l, 'setAutoSlides'), this.draft.autoDetectSlides, (v) => (this.draft.autoDetectSlides = v));
       base.commit();
