@@ -1,6 +1,6 @@
 import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { undo } from '@codemirror/commands';
+import { redo, undo } from '@codemirror/commands';
 import { bridge } from './bridge/nativeBridge';
 import { wrapSelectionWithBracket, duplicateLines, deleteSelectedLines, toggleLatexComment, smartLatexEnter, toggleInlineDisplayMath } from './editor/latexEditor';
 import { parseSnippetBody } from './features/completion/completionEngine';
@@ -732,7 +732,168 @@ async function runOnboardingRecorder(app: TeXlineAppInstance, verifyDir: string,
   await bridge.invoke('window.close');
 }
 
+// Only run on a private verification desktop. Keep real SHA-checked disk writes,
+// but deliver watcher events and delayed bridge replies in a reproducible order.
+async function verifySaveAndSync(app: TeXlineAppInstance, dir: string): Promise<void> {
+  const results: Record<string, boolean | string> = {};
+  const a = app as any, ed = app.editor, invoke = bridge.invoke.bind(bridge);
+  const savedInvoke = bridge.invoke;
+  let seq = 0, path = '', failRead = false, failWrite = false;
+  let nextDelay: { method: string; start: () => void; wait: Promise<void> } | undefined;
+  function holdReply(method: string) {
+    let start!: () => void, release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    nextDelay = { method, start, wait };
+    return { started, release };
+  }
+  async function fresh() {
+    path = joinWinPath(dir, `stability-${++seq}.tex`);
+    const created = await invoke('file.write', { path, content: 'base\n', expectedSha256: '__ABSENT__' });
+    if (!created.ok || !await app.openFileByPath(path)) throw new Error('Cannot create test document ' + seq);
+  }
+  const disk = () => invoke('file.read', { path });
+  const external = async (content: string) => {
+    if (!(await invoke('file.write', { path, content, expectedSha256: (await disk()).sha256 })).ok) throw new Error('Fixture write failed');
+  };
+  const edit = (text: string) => ed.replaceRangeAtomic(0, ed.getDocLength(), text);
+  const banner = () => Boolean(a.dirtyExtState && a.externalBannerEl.classList.contains('visible'));
+  const sync = () => a.handleExternalChange();
+  const conflict = async () => {
+    await fresh(); edit('draft\n'); await external('external\n'); await sync();
+    if (!banner()) throw new Error('Missing conflict banner');
+  };
+  const click = (action: string) => document.getElementById('btn-ext-' + action)!.click();
+  const waitFor = async (ready: () => boolean) => {
+    for (let i = 0; !ready(); i++) {
+      if (i === 100) throw new Error('Timed out waiting for review UI');
+      await sleep(20);
+    }
+  };
+  try {
+    await invoke('file.watch', { path: '' });
+    a.settings.autoCompileMode = 'manual';
+    bridge.invoke = async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'file.watch') return;
+      if (method === 'file.saveDialog') return { path };
+      if (params.path === path) {
+        if (failRead && method === 'file.read') throw new Error('Simulated read failure');
+        if (failWrite && method === 'file.write') return { ok: false };
+        if (nextDelay?.method === method) {
+          const delay = nextDelay; nextDelay = undefined;
+          const reply = await invoke(method, params);
+          delay.start(); await delay.wait;
+          return reply;
+        }
+      }
+      return invoke(method, params);
+    };
+    await fresh();
+    edit('edit\n'); undo(ed.view);
+    results.undoToDisk = !ed.isDirty() && ed.getText() === 'base\n';
+    redo(ed.view); await app.saveCurrentFile(); undo(ed.view);
+    const undone = ed.isDirty(); redo(ed.view);
+    results.redoToDisk = undone && !ed.isDirty() && ed.getText() === 'edit\n';
+    a.dirtySinceCompile = false;
+    results.saveKeepsPdfFresh = await app.saveCurrentFile() && !a.dirtySinceCompile;
+
+    edit('unsaved in first tab\n'); const dirtyTab = app.activeBufferId;
+    await fresh(); edit('scheduled in second tab\n');
+    let compiled = false;
+    const compile = app.compileCurrentFile;
+    app.compileCurrentFile = async () => { compiled = true; return null; };
+    try {
+      a.settings.autoCompileMode = 'onPause';
+      a.verifyMode = false;
+      try { a.schedulePauseAutoCompile(); } finally { a.verifyMode = true; }
+      const scheduled = Boolean(a.pauseCompileTimer);
+      await app.switchToBuffer(dirtyTab); await waitFor(() => !a.pauseCompileTimer);
+      results.pauseCompileStaysOnTab = scheduled && !compiled && ed.isDirty() && ed.getText() === 'unsaved in first tab\n';
+    } finally {
+      a.settings.autoCompileMode = 'manual';
+      app.compileCurrentFile = compile;
+    }
+
+    await fresh(); edit('first\n');
+    const saving = holdReply('file.write'), first = app.saveCurrentFile();
+    await saving.started; edit('second\n');
+    const second = app.saveCurrentFile(); saving.release();
+    const firstOk = await first, secondOk = await second;
+    results.rapidSaves = firstOk && secondOk && !ed.isDirty() && (await disk()).content === 'second\n';
+    await sleep(80);
+    await fresh(); edit('A\n');
+    const blocked = holdReply('file.write'), saveA = app.saveCurrentFile();
+    await blocked.started; edit('B\n'); const saveB = app.saveCurrentFile();
+    edit('C\n'); blocked.release(); await saveA; await saveB;
+    results.queuedSnapshot = ed.getText() === 'C\n' && ed.isDirty() && (await disk()).content === 'B\n';
+    await sleep(80);
+    await fresh(); edit('captured\n');
+    const pending = holdReply('file.write'), savingDraft = app.saveCurrentFile();
+    await pending.started; edit('later\n'); pending.release(); await savingDraft;
+    results.laterEditIsDirty = ed.isDirty() && ed.getText() === 'later\n' && (await disk()).content === 'captured\n';
+    undo(ed.view);
+    results.undoToDelayedSave = !ed.isDirty() && ed.getText() === 'captured\n';
+    edit('unsaved\n'); failWrite = true;
+    results.failedWriteStaysDirty = !await app.saveCurrentFile() && ed.isDirty(); failWrite = false;
+
+    await fresh();
+    const delayed = holdReply('file.read'), checking = sync();
+    await delayed.started; edit('newest\n'); await app.saveCurrentFile(); delayed.release(); await checking;
+    results.lateReadCannotRollBackSave = ed.getText() === 'newest\n' && !ed.isDirty() && a.lastKnownSha256 === (await disk()).sha256;
+    await conflict(); await external('base\n'); await sync();
+    results.revertedDisk = !banner() && ed.isDirty() && ed.getText() === 'draft\n';
+    await conflict(); await external('draft\r\n'); await sync();
+    results.convergedDisk = !banner() && !ed.isDirty() && ed.getText() === 'draft\n';
+    await conflict(); await external('unreviewed\n'); click('keep'); await sleep(100);
+    const stillVisible = banner(), refused = !await app.saveCurrentFile();
+    results.newerDiskNeedsReview = stillVisible && refused && (await disk()).content === 'unreviewed\n';
+    await sleep(80);
+    await conflict(); failRead = true; click('reload'); await sleep(60); failRead = false;
+    results.reloadFailureRetainsConflict = banner() && ed.getText() === 'draft\n';
+    await conflict(); click('keep'); await waitFor(() => !banner()); undo(ed.view);
+    results.keepRebasesUndo = !banner() && ed.isDirty() && ed.getText() === 'base\n';
+    await conflict(); click('reload'); await waitFor(() => !banner() && ed.getText() === 'external\n');
+    const reloaded = !banner() && !ed.isDirty() && ed.getText() === 'external\n';
+    undo(ed.view);
+    results.reloadIsUndoable = reloaded && ed.isDirty() && ed.getText() === 'draft\n';
+    await conflict(); const originalId = app.activeBufferId;
+    await fresh(); const isolated = !a.dirtyExtState && !a.externalBannerEl.classList.contains('visible');
+    await app.switchToBuffer(originalId); await sleep(80);
+    results.tabIsolation = isolated && banner() && ed.getText() === 'draft\n';
+    await fresh(); edit('draft\n'); await external('unreviewed\n');
+    results.samePathSaveAs = !await app.saveFileAs() && (await disk()).content === 'unreviewed\n' && ed.isDirty();
+    await sleep(80);
+    await fresh();
+    const opening = holdReply('file.read'), reload = app.openFileByPath(path, { forceReload: true });
+    await opening.started; edit('typed while opening\n'); opening.release();
+    results.typingDuringReload = !await reload && ed.isDirty() && ed.getText() === 'typed while opening\n';
+
+    await conflict(); click('merge'); await waitFor(() => Boolean(document.getElementById('em-apply')));
+    document.getElementById('em-use-disk')!.click(); document.getElementById('em-apply')!.click();
+    const merged = !banner() && !ed.isDirty() && ed.getText() === 'external\n';
+    undo(ed.view);
+    results.mergeMatchesDisk = merged && ed.isDirty() && ed.getText() === 'draft\n';
+    await fresh(); edit('snapshot\n');
+    const saveTab = app.activeBufferId, slow = holdReply('file.write'), writing = app.saveCurrentFile();
+    await slow.started; edit('newer edit\n'); await fresh();
+    slow.release(); await writing;
+    const untouched = ed.getText() === 'base\n' && !ed.isDirty();
+    await app.switchToBuffer(saveTab); await sleep(100);
+    const keptEdit = !banner() && ed.isDirty() && ed.getText() === 'newer edit\n';
+    undo(ed.view);
+    results.saveWhileSwitching = untouched && keptEdit && !ed.isDirty() && ed.getText() === 'snapshot\n';
+  } catch (err) {
+    results.error = String(err);
+  } finally {
+    bridge.invoke = savedInvoke;
+    await invoke('debug.writeText', { path: joinWinPath(dir, 'stability-report.json'), text: JSON.stringify(results, null, 2) });
+    await invoke('window.close');
+  }
+}
+
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const stability = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'STABILITY_MODE.json') }).catch(() => null);
+  if (stability?.content) return verifySaveAndSync(app, verifyDir);
   const obRecMarker = await bridge.invoke<{ content?: string }>('file.read', { path: joinWinPath(verifyDir, 'ONBOARDING_RECORD.json') }).catch(() => null);
   if (obRecMarker?.content) {
     try {

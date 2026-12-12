@@ -33,9 +33,10 @@ import type { Lang } from '../ui/i18n';
 export interface OutlineHeading { title: string; level: 1 | 2 | 3; line: number; endLine: number; cmd?: string; starred?: boolean; isPreamble?: boolean; }
 export interface LabelAnchor { name: string; line: number; }
 export interface CursorStats { line: number; totalLines: number; col: number; selectedChars: number; selectedLines: number; }
-export interface EditorBufferSnapshot { state: EditorState; currentVersion: number; savedVersion: number; scrollTop: number; scopeRange: { fromLine: number; toLine: number } | null; }
+export interface EditorBufferSnapshot { state: EditorState; currentVersion: number; savedDoc: Text; scrollTop: number; scopeRange: { fromLine: number; toLine: number } | null; }
 export interface EditorCallbacks {
   onDocChange: (dirty: boolean) => void;
+  onSavePointChange: (dirty: boolean) => void;
   onCursorStats: (stats: CursorStats) => void;
   onOutlineChange: (headings: OutlineHeading[], labels: LabelAnchor[], activeHeading: OutlineHeading | null) => void;
   onActiveHeadingChange?: (activeHeading: OutlineHeading | null) => void;
@@ -359,7 +360,9 @@ export class LatexEditorController {
   private indentStr = '  ';
   private typewriterEnabled = false;
   private currentScopeRange: { fromLine: number; toLine: number } | null = null;
-  private savedVersion = 0;
+  // Versions guard asynchronous work. Undo creates a new version even when it
+  // restores the exact saved text, so keep the immutable CodeMirror save point.
+  private savedDoc: Text;
   private currentVersion = 0;
   private pulseTimer: number | null = null;
   private outlineTimer: number | null = null;
@@ -450,7 +453,7 @@ export class LatexEditorController {
     const updateListener = EditorView.updateListener.of((u) => {
       if (u.docChanged) {
         this.currentVersion++;
-        this.callbacks.onDocChange(this.currentVersion !== this.savedVersion);
+        this.callbacks.onDocChange(this.isDirty());
         this.scheduleOutlineUpdate();
       }
       if (this.completion) {
@@ -482,6 +485,7 @@ export class LatexEditorController {
     ];
 
     this.view = new EditorView({ state: EditorState.create({ doc: initialText, extensions: this.baseExtensions }), parent });
+    this.savedDoc = this.view.state.doc;
     this.completion = new CompletionController(this.view);
     this.refreshOutlineNow();
   }
@@ -534,7 +538,7 @@ export class LatexEditorController {
 
   captureBufferState(): EditorBufferSnapshot {
     return {
-      state: this.view.state, currentVersion: this.currentVersion, savedVersion: this.savedVersion,
+      state: this.view.state, currentVersion: this.currentVersion, savedDoc: this.savedDoc,
       scrollTop: this.view.scrollDOM.scrollTop, scopeRange: this.currentScopeRange ? { ...this.currentScopeRange } : null,
     };
   }
@@ -543,20 +547,21 @@ export class LatexEditorController {
     this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
     if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
-    this.currentVersion = snap.currentVersion; this.savedVersion = snap.savedVersion;
+    this.currentVersion = snap.currentVersion; this.savedDoc = snap.savedDoc;
     this.currentScopeRange = snap.scopeRange ? { ...snap.scopeRange } : null;
     this.view.setState(snap.state);
     this.reapplyCompartments();
     this.refreshOutlineNow();
-    window.requestAnimationFrame(() => this.setScrollTop(snap.scrollTop));
+    window.requestAnimationFrame(() => { if (this.view.state.doc === snap.state.doc) this.setScrollTop(snap.scrollTop); });
   }
 
   resetDocument(text: string, foldPreamble = false): void {
     this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
     if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
-    this.currentScopeRange = null; this.currentVersion = 0; this.savedVersion = 0;
+    this.currentScopeRange = null; this.currentVersion = 0;
     this.view.setState(EditorState.create({ doc: text, extensions: this.baseExtensions }));
+    this.savedDoc = this.view.state.doc;
     this.reapplyCompartments([setPreambleFoldedEffect.of(foldPreamble), setDiagnosticsEffect.of([])]);
     this.callbacks.onDocChange(false);
     this.refreshOutlineNow();
@@ -568,14 +573,16 @@ export class LatexEditorController {
       selection: EditorSelection.cursor(0),
       effects: [setScopeRangeEffect.of(null), setManuscriptScopeEffect.of(null), setDiagnosticsEffect.of([]), setPreambleFoldedEffect.of(foldPreamble)],
     });
-    if (markClean) { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
+    if (markClean) this.markSaved();
     this.refreshOutlineNow();
   }
 
-  markSaved(): void { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
+  markSaved(doc = this.view.state.doc): void {
+    this.savedDoc = doc;
+    this.callbacks.onSavePointChange(this.isDirty());
+  }
   getDocVersion(): number { return this.currentVersion; }
-  markSavedVersion(version: number): void { this.savedVersion = version; this.callbacks.onDocChange(this.currentVersion !== this.savedVersion); }
-  isDirty(): boolean { return this.currentVersion !== this.savedVersion; }
+  isDirty(): boolean { return !this.view.state.doc.eq(this.savedDoc); }
 
   setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? lineNumbers() : []) }); }
   setWordWrap(v: boolean): void { this.wordWrapEnabled = v; this.view.dispatch({ effects: this.wrapComp.reconfigure(v ? EditorView.lineWrapping : []) }); }
@@ -599,9 +606,9 @@ export class LatexEditorController {
     });
     const doc = this.view.state.doc, lineObj = doc.line(Math.max(1, Math.min(prevPos.line, doc.lines)));
     this.view.dispatch({ selection: EditorSelection.cursor(Math.min(lineObj.to, lineObj.from + prevPos.col)) });
-    if (markClean) { this.savedVersion = this.currentVersion; this.callbacks.onDocChange(false); }
+    if (markClean) this.markSaved();
     this.refreshOutlineNow();
-    window.requestAnimationFrame(() => this.setScrollTop(prevScroll));
+    window.requestAnimationFrame(() => { if (this.view.state.doc === doc) this.setScrollTop(prevScroll); });
   }
 
   updateMagicComment(key: 'program' | 'root', value: string): void {
