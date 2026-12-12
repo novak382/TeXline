@@ -1,32 +1,58 @@
-# TeXline v2
+# TeXline
 
-[English](README.md) · [高清演示视频 (MP4)](docs/media/TeXline-v2-showcase.mp4)
+[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.0) · [English](README.md)
 
-面向学术论文与 Beamer 讲稿的现代、极简、本地原生 Windows x64 LaTeX 编辑器。**全新独立架构，不再基于 TeXworks 或 Qt。**
+TeXline 是一款 Windows 上的 LaTeX 编辑器。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
-- **底层架构：** 原生 Win32 C++20 宿主 + WebView2 (`Chromium / Skia / DirectWrite`) + TypeScript + CodeMirror 6 + KaTeX + PDF.js（完整运行时约 11.5 MB）
-- **克制原则：** 100% 本地离线运行，无内置 AI 与云端依赖，默认关闭补全，无常驻轮询与多余工具栏。
+[![在 TeXline 中逐处审阅 AI 修改建议](docs/media/texline-review-zh.png)](https://texline.dev/?lang=zh)
 
-![TeXline v2.3 界面演示](docs/media/TeXline-v2-showcase.gif)
+## AI 改完一段证明，哪些地方值得留下？
 
-## 主要能力（v2.3）
+比如，你请 AI 把证明写得紧凑些。它删掉了一句重复的话，也顺手把“对充分大的 `n`”改成了“对所有 `n`”。前一处可以接受，后一处却加强了定理的结论。
 
-- **冷峻无胶囊常规态 × 冬夜暖灯专注模式：** 常规态采用冷冽中性灰白（`#f7f8fa` 顶栏/侧栏、`#ffffff` 纯白画布、`#0d0f12` 碳黑主墨与冷钴蓝数学定界），单标题栏纯图标、下划线页签、开放式导言行且全局去鼓胀胶囊；仅在 `F11` 专注模式切换为冬夜暖灯手稿纸与暖墨氛围，收起零控件。默认保持连续源码流与不断裂的定理左轨（原位 Live Math 可在设置按需开启）。
-- **外部改稿零轮询同步与逐块审阅合并：** 基于 Win32 `ReadDirectoryChangesW` 实时监测外部文件变化；干净缓冲区自动同步并保持卷动与光标位、支持状态栏一键逐块复核或撤销；有本地改动时进入逐块三选一合并审阅。
-- **导言自定义宏自动注入预览与高效排版：** 解析导言与本地 `\input` 宏定义自动注入 KaTeX 块下预览与公式工作台；提供 `Alt+]` / `Alt+[` 六级括号尺寸循环、剪贴板 `Ctrl+V` 贴图归档、拖拽素材智能插入，以及导言条魔术引擎微控制与一键清理缓存重编。
-- **独立纯白 PDF 双窗与 Pro 阅读工具：** 100% TeX 原样字体保真、离屏双缓冲无白闪重编、保存/停顿静默编译（可选）、项目级双窗位置与阅读记忆、柔和夜间护眼反色、以及 `Alt` 2.5 倍真实矢量高清放大镜。
-- **本地稿件体检与一键 `latexdiff`：** `Ctrl+Shift+L` 毫秒级检查引用/图片/数学算子/引号/`% TODO` 并提供安全自动修复；内置 `latexdiff` 红蓝修订稿生成（Git 历史或本地旧稿，缓存目录隔离编译）。
-- **按需情境工作台与学术全流程：** 表格（Excel 粘贴）、矩阵/公式、多图、TikZ 画布、定理固定 PDF 查阅、Beamer 幻灯片模式、无损 BibTeX/DOI/Zotero、Git 逐块暂存、实时中英双语切换与零控件微暖手稿纸专注模式。
+在 TeXline 里，你可以对照原文，接受第一处，拒绝第二处，再检查 PDF。即使是其他工具直接改写了磁盘上的文件，你也可以把它和手里还没保存的草稿逐处比较，选出要合并的改动。
 
-## 构建
+AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Ollama 或兼容 OpenAI 的接口。需要在本机推理时，可在 Ollama 中选用本地模型。使用云端模型时，所发送的文本会交给相应服务商处理。
+
+[观看编辑器里的实际改稿过程](https://texline.dev/assets/media/demo_ai_zh.mp4)
+
+## 写论文时
+
+- 读到 `\eqref`，把鼠标停在引用上就能看公式，不用跳出正在写的证明。
+- 源码和 PDF 可以并排放在同一窗口，也可以分放在两台显示器上。按 `F11` 收起控件。
+- 从电子表格粘贴数据生成 LaTeX 表格，调整多图布局，或拖动 Beamer 幻灯片改变顺序。
+- 投稿前，选一份旧稿或一次 Git 提交，用 `latexdiff` 生成标出改动的 PDF。
+
+<details>
+<summary>查看源码和 PDF 并排时的界面</summary>
+
+![TeXline 并排显示论文源码与编译后的 PDF](website/assets/media/theme_light-classic_zh.webp)
+
+</details>
+
+## 第一次使用
+
+1. 系统需为 Windows 10 或 11 x64，并已安装 Microsoft Edge WebView2 Runtime。编译文档还需要本机有 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
+2. 下载[标准包](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip)或[完整包](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip)。两者的编辑功能和中英文图文引导相同。完整包另含 12 段离线演示视频，大小为 26.38 MB。
+3. 把整个 ZIP 解压到新文件夹，打开 `TeXline.exe`。请把同目录的 `dist/` 和 `WebView2Loader.dll` 一起保留。
+
+当前 Windows 版本未签名。运行前可在 PowerShell 中计算下载包的哈希值，与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.0/SHA256SUMS) 对照。
 
 ```powershell
-# 1. 构建前端（TypeScript + Vite）
-npm install
-npm run build
-
-# 2. 构建原生 Win32 C++20 宿主（WSL Ubuntu + MXE mingw-w64，并自动同步 release/dist/）
-python build_native.py
+Get-FileHash .\TeXline-2.0.0-Portable-x64.zip -Algorithm SHA256
 ```
 
-构建产物位于 `release/TeXline-v2.exe`、`release/WebView2Loader.dll` 与 `release/dist/`。
+## 从源码构建
+
+前端使用 TypeScript、CodeMirror 6、KaTeX 和 PDF.js，原生宿主使用 C++20、Win32 和 WebView2。在 Windows 下准备好 Node.js、Python 3.9 及以上版本和 WSL 的 `Ubuntu-24.04` 发行版。构建脚本从 `/usr/lib/mxe/usr/bin` 调用 MXE 的 `x86_64-w64-mingw32.static` 工具链。
+
+```powershell
+npm ci
+npm run build
+python build_native.py
+python tools/package_portable.py
+```
+
+构建后可运行 `release/TeXline-v2.exe`。最后一条命令会把两个 ZIP 和校验文件写入 `release/packages/2.0.0/`。再次打包时可传入新的输出目录，保留原先的包。
+
+[反馈问题](https://github.com/novak382/TeXline/issues) · [构建和验证记录](docs/BASELINE.md)

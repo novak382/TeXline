@@ -1,32 +1,58 @@
-# TeXline v2
+# TeXline
 
-[简体中文](README.zh-CN.md) · [Showcase Video (MP4)](docs/media/TeXline-v2-showcase.mp4)
+[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.0) · [简体中文](README.zh-CN.md)
 
-A modern, quiet, local-first Windows x64 LaTeX editor built completely from scratch — **no longer based on TeXworks or Qt**.
+TeXline is a LaTeX editor for Windows. Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
-- **Runtime:** Native Win32 C++20 host + WebView2 (`Chromium / Skia / DirectWrite`) + TypeScript + CodeMirror 6 + KaTeX + PDF.js (~11.5 MB total footprint)
-- **Zero AI / Zero Cloud / Zero Bloat:** 100% offline local editing, completion off by default, zero background polling, zero permanent toolbar clutter.
+[![Try reviewing an AI edit in TeXline](website/assets/texline-review.png)](https://texline.dev/?lang=en)
 
-![TeXline v2.3 Showcase](docs/media/TeXline-v2-showcase.gif)
+## Review a revision
 
-## Key Capabilities (v2.3)
+Suppose you ask an assistant to shorten a proof. It trims a sentence you were happy to lose, but also changes “for sufficiently large `n`” to “for all `n`.” Those are two very different edits.
 
-- **Cold Achromatic Normal Mode × Warm-Lamp Focus Sanctuary:** Cool neutral normal chrome (`#f7f8fa` / `#ffffff` / `#0d0f12`), single borderless pure-icon titlebar (`topNonClientHeightPx = 0`), flat underline tabs, open preamble bar, muted plain-text shortcuts, and zero bloated capsules; warmth is reserved exclusively for `F11` Focus Mode (`#f8f2e7` lamp-lit manuscript with zero idle controls). Continuous unbroken source stream by default (in-place Live Math optional).
-- **Zero-Polling External Sync & Selective Hunk Merge:** Native Win32 `ReadDirectoryChangesW` watcher seamlessly syncs clean buffers while preserving scroll/cursor with 1-click status-bar hunk review, or opens per-hunk 3-way selective merge when local edits exist.
-- **Custom Macro KaTeX Preview & Authoring Speedups:** Extracts `\newcommand`, `\DeclareMathOperator`, and `\def` macros from preambles and local `\input` files into KaTeX previews and the Formula Studio; adds 6-tier delimiter cycling (`Alt+]` / `Alt+[`), clipboard image paste (`Ctrl+V` -> `figures/`), drag-and-drop asset filing, preamble magic-engine controls, and cache clean/rebuild.
-- **Separate Pure-White PDF Window & Pro Reader:** 100% TeX font fidelity (`useSystemFonts: false`, offline `cmaps` & `standard_fonts`), flicker-free offscreen double-buffered refresh, optional quiet auto-typeset, per-project dual-window geometry & reading-state memory, calibrated soft-invert night mode, and an `Alt`-hold 2.5× true vector loupe.
-- **Pre-Flight Manuscript Check & One-Click `latexdiff`:** Sub-millisecond static manuscript check (`Ctrl+Shift+L`) with safe auto-fixes, plus isolated `latexdiff` red/blue revision PDF generation against Git history or local `.tex` baselines.
-- **Complete On-Demand Research Suite:** Table (Excel paste), Formula/Matrix, Multi-Figure, TikZ Canvas, Pinned Certified PDF Theorem Reference, Beamer Slide Mode, lossless BibTeX/DOI/Zotero, Git staging, full bilingual UI switching, and zero-control Focus Mode.
+TeXline shows proposed changes alongside the original text. Accept the shorter sentence, reject the stronger claim, then check the result in the PDF. If another tool edits the file on disk while you have unsaved work, you can compare the two versions and merge individual changes.
 
-## Build
+The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint. For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
+
+[Watch a revision in the editor](https://texline.dev/assets/media/demo_ai_en.mp4)
+
+## Writing and typesetting
+
+- Hover over `\eqref` to check the equation without leaving the proof.
+- Put the PDF on a second monitor, or keep it next to the source in one window. Press `F11` to hide the controls.
+- Paste a spreadsheet into a LaTeX table, arrange figures, or reorder Beamer slides.
+- Before submission, compare the draft with an earlier file or Git revision using `latexdiff`.
+
+<details>
+<summary>See the source and PDF side by side</summary>
+
+![TeXline showing the LaTeX source and compiled PDF of a paper](website/assets/media/theme_light-classic_en.webp)
+
+</details>
+
+## Run TeXline
+
+1. Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Runtime. To compile a document, install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/).
+2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP adds 12 offline videos and weighs 26.38 MB.
+3. Extract the entire ZIP to a new folder and open `TeXline.exe`. Keep `dist/` and `WebView2Loader.dll` next to it.
+
+The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.0/SHA256SUMS) before running it.
 
 ```powershell
-# 1. Frontend (TypeScript + Vite)
-npm install
-npm run build
-
-# 2. Native Win32 C++20 Host (WSL Ubuntu + MXE mingw-w64; auto-syncs release/dist/)
-python build_native.py
+Get-FileHash .\TeXline-2.0.0-Portable-x64.zip -Algorithm SHA256
 ```
 
-Output lands in `release/TeXline-v2.exe`, `release/WebView2Loader.dll`, and `release/dist/`.
+## Build from source
+
+The frontend uses TypeScript, CodeMirror 6, KaTeX and PDF.js. The C++20 host uses Win32 and WebView2. On Windows, install Node.js, Python 3.9+ and WSL with an `Ubuntu-24.04` distribution. The build script expects MXE's `x86_64-w64-mingw32.static` toolchain under `/usr/lib/mxe/usr/bin`.
+
+```powershell
+npm ci
+npm run build
+python build_native.py
+python tools/package_portable.py
+```
+
+Run `release/TeXline-v2.exe` to test the build. The last command writes both ZIPs and their checksums to `release/packages/2.0.0/`. To keep earlier packages, pass a fresh output directory as an argument.
+
+[Report a bug](https://github.com/novak382/TeXline/issues) · [Build and verification notes](docs/BASELINE.md)
