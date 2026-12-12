@@ -232,6 +232,11 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     vid.loop = true;
     vid.playsInline = true;
     vid.poster = poster;
+    // The standard portable ZIP includes full-size local posters only.
+    if (document.documentElement.dataset.onboarding === 'posters') {
+      vid.dataset.src = poster;
+      return;
+    }
     if (vid.dataset.src !== src) {
       vid.dataset.src = src;
       vid.src = src;
