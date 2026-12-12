@@ -1,5 +1,15 @@
 # 最近版本与验证基线
 
+## 2026-12-12 2.0.1 保存、草稿恢复与多文件扫描
+
+- 旧版 2.0.0 加入新用例后复现三个失败项 `queuedAcrossTabs`、`saveAsOpenTab`、`imeTabIsolation`。2.0.1 标准包和完整包分别通过 25 项保存与同步检查。单独加载审阅测试入口，验证接受、拒绝、全部接受、批量拒绝与撤销、外部版本确认。
+- 两包各用同一私有 WebView2 用户目录启动两次。第一次绕过正常关闭清理，第二次打开已被外部修改的文件，再从提示恢复 3 份草稿，含清空正文和未命名稿。各通过 19 项断言，包含 100 轮切换、保存、修改、撤销，章节与主文档变化后的索引刷新，源码窗和 PDF 窗移出屏幕后接收 WM_DISPLAYCHANGE 的找回测试。
+- 草稿使用本机 WebView2 的 IndexedDB，正文不另行加密。停笔 750 ms 或持续编辑约 3 s 后安排写入，异常退出时可能缺失尚未提交的输入。草稿仅恢复为独立副本。
+- 两包分别通过 6 组原门槛压测。15 章书稿和 1,500 条文献的重复扫描，第一轮仅合并文件查询时分别为 24.9、34.3 ms，最终版加入解析结果复用后分别为 24.0、18.3 ms（门槛 < 25 ms）。单轮测量，不保证每次达标。
+- 构建依次运行 npm run build、python build_native.py、python tools/package_portable.py。私有副本验证使用 tools/recovery_bench.py 与 tools/stress_bench.py，须分别传入独立的可执行副本和新输出目录。所有运行使用隐藏桌面和私有用户目录。输入法事件与显示器布局改变采用模拟，未覆盖真实中文输入法、物理鼠标、前台 DWM、双屏热插拔、实际断电或连续多天运行。
+- 标准包 7,764,339 字节，325 个文件，SHA-256 C433EEAE7063CB41A5AE854623FC548FE09E7C7559A87A898A1A734AC5852BEB。完整包 26,383,820 字节，337 个文件，SHA-256 A2BC58D660D1CC071CE618FEB3936E3B6BC80EDDF1E66EB10EE16C85F9077CAB。逐文件比对仅相差引导标记和 12 段视频，中英文引导验证无缺失资源与外部请求。
+- 确认无运行中实例后更新本机完整包，保留旧版于 validation/v201-recovery-20261212-202548/installed-before。已核对 DLL、335 个 dist 文件和 TeXline.exe，EXE SHA-256 为 7C177B21C99BC956AA0D72D38CCAD661834D0E42ADD11F35CC94EB409F3A2B7C。
+
 ## 2026-12-12 2.0.0 便携包与官网演示
 
 - `npm run build`、`python build_native.py` 和 `python tools/package_portable.py <新目录>` 依次通过。两个 ZIP 共享同一个 `TeXline.exe`（SHA-256 `002F73DAF7FBBB2396C824D4661CB84092E67ECEA961F34FC8AF7C10A6F6D743`）。这里只发布便携包，保留上次安装的本机版本。

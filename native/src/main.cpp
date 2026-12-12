@@ -43,6 +43,7 @@ namespace fs = std::filesystem;
 using namespace texline;
 
 static constexpr UINT WM_APP_POST_JS = WM_APP + 1;
+static constexpr UINT WM_APP_CHECK_DISPLAY = WM_APP + 2;
 static constexpr UINT_PTR TXL_WIN_ANIM_TIMER = 0x544C;
 static constexpr ULONG_PTR TXL_COPYDATA_OPEN = 0x54584C32;
 static constexpr DWORD DWMWA_IMMERSIVE_DARK_VAL = 20, DWMWA_CORNER_PREF = 33, DWMWA_CAPTION_COLOR_VAL = 35, DWMWCP_ROUND_VAL = 2;
@@ -633,6 +634,31 @@ static UINT getMonitorDpiSafe(HMONITOR hm, HWND fallbackHwnd) {
     return fallbackHwnd ? GetDpiForWindow(fallbackHwnd) : 96;
 }
 
+// Explorer may remove a display without sending WM_DPICHANGED (same DPI).
+// Keep intentionally spanning windows if a usable strip of the title bar remains.
+static void recoverWindowOnDisplayChange(WindowSlot& slot) {
+    HWND hwnd = slot.hwnd;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    cancelWindowAnim(slot);
+    if (IsIconic(hwnd) || IsZoomed(hwnd)) return;
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc)) return;
+    RECT caption{rc.left, rc.top, rc.right, std::min(rc.bottom, rc.top + MulDiv(40, GetDpiForWindow(hwnd), 96))};
+    HMONITOR mon = MonitorFromRect(&caption, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (!mon || !GetMonitorInfoW(mon, &info)) return;
+    RECT available = slot.isFullscreen ? info.rcMonitor : info.rcWork;
+    RECT visible{};
+    if (!slot.isFullscreen && IntersectRect(&visible, &caption, &available)
+        && visible.right - visible.left >= 120 && visible.bottom - visible.top >= 20) return;
+    const LONG width = available.right - available.left, height = available.bottom - available.top;
+    if (width <= 0 || height <= 0) return;
+    const LONG w = slot.isFullscreen ? width : std::min(width, rc.right - rc.left);
+    const LONG h = slot.isFullscreen ? height : std::min(height, rc.bottom - rc.top);
+    SetWindowPos(hwnd, nullptr, std::clamp(rc.left, available.left, available.right - w),
+        std::clamp(rc.top, available.top, available.bottom - h), w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
 static void startWindowBoundsAnim(WindowSlot& slot, int x, int y, int w, int h, bool maximizeAfter, bool allowAnimate) {
     if (!slot.hwnd || !IsWindow(slot.hwnd)) return;
     cancelWindowAnim(slot);
@@ -740,7 +766,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
         Json res = Json::object();
-        res["version"] = "2.0.0"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
+        res["version"] = "2.0.1"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
             res["initialDoc"] = g_app.preloadCached.initialDoc;
             g_app.preloadCached.hasInitialDoc = false;
@@ -934,6 +960,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return reply(r);
     }
     if (m == "file.stat") return reply(statFileJson(wArg(p, "path")));
+    if (m == "file.statMany") {
+        const Json* paths = p ? p->get("paths") : nullptr;
+        if (!paths || paths->type != Json::Array || paths->arr.size() > 96)
+            return sendError(slot, id, "Invalid file metadata request");
+        Json items = Json::array();
+        for (const auto& path : paths->arr) items.push(statFileJson(utf8ToWide(path.asString())));
+        return reply(items);
+    }
     if (m == "file.revealInExplorer") { if (std::string fp = sArg(p, "path"); !fp.empty()) ShellExecuteW(slot.hwnd, L"open", L"explorer.exe", (L"/select,\"" + utf8ToWide(fp) + L"\"").c_str(), nullptr, SW_SHOWNORMAL); return ok(); }
     if (m == "project.listFiles") return reply(listProjectFilesJson(wArg(p, "dir")));
     if (m == "project.listFigures") { Json r = Json::object(); r["ok"] = true; r["files"] = listFigureFiles(wArg(p, "docDir")); return reply(r); }
@@ -1454,7 +1488,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             resizeSlot(*slot);
             if (!slot->anim.active && slot->webview) { Json st = Json::object(); st["maximized"] = (bool)IsZoomed(hwnd); st["fullscreen"] = slot->isFullscreen; emitEvent(*slot, "window.state", st); }
             return 0;
-        case WM_GETMINMAXINFO: { UINT dpi = GetDpiForWindow(hwnd); reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {MulDiv(520, dpi, 96), MulDiv(420, dpi, 96)}; return 0; }
+        case WM_GETMINMAXINFO: {
+            UINT dpi = GetDpiForWindow(hwnd);
+            POINT minimum{MulDiv(520, dpi, 96), MulDiv(420, dpi, 96)};
+            MONITORINFO mi{sizeof(mi)};
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                minimum.x = std::min(minimum.x, mi.rcWork.right - mi.rcWork.left);
+                minimum.y = std::min(minimum.y, mi.rcWork.bottom - mi.rcWork.top);
+            }
+            reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = minimum;
+            return 0;
+        }
+        case WM_DISPLAYCHANGE:
+        case WM_SETTINGCHANGE:
+            if (msg == WM_DISPLAYCHANGE || wParam == SPI_SETWORKAREA) PostMessageW(hwnd, WM_APP_CHECK_DISPLAY, 0, 0);
+            break;
+        case WM_APP_CHECK_DISPLAY: recoverWindowOnDisplayChange(*slot); return 0;
         case WM_DPICHANGED: { cancelWindowAnim(*slot); const RECT* s = reinterpret_cast<const RECT*>(lParam); SetWindowPos(hwnd, nullptr, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE); resizeSlot(*slot); return 0; }
         case WM_DROPFILES: {
             HDROP hd = reinterpret_cast<HDROP>(wParam); wchar_t fb[MAX_PATH * 4]{};

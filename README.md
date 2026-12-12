@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.0) · [简体中文](README.zh-CN.md)
+[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
 
 TeXline is a LaTeX editor for Windows. Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
@@ -30,16 +30,22 @@ The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, o
 
 </details>
 
+## Recover a draft
+
+If TeXline closes unexpectedly, start it again from the same folder and choose **Open copies**. Each draft opens in a separate unsaved tab. Check it against the original before saving.
+
+TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the WebView2 profile beside the app (`.webview2-data`). Keep that folder private.
+
 ## Run TeXline
 
 1. Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Runtime. To compile a document, install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/).
-2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP adds 12 offline videos and weighs 26.38 MB.
+2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP adds 12 offline videos and weighs 26.38 MB.
 3. Extract the entire ZIP to a new folder and open `TeXline.exe`. Keep `dist/` and `WebView2Loader.dll` next to it.
 
-The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.0/SHA256SUMS) before running it.
+The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.1/SHA256SUMS) before running it.
 
 ```powershell
-Get-FileHash .\TeXline-2.0.0-Portable-x64.zip -Algorithm SHA256
+Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
 ```
 
 ## Build from source
@@ -53,6 +59,6 @@ python build_native.py
 python tools/package_portable.py
 ```
 
-Run `release/TeXline-v2.exe` to test the build. The last command writes both ZIPs and their checksums to `release/packages/2.0.0/`. To keep earlier packages, pass a fresh output directory as an argument.
+Run `release/TeXline-v2.exe` to test the build. The last command writes both ZIPs and their checksums to `release/packages/2.0.1/`. To keep earlier packages, pass a fresh output directory as an argument.
 
 [Report a bug](https://github.com/novak382/TeXline/issues) · [Build and verification notes](docs/BASELINE.md)

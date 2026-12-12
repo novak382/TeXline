@@ -1,9 +1,9 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "releaseDate": "2026-12-12",
   "platform": "Windows 10 / 11 x64",
-  "runtimeFootprint": "15.76 MB",
-  "exeSizeBytes": 5812101,
+  "runtimeFootprint": "15.77 MB",
+  "exeSizeBytes": 5814363,
   "exeSizeLabel": "5.8 MB",
   "githubRepo": "https://github.com/novak382/TeXline",
   "releasesUrl": "https://github.com/novak382/TeXline/releases",
@@ -12,48 +12,48 @@
     "portable": {
       "labelEn": "Portable ZIP",
       "labelZh": "便携版 ZIP",
-      "filename": "TeXline-2.0.0-Portable-x64.zip",
-      "url": "/downloads/TeXline-2.0.0-Portable-x64.zip",
+      "filename": "TeXline-2.0.1-Portable-x64.zip",
+      "url": "/downloads/TeXline-2.0.1-Portable-x64.zip",
       "size": "7.76 MB",
-      "sha256": "66A737C20A78C9C48F56759BF6CFCDB486A2658132A2928A4715C731F1BDE59F"
+      "sha256": "C433EEAE7063CB41A5AE854623FC548FE09E7C7559A87A898A1A734AC5852BEB"
     },
     "coreBinary": {
-      "filename": "TeXline.exe (v2.0.0 native host)",
-      "size": "5,812,101 bytes",
-      "sha256": "002F73DAF7FBBB2396C824D4661CB84092E67ECEA961F34FC8AF7C10A6F6D743"
+      "filename": "TeXline.exe (v2.0.1 native host)",
+      "size": "5,814,363 bytes",
+      "sha256": "7C177B21C99BC956AA0D72D38CCAD661834D0E42ADD11F35CC94EB409F3A2B7C"
     },
     "full": {
       "labelEn": "Portable ZIP with offline videos",
       "labelZh": "便携版 ZIP（含离线视频）",
-      "filename": "TeXline-2.0.0-Portable-x64-Full.zip",
-      "url": "https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip",
+      "filename": "TeXline-2.0.1-Portable-x64-Full.zip",
+      "url": "https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip",
       "size": "26.38 MB",
-      "sha256": "FB66B07CED301D775754B469C1F87EC2AF79D62F45E60E6D5C85576E12BFE6D3"
+      "sha256": "A2BC58D660D1CC071CE618FEB3936E3B6BC80EDDF1E66EB10EE16C85F9077CAB"
     }
   },
   "benchmarks": [
     {
-      "value": "3.7 ms",
+      "value": "4.2 ms",
       "key": "typing"
     },
     {
-      "value": "0.9 ms",
+      "value": "0.7 ms",
       "key": "math"
     },
     {
-      "value": "40.6 ms",
+      "value": "174.8 ms",
       "key": "pdfJump"
     },
     {
-      "value": "1.0 ms",
+      "value": "1.2 ms",
       "key": "sidebar"
     },
     {
-      "value": "21.1 ms",
+      "value": "28.9 ms",
       "key": "replace"
     },
     {
-      "value": "15.76 MB",
+      "value": "15.77 MB",
       "key": "footprint"
     }
   ]

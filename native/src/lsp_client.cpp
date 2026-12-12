@@ -235,7 +235,7 @@ Json lspEnsureStarted(const TexToolchain& tc, const std::wstring& rootDir, LspEv
     Json initParams = Json::object(), ci = Json::object(), caps = Json::object(), td = Json::object(), sync = Json::object(), comp = Json::object(), cItem = Json::object();
     initParams["processId"] = (int)GetCurrentProcessId();
     initParams["rootUri"] = desiredRoot.empty() ? Json(nullptr) : Json(desiredRoot);
-    ci["name"] = "TeXline"; ci["version"] = "2.0.0"; initParams["clientInfo"] = std::move(ci);
+    ci["name"] = "TeXline"; ci["version"] = "2.0.1"; initParams["clientInfo"] = std::move(ci);
     sync["didSave"] = true; td["synchronization"] = std::move(sync);
     cItem["snippetSupport"] = false; comp["completionItem"] = std::move(cItem); td["completion"] = std::move(comp);
     caps["textDocument"] = std::move(td); initParams["capabilities"] = std::move(caps);

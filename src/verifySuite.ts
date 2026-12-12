@@ -882,6 +882,43 @@ async function verifySaveAndSync(app: TeXlineAppInstance, dir: string): Promise<
     const keptEdit = !banner() && ed.isDirty() && ed.getText() === 'newer edit\n';
     undo(ed.view);
     results.saveWhileSwitching = untouched && keptEdit && !ed.isDirty() && ed.getText() === 'snapshot\n';
+
+    await fresh();
+    const firstPath = path, firstId = app.activeBufferId;
+    edit('first\n');
+    const queueDelay = holdReply('file.write'), firstWrite = app.saveCurrentFile();
+    await queueDelay.started;
+    edit('queued\n');
+    const queuedWrite = app.saveCurrentFile();
+    edit('after queue\n');
+    await fresh();
+    edit('second file\n');
+    const secondWrite = app.saveCurrentFile();
+    queueDelay.release();
+    await Promise.all([firstWrite, queuedWrite, secondWrite]);
+    results.queuedAcrossTabs = (await invoke('file.read', { path: firstPath })).content === 'queued\n'
+      && (await disk()).content === 'second file\n' && !ed.isDirty();
+    const secondId = app.activeBufferId, secondPath = path;
+    await app.switchToBuffer(firstId);
+    results.newerEditPreserved = ed.isDirty() && ed.getText() === 'after queue\n';
+    // The test dialog points to another open tab, never a user's file.
+    const attempted = await app.saveFileAs();
+    results.saveAsOpenTab = !attempted && app.openBuffers.some(b => b.id === secondId)
+      && (await invoke('file.read', { path: secondPath })).content === 'second file\n';
+
+    await fresh(); edit('IME destination\n');
+    const dest = app.activeBufferId;
+    await fresh();
+    ed.setSuggestingMode(true);
+    ed.view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    ed.view.dispatch({ changes: { from: 0, insert: '中文' }, userEvent: 'input.type.compose' });
+    ed.view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }));
+    const switching = app.switchToBuffer(dest);
+    ed.setSuggestingMode(true);
+    await switching;
+    await sleep(80);
+    results.imeTabIsolation = ed.getText() === 'IME destination\n';
+    ed.setSuggestingMode(false);
   } catch (err) {
     results.error = String(err);
   } finally {
@@ -891,7 +928,108 @@ async function verifySaveAndSync(app: TeXlineAppInstance, dir: string): Promise<
   }
 }
 
+// Private verify profiles only. Relaunch with the same --user-data-dir and an
+// externally edited fixture to test recovery across two native processes.
+async function verifyRecovery(app: TeXlineAppInstance, dir: string, prepare: boolean): Promise<void> {
+  const a = app as any, ed = app.editor, results: Record<string, boolean | string> = {};
+  const edit = (text: string) => ed.replaceRangeAtomic(0, ed.getDocLength(), text);
+  const report = async (name: string) => bridge.invoke('debug.writeText', {
+    path: joinWinPath(dir, name + '.json'), text: JSON.stringify(results, null, 2),
+  });
+  try {
+    const recovery = a.recovery = a.createRecovery();
+    const file = app.currentFilePath;
+    if (prepare) {
+      results.emptyProfile = (await recovery.list()).length === 0;
+      edit('草稿 A\n');
+      await sleep(1100);
+      results.idleCheckpoint = (await recovery.list())[0]?.text === '草稿 A\n';
+      await app.openFileByPath(joinWinPath(dir, 'empty.tex'));
+      edit('');
+      await app.newDocument();
+      edit('untitled draft');
+      const flushing = recovery.flush();
+      edit('untitled draft updated');
+      await flushing;
+      await recovery.flush();
+      results.dirtyOnly = (await recovery.list()).length === 3;
+      results.noWriteBack = (await bridge.invoke('file.read', { path: file })).content === 'original\n';
+    } else {
+      const drafts = await recovery.list();
+      results.reopened = drafts.length === 3;
+      const later = a.offerDrafts(drafts);
+      document.getElementById('draft-later')!.click();
+      await later;
+      results.defer = (await recovery.list()).length === 3;
+      const restore = a.offerDrafts(drafts);
+      document.getElementById('draft-restore')!.click();
+      await restore;
+      const copies = app.openBuffers.filter(b => !b.filePath);
+      const texts: string[] = [];
+      let dirty = true;
+      for (const b of copies) {
+        await app.switchToBuffer(b.id);
+        texts.push(ed.getText());
+        dirty = dirty && ed.isDirty() && !app.currentFilePath;
+      }
+      results.independent = copies.length === 3 && dirty && texts.includes('草稿 A\n') && texts.includes('untitled draft updated');
+      results.emptyRecovered = texts.includes('');
+      for (const b of copies) await a.closeBuffer(b.id);
+      await recovery.flush();
+      results.cleanup = !(await recovery.list()).length;
+      results.externalRetained = (await bridge.invoke('file.read', { path: file })).content === 'external\n'
+        && ed.getText() === 'external\n' && !ed.isDirty();
+      const origin = app.activeBufferId;
+      await app.openFileByPath(joinWinPath(dir, 'empty.tex'));
+      const other = app.activeBufferId;
+      let ok = origin !== other;
+      for (let i = 0; i < 100 && ok; i++) {
+        await app.switchToBuffer(i % 2 ? other : origin);
+        edit('session ' + i + '\n');
+        ok = await app.saveCurrentFile(true) && !ed.isDirty();
+        edit('transient');
+        undo(ed.view);
+        ok = ok && !ed.isDirty() && ed.getText() === 'session ' + i + '\n';
+      }
+      await recovery.flush();
+      results.switchSaveUndo100 = ok && (await bridge.invoke('file.read', { path: file })).content === 'session 98\n'
+        && (await bridge.invoke('file.read', { path: app.currentFilePath })).content === 'session 99\n'
+        && !(await recovery.list()).length;
+      const writeSection = (name: string, title: string) => bridge.invoke('debug.writeText', {
+        path: joinWinPath(dir, name + '.tex'), text: '\\section{' + title + '}\n',
+      });
+      await writeSection('part1', 'First');
+      await writeSection('part2', 'Second');
+      edit('\\input{part1}\n\\input{part2}\n');
+      await app.refreshArticleAndSymbols();
+      const tree = app.articleStruct;
+      await app.refreshArticleAndSymbols();
+      results.reuseUnchanged = Boolean(tree && tree === app.articleStruct && tree.sections.length === 2);
+      await writeSection('part2', 'Revised chapter');
+      await app.refreshArticleAndSymbols();
+      results.invalidateChapter = Boolean(app.articleStruct?.sections.some(s => s.title === 'Revised chapter'));
+      edit('\\input{part1}\n\\section{New root}\n');
+      await app.refreshArticleAndSymbols();
+      results.invalidateRoot = Boolean(app.articleStruct?.sections.some(s => s.title === 'New root')
+        && !app.articleStruct.sections.some(s => s.title === 'Revised chapter'));
+      await bridge.invoke('window.openPdf', { focus: false });
+      await report('display-ready');
+      for (let i = 0; i < 120; i++) {
+        if (await bridge.invoke('file.read', { path: joinWinPath(dir, 'display-done.json') }).catch(() => null)) break;
+        await sleep(100);
+      }
+    }
+  } catch (err) { results.error = String(err); }
+  finally {
+    await report(prepare ? 'prepare' : 'recover');
+    // Intentionally bypass requestWindowClose and its discard cleanup.
+    await bridge.invoke('window.close');
+  }
+}
+
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const p0 = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'P0_MODE.json') }).catch(() => null);
+  if (p0?.content) return verifyRecovery(app, verifyDir, JSON.parse(p0.content).prepare === true);
   const stability = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'STABILITY_MODE.json') }).catch(() => null);
   if (stability?.content) return verifySaveAndSync(app, verifyDir);
   const obRecMarker = await bridge.invoke<{ content?: string }>('file.read', { path: joinWinPath(verifyDir, 'ONBOARDING_RECORD.json') }).catch(() => null);

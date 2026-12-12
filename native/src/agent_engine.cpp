@@ -453,7 +453,7 @@ bool isOllamaInstalled() {
 Json discoverOllamaTags() {
     Json arr = Json::array();
     if (!isOllamaInstalled()) return arr;
-    HINTERNET hSess = WinHttpOpen(L"TeXline/2.0.0", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSess = WinHttpOpen(L"TeXline/2.0.1", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) return arr;
     DWORD retries = 0;
     WinHttpSetOption(hSess, WINHTTP_OPTION_CONNECT_RETRIES, &retries, sizeof(retries));
@@ -767,7 +767,7 @@ Json agentStartHttpJob(const std::string& jobId, const std::string& provider, co
         if (!apiKey.empty()) { SecureZeroMemory(apiKey.data(), apiKey.size()); apiKey.clear(); }
 
         std::string payload = body.dump();
-        HINTERNET hSess = WinHttpOpen(L"TeXline/2.0.0", url.isLoopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"TeXline/2.0.1", url.isLoopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!hSess) { emitTerminal(job, emit, "error", "WinHttpOpen failed"); unregisterJob(job->jobId, job.get()); return; }
         WinHttpSetTimeouts(hSess, 10000, 10000, 15000, 120000);
         HINTERNET hConn = WinHttpConnect(hSess, url.host.c_str(), (INTERNET_PORT)url.port, 0);

@@ -103,6 +103,8 @@ function buildReviewDecorations(state: EditorState, onInspect: (id: string) => v
 }
 
 export class ReviewExtensionHost {
+  private bufferEpoch = 0;
+  resetForDocumentSwitch(): void { this.bufferEpoch++; }
   private presentationComp = new Compartment();
   private visible = true;
   constructor(private callbacks: ReviewExtensionCallbacks) {}
@@ -148,13 +150,20 @@ export class ReviewExtensionHost {
       if (!(tr.isUserEvent('input.type') || tr.isUserEvent('input.paste') || tr.isUserEvent('delete.backward') || tr.isUserEvent('delete.forward') || tr.isUserEvent('delete.cut'))) return tr;
       const docSnapshot = tr.startState.doc.toString(), edits: CapturedSuggestChange[] = [];
       tr.changes.iterChanges((fromA, toA, _fB, _tB, ins) => edits.push({ from: fromA, to: toA, oldText: tr.startState.doc.sliceString(fromA, toA), replacement: ins.toString(), docSnapshot }));
-      if (edits.length) { window.setTimeout(() => cb.onUserSuggestEdits(edits), 0); return []; }
+      if (edits.length) {
+        const epoch = this.bufferEpoch;
+        window.setTimeout(() => { if (epoch === this.bufferEpoch) cb.onUserSuggestEdits(edits); }, 0);
+        return [];
+      }
       return tr;
     });
 
     let imeStartDoc: string | null = null, imeStartSel: { from: number; to: number } | null = null;
+    let compositionEpoch = 0, compositionSeq = 0;
     const imeSuggestHandlers = EditorView.domEventHandlers({
       compositionstart: (_ev, view) => {
+        compositionEpoch = this.bufferEpoch;
+        compositionSeq++;
         if (view.state.field(reviewStateField, false)?.suggestingMode) {
           imeStartDoc = view.state.doc.toString();
           const s = view.state.selection.main; imeStartSel = { from: s.from, to: s.to };
@@ -162,18 +171,23 @@ export class ReviewExtensionHost {
         return false;
       },
       compositionend: (_ev, view) => {
-        const baseDoc = imeStartDoc, baseSel = imeStartSel;
+        const baseDoc = imeStartDoc, baseSel = imeStartSel, epoch = compositionEpoch, seq = compositionSeq;
         imeStartDoc = null; imeStartSel = null;
-        if (baseDoc === null || !baseSel) return false;
+        if (baseDoc === null || !baseSel || epoch !== this.bufferEpoch) return false;
+        const committed = view.state.doc;
         window.setTimeout(() => {
+          if (epoch !== this.bufferEpoch || seq !== compositionSeq || view.state.doc !== committed) return;
           if (!view.state.field(reviewStateField, false)?.suggestingMode) return;
           const afterDoc = view.state.doc.toString();
           if (afterDoc === baseDoc) return;
+          const end = afterDoc.length - (baseDoc.length - baseSel.to);
+          if (end < baseSel.from || !afterDoc.startsWith(baseDoc.slice(0, baseSel.from)) ||
+              !afterDoc.endsWith(baseDoc.slice(baseSel.to))) return;
           const oldText = baseDoc.slice(baseSel.from, baseSel.to);
-          const replacement = afterDoc.slice(baseSel.from, Math.max(baseSel.from, afterDoc.length - (baseDoc.length - baseSel.to)));
+          const replacement = afterDoc.slice(baseSel.from, end);
           if (replacement === oldText) return;
           view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: baseDoc },
+            changes: { from: baseSel.from, to: end, insert: oldText },
             selection: EditorSelection.cursor(baseSel.from),
             annotations: [Transaction.userEvent.of('sync.external'), Transaction.addToHistory.of(false)],
           });

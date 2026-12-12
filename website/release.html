@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <title>TeXline 2.0.0 — Release, Checksums &amp; Source</title>
-  <meta name="description" content="TeXline 2.0.0 for Windows 10/11 x64: native Win32 C++20 runtime, SHA-256 verification, build instructions, and known limits.">
+  <title>TeXline 2.0.1 — Release, Checksums &amp; Source</title>
+  <meta name="description" content="TeXline 2.0.1 for Windows 10/11 x64: native Win32 C++20 runtime, SHA-256 verification, build instructions, and known limits.">
   <link rel="canonical" href="https://texline.dev/release.html">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
   <link rel="stylesheet" href="styles/site.css">
@@ -46,31 +46,31 @@
     <div class="wrap">
       <div data-lang-block="en">
         <header class="subpage-head">
-          <p class="eyebrow">WINDOWS 10 / 11 X64 · RELEASE 2.0.0</p>
+          <p class="eyebrow">WINDOWS 10 / 11 X64 · RELEASE 2.0.1</p>
           <h1>Release notes &amp; SHA-256</h1>
           <p>TeXline 2.0 is a native Win32 C++20 + WebView2 LaTeX editor for Windows 10/11 x64. Requires a local <a href="https://tug.org/texlive/" target="_blank" rel="noopener">TeX Live</a> or <a href="https://miktex.org/" target="_blank" rel="noopener">MiKTeX</a> installation.</p>
         </header>
 
         <section class="doc-section" id="downloads">
           <h2>Download and verify</h2>
-          <p><a href="/downloads/TeXline-2.0.0-Portable-x64.zip" data-dl="portable" download>Download the portable ZIP</a> (7.76 MB), extract it, and open <code>TeXline.exe</code> from the extracted folder.</p>
-          <p>The standard ZIP includes illustrated instructions in English and Chinese. The <a href="https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip">full ZIP (26.38 MB)</a> adds 12 offline walkthrough videos. Both run the same editor.</p>
-          <p>Full ZIP SHA-256 <code>FB66B07CED301D775754B469C1F87EC2AF79D62F45E60E6D5C85576E12BFE6D3</code></p>
-          <p>Standard ZIP SHA-256 <code>66A737C20A78C9C48F56759BF6CFCDB486A2658132A2928A4715C731F1BDE59F</code></p>
-          <p>This update protects edits made during saves and reloads. Undo and redo now track the saved text, and external changes stay with the correct tab.</p>
+          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" data-dl="portable" download>Download the portable ZIP</a> (7.76 MB), extract it, and open <code>TeXline.exe</code> from the extracted folder.</p>
+          <p>The standard ZIP includes illustrated instructions in English and Chinese. The <a href="https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip">full ZIP (26.38 MB)</a> adds 12 offline walkthrough videos. Both run the same editor.</p>
+          <p>Full ZIP SHA-256 <code>A2BC58D660D1CC071CE618FEB3936E3B6BC80EDDF1E66EB10EE16C85F9077CAB</code></p>
+          <p>Standard ZIP SHA-256 <code>C433EEAE7063CB41A5AE854623FC548FE09E7C7559A87A898A1A734AC5852BEB</code></p>
+          <p>After an interruption, reopen TeXline from the same folder. Choose <strong>Open copies</strong> and compare the drafts with your files before saving.</p>
           <table class="release-table">
             <thead>
               <tr><th>Artifact</th><th>Size</th><th>SHA-256</th></tr>
             </thead>
             <tbody>
               <tr>
-                <td><code>TeXline.exe</code> (v2.0.0 native host)</td>
-                <td data-release-size>5,812,101 bytes</td>
-                <td><code id="release-core-sha" data-release-sha>002F73DAF7FBBB2396C824D4661CB84092E67ECEA961F34FC8AF7C10A6F6D743</code></td>
+                <td><code>TeXline.exe</code> (v2.0.1 native host)</td>
+                <td data-release-size>5,814,363 bytes</td>
+                <td><code id="release-core-sha" data-release-sha>7C177B21C99BC956AA0D72D38CCAD661834D0E42ADD11F35CC94EB409F3A2B7C</code></td>
               </tr>
               <tr>
                 <td>Extracted standard ZIP (<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>)</td>
-                <td>15.76 MB</td>
+                <td>15.77 MB</td>
                 <td>323 assets in dist/</td>
               </tr>
             </tbody>
@@ -80,12 +80,12 @@
         </section>
 
         <section class="doc-section">
-          <h2>What is new in 2.0.0</h2>
+          <h2>What is new in 2.0.1</h2>
           <ul>
-            <li>Review suggestions from Codex CLI, Claude Code, Gemini CLI, Ollama or an OpenAI-compatible endpoint. Accept or reject individual edits in the source.</li>
-            <li>Compare edits from outside TeXline with your unsaved draft. If the file changes again while you review it, TeXline asks you to check the latest version.</li>
-            <li>Keep the source and PDF side by side or move them to separate displays. Press F11 to write with the controls tucked away.</li>
-            <li>Accepting or rejecting a suggestion now clears its markup. Undoing back to the saved text also clears the unsaved indicator.</li>
+            <li>Unsaved drafts stay in the local <code>.webview2-data</code> folder. The newest edits may still be pending when the app stops. Keep this folder private.</li>
+            <li>Switching tabs no longer drops queued saves. Save As stops if another tab has the destination open.</li>
+            <li>Finishing an IME composition in suggestion mode no longer changes the next tab.</li>
+            <li>Repeated scans of multi-file papers reuse the outline after checking the included files. Off-screen editor and PDF windows move back into view when the display layout changes.</li>
           </ul>
         </section>
 
@@ -103,31 +103,31 @@
 
       <div data-lang-block="zh" hidden>
         <header class="subpage-head">
-          <p class="eyebrow">WINDOWS 10 / 11 X64 · 2.0.0 正式版</p>
+          <p class="eyebrow">WINDOWS 10 / 11 X64 · 2.0.1 正式版</p>
           <h1>版本说明与 SHA-256 校验</h1>
           <p>TeXline 2.0 是面向 Windows 10/11 x64 的原生 Win32 C++20 + WebView2 LaTeX 编辑器，需搭配本机 <a href="https://tug.org/texlive/" target="_blank" rel="noopener">TeX Live</a> 或 <a href="https://miktex.org/" target="_blank" rel="noopener">MiKTeX</a> 使用。</p>
         </header>
 
         <section class="doc-section">
           <h2>下载与校验</h2>
-          <p><a href="/downloads/TeXline-2.0.0-Portable-x64.zip" data-dl="portable" download>下载便携版 ZIP</a>（7.76 MB），解压后在解压目录中打开 <code>TeXline.exe</code></p>
-          <p>标准包内含中英文图文引导。<a href="https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip">完整包（26.38 MB）</a>另含 12 段离线演示视频。两者的编辑功能相同。</p>
-          <p>完整包 SHA-256 <code>FB66B07CED301D775754B469C1F87EC2AF79D62F45E60E6D5C85576E12BFE6D3</code></p>
-          <p>标准包 SHA-256 <code>66A737C20A78C9C48F56759BF6CFCDB486A2658132A2928A4715C731F1BDE59F</code></p>
-          <p>本次更新保护保存和重新加载期间输入的内容，修复撤销、重做后的未保存状态误判，以及外部改动提示串到其他标签页的问题</p>
+          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" data-dl="portable" download>下载便携版 ZIP</a>（7.76 MB），解压后在解压目录中打开 <code>TeXline.exe</code></p>
+          <p>标准包内含中英文图文引导。<a href="https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip">完整包（26.38 MB）</a>另含 12 段离线演示视频。两者的编辑功能相同。</p>
+          <p>完整包 SHA-256 <code>A2BC58D660D1CC071CE618FEB3936E3B6BC80EDDF1E66EB10EE16C85F9077CAB</code></p>
+          <p>标准包 SHA-256 <code>C433EEAE7063CB41A5AE854623FC548FE09E7C7559A87A898A1A734AC5852BEB</code></p>
+          <p>程序意外退出后，请从原目录重新打开 TeXline，选择<strong>恢复为副本</strong>，对照原稿确认后再保存。</p>
           <table class="release-table">
             <thead>
               <tr><th>产物</th><th>体积</th><th>SHA-256</th></tr>
             </thead>
             <tbody>
               <tr>
-                <td><code>TeXline.exe</code>（v2.0.0 原生宿主）</td>
-                <td data-release-size-zh>5,812,101 字节</td>
-                <td><code data-release-sha>002F73DAF7FBBB2396C824D4661CB84092E67ECEA961F34FC8AF7C10A6F6D743</code></td>
+                <td><code>TeXline.exe</code>（v2.0.1 原生宿主）</td>
+                <td data-release-size-zh>5,814,363 字节</td>
+                <td><code data-release-sha>7C177B21C99BC956AA0D72D38CCAD661834D0E42ADD11F35CC94EB409F3A2B7C</code></td>
               </tr>
               <tr>
                 <td>标准包解压后（<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>）</td>
-                <td>15.76 MB</td>
+                <td>15.77 MB</td>
                 <td>dist/ 目录含 323 个文件</td>
               </tr>
             </tbody>
@@ -137,12 +137,12 @@
         </section>
 
         <section class="doc-section">
-          <h2>2.0.0 核心更新</h2>
+          <h2>2.0.1 核心更新</h2>
           <ul>
-            <li>按需接入 Codex CLI、Claude Code、Gemini CLI、Ollama 或兼容 OpenAI 的接口，在源码中逐条接受或拒绝 AI 的修改。</li>
-            <li>其他工具改写同一份文件时，可以把外部改动与未保存的草稿逐处对照。审阅期间磁盘文件再次变化，TeXline 会提示重新核对。</li>
-            <li>源码与 PDF 可并排显示，也可以分别放在两台显示器上。按 F11 收起界面控件。</li>
-            <li>修复接受或拒绝建议后差异标记残留的问题。撤销到已保存的内容时，未保存标记也会消失。</li>
+            <li>未保存的草稿保存在本机 <code>.webview2-data</code> 目录。意外退出前最后几秒的修改可能还没写入。请勿把这个目录分享给他人。</li>
+            <li>连续保存后立即切换标签，排队中的保存仍会写到原文件。另存为时，已在其他标签打开的文件受到保护。</li>
+            <li>修复建议模式下中文输入结束后切换标签，输入内容可能改到另一份文档的问题。</li>
+            <li>多文件论文再次扫描时，先检查章节和文献库是否变化。显示器布局改变后，移出屏幕的源码窗和 PDF 窗会回到可见区域。</li>
           </ul>
         </section>
 

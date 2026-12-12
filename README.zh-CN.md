@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.0) · [English](README.md)
+[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
 
 TeXline 是一款 Windows 上的 LaTeX 编辑器。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -30,16 +30,22 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 
 </details>
 
+## 恢复草稿
+
+意外退出后，从原目录重新启动 TeXline，选择**恢复为副本**。每份草稿都会在独立的未保存标签中打开。请与磁盘上的原稿对照后再保存。
+
+停止输入约 750 毫秒后，TeXline 会安排保存本机草稿。连续输入时约每 3 秒保存一次，最后几秒的修改可能来不及写入。草稿正文存放在程序旁的 WebView2 用户目录（`.webview2-data`），没有单独加密。请勿分享这个目录。
+
 ## 第一次使用
 
 1. 系统需为 Windows 10 或 11 x64，并已安装 Microsoft Edge WebView2 Runtime。编译文档还需要本机有 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
-2. 下载[标准包](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64.zip)或[完整包](https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip)。两者的编辑功能和中英文图文引导相同。完整包另含 12 段离线演示视频，大小为 26.38 MB。
+2. 下载[标准包](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip)或[完整包](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip)。两者的编辑功能和中英文图文引导相同。完整包另含 12 段离线演示视频，大小为 26.38 MB。
 3. 把整个 ZIP 解压到新文件夹，打开 `TeXline.exe`。请把同目录的 `dist/` 和 `WebView2Loader.dll` 一起保留。
 
-当前 Windows 版本未签名。运行前可在 PowerShell 中计算下载包的哈希值，与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.0/SHA256SUMS) 对照。
+当前 Windows 版本未签名。运行前可在 PowerShell 中计算下载包的哈希值，与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.1/SHA256SUMS) 对照。
 
 ```powershell
-Get-FileHash .\TeXline-2.0.0-Portable-x64.zip -Algorithm SHA256
+Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
 ```
 
 ## 从源码构建
@@ -53,6 +59,6 @@ python build_native.py
 python tools/package_portable.py
 ```
 
-构建后可运行 `release/TeXline-v2.exe`。最后一条命令会把两个 ZIP 和校验文件写入 `release/packages/2.0.0/`。再次打包时可传入新的输出目录，保留原先的包。
+构建后可运行 `release/TeXline-v2.exe`。最后一条命令会把两个 ZIP 和校验文件写入 `release/packages/2.0.1/`。再次打包时可传入新的输出目录，保留原先的包。
 
 [反馈问题](https://github.com/novak382/TeXline/issues) · [构建和验证记录](docs/BASELINE.md)

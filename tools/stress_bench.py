@@ -155,7 +155,7 @@ def generate_fixtures(base: Path) -> dict[str, str]:
     }
 
 
-def launch_in_hidden_desktop(exe: Path, initial_tex: Path, out_dir: Path, udata_dir: Path, cwd: Path, timeout_s: int = 180) -> int:
+def launch_in_hidden_desktop(exe: Path, initial_tex: Path, out_dir: Path, udata_dir: Path, cwd: Path, timeout_s: int = 180, *, probe=None) -> int:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     try:
@@ -203,6 +203,8 @@ def launch_in_hidden_desktop(exe: Path, initial_tex: Path, out_dir: Path, udata_
         raise RuntimeError(f"CreateProcessW failed with error {err}")
 
     try:
+        if probe:
+            probe(h_desk, pi.dwProcessId)
         wait_res = kernel32.WaitForSingleObject(pi.hProcess, timeout_s * 1000)
         if wait_res != 0:
             kernel32.TerminateProcess(pi.hProcess, 124)

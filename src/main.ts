@@ -4,6 +4,7 @@ import {
 } from './bridge/nativeBridge';
 import { LatexEditorController, OutlineHeading, LabelAnchor, EditorBufferSnapshot } from './editor/latexEditor';
 import type { Text } from '@codemirror/state';
+import { DraftRecovery, type DraftCopy } from './features/collaboration/draftRecovery';
 import { AmbientContextChipController, ContextActionKind } from './editor/contextChips';
 import { parseBibPeekEntries, BibPeekEntry, resolveLabelInText, ResolvedLabelTarget } from './editor/hoverPeek';
 import { findMathAtCursorInDoc, setDynamicKatexMacros } from './editor/mathPreview';
@@ -61,6 +62,7 @@ interface ExternalSyncSnapshot { filePath: string; syncVersion: number; prevText
 type EnvSpan = { from: number; to: number; env: string; raw: string };
 
 export interface OpenBuffer {
+  draftKey: string; recoveredName?: string;
   id: string; filePath: string; untitledSeq: number; stateSnap: EditorBufferSnapshot | null;
   lastKnownMtime: number; lastKnownSha256: string; lastKnownHasBom: boolean;
   diagnostics: Diagnostic[]; lspDiagnostics: Diagnostic[]; currentPdfPath: string;
@@ -137,6 +139,11 @@ class TeXEditorApp {
   private pauseCompileTimer: number | null = null;
   private workspaceSaveTimer: number | null = null;
   private externalReadCache = new Map<string, { mtimeMs: number; size: number; content: string }>();
+  private analysisEpoch = 0;
+  private lastAnalysis?: {
+    root: string; paths: string[]; generation: number; doc: Text; lang: Lang;
+    bibPaths: string[]; complete: boolean; completionMode: AppSettings['completionMode'];
+  };
   private bibEntriesCache = new Map<string, { mtimeMs: number; size: number; entries: BibPeekEntry[] }>();
   private lastBibTexts: string[] = [];
   private sbVirtual: {
@@ -153,6 +160,8 @@ class TeXEditorApp {
   private externalSyncLock = false;
   private pendingExternalRecheck = false;
   private saveInFlight: Promise<boolean> | null = null;
+  private recovery: DraftRecovery | null = null;
+  private closingWindow = false;
   private lastExternalSyncSnapshot: ExternalSyncSnapshot | null = null;
   private lspDiagnostics: Diagnostic[] = [];
   private cachedBibEntries: BibPeekEntry[] = [];
@@ -206,6 +215,7 @@ class TeXEditorApp {
 
   async boot(init: AppInitPayload | null): Promise<void> {
     this.verifyMode = Boolean(init?.verifyDir);
+    if (bridge.isNative && !this.verifyMode) this.recovery = this.createRecovery();
     let migratedPatch: Partial<AppSettings> | null = null;
     if (init?.settings) {
       this.settings = {
@@ -247,8 +257,12 @@ class TeXEditorApp {
     const preloaded = init?.initialDoc;
     this.contextChips = new AmbientContextChipController(document.getElementById('editor-pane')!, () => this.lang, (k) => this.handleContextChipAction(k));
     this.editor = new LatexEditorController(document.getElementById('editor-host')!, preloaded?.content ?? '', {
-      onSavePointChange: (dirty) => this.updateDirtyUi(dirty),
+      onSavePointChange: (dirty) => {
+        this.updateDirtyUi(dirty);
+        this.stageDraft(dirty);
+      },
       onDocChange: (dirty) => {
+        this.stageDraft(dirty);
         if (this.welcomeView?.isVisible() && this.editor.getDocLength() > 0) this.hideWelcome();
         if (!this.dirtySinceCompile && this.currentPdfPath) {
           this.pdfBtn.classList.add('is-stale');
@@ -296,7 +310,12 @@ class TeXEditorApp {
       onDelimiterCycled: (lbl) => { this.setStatus((l) => `${l === 'en' ? 'Delimiters' : '括号'} · ${lbl}`); },
       onMagicCommentClick: (act, el) => act === 'program' ? this.openMagicEnginePopover(el) : void this.openProjectFiles(),
       onReviewInspect: (id) => void this.openCollabDrawerInspect(id),
-      onReviewUserSuggest: (edits) => void this.ensureCollabDrawer().then((c) => c.addAuthorSuggestedEdits(edits)),
+      onReviewUserSuggest: (edits) => {
+        const gen = this.docGeneration;
+        void this.ensureCollabDrawer().then((c) => {
+          if (gen === this.docGeneration) return c.addAuthorSuggestedEdits(edits);
+        });
+      },
       onReviewStatusTransitions: (t) => this.collabDrawer?.syncStatusTransitions(t),
       hoverPeek: {
         getLang: () => this.lang,
@@ -326,9 +345,10 @@ class TeXEditorApp {
     this.startupMetrics.nativeBootMs = Math.round(init?.bootElapsedMs || 0);
     const coldBufId = initialBuf.id, coldGen = this.docGeneration;
     this.bindNativeEvents();
+    const priorDrafts = this.recovery?.list();
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       this.startupMetrics.firstEditorPaintMs = Math.round(performance.now());
-      window.setTimeout(() => void this.hydratePostPaint(init, migratedPatch, coldBufId, coldGen), 0);
+      window.setTimeout(() => void this.hydratePostPaint(init, migratedPatch, coldBufId, coldGen, priorDrafts), 0);
     }));
   }
 
@@ -368,7 +388,7 @@ class TeXEditorApp {
     }
   }
 
-  private async hydratePostPaint(init: AppInitPayload | null, migratedPatch: Partial<AppSettings> | null, coldBufId: string, coldGen: number): Promise<void> {
+  private async hydratePostPaint(init: AppInitPayload | null, migratedPatch: Partial<AppSettings> | null, coldBufId: string, coldGen: number, priorDrafts?: Promise<DraftCopy[]>): Promise<void> {
     void import('./ui/liquidGlass').then((m) => m.initLiquidGlassMotion()).catch(() => {});
     if (bridge.isNative) {
       const { WorkspaceMemoryManager } = await import('./features/collaboration/workspaceMemory');
@@ -376,6 +396,7 @@ class TeXEditorApp {
       await this.workspaceMemory.load();
       if (migratedPatch && !this.verifyMode) this.saveSettings(migratedPatch);
     }
+    const drafts = await priorDrafts;
     if (init?.initialDoc?.path) {
       if (this.activeBufferId === coldBufId && this.docGeneration === coldGen) {
         this.recordRecentFile(init.initialDoc.path, !this.verifyMode);
@@ -383,12 +404,13 @@ class TeXEditorApp {
       }
     } else if (init?.initialFile) {
       if (this.activeBufferId === coldBufId && this.docGeneration === coldGen) await this.openFileByPath(init.initialFile);
-    } else if (!init?.verifyDir && this.activeBufferId === coldBufId && this.docGeneration === coldGen) {
+    } else if (!init?.verifyDir && !drafts?.length && this.activeBufferId === coldBufId && this.docGeneration === coldGen) {
       await this.showWelcome();
       if (this.settings.startupAction === 'template') void this.openTemplates();
       else if (this.settings.startupAction === 'open') void this.openFileDialog();
     }
-    if (!init?.verifyDir && !this.settings.onboardingCompleted && !init?.initialDoc?.path && !init?.initialFile) window.setTimeout(() => void this.openOnboardingGuide(), 220);
+    if (drafts?.length) await this.offerDrafts(drafts);
+    else if (!init?.verifyDir && !this.settings.onboardingCompleted && !init?.initialDoc?.path && !init?.initialFile) window.setTimeout(() => void this.openOnboardingGuide(), 220);
     if (init?.verifyDir && init.allowCapture) {
       window.setTimeout(async () => {
         try { const { runVerificationSuite } = await import('./verifySuite'); await runVerificationSuite(this, init.verifyDir); }
@@ -966,6 +988,8 @@ class TeXEditorApp {
     window.addEventListener('focus', () => void this.handleExternalChange());
     window.addEventListener('resize', () => this.scheduleWorkspaceSnapshot());
     window.addEventListener('beforeunload', () => void this.captureWorkspaceStateNow(true));
+    window.addEventListener('blur', () => void this.recovery?.flush());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) void this.recovery?.flush(); });
 
     const modKeys: Record<string, () => void> = {
       'k': () => this.openCommandPalette('commands'), 'p': () => this.openCommandPalette('files'),
@@ -985,7 +1009,7 @@ class TeXEditorApp {
       'alt+m': () => void this.openCollabDrawer('comments', true), 'alt+b': () => void this.toggleBeamerMode(),
     };
     window.addEventListener('keydown', (ev) => {
-      if (ev.defaultPrevented) return;
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || this.editor.view.composing) return;
       if (ev.key === 'Escape') {
         if (document.querySelector('body > .modal-backdrop.visible')) return;
         if (this.paletteBackdrop.classList.contains('visible')) return this.closeCommandPalette();
@@ -1252,7 +1276,7 @@ class TeXEditorApp {
   }
 
   private updateTitleUi(): void {
-    const base = this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || tr(this.lang, 'untitled') : tr(this.lang, 'untitled');
+    const base = this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || tr(this.lang, 'untitled') : this.getActiveBuffer()?.recoveredName || tr(this.lang, 'untitled');
     const dirty = Boolean(this.editor?.isDirty());
     this.fileNameEl.textContent = base; this.focusFileSlotEl.dataset.name = base; this.focusFileSlotEl.title = base;
     this.focusIslandDirtyEl.style.display = dirty ? '' : 'none'; fitFocusName(this.focusFileSlotEl);
@@ -1403,8 +1427,60 @@ class TeXEditorApp {
   }
 
   // ---- Multi-File In-Memory Buffers ----
+  private createRecovery(): DraftRecovery {
+    return new DraftRecovery(() => this.showToast(this.lang === 'en'
+      ? 'Local draft storage is unavailable — save your work manually'
+      : '本机草稿存储不可用，请手动保存'));
+  }
+
+  private stageDraft(dirty: boolean): void {
+    if (!this.recovery || !this.activeBufferId || !this.editor) return;
+    const buf = this.getActiveBuffer();
+    if (!buf) return;
+    const name = this.currentFilePath.split(/[\\/]/).pop() || buf.recoveredName || this.getBufferDisplayName(buf).base;
+    this.recovery.stage(buf.draftKey, name, dirty ? this.editor.view.state.doc : null);
+  }
+
+  private async offerDrafts(drafts: DraftCopy[]): Promise<void> {
+    const en = this.lang === 'en';
+    const choice = await new Promise<'restore' | 'discard' | 'later'>((resolve) => {
+      const modal = mountModal({
+        boxStyle: 'width:460px;height:auto;max-height:80vh',
+        onClose: () => resolve('later'),
+        html: '<div class="wb-header"><strong class="wb-header-title">' +
+          (en ? 'Unsaved drafts' : '未保存的草稿') + '</strong></div>' +
+          '<div style="padding:16px 18px;overflow:auto;font-size:13px;line-height:1.7">' +
+          (en ? 'Open these drafts as separate copies. Original files stay unchanged.' : '恢复后将打开独立副本，原文件保持不变') +
+          '<ul style="padding-left:18px;overflow-wrap:anywhere">' + drafts.map(d =>
+            '<li>' + escHtml(d.name) + ' · ' + escHtml(new Date(d.time).toLocaleString()) + '</li>').join('') +
+          '</ul></div><div class="workbench-foot" style="justify-content:flex-end;gap:8px">' +
+          '<button type="button" class="btn-subtle" id="draft-discard">' + (en ? 'Discard all' : '全部丢弃') + '</button>' +
+          '<button type="button" class="btn-subtle" id="draft-later">' + (en ? 'Later' : '稍后处理') + '</button>' +
+          '<button type="button" class="btn-save" id="draft-restore">' + (en ? 'Open copies' : '恢复为副本') + '</button></div>',
+      });
+      for (const action of ['restore', 'discard', 'later'] as const) {
+        qs(modal.box, '#draft-' + action).addEventListener('click', () => { resolve(action); modal.close(); });
+      }
+    });
+    if (choice === 'discard') await this.recovery?.forget(drafts.map(d => d.key));
+    if (choice !== 'restore') return;
+    for (const draft of drafts) {
+      // Do not hydrate the old file path or inherit a disk hash, even if the
+      // same file has already been opened by a shell association.
+      await this.newDocument();
+      const buf = this.getActiveBuffer();
+      if (!buf || this.currentFilePath || this.editor.isDirty() || this.editor.getDocLength()) return;
+      buf.draftKey = draft.key;
+      buf.recoveredName = draft.name;
+      this.editor.resetDocument(draft.text, false, true);
+      this.syncActiveBufferMeta(false);
+      this.updateDirtyUi(true, true);
+    }
+  }
+
   private createEmptyBufferEntry(): OpenBuffer {
     return {
+      draftKey: crypto.randomUUID(),
       id: `buf-${this.nextBufferSeq++}`, filePath: '', untitledSeq: this.nextUntitledSeq++, stateSnap: null,
       lastKnownMtime: 0, lastKnownSha256: '', lastKnownHasBom: false, diagnostics: [], lspDiagnostics: [],
       currentPdfPath: '', dirtySinceCompile: false, lastExternalSyncSnapshot: null, scopedHeading: null,
@@ -1416,9 +1492,10 @@ class TeXEditorApp {
   }
   private getActiveBuffer(): OpenBuffer | null { return this.openBuffers.find((b) => b.id === this.activeBufferId) || null; }
   private isBufferDirty(buf: OpenBuffer): boolean {
-    return buf.id === this.activeBufferId ? Boolean(this.editor?.isDirty()) : Boolean(buf.stateSnap && !buf.stateSnap.state.doc.eq(buf.stateSnap.savedDoc));
+    return buf.id === this.activeBufferId ? Boolean(this.editor?.isDirty()) : Boolean(buf.stateSnap && (!buf.stateSnap.savedDoc || !buf.stateSnap.state.doc.eq(buf.stateSnap.savedDoc)));
   }
   private getBufferDisplayName(buf: OpenBuffer, dups?: Set<string>): { base: string; dirPrefix: string } {
+    if (!buf.filePath && buf.recoveredName) return { base: buf.recoveredName, dirPrefix: this.lang === 'en' ? 'Recovered/' : '已恢复/' };
     if (!buf.filePath) return { base: `${tr(this.lang, 'untitled')}${buf.untitledSeq > 1 ? ` (${buf.untitledSeq})` : ''}`, dirPrefix: '' };
     const parts = buf.filePath.split(/[\\/]/).filter(Boolean), base = parts[parts.length - 1] || tr(this.lang, 'untitled');
     return { base, dirPrefix: dups?.has(base.toLowerCase()) && parts.length >= 2 ? `${parts[parts.length - 2]}/` : '' };
@@ -1543,6 +1620,7 @@ class TeXEditorApp {
     if (bufferId === this.activeBufferId) { this.hideWelcome(); this.editor.focus(); return; }
     const target = this.openBuffers.find((b) => b.id === bufferId); if (!target) return;
     this.beamerCtrl?.commitNotesDraftIfNeeded();
+    void this.recovery?.flush();
     if (this.currentFilePath) void this.captureWorkspaceStateNow(false);
     this.syncActiveBufferMeta(true);
     await this.activateBufferWithoutStash(target);
@@ -1555,6 +1633,7 @@ class TeXEditorApp {
   }
 
   public async closeBuffer(bufferId = this.activeBufferId): Promise<boolean> {
+    while (this.saveInFlight) await this.saveInFlight;
     const idx = this.openBuffers.findIndex((b) => b.id === bufferId); if (idx < 0) return false;
     if (bufferId === this.activeBufferId) this.beamerCtrl?.commitNotesDraftIfNeeded();
     const target = this.openBuffers[idx];
@@ -1566,6 +1645,7 @@ class TeXEditorApp {
     const liveIdx = this.openBuffers.findIndex((b) => b.id === bufferId); if (liveIdx < 0) return false;
     const wasActive = target.id === this.activeBufferId, closedPath = target.filePath;
     this.openBuffers.splice(liveIdx, 1);
+    void this.recovery?.forget([target.draftKey]);
     if (closedPath) this.texlab?.didClose(closedPath);
     if (!this.openBuffers.length) { const fresh = this.createEmptyBufferEntry(); this.openBuffers.push(fresh); await this.activateBufferWithoutStash(fresh); }
     else if (wasActive) await this.activateBufferWithoutStash(this.openBuffers[Math.min(liveIdx, this.openBuffers.length - 1)]);
@@ -1574,23 +1654,44 @@ class TeXEditorApp {
   }
 
   private async requestWindowClose(): Promise<void> {
-    this.beamerCtrl?.commitNotesDraftIfNeeded();
-    if (!this.verifyMode) {
+    if (this.closingWindow) return;
+    this.closingWindow = true;
+    try {
+      this.beamerCtrl?.commitNotesDraftIfNeeded();
+      while (this.saveInFlight) await this.saveInFlight;
+      const approved = new Map<string, Text>();
       for (const buf of [...this.openBuffers]) {
         if (!this.openBuffers.some((b) => b.id === buf.id) || !this.isBufferDirty(buf)) continue;
         if (buf.id !== this.activeBufferId) await this.switchToBuffer(buf.id);
         if (this.activeBufferId !== buf.id) return;
+        const doc = this.editor.view.state.doc;
         if (!(await this.confirmDiscardDirtyIfNeeded(this.getBufferDisplayName(buf).base, buf.id))) return;
+        approved.set(buf.id, doc);
       }
+      const changed = () => this.openBuffers.some(buf => this.isBufferDirty(buf) &&
+        approved.get(buf.id) !== (buf.id === this.activeBufferId ? this.editor.view.state.doc : buf.stateSnap?.state.doc));
+      await this.captureWorkspaceStateNow(true);
+      if (changed() || this.saveInFlight) return;
+      await this.recovery?.forget(this.openBuffers.map(buf => buf.draftKey));
+      if (changed() || this.saveInFlight) {
+        for (const buf of this.openBuffers) {
+          if (!this.isBufferDirty(buf)) continue;
+          const doc = buf.id === this.activeBufferId ? this.editor.view.state.doc : buf.stateSnap?.state.doc;
+          if (doc) this.recovery?.stage(buf.draftKey, this.getBufferDisplayName(buf).base, doc);
+        }
+        return;
+      }
+      await bridge.invoke('window.close');
+    } finally {
+      this.closingWindow = false;
     }
-    await this.captureWorkspaceStateNow(true);
-    bridge.invoke('window.close').catch(() => {});
   }
 
   private async confirmDiscardDirtyIfNeeded(fileLabel?: string, expectedBufferId = this.activeBufferId): Promise<boolean> {
     if (this.verifyMode) return true;
     const targetBuf = this.openBuffers.find((b) => b.id === expectedBufferId);
     if (!targetBuf || !this.isBufferDirty(targetBuf)) return true;
+    const prompted = this.editor.view.state.doc;
     const en = this.lang === 'en', name = escHtml(fileLabel || this.fileNameEl.textContent || tr(this.lang, 'untitled'));
     return new Promise<boolean>((resolve) => {
       let settled = false;
@@ -1603,7 +1704,8 @@ class TeXEditorApp {
           <div class="workbench-foot" style="justify-content:flex-end;gap:8px"><button type="button" class="btn-subtle" id="uc-cancel">${en ? 'Cancel' : '取消'}</button><button type="button" class="btn-subtle" id="uc-discard">${en ? "Don't Save" : '不保存'}</button><button type="button" class="btn-save" id="uc-save">${en ? 'Save' : '保存'}</button></div>`,
       });
       qs(modal.box, '#uc-cancel').addEventListener('click', () => done(false));
-      qs(modal.box, '#uc-discard').addEventListener('click', () => done(true));
+      qs(modal.box, '#uc-discard').addEventListener('click', () =>
+        done(this.activeBufferId === expectedBufferId && this.editor.view.state.doc === prompted && !this.saveInFlight));
       qs(modal.box, '#uc-save').addEventListener('click', async () => {
         if (this.activeBufferId !== expectedBufferId) {
           if (!this.openBuffers.some((b) => b.id === expectedBufferId)) { done(false); return; }
@@ -1627,7 +1729,7 @@ class TeXEditorApp {
     await this.captureWorkspaceStateNow(true);
     if (this.beamerCtrl?.isActive()) await this.setBeamerMode(false);
     if (!showWelcome) { this.syncActiveBufferMeta(true); const next = this.createEmptyBufferEntry(); this.openBuffers.push(next); this.activeBufferId = next.id; }
-    else if (curBuf) { if (!(await this.confirmDiscardDirtyIfNeeded())) return; curBuf.filePath = ''; curBuf.stateSnap = null; }
+    else if (curBuf) { if (!(await this.confirmDiscardDirtyIfNeeded())) return; curBuf.filePath = ''; curBuf.stateSnap = null; curBuf.recoveredName = undefined; }
     this.docGeneration++;
     if (bridge.isNative) bridge.invoke('file.watch', { path: '' }).catch(() => {});
     Object.assign(this, {
@@ -1800,6 +1902,7 @@ class TeXEditorApp {
       else { this.hideWelcome(); this.editor.focus(); }
       return true;
     }
+    if (opts?.forceReload && this.saveInFlight) return false;
     if (existing && opts?.forceReload) {
       if (existing.id !== this.activeBufferId) await this.switchToBuffer(existing.id);
       if (existing.id !== this.activeBufferId) return false;
@@ -1812,7 +1915,7 @@ class TeXEditorApp {
       if (this.currentFilePath && this.currentFilePath.toLowerCase() !== filePath.toLowerCase()) { await this.captureWorkspaceStateNow(true); if (gen !== this.docGeneration) return false; }
       const res = await bridge.invoke<PreloadedDoc>('file.read', { path: filePath });
       if (gen !== this.docGeneration) return false;
-      if (opts?.forceReload && reloadDoc !== this.editor.view.state.doc) {
+      if (opts?.forceReload && (this.saveInFlight || reloadDoc !== this.editor.view.state.doc)) {
         this.showToast(this.lang === 'en' ? 'Reload stopped because the document changed' : '文档已有新改动，已取消重新加载');
         return false;
       }
@@ -1853,13 +1956,15 @@ class TeXEditorApp {
   private async saveCurrentFileDetailed(silent = false, saveAs = false) {
     this.beamerCtrl?.commitNotesDraftIfNeeded();
     const docGen = this.docGeneration, savedVersion = this.editor.getDocVersion(), path = this.currentFilePath;
-    const doc = this.editor.view.state.doc, previous = this.saveInFlight;
+    const doc = this.editor.view.state.doc, previous = this.saveInFlight, buffer = this.getActiveBuffer();
     // Capture the requested text now, but use the SHA returned by the preceding
     // write. A queued save must never follow the user into another tab.
     const write = async () => {
       if (previous) await previous;
-      if (!bridge.isNative || docGen !== this.docGeneration || path !== this.currentFilePath) return false;
-      return saveAs || !path ? this.writeFileAs(doc) : this.writeCurrentFile(doc);
+      if (!bridge.isNative || !buffer || !this.openBuffers.includes(buffer)) return false;
+      if (saveAs || !path) return docGen === this.docGeneration && path === this.currentFilePath ? this.writeFileAs(doc) : false;
+      if (buffer.filePath !== path) return false;
+      return this.writeCurrentFile(doc, buffer);
     };
     const job = write().catch((e) => {
       this.showToast(tr(this.lang, 'toastSaveErr', { err: e.message || e }));
@@ -1883,28 +1988,36 @@ class TeXEditorApp {
   async saveCurrentFile(silent = false): Promise<boolean> { return (await this.saveCurrentFileDetailed(silent)).ok; }
   async saveFileAs(): Promise<boolean> { return (await this.saveCurrentFileDetailed(false, true)).ok; }
 
-  private async writeCurrentFile(doc: Text): Promise<boolean> {
-    const gen = this.docGeneration, path = this.currentFilePath, buffer = this.getActiveBuffer();
-    const expectedSha256 = this.lastKnownSha256 || '__ABSENT__';
+  private async writeCurrentFile(doc: Text, buffer = this.getActiveBuffer()): Promise<boolean> {
+    if (!buffer?.filePath) return false;
+    const path = buffer.filePath;
+    const active = () => buffer.id === this.activeBufferId && path === this.currentFilePath;
+    const baseline = () => (active() ? this.lastKnownSha256 : buffer.lastKnownSha256) || '__ABSENT__';
+    const expectedSha256 = baseline();
     const res = await bridge.invoke<{ ok: boolean; conflict?: boolean; sha256?: string; stat?: { mtimeMs?: number } }>('file.write', {
-      path, content: doc.toString(), expectedSha256, preserveBom: this.lastKnownHasBom,
+      path, content: doc.toString(), expectedSha256, preserveBom: active() ? this.lastKnownHasBom : buffer.lastKnownHasBom,
     });
-    if (gen !== this.docGeneration || path !== this.currentFilePath) {
-      if (res.ok && res.sha256 && buffer?.stateSnap && buffer.filePath === path && buffer.lastKnownSha256 === expectedSha256) {
-        buffer.stateSnap.savedDoc = doc;
-        buffer.lastKnownSha256 = res.sha256;
-        buffer.lastKnownMtime = res.stat?.mtimeMs || Date.now();
-        buffer.dirtyExtState = null;
-        this.renderBufferTabs();
-      } else if (path === this.currentFilePath) this.pendingExternalRecheck = true;
-      return false;
-    }
     if (res.conflict) {
-      this.pendingExternalRecheck = true;
+      if (active()) this.pendingExternalRecheck = true;
       this.showToast(this.lang === 'en' ? 'File changed on disk before save — review external changes first' : '保存前检测到磁盘文件已被外部修改，请先审核合并');
       return false;
     }
     if (!res.ok || !res.sha256) throw new Error(this.lang === 'en' ? 'Write not confirmed' : '未确认文件已写入');
+    if (path !== buffer.filePath || baseline() !== expectedSha256) {
+      if (active()) this.pendingExternalRecheck = true;
+      return false;
+    }
+    if (!active()) {
+      if (!buffer.stateSnap) return false;
+      buffer.stateSnap.savedDoc = doc;
+      buffer.lastKnownSha256 = res.sha256;
+      buffer.lastKnownMtime = res.stat?.mtimeMs || Date.now();
+      buffer.dirtyExtState = null;
+      const current = buffer.stateSnap.state.doc;
+      this.recovery?.stage(buffer.draftKey, this.getBufferDisplayName(buffer).base, current.eq(doc) ? null : current);
+      this.renderBufferTabs();
+      return true;
+    }
     this.lastKnownMtime = res.stat?.mtimeMs || Date.now(); this.lastKnownSha256 = res.sha256;
     this.editor.markSaved(doc);
     this.dirtyExtState = null; this.renderExternalBanner(); this.syncActiveBufferMeta(false);
@@ -1914,31 +2027,20 @@ class TeXEditorApp {
 
   private async writeFileAs(doc: Text): Promise<boolean> {
     const startGen = this.docGeneration, prevPath = this.currentFilePath;
-    const picked = await bridge.invoke<{ path: string }>('file.saveDialog', { defaultName: this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex' : 'untitled.tex' });
+    const picked = await bridge.invoke<{ path: string }>('file.saveDialog', { defaultName: this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex' : this.getActiveBuffer()?.recoveredName || 'untitled.tex' });
     if (!picked.path || startGen !== this.docGeneration) return false;
     if (prevPath && this.normDirKey(picked.path) === this.normDirKey(prevPath)) return this.writeCurrentFile(doc);
-    const conflictBuf = this.openBuffers.find((b) => b.id !== this.activeBufferId && b.filePath.toLowerCase() === picked.path.toLowerCase());
-    if (conflictBuf && this.isBufferDirty(conflictBuf) && !this.verifyMode) {
-      const en = this.lang === 'en', cname = escHtml(this.getBufferDisplayName(conflictBuf).base);
-      const allowOverwrite = await new Promise<boolean>((resolve) => {
-        let settled = false;
-        const done = (v: boolean) => { if (!settled) { settled = true; modal.close(); resolve(v); } };
-        const modal = mountModal({
-          boxStyle: 'width:400px;height:auto;max-height:220px',
-          onClose: () => { if (!settled) { settled = true; resolve(false); } },
-          html: `<div class="wb-header"><strong class="wb-header-title">${en ? 'Overwrite Open Tab' : '覆盖已打开标签'}</strong></div>
-            <div style="padding:16px 18px;font-size:13px;line-height:1.55;color:var(--ink-secondary)">${en ? `"${cname}" is already open with unsaved edits. Overwrite it?` : `“${cname}”已在另一个标签页打开且有未保存修改，确定覆盖？`}</div>
-            <div class="workbench-foot" style="justify-content:flex-end;gap:8px"><button type="button" class="btn-subtle" id="ov-cancel">${en ? 'Cancel' : '取消'}</button><button type="button" class="btn-save" id="ov-ok">${en ? 'Overwrite' : '覆盖'}</button></div>`,
-        });
-        qs(modal.box, '#ov-cancel').addEventListener('click', () => done(false));
-        qs(modal.box, '#ov-ok').addEventListener('click', () => done(true));
-      });
-      if (!allowOverwrite || startGen !== this.docGeneration) return false;
-    }
+    const blocked = (path: string): boolean => {
+      if (!this.openBuffers.some(b => b.id !== this.activeBufferId && b.filePath && this.normDirKey(b.filePath) === this.normDirKey(path))) return false;
+      this.showToast(this.lang === 'en' ? 'Destination is open in another tab — choose a different name' : '目标文件已在另一个标签页打开，请换个文件名');
+      return true;
+    };
+    if (blocked(picked.path)) return false;
     try {
       const snapshot = doc.toString();
       const existingRd = await bridge.invoke<PreloadedDoc>('file.read', { path: picked.path }).catch(() => null);
       if (startGen !== this.docGeneration) return false;
+      if (blocked(existingRd?.path || picked.path)) return false;
       if (prevPath && existingRd?.path && this.normDirKey(existingRd.path) === this.normDirKey(prevPath)) return this.writeCurrentFile(doc);
       const wr = await bridge.invoke<{ ok: boolean; conflict?: boolean; sha256?: string; stat?: { mtimeMs?: number } }>('file.write', {
         path: picked.path, content: snapshot, expectedSha256: existingRd?.sha256 || '__ABSENT__', preserveBom: this.lastKnownHasBom,
@@ -1953,7 +2055,7 @@ class TeXEditorApp {
       this.lastKnownMtime = wr.stat?.mtimeMs || Date.now(); this.lastKnownSha256 = wr.sha256;
       this.lastExternalSyncSnapshot = null; this.statusDiffBtn.style.display = 'none';
       this.editor.markSaved(doc); this.activeConflictBanner = null; this.renderExternalBanner();
-      this.openBuffers = this.openBuffers.filter((b) => b.id === this.activeBufferId || b.filePath.toLowerCase() !== picked.path.toLowerCase());
+
       this.syncActiveBufferMeta(false); this.renderBufferTabs(); this.updateTitleUi();
       const newDir = this.getDocDir();
       const dbx = await bridge.invoke<SyncFolderInfo>('file.isDropboxPath', { path: picked.path, customDirs: this.settings.syncCustomDirs || [] }).catch(() => ({ isDropbox: false, isSync: false, provider: '', rootDir: '' }));
@@ -3602,33 +3704,77 @@ class TeXEditorApp {
   }
 
   public clearExternalCaches(): void {
+    this.analysisEpoch++;
+    this.lastAnalysis = undefined;
     this.externalReadCache.clear();
     this.bibEntriesCache.clear();
     this.lastBibTexts = [];
   }
 
   public async refreshArticleAndSymbols(): Promise<void> {
+    const epoch = ++this.analysisEpoch;
     const snapBufId = this.activeBufferId, snapGen = this.docGeneration, snapVer = this.editor.getDocVersion();
-    const snapPath = this.currentFilePath, text = this.editor.getText();
-    const snapEntries = this.projectEntries.slice();
-    const isStale = () => this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || this.editor.getDocVersion() !== snapVer;
+    const snapPath = this.currentFilePath, doc = this.editor.view.state.doc, lang = this.lang;
+    const bibFiles = this.projectEntries.filter((e) => e.fullPath.toLowerCase().endsWith('.bib'));
+    const bibPaths = bibFiles.map(e => e.fullPath);
+    const isStale = () => epoch !== this.analysisEpoch || this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || this.editor.getDocVersion() !== snapVer || lang !== this.lang;
     const [{ analyzeArticleStructure }, { extractProjectMacros }] = await Promise.all([import('./features/article/articleManager'), import('./editor/macroExtractor')]);
     if (isStale()) return;
     const inFlightRead = new Map<string, Promise<string | null>>();
+    type FileStat = { exists: boolean; mtimeMs?: number; size?: number };
+    const warmStats = new Map<string, FileStat>();
+    const prior = this.lastAnalysis;
+    const paths = prior?.root === snapPath ? prior.paths : [];
+    if (bridge.isNative && paths.length > 1) {
+      const stats = await bridge.invoke<FileStat[]>('file.statMany', { paths }).catch(() => []);
+      if (isStale()) return;
+      stats.forEach((st, i) => warmStats.set(paths[i], st));
+      // Reuse the parsed tree only if every dependency was checked on this
+      // pass, including the project's bibliography. No timed freshness window.
+      if (prior?.complete && this.lastAnalysis === prior && prior.doc === doc && prior.generation === snapGen &&
+          prior.lang === lang && prior.completionMode === this.settings.completionMode &&
+          prior.bibPaths.length === bibPaths.length && bibPaths.every((p, i) => p === prior.bibPaths[i]) &&
+          paths.every(p => {
+            const stat = warmStats.get(p), cached = this.externalReadCache.get(p);
+            return stat?.exists && cached && stat.mtimeMs === cached.mtimeMs && stat.size === cached.size;
+          })) {
+        this.renderSidebar();
+        return;
+      }
+    }
+    // An interrupted rescan may update only a subset of the cached files.
+    if (prior) prior.complete = false;
+    const text = doc.toString();
     const readCached = (p: string): Promise<string | null> => {
+      if (isStale()) return Promise.resolve(null);
       const k = p.toLowerCase();
       const pending = inFlightRead.get(k);
       if (pending) return pending;
       const prev = this.externalReadCache.get(k);
       const job = (async () => {
         if (!bridge.isNative) return null;
-        const st = await bridge.invoke<{ exists: boolean; mtimeMs?: number; size?: number }>('file.stat', { path: p }).catch(() => ({ exists: false, mtimeMs: 0, size: 0 }));
+        const st = warmStats.get(k) ?? await bridge.invoke<FileStat>('file.stat', { path: p }).catch(() => null);
+        if (isStale()) return null;
         if (!st?.exists) { this.externalReadCache.delete(k); this.bibEntriesCache.delete(k); return null; }
         const mtimeMs = st.mtimeMs || 0, size = st.size || 0;
-        if (prev && prev.mtimeMs === mtimeMs && prev.size === size) return prev.content;
+        if (prev && prev.mtimeMs === mtimeMs && prev.size === size) {
+          this.externalReadCache.delete(k);
+          this.externalReadCache.set(k, prev);
+          return prev.content;
+        }
         const c = (await bridge.invoke<{ content: string }>('file.read', { path: p }).catch(() => null))?.content ?? null;
-        if (c === null) return null;
-        if (this.externalReadCache.size > 96) { this.externalReadCache.clear(); this.bibEntriesCache.clear(); }
+        if (isStale()) return null;
+        this.externalReadCache.delete(k);
+        this.bibEntriesCache.delete(k);
+        if (c === null || c.length > 16_000_000) return c;
+        let units = c.length;
+        for (const item of this.externalReadCache.values()) units += item.content.length;
+        for (const [old, item] of this.externalReadCache) {
+          if (this.externalReadCache.size < 96 && units <= 16_000_000) break;
+          units -= item.content.length;
+          this.externalReadCache.delete(old);
+          this.bibEntriesCache.delete(old);
+        }
         this.externalReadCache.set(k, { mtimeMs, size, content: c });
         return c;
       })();
@@ -3637,7 +3783,6 @@ class TeXEditorApp {
     };
     const nextStruct = await analyzeArticleStructure(snapPath, text, readCached);
     if (isStale()) return;
-    const bibFiles = snapEntries.filter((e) => e.fullPath.toLowerCase().endsWith('.bib'));
     const bibTexts: string[] = [];
     const parsedBibAll: BibPeekEntry[] = [];
     const bibContents = await Promise.all(bibFiles.map((e) => readCached(e.fullPath)));
@@ -3659,6 +3804,10 @@ class TeXEditorApp {
     }
     const macros = await extractProjectMacros(text, snapPath, readCached);
     if (isStale()) return;
+    this.lastAnalysis = {
+      root: snapPath, paths: [...inFlightRead.keys()].slice(0, 96), generation: snapGen, doc, lang,
+      bibPaths, complete: inFlightRead.size <= 96, completionMode: this.settings.completionMode,
+    };
     this.articleStruct = nextStruct;
     this.cachedBibEntries = parsedBibAll;
     this.lastBibTexts = bibTexts;

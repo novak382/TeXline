@@ -33,7 +33,7 @@ import type { Lang } from '../ui/i18n';
 export interface OutlineHeading { title: string; level: 1 | 2 | 3; line: number; endLine: number; cmd?: string; starred?: boolean; isPreamble?: boolean; }
 export interface LabelAnchor { name: string; line: number; }
 export interface CursorStats { line: number; totalLines: number; col: number; selectedChars: number; selectedLines: number; }
-export interface EditorBufferSnapshot { state: EditorState; currentVersion: number; savedDoc: Text; scrollTop: number; scopeRange: { fromLine: number; toLine: number } | null; }
+export interface EditorBufferSnapshot { state: EditorState; currentVersion: number; savedDoc: Text | null; scrollTop: number; scopeRange: { fromLine: number; toLine: number } | null; }
 export interface EditorCallbacks {
   onDocChange: (dirty: boolean) => void;
   onSavePointChange: (dirty: boolean) => void;
@@ -362,7 +362,7 @@ export class LatexEditorController {
   private currentScopeRange: { fromLine: number; toLine: number } | null = null;
   // Versions guard asynchronous work. Undo creates a new version even when it
   // restores the exact saved text, so keep the immutable CodeMirror save point.
-  private savedDoc: Text;
+  private savedDoc: Text | null;
   private currentVersion = 0;
   private pulseTimer: number | null = null;
   private outlineTimer: number | null = null;
@@ -412,6 +412,7 @@ export class LatexEditorController {
 
     const domHandlers = EditorView.domEventHandlers({
       keydown: (ev, view) => {
+        if (ev.isComposing || ev.keyCode === 229 || view.composing) return false;
         if (this.completion?.handleKeyDown(ev)) return true;
         if (this.currentScopeRange && (ev.ctrlKey || ev.metaKey)) {
           const doc = view.state.doc;
@@ -544,6 +545,7 @@ export class LatexEditorController {
   }
 
   restoreBufferState(snap: EditorBufferSnapshot): void {
+    this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
     if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
@@ -555,15 +557,16 @@ export class LatexEditorController {
     window.requestAnimationFrame(() => { if (this.view.state.doc === snap.state.doc) this.setScrollTop(snap.scrollTop); });
   }
 
-  resetDocument(text: string, foldPreamble = false): void {
+  resetDocument(text: string, foldPreamble = false, recovered = false): void {
+    this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
     if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
     this.currentScopeRange = null; this.currentVersion = 0;
     this.view.setState(EditorState.create({ doc: text, extensions: this.baseExtensions }));
-    this.savedDoc = this.view.state.doc;
+    this.savedDoc = recovered ? null : this.view.state.doc;
     this.reapplyCompartments([setPreambleFoldedEffect.of(foldPreamble), setDiagnosticsEffect.of([])]);
-    this.callbacks.onDocChange(false);
+    this.callbacks.onDocChange(recovered);
     this.refreshOutlineNow();
   }
 
@@ -582,7 +585,7 @@ export class LatexEditorController {
     this.callbacks.onSavePointChange(this.isDirty());
   }
   getDocVersion(): number { return this.currentVersion; }
-  isDirty(): boolean { return !this.view.state.doc.eq(this.savedDoc); }
+  isDirty(): boolean { return !this.savedDoc || !this.view.state.doc.eq(this.savedDoc); }
 
   setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? lineNumbers() : []) }); }
   setWordWrap(v: boolean): void { this.wordWrapEnabled = v; this.view.dispatch({ effects: this.wrapComp.reconfigure(v ? EditorView.lineWrapping : []) }); }
