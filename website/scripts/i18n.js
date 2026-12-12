@@ -1,20 +1,33 @@
-export const COPY = {
+var COPY = {
   en: {
-    metaTitle: 'TeXline — LaTeX, with room to think',
+    metaTitle: 'TeXline — A LaTeX editor for the AI era',
     metaDesc:
-      'A quiet Windows workspace for LaTeX. Dual windows or twin floating pages, inline AI review, clean cloud sync, and Focus Mode.',
+      'Write LaTeX on Windows. Review AI edits in your source, accept or reject each change, and check the typeset PDF alongside it.',
     skip: 'Skip to content',
     navFeatures: 'Features',
     navFocus: 'Focus',
     navThemes: 'Themes',
     navDownload: 'Download',
 
-    heroTitle1: 'LaTeX, with',
-    heroTitle2: 'room to think.',
+    heroTitle1: 'LaTeX for',
+    heroTitle2: 'the AI era.',
+    heroLead: 'Review AI edits in your source. Check the PDF as you go.',
+    reviewTitle: 'AI suggestion',
+    reviewTools: 'Connect Codex CLI, Claude Code, Gemini CLI or an OpenAI-compatible API. For local models, use Ollama.',
+    reviewBefore: 'denotes the undirected edge count.',
+    reviewAfter: 'counts the undirected edges.',
+    reject: 'Reject',
+    accept: 'Accept',
+    rejected: 'Rejected',
+    accepted: 'Accepted',
+    replay: 'Try again',
     heroCta: 'Download for Windows',
-    heroMeta: 'Windows 10/11 x64 · Free & open source',
+    workspace: 'LaTeX source beside its typeset page, with an equation preview',
+    watchDemo: 'See AI review',
+    closeDemo: 'Close demo',
+    heroMeta: 'Windows 10/11 x64 · Free · 7.76 MB',
 
-    tabAi: 'AI',
+    tabAi: 'AI review',
     tabSync: 'Sync',
     tabTables: 'Tables',
     tabBeamer: 'Beamer',
@@ -25,7 +38,7 @@ export const COPY = {
     palTitle: 'Six themes.',
 
     dlTitle: 'Download TeXline.',
-    dlPrimary: 'Download portable ZIP',
+    dlPrimary: 'Portable ZIP · 7.76 MB',
     dlReleaseLink: 'Release & SHA-256',
     dlGithubLink: 'GitHub',
     dlMediaLink: 'Credits',
@@ -37,21 +50,34 @@ export const COPY = {
   },
 
   zh: {
-    metaTitle: 'TeXline — 安静专注的 LaTeX 写作空间',
+    metaTitle: 'TeXline — AI 时代的 LaTeX 编辑器',
     metaDesc:
-      '面向论文与 Beamer 讲稿的本地 Windows LaTeX 编辑器。独立双窗或对称双纸页、AI 行内修订、干净的云端同步与专注模式。',
+      '在 Windows 上用 LaTeX 写论文。让 AI 润色段落，在源码中逐处接受或拒绝修改，对照 PDF 定稿。文件保存在本机。',
     skip: '跳至正文',
     navFeatures: '功能',
     navFocus: '专注',
     navThemes: '主题',
     navDownload: '下载',
 
-    heroTitle1: '安静写作',
-    heroTitle2: '专注每一行 LaTeX',
+    heroTitle1: 'AI 时代的',
+    heroTitle2: 'LaTeX 编辑器',
+    heroLead: '在源码里逐处审阅 AI 的修改，对照 PDF 定稿',
+    reviewTitle: 'AI 修改建议',
+    reviewTools: '可接入 Codex CLI、Claude Code、Gemini CLI 或兼容 OpenAI 的接口，也能用 Ollama 在本机运行模型',
+    reviewBefore: '表示图中无向边的数量。',
+    reviewAfter: '表示无向边数。',
+    reject: '拒绝',
+    accept: '接受',
+    rejected: '已拒绝',
+    accepted: '已接受',
+    replay: '再试一次',
     heroCta: '下载 Windows 版',
-    heroMeta: 'Windows 10/11 x64 · 免费开源',
+    workspace: 'LaTeX 源码与排版结果并排显示，鼠标悬停时预览引用的公式',
+    watchDemo: '看 AI 改稿演示',
+    closeDemo: '关闭演示',
+    heroMeta: 'Windows 10/11 x64 · 免费 · 7.76 MB',
 
-    tabAi: 'AI 助手',
+    tabAi: 'AI 改稿',
     tabSync: '同步',
     tabTables: '表格与图',
     tabBeamer: 'Beamer',
@@ -62,7 +88,7 @@ export const COPY = {
     palTitle: '六套主题',
 
     dlTitle: '下载 TeXline',
-    dlPrimary: '下载 Windows 便携版',
+    dlPrimary: '下载便携版 · 7.76 MB',
     dlReleaseLink: '版本与校验',
     dlGithubLink: 'GitHub',
     dlMediaLink: '致谢',
@@ -74,15 +100,15 @@ export const COPY = {
   },
 };
 
-export const THEATRE_SCENES = [
+var THEATRE_SCENES = [
   {
     id: 'ai',
     chapter: 'ai',
     glow: 'rgba(37, 99, 235, 0.085)',
-    titleEn: 'AI edits inline.',
-    titleZh: 'AI 行内修订',
-    bodyEn: 'Review every change before it touches your file.',
-    bodyZh: '每处修改逐条确认，不悄悄动你的原稿',
+    titleEn: 'Review each suggestion.',
+    titleZh: '逐处审阅 AI 的修改',
+    bodyEn: 'Ask your assistant to revise a passage. Accept or reject each edit in place.',
+    bodyZh: '选中一段文字交给 AI 润色，在原文旁逐处接受或拒绝',
   },
   {
     id: 'sync',
@@ -122,7 +148,7 @@ export const THEATRE_SCENES = [
   },
 ];
 
-export const PALETTES = [
+var PALETTES = [
   { id: 'light-classic', nameEn: 'Cool Silver', nameZh: '冷白极简', isDark: false, bg: '#ffffff', chrome: '#f7f8fa', accent: '#2563eb', ink: '#0d0f12', glow: 'rgba(37, 99, 235, 0.08)' },
   { id: 'paper-sepia', nameEn: 'Archival Paper', nameZh: '典藏手稿纸', isDark: false, bg: '#f7f3ea', chrome: '#f0eadc', accent: '#9a5b25', ink: '#231e18', glow: 'rgba(154, 91, 37, 0.10)' },
   { id: 'dark-obsidian', nameEn: 'Obsidian Dark', nameZh: '冷调暗色', isDark: true, bg: '#111317', chrome: '#16191f', accent: '#60a5fa', ink: '#e6ebf2', glow: 'rgba(96, 165, 250, 0.12)' },

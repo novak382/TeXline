@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "releaseDate": "2026-12-12",
   "platform": "Windows 10 / 11 x64",
-  "runtimeFootprint": "~11.5 MB",
+  "runtimeFootprint": "15.76 MB",
   "exeSizeBytes": 5812101,
   "exeSizeLabel": "5.8 MB",
   "githubRepo": "https://github.com/novak382/TeXline",
@@ -14,21 +14,47 @@
       "labelZh": "便携版 ZIP",
       "filename": "TeXline-2.0.0-Portable-x64.zip",
       "url": "/downloads/TeXline-2.0.0-Portable-x64.zip",
-      "size": "26.5 MB",
-      "sha256": "DA8B48BFA316D845207306DA89B53C40AA59147EC4E16EB33127ACDCBEE81BCD"
+      "size": "7.76 MB",
+      "sha256": "66A737C20A78C9C48F56759BF6CFCDB486A2658132A2928A4715C731F1BDE59F"
     },
     "coreBinary": {
       "filename": "TeXline.exe (v2.0.0 native host)",
       "size": "5,812,101 bytes",
-      "sha256": "122F5A6A2CE6D7CBC86F21A066DBC5EF0C0A6CB40A81F6BC872CDC3516948683"
+      "sha256": "002F73DAF7FBBB2396C824D4661CB84092E67ECEA961F34FC8AF7C10A6F6D743"
+    },
+    "full": {
+      "labelEn": "Portable ZIP with offline videos",
+      "labelZh": "便携版 ZIP（含离线视频）",
+      "filename": "TeXline-2.0.0-Portable-x64-Full.zip",
+      "url": "https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip",
+      "size": "26.38 MB",
+      "sha256": "FB66B07CED301D775754B469C1F87EC2AF79D62F45E60E6D5C85576E12BFE6D3"
     }
   },
   "benchmarks": [
-    { "value": "3.7 ms", "key": "typing" },
-    { "value": "0.9 ms", "key": "math" },
-    { "value": "40.6 ms", "key": "pdfJump" },
-    { "value": "1.0 ms", "key": "sidebar" },
-    { "value": "21.1 ms", "key": "replace" },
-    { "value": "11.5 MB", "key": "footprint" }
+    {
+      "value": "3.7 ms",
+      "key": "typing"
+    },
+    {
+      "value": "0.9 ms",
+      "key": "math"
+    },
+    {
+      "value": "40.6 ms",
+      "key": "pdfJump"
+    },
+    {
+      "value": "1.0 ms",
+      "key": "sidebar"
+    },
+    {
+      "value": "21.1 ms",
+      "key": "replace"
+    },
+    {
+      "value": "15.76 MB",
+      "key": "footprint"
+    }
   ]
 }

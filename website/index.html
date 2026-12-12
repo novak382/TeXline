@@ -4,20 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <title>TeXline — LaTeX, with room to think</title>
-  <meta name="description" content="A quiet Windows workspace for LaTeX. Dual windows or twin floating pages, inline AI review, clean cloud sync, and Focus Mode.">
-  <meta property="og:title" content="TeXline — LaTeX, with room to think">
-  <meta property="og:description" content="Dual windows or twin floating pages, inline AI review, clean cloud sync, and Focus Mode.">
+  <title>TeXline — A LaTeX editor for the AI era</title>
+  <meta name="description" content="Write LaTeX on Windows. Review AI edits in your source, accept or reject each change, and check the typeset PDF alongside it.">
+  <meta property="og:title" content="TeXline — A LaTeX editor for the AI era">
+  <meta property="og:description" content="Review AI suggestions in your LaTeX source, one change at a time. Keep your files on your own PC.">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="https://texline.dev/assets/media/theme_light-classic_en.webp">
+  <meta property="og:image" content="https://texline.dev/assets/texline-review.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="TeXline showing an AI suggestion beside the LaTeX source">
+  <meta name="twitter:card" content="summary_large_image">
   <meta property="og:url" content="https://texline.dev/">
   <link rel="canonical" href="https://texline.dev/">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
   <link rel="stylesheet" href="styles/site.css">
-  <script type="module" src="scripts/site.js"></script>
+  <script defer src="scripts/i18n.js"></script>
+  <script defer src="scripts/boot.js"></script>
 </head>
 <body data-page="home">
   <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+  <div id="nav-origin" aria-hidden="true"></div>
   <div class="scroll-progress-rail" aria-hidden="true"><div class="scroll-progress-bar" id="scroll-progress-bar"></div></div>
 
   <!-- FLOATING SNELL LIQUID GLASS HEADER -->
@@ -33,7 +39,7 @@
         <a href="#features" data-i18n="navFeatures">Features</a>
         <a href="#focus" data-i18n="navFocus">Focus</a>
         <a href="#themes" data-i18n="navThemes">Themes</a>
-        <a href="#download" data-i18n="navDownload">Download</a>
+        <a href="https://github.com/novak382/TeXline" target="_blank" rel="noopener">GitHub<svg class="external" aria-hidden="true" viewBox="0 0 12 12"><path d="M2 10l8-8M3 2h7v7"/></svg></a>
       </div>
 
       <div class="nav-controls">
@@ -54,39 +60,227 @@
   </header>
 
   <main id="main">
-    <!-- BEAT 1: PURE HERO -->
+    <!-- TeXline workspace -->
     <section class="hero" id="top" aria-labelledby="hero-title">
-      <canvas class="hero-caustic-canvas" id="hero-caustic-canvas" aria-hidden="true"></canvas>
+      <div class="hero-light" aria-hidden="true"></div>
       <div class="wrap hero-inner">
         <div class="hero-copy">
           <h1 id="hero-title" class="hero-stagger" data-delay="1">
-            <span data-i18n="heroTitle1">LaTeX, with</span><br>
-            <span class="muted-line" data-i18n="heroTitle2">room to think.</span>
+            <span data-i18n="heroTitle1">LaTeX for</span><br>
+            <span class="hero-ending" data-i18n="heroTitle2">the AI era.</span>
           </h1>
+          <p class="hero-lead hero-stagger" data-delay="1" data-i18n="heroLead">Review AI edits in your source. Check the PDF as you go.</p>
           <div class="hero-actions hero-stagger" data-delay="2">
-            <a class="btn-primary btn-magnetic" href="#download" data-i18n="heroCta">Download for Windows</a>
-            <p class="hero-meta" data-i18n="heroMeta">Windows 10/11 x64 · Free &amp; open source</p>
+            <div class="hero-buttons">
+              <a class="btn-primary btn-magnetic" href="#download">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 0h7.4v7.4H0zM8.6 0H16v7.4H8.6zM0 8.6h7.4V16H0zm8.6 0H16V16H8.6z"/></svg>
+                <span data-i18n="heroCta">Download for Windows</span>
+              </a>
+              <a class="watch-demo" id="watch-demo" href="assets/media/demo_ai_en.mp4">
+                <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path fill="currentColor" d="M8 5.8v8.4l6.4-4.2z"/></svg>
+                <span data-i18n="watchDemo">See AI review</span>
+              </a>
+            </div>
+            <p class="hero-meta" data-i18n="heroMeta">Windows 10/11 x64 · Free · 7.76 MB</p>
           </div>
         </div>
       </div>
 
       <div class="wrap-wide hero-stage-outer hero-stagger" data-delay="3">
-        <div class="cinema-frame-shell" id="hero-cinema-shell">
-          <video id="hero-workspace-video" data-chapter-video="workspace" src="assets/media/demo_workspace_en.mp4" poster="assets/media/demo_workspace_en_poster.webp" width="1920" height="1080" autoplay muted playsinline loop preload="auto"></video>
+        <div class="cinema-frame-shell" id="hero-cinema-shell" data-review="pending">
+          <svg class="workspace" viewBox="0 0 1920 1080" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="workspace-title">
+            <title id="workspace-title" data-i18n="workspace">LaTeX source beside its typeset page, with an equation preview</title>
+            <defs>
+              <clipPath id="editor-clip"><rect x="177" y="140" width="775" height="824" rx="24"/></clipPath>
+              <image id="ihara" x="-305" y="-25" width="610" height="33" xlink:href="assets/ihara.svg"/>
+              <image id="spectral-bound" x="-210" y="-23" width="420" height="30" xlink:href="assets/spectral-bound.svg"/>
+              <g id="magnifier" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><circle r="8"/><path d="M6 6l7 7"/></g>
+              <path id="dots" stroke="currentColor" stroke-width="4" stroke-linecap="round" d="M0 0h.1m9 0h.1m9 0h.1"/>
+            </defs>
+            <rect x="158" y="62" width="1604" height="956" rx="29" fill="#edeff3" stroke="#c2c9d2" stroke-width="1.5"/>
+            <g stroke="#434d5b" fill="none" stroke-width="3.5" stroke-linejoin="round">
+              <rect x="189" y="90" width="22" height="19" rx="2"/><path d="M196 90v19M249 89h10l7 7v14h-17zM259 89v7h7"/>
+              <path d="M460 97l5 5 5-5M571 97l5 5 5-5M1589 100h12M1646 94h11v11h-11zM1703 94l11 11m0-11-11 11" stroke-width="2.4"/>
+              <path d="M495 85v30M1563 85v30" stroke="#cbd0d9" stroke-width="2"/>
+            </g>
+            <text x="282" y="107" class="ws-en">spectral_en.tex</text><text x="520" y="107" class="ws-en">Full</text>
+            <text x="282" y="107" class="ws-zh">spectral_zh.tex</text><text x="517" y="107" class="ws-zh">全文</text>
+            <use xlink:href="#magnifier" x="632" y="98"/><use xlink:href="#dots" x="1525" y="100"/>
+            <g fill="white" stroke="#d1d6de" stroke-width="1.5">
+              <rect x="1394" y="75" width="57" height="49" rx="24"/><rect x="1457" y="75" width="48" height="49" rx="13"/>
+              <rect x="176" y="139" width="777" height="826" rx="24"/><rect x="969" y="139" width="776" height="826" rx="24"/>
+            </g>
+            <path d="M1417 92v16l13-8z" fill="#111419"/>
+            <path d="M1470 90h21v19h-21zM1480 90v19m-7-13h4m-4 6h4" fill="none" stroke="#16191d" stroke-width="3"/>
+            <g clip-path="url(#editor-clip)">
+              <g class="ws-code ws-en" transform="translate(257 171)">
+                <g class="ws-gutter" transform="translate(-42 0)">
+                  <text>24</text><text y="246">25</text><text y="287">26</text><text y="328">27</text><text y="410">28</text>
+                  <text y="615">29</text><text y="656">30</text><text y="738">31</text><text y="779">32</text>
+                </g>
+                <text>where <tspan>$m = \frac{1}{2}\sum_{i=1}^n d_i$</tspan></text>
+                <rect class="ws-mark" x="-4" y="13" width="499" height="37" rx="4"/>
+                <text y="41"><tspan class="ws-original">denotes the undirected edge count.</tspan><tspan class="ws-revised">counts the undirected edges.</tspan> Under</text>
+                <text y="82">the inner product <tspan>$\ip{u}{v}$</tspan> and spectrum</text>
+                <text y="123"><tspan>$\Spec(B)$</tspan>, the operator isolates</text>
+                <text y="164">informative signal directions cleanly from</text>
+                <text y="205">high-degree hubs.</text>
+                <text y="287"><tspan class="ws-command">\section</tspan>{Spectral Radius Bound}</text>
+                <text y="328"><tspan class="ws-env">\begin{theorem}</tspan>[Bulk Spectral</text>
+                <text y="369">Bound]<tspan class="ws-ref">\label</tspan>{thm:spectral}</text>
+                <text y="410">Let <tspan>$\lambda_2(B)$</tspan> denote the second-</text>
+                <text y="451">largest eigenvalue of the non-backtracking</text>
+                <text y="492">matrix. Combining~<tspan class="ws-ref">\eqref</tspan>{eq:ihara} with</text>
+                <text y="533">concentration bounds yields, in the large-</text>
+                <text y="574">graph limit,</text>
+                <use xlink:href="#ws-align" y="615"/>
+              </g>
+              <g class="ws-code ws-zh" transform="translate(257 171)">
+                <g class="ws-gutter" transform="translate(-42 0)">
+                  <text>22</text><text y="82">23</text><text y="123">24</text><text y="287">25</text><text y="328">26</text>
+                  <text y="369">27</text><text y="410">28</text><text y="533">29</text><text y="574">30</text>
+                  <text y="656">31</text><text y="697">32</text><text y="738">33</text><text y="779">34</text>
+                </g>
+                <text x="30"><tspan>\det</tspan>(I - u B) = (1 - u^2)^{m-n}</text>
+                <text y="41"><tspan>\det\!\bigl</tspan>(I - u A + u^2 (D - I)<tspan>\bigr</tspan>),</text>
+                <text y="82"><tspan class="ws-env">\end{align}</tspan></text>
+                <rect class="ws-mark" x="-4" y="136" width="281" height="37" rx="4"/>
+                <text y="123">其中 <tspan>$m = \frac{1}{2}\sum_{i=1}^n d_i$</tspan></text>
+                <text y="164"><tspan class="ws-original">表示图中无向边的数量。</tspan><tspan class="ws-revised">表示无向边数。</tspan>在内积 <tspan>$\ip{u}{v}$</tspan> 与谱集</text>
+                <text y="205"><tspan>$\Spec(B)$</tspan> 下，<tspan>\kaishu</tspan> 楷体注释与<tspan>\heiti</tspan> 黑体强调</text>
+                <text y="246"><tspan>\songti</tspan> 严守原始 TeX 排印字体。</text>
+                <text y="328"><tspan class="ws-command">\section</tspan>{谱间隙估计与主要定理}</text>
+                <text y="369"><tspan class="ws-env">\begin{theorem}</tspan>[谱半径界]<tspan class="ws-ref">\label</tspan>{thm:spectral}</text>
+                <text y="410">设 <tspan>$\lambda_2(B)$</tspan> 为非回溯矩阵的第二大特征值，结</text>
+                <text y="451">合公式~<tspan class="ws-ref">\eqref</tspan>{eq:ihara} 与标准收敛分析，在大样本</text>
+                <text y="492">极限下有</text>
+                <use xlink:href="#ws-align" y="533"/>
+                <text y="779">在稀疏随机块模型中，非回溯算子的实特征值落在半径</text>
+              </g>
+              <defs>
+                <g id="ws-align" class="ws-code">
+                  <text><tspan class="ws-env">\begin{align}</tspan><tspan class="ws-ref">\label</tspan>{eq:bound}</text>
+                  <text x="30" y="41">|<tspan>\lambda</tspan>_2(B)| <tspan>\le \sqrt</tspan>{<tspan>\rho</tspan>(B)} +</text>
+                  <text y="82">o_{<tspan>\mathbb</tspan>{P}}(1), <tspan>\qquad \norm</tspan>{v} = 1.</text>
+                  <text y="123"><tspan class="ws-env">\end{align}</tspan></text>
+                  <text y="164"><tspan class="ws-env">\end{theorem}</tspan></text>
+                </g>
+              </defs>
+            </g>
+            <path d="M946 546v231M1738 152v592" stroke="#d6dae0" stroke-width="5" stroke-linecap="round"/>
+            <g class="ws-paper" transform="translate(1056 293)">
+              <g class="ws-en">
+                <g text-anchor="middle">
+                  <text x="296" font-size="22">Spectral Gap Analysis of Graph Laplacians and Non-Backtracking</text>
+                  <text x="296" y="27" font-size="22">Operators</text>
+                  <text x="296" y="66" font-size="16">Department of Statistics &amp; Applied Mathematics</text>
+                </g>
+                <text y="124" class="ws-section">1　 Setup and Core Identity</text>
+                <text y="153">Consider a sparse random graph with adjacency matrix A ∈ {0,1}ⁿˣⁿ and degree matrix D. For the</text>
+                <text y="173">normalized Laplacian L = I − D⁻¹ᐟ²AD⁻¹ᐟ², its non-backtracking matrix B satisfies the Ihara–Bass</text>
+                <text y="193">determinant identity:</text>
+                <text y="255">where m = ½ ∑ᵢ dᵢ <tspan class="ws-original">denotes the undirected edge count.</tspan><tspan class="ws-revised">counts the undirected edges.</tspan> Under the inner product ⟨u,v⟩ and spectrum</text>
+                <text y="275">Spec(B), the operator isolates informative signal directions cleanly from high-degree hubs.</text>
+                <text y="314" class="ws-section">2　 Spectral Radius Bound</text>
+                <text y="345"><tspan font-weight="bold">Theorem 1</tspan> (Bulk Spectral Bound). <tspan font-style="italic">Let λ₂(B) denote the second-largest eigenvalue of the non-</tspan></text>
+                <text y="365" font-style="italic">backtracking matrix. Combining (1) with concentration bounds yields, in the large-graph limit,</text>
+                <text y="430">In sparse stochastic block models, real informative eigenvalues of B escape outside the bulk disk</text>
+                <text y="450">of radius √ρ(B), enabling spectral recovery down to the information-theoretic threshold.</text>
+              </g>
+              <g class="ws-zh">
+                <text x="296" y="8" text-anchor="middle" font-size="22">谱图拉普拉斯算子与非回溯算子的谱间隙分析</text>
+                <text x="296" y="54" text-anchor="middle" font-size="16">TeXline 学术排版示例</text>
+                <text y="118" x="296" text-anchor="middle" class="ws-section">1　 问题设定与核心恒等式</text>
+                <text y="153" x="28">考虑具有邻接矩阵 A ∈ {0,1}ⁿˣⁿ 与度矩阵 D 的稀疏随机图。定义归一化拉普拉斯算子 L =</text>
+                <text y="177">I − D⁻¹ᐟ²AD⁻¹ᐟ²，其非回溯矩阵 B 满足如下 Ihara–Bass 恒等式:</text>
+                <text y="255">其中 m = ½ ∑ᵢ dᵢ <tspan class="ws-original">表示图中无向边的数量。</tspan><tspan class="ws-revised">表示无向边数。</tspan>在内积 ⟨u,v⟩ 与谱集 Spec(B) 下，楷体注释与黑体强调</text>
+                <text y="279">严守原始 TeX 排印字体。</text>
+                <text y="317" x="296" text-anchor="middle" class="ws-section">2　 谱间隙估计与主要定理</text>
+                <text y="347"><tspan font-weight="bold">定理 1</tspan>（谱半径界）. 设 λ₂(B) 为非回溯矩阵的第二大特征值，结合公式 (1) 与标准收敛分析，</text>
+                <text y="371">在大样本极限下有</text>
+                <text y="436" x="28">在稀疏随机块模型中，非回溯算子的实特征值落在半径 √ρ(B) 的圆盘之外，因此直接提取对应</text>
+                <text y="460">特征向量即可接近信息论检测阈值。</text>
+              </g>
+              <use xlink:href="#ihara" transform="translate(296 225) scale(.56)"/><text x="574" y="225">(1)</text>
+              <use xlink:href="#spectral-bound" transform="translate(296 400) scale(.6)"/><text x="574" y="400">(2)</text>
+            </g>
+            <g class="ws-status">
+              <rect x="1098" y="875" width="518" height="65" rx="33" fill="#fafbfd" stroke="#dce0e7"/>
+              <text x="1193" y="916" fill="#252933">1　/ 1</text><text x="1337" y="916" fill="#252933">70%</text>
+              <path d="M1135 901l-7 7 7 7m139-14 7 7-7 7M1309 895v25m98-25v25" stroke="#c4c9d1" stroke-width="2" fill="none"/>
+              <use xlink:href="#magnifier" x="1436" y="906"/><use xlink:href="#magnifier" x="1485" y="906"/>
+              <path d="M1481 906h8m-4-4v8M1527 898h10l6 6v13h-16zM1530 908h10m-10 4h6" stroke="currentColor" stroke-width="2" fill="none"/>
+              <use xlink:href="#dots" x="1573" y="907"/>
+              <text class="ws-en" x="183" y="1004">Ready</text><text class="ws-en" x="1478" y="1004">AI　　 Auto　　 Ln 28 / 36</text>
+              <text class="ws-zh" x="183" y="1004">就绪</text><text class="ws-zh" x="1478" y="1004">AI　　 自动　　 行 28 / 36</text>
+            </g>
+            <g class="ws-preview">
+              <rect x="656" y="414" width="674" height="166" rx="24" fill="#fcfdff" stroke="#cdd4df" stroke-width="1.5"/>
+              <text x="684" y="457" class="ws-en">Equation · eq:ihara</text>
+              <text x="684" y="457" class="ws-zh">公式 · eq:ihara</text>
+              <rect x="676" y="477" width="634" height="82" rx="16" fill="white" stroke="#dde2e9"/>
+              <use xlink:href="#ihara" x="993" y="528"/>
+            </g>
+            <g class="ws-loupe">
+              <rect x="1005" y="463" width="694" height="111" rx="24" fill="white" stroke="#c3d5f5" stroke-width="2"/>
+              <use xlink:href="#ihara" x="1352" y="527"/>
+            </g>
+            <g class="ws-pointer">
+              <path d="M0 0v32l8-7 6 13 6-3-6-13h11z" fill="#14161b" stroke="white" stroke-width="2"/>
+            </g>
+          </svg>
+          <section class="review-example" aria-labelledby="review-title" hidden>
+            <h2 id="review-title"><span data-i18n="reviewTitle">AI suggestion</span><span>1 / 1</span></h2>
+            <div class="review-lines">
+              <del data-i18n="reviewBefore">denotes the undirected edge count.</del>
+              <ins data-i18n="reviewAfter">counts the undirected edges.</ins>
+            </div>
+            <div class="review-actions">
+              <button type="button" data-choice="rejected" data-i18n="reject">Reject</button>
+              <button type="button" data-choice="accepted" data-i18n="accept">Accept</button>
+            </div>
+          </section>
+          <button class="review-replay" type="button" hidden>
+            <span class="review-accepted" data-i18n="accepted">Accepted</span>
+            <span class="review-rejected" data-i18n="rejected">Rejected</span>
+            <span data-i18n="replay">Try again</span>
+          </button>
           <div class="optical-rim-glint" aria-hidden="true"></div>
         </div>
+        <p class="review-tools" data-i18n="reviewTools">Connect Codex CLI, Claude Code, Gemini CLI or an OpenAI-compatible API. For local models, use Ollama.</p>
       </div>
     </section>
+
+    <dialog id="demo-dialog" aria-labelledby="watch-demo">
+      <button class="close-film" type="button" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l12 12M16 4 4 16"/></svg>
+      </button>
+      <video controls playsinline muted preload="none"></video>
+    </dialog>
 
     <!-- BEAT 2: 5-SCENE SPATIAL & OPTICAL THEATRE -->
     <section class="theatre-section" id="features" aria-label="Features">
       <div class="theatre-ambient" id="theatre-ambient" aria-hidden="true"></div>
       <div class="wrap-wide">
+        <div class="theatre-caption-bar" data-reveal>
+          <div class="theatre-caption-copy" id="theatre-caption-copy" aria-live="polite">
+            <h2 id="theatre-cap-title">Review each suggestion.</h2>
+            <p id="theatre-cap-body">Ask your assistant to revise a passage. Accept or reject each edit in place.</p>
+          </div>
+          <div class="theatre-arrows">
+            <button type="button" class="circle-nav-btn btn-magnetic" id="theatre-prev" aria-label="Previous">
+              <svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
+            </button>
+            <button type="button" class="circle-nav-btn btn-magnetic" id="theatre-next" aria-label="Next">
+              <svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+            </button>
+          </div>
+        </div>
         <div class="theatre-nav-row" data-reveal>
           <div class="glass-switcher glass-surface" data-glass="capsule">
             <div class="seg-track" id="theatre-seg" role="tablist" aria-label="Features">
               <div class="seg-thumb" aria-hidden="true"></div>
-              <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-i18n="tabAi">AI</button>
+              <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-i18n="tabAi">AI review</button>
               <button type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabSync">Sync</button>
               <button type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabTables">Tables</button>
               <button type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabBeamer">Beamer</button>
@@ -99,19 +293,19 @@
           <div class="theatre-deck-viewport">
             <div class="theatre-stage" id="theatre-stage">
               <div class="theatre-slide active">
-                <video data-chapter-video="ai" src="assets/media/demo_ai_en.mp4" poster="assets/media/demo_ai_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="metadata"></video>
+                <video data-chapter-video="ai" width="1920" height="1080" muted playsinline loop preload="none"></video>
               </div>
-              <div class="theatre-slide">
-                <video data-chapter-video="sync" src="assets/media/demo_sync_en.mp4" poster="assets/media/demo_sync_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              <div class="theatre-slide" hidden>
+                <video data-chapter-video="sync" width="1920" height="1080" muted playsinline loop preload="none"></video>
               </div>
-              <div class="theatre-slide">
-                <video data-chapter-video="tables" src="assets/media/demo_tables_en.mp4" poster="assets/media/demo_tables_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              <div class="theatre-slide" hidden>
+                <video data-chapter-video="tables" width="1920" height="1080" muted playsinline loop preload="none"></video>
               </div>
-              <div class="theatre-slide">
-                <video data-chapter-video="beamer" src="assets/media/demo_beamer_en.mp4" poster="assets/media/demo_beamer_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              <div class="theatre-slide" hidden>
+                <video data-chapter-video="beamer" width="1920" height="1080" muted playsinline loop preload="none"></video>
               </div>
-              <div class="theatre-slide">
-                <video data-chapter-video="workspace" src="assets/media/demo_workspace_en.mp4" poster="assets/media/demo_workspace_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="none"></video>
+              <div class="theatre-slide" hidden>
+                <video data-chapter-video="workspace" width="1920" height="1080" muted playsinline loop preload="none"></video>
               </div>
               <canvas class="theatre-refract-canvas" id="theatre-refract-canvas" aria-hidden="true"></canvas>
               <div class="theatre-progress-track" id="theatre-progress-track" role="slider" aria-label="Playback position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
@@ -120,21 +314,6 @@
                   <div class="theatre-progress-thumb" id="theatre-progress-thumb" aria-hidden="true"></div>
                 </div>
               </div>
-            </div>
-          </div>
-
-          <div class="theatre-caption-bar">
-            <div class="theatre-caption-copy" id="theatre-caption-copy">
-              <h2 id="theatre-cap-title"></h2>
-              <p id="theatre-cap-body"></p>
-            </div>
-            <div class="theatre-arrows">
-              <button type="button" class="circle-nav-btn btn-magnetic" id="theatre-prev" aria-label="Previous">
-                <svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
-              </button>
-              <button type="button" class="circle-nav-btn btn-magnetic" id="theatre-next" aria-label="Next">
-                <svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-              </button>
             </div>
           </div>
         </div>
@@ -148,7 +327,7 @@
 
         <div data-reveal>
           <div class="focus-frame" id="focus-frame">
-            <video id="focus-demo-video" data-chapter-video="focus" src="assets/media/demo_focus_en.mp4" poster="assets/media/demo_focus_en_poster.webp" width="1920" height="1080" muted playsinline loop preload="metadata"></video>
+            <video id="focus-demo-video" data-chapter-video="focus" width="1920" height="1080" muted playsinline loop preload="none"></video>
           </div>
         </div>
       </div>
@@ -158,11 +337,14 @@
     <section class="themes-band" id="themes" aria-labelledby="pal-title">
       <div class="themes-ambient" id="themes-ambient" aria-hidden="true"></div>
       <div class="wrap-wide">
-        <h2 class="band-title" id="pal-title" data-reveal data-i18n="palTitle">Six themes.</h2>
+        <div class="palette-header" data-reveal>
+          <h2 class="band-title" id="pal-title" data-i18n="palTitle">Six themes.</h2>
+          <div class="palette-row" id="palette-row" role="radiogroup" aria-label="Color themes"></div>
+        </div>
 
         <div class="theme-showcase-shell" id="theme-showcase-shell" data-reveal>
-          <img class="theme-shot active" id="theme-shot-a" src="assets/media/theme_light-classic_en.webp" alt="TeXline theme showcase" width="2240" height="1260">
-          <img class="theme-shot" id="theme-shot-b" src="assets/media/theme_light-classic_en.webp" alt="" aria-hidden="true" width="2240" height="1260">
+          <img class="theme-shot active" id="theme-shot-a" alt="TeXline theme showcase" width="2240" height="1260">
+          <img class="theme-shot" id="theme-shot-b" alt="" aria-hidden="true" width="2240" height="1260">
           <canvas class="theme-optical-canvas" id="theme-optical-canvas" aria-hidden="true"></canvas>
           <div class="theme-split-seam" id="theme-split-seam" role="slider" aria-label="Compare themes" aria-valuemin="0" aria-valuemax="100" aria-valuenow="34" tabindex="0">
             <span class="theme-split-grip" aria-hidden="true">
@@ -171,17 +353,19 @@
           </div>
           <div class="optical-rim-glint" aria-hidden="true"></div>
         </div>
-
-        <div class="palette-row" id="palette-row" role="radiogroup" aria-label="Color themes" data-reveal></div>
       </div>
     </section>
 
     <!-- BEAT 5: QUIET DOWNLOAD -->
     <section class="download-band" id="download" aria-labelledby="dl-title">
       <div class="wrap" data-reveal>
+        <img class="app-icon" src="assets/icon.svg" alt="" width="94" height="94">
         <h2 id="dl-title" data-i18n="dlTitle">Download TeXline.</h2>
         <div class="dl-btns">
-          <a class="btn-primary btn-magnetic" data-dl="portable" href="/downloads/TeXline-2.0.0-Portable-x64.zip" download data-i18n="dlPrimary">Download portable ZIP</a>
+          <a class="btn-primary btn-magnetic" data-dl="portable" href="/downloads/TeXline-2.0.0-Portable-x64.zip" download>
+            <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v11m-4-4 4 4 4-4M3 13v3a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 17 16v-3"/></svg>
+            <span data-i18n="dlPrimary">Portable ZIP · 7.76 MB</span>
+          </a>
         </div>
         <div class="dl-links">
           <a href="release.html" data-i18n="dlReleaseLink">Release &amp; SHA-256</a>

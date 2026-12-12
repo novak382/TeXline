@@ -1,4 +1,4 @@
-import { Spring1D, Spring2D, hexToRgb, lerpOklab } from "./springPhysics.js";
+import { Spring1D } from "./springPhysics.js";
 
 const unit = x => Math.max(0, Math.min(1, x));
 const noop = () => {};
@@ -30,45 +30,6 @@ void main() {
   vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
   v_uv = vec2(p.x, 1.0 - p.y);
   gl_Position = vec4(2.0 * p - 1.0, 0.0, 1.0);
-}`;
-
-const HERO = `#version 300 es
-precision highp float;
-in vec2 v_uv;
-out vec4 outColor;
-uniform vec3 u_bg;
-uniform vec3 u_accent;
-uniform vec2 u_pointer;
-uniform vec2 u_velocity;
-uniform float u_aspect;
-uniform float u_scroll;
-uniform float u_intensity;
-uniform float u_dark;
-uniform float u_time;
-void main() {
-  vec2 p = (v_uv - vec2(0.5, 0.36)) * vec2(u_aspect, 1.0);
-  vec2 drift = 0.055 * u_pointer + 0.008 * clamp(u_velocity, -2.0, 2.0);
-  vec2 q = p - drift;
-  float t = u_time * 0.16;
-  // Asymmetric dual-lens optical caustic envelope (no periodic zebra stripes)
-  vec2 c1 = q - vec2(0.26 * sin(t * 0.7), -0.08 + 0.06 * cos(t * 0.5) - 0.14 * u_scroll);
-  vec2 c2 = q + vec2(0.32 * cos(t * 0.6), 0.10 + 0.05 * sin(t * 0.8) + 0.10 * u_scroll);
-  float r1 = length(c1 * vec2(0.78, 1.18));
-  float r2 = length(c2 * vec2(0.92, 1.05));
-  float caustic1 = exp(-18.0 * pow(r1 - 0.46 - 0.05 * sin(atan(c1.y, c1.x) * 2.0 + t), 2.0));
-  float caustic2 = exp(-26.0 * pow(r2 - 0.54 + 0.04 * cos(atan(c2.y, c2.x) * 3.0 - t * 0.8), 2.0));
-  float glow = exp(-2.4 * dot(q, q));
-  // Soft radial edge mask so the hero bottom & sides blend 100% invisibly into --bg-canvas
-  float edgeFade = smoothstep(0.0, 0.22, v_uv.y) * smoothstep(1.0, 0.68, v_uv.y)
-                 * smoothstep(0.0, 0.16, v_uv.x) * smoothstep(1.0, 0.84, v_uv.x);
-  float ridge = (0.52 * caustic1 + 0.42 * caustic2) * edgeFade;
-  float halo = 0.34 * glow * edgeFade;
-  vec3 coolSilver = mix(vec3(0.76, 0.82, 0.92), u_accent, 0.46);
-  vec3 tint = mix(coolSilver, mix(vec3(0.42, 0.54, 0.78), u_accent, 0.55), u_dark);
-  float weight = clamp(u_intensity * (halo + 1.35 * ridge), 0.0, 0.32);
-  vec3 col = mix(u_bg, tint, weight);
-  col = mix(col, vec3(1.0), u_intensity * ridge * (0.28 - 0.14 * u_dark));
-  outColor = vec4(col, 1.0);
 }`;
 
 const GLASS = `
@@ -228,7 +189,7 @@ function link(gl, fragment) {
 }
 
 // Each canvas owns one context. Context-local handles are discarded together.
-function surface(canvas, fragment, names, cap, hooks) {
+function surface(canvas, fragment, names, hooks) {
   const win = canvas?.ownerDocument?.defaultView;
   if (!win || typeof win.requestAnimationFrame !== "function") return null;
   let gl;
@@ -309,7 +270,7 @@ function surface(canvas, fragment, names, cap, hooks) {
       last = null;
       return;
     }
-    const dpr = Math.min(cap, win.devicePixelRatio || 1, viewLimit[0]/cssW, viewLimit[1]/cssH);
+    const dpr = Math.min(win.devicePixelRatio || 1, viewLimit[0] / cssW, viewLimit[1] / cssH);
     const w = Math.max(1, Math.round(cssW * dpr));
     const h = Math.max(1, Math.round(cssH * dpr));
     if (canvas.width !== w) canvas.width = w;
@@ -335,8 +296,9 @@ function surface(canvas, fragment, names, cap, hooks) {
 
   function resize() {
     if (dead) return;
-    cssW = canvas.clientWidth;
-    cssH = canvas.clientHeight;
+    const rect = canvas.getBoundingClientRect();
+    cssW = rect.width;
+    cssH = rect.height;
     if (visible()) wake();
     else suspend();
   }
@@ -412,6 +374,7 @@ function surface(canvas, fragment, names, cap, hooks) {
     show() { canvas.style.opacity = "1"; },
     hide() { canvas.style.opacity = "0"; },
     setActive(value) {
+      if (Boolean(value) === active) return;
       active = Boolean(value);
       if (active) resize();
       else suspend();
@@ -425,103 +388,6 @@ function surface(canvas, fragment, names, cap, hooks) {
       drop(gl.isContextLost());
       canvas.style.opacity = originalOpacity;
     }
-  };
-}
-
-export function createHeroCausticField(canvas, {
-  bgHex = "#ffffff", accentHex = "#2563eb", isDark = false,
-  intensityLight = 0.085, intensityDark = 0.135
-} = {}) {
-  const pointer = new Spring2D({ stiffness: 120, damping: 23 });
-  const scroll = new Spring1D({ stiffness: 125, damping: 23 });
-  const mix = new Spring1D({ value: 1, stiffness: 110, damping: 22 });
-  let bg = hexToRgb(bgHex);
-  let accent = hexToRgb(accentHex);
-  let dark = Number(Boolean(isDark));
-  let bgStart = bg, bgEnd = bg, accentStart = accent, accentEnd = accent;
-  let darkStart = dark, darkEnd = dark;
-  let dead = false;
-
-  function colors() {
-    const t = unit(mix.value);
-    bg = lerpOklab(bgStart, bgEnd, t);
-    accent = lerpOklab(accentStart, accentEnd, t);
-    dark = darkStart + (darkEnd - darkStart) * t;
-  }
-
-  function preference(reduced) {
-    if (!reduced) return;
-    pointer.snap(0, 0);
-    scroll.snap(scroll.target);
-    mix.snap(1);
-    colors();
-  }
-
-  function draw(gl, u, dt, now, aspect) {
-    pointer.step(dt);
-    scroll.step(dt);
-    if (!mix.settled) {
-      mix.step(dt);
-      colors();
-    }
-    gl.uniform3fv(u.u_bg, bg);
-    gl.uniform3fv(u.u_accent, accent);
-    gl.uniform2f(u.u_pointer, pointer.x, pointer.y);
-    gl.uniform2f(u.u_velocity, pointer.vx, pointer.vy);
-    gl.uniform1f(u.u_aspect, aspect);
-    gl.uniform1f(u.u_scroll, scroll.value);
-    gl.uniform1f(u.u_dark, dark);
-    gl.uniform1f(u.u_intensity, intensityLight + (intensityDark-intensityLight)*dark);
-    gl.uniform1f(u.u_time, s.media.matches ? 0 : now * 0.001);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    s.show();
-    return !s.media.matches || !(pointer.settled && scroll.settled && mix.settled);
-  }
-
-  const s = surface(canvas, HERO,
-    "u_bg u_accent u_pointer u_velocity u_aspect u_scroll u_intensity u_dark u_time",
-    1.5, { draw, ready: () => true, preference });
-  if (!s) return { supported: false, setActive: noop, setPalette: noop, setScroll: noop, destroy: noop };
-
-  const region = canvas.parentElement || canvas;
-  region.addEventListener("pointermove", e => {
-    if (s.media.matches || !s.visible() || e.pointerType === "touch") return;
-    const r = region.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    pointer.setTarget(2*unit((e.clientX-r.left)/r.width)-1, 2*unit((e.clientY-r.top)/r.height)-1);
-    s.wake();
-  }, s.opts);
-  const center = () => { pointer.setTarget(0, 0); if (!pointer.settled) s.wake(); };
-  region.addEventListener("pointerleave", center, s.opts);
-  region.addEventListener("pointercancel", center, s.opts);
-  s.win.addEventListener("blur", center, s.opts);
-  s.wake();
-
-  return {
-    get supported() { return s.supported; },
-    setActive: s.setActive,
-    setScroll(t) {
-      if (dead || !Number.isFinite(t)) return;
-      if (s.media.matches) return;
-      scroll.setTarget(unit(t));
-      if (!scroll.settled) s.wake();
-    },
-    setPalette({ bgHex: b, accentHex: a, isDark: d } = {}) {
-      if (dead) return;
-      const nextBg = b === undefined ? bgEnd : hexToRgb(b);
-      const nextAccent = a === undefined ? accentEnd : hexToRgb(a);
-      bgStart = bg;
-      accentStart = accent;
-      darkStart = dark;
-      bgEnd = nextBg;
-      accentEnd = nextAccent;
-      darkEnd = d === undefined ? darkEnd : Number(Boolean(d));
-      mix.snap(0);
-      mix.setTarget(1);
-      preference(s.media.matches);
-      s.wake();
-    },
-    destroy() { dead = true; s.destroy(); }
   };
 }
 
@@ -622,7 +488,7 @@ export function createVideoRefractionBridge(canvas) {
 
   const s = surface(canvas, BRIDGE,
     "u_texFrom u_texTo u_fromAspect u_toAspect u_canvasAspect u_progress u_direction u_dark",
-    2, {
+    {
       ready: () => Boolean(task?.sources), draw, suspend: cancel,
       preference: reduced => { if (reduced) cancel(); }
     });
@@ -756,7 +622,7 @@ export function createThemeOpticalLens(canvas, { onTextureReady } = {}) {
 
   const s = surface(canvas, LENS,
     "u_texPrimary u_texPrev u_texCompare u_texAspect u_prevAspect u_compareAspect u_canvasAspect u_progress u_origin u_splitX u_splitAmount u_speed u_cssWidth u_pixelWidth",
-    2, {
+    {
       draw, ready: () => Boolean(primary), suspend,
       reset() { textures.clear(); notified = null; },
       preference(reduced) { if (reduced) suspend(); }

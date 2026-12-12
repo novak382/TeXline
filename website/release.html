@@ -9,7 +9,8 @@
   <link rel="canonical" href="https://texline.dev/release.html">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
   <link rel="stylesheet" href="styles/site.css">
-  <script type="module" src="scripts/site.js"></script>
+  <script defer src="scripts/i18n.js"></script>
+  <script defer src="scripts/boot.js"></script>
 </head>
 <body data-page="release">
   <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
@@ -51,9 +52,11 @@
         </header>
 
         <section class="doc-section" id="downloads">
-          <h2>Packages &amp; binary identity</h2>
-          <p><a href="/downloads/TeXline-2.0.0-Portable-x64.zip" data-dl="portable" download>Download the portable ZIP</a> (26.5 MB), extract it, and open <code>TeXline.exe</code> from the extracted folder.</p>
-          <p>ZIP SHA-256 <code>DA8B48BFA316D845207306DA89B53C40AA59147EC4E16EB33127ACDCBEE81BCD</code></p>
+          <h2>Download and verify</h2>
+          <p><a href="/downloads/TeXline-2.0.0-Portable-x64.zip" data-dl="portable" download>Download the portable ZIP</a> (7.76 MB), extract it, and open <code>TeXline.exe</code> from the extracted folder.</p>
+          <p>The standard ZIP includes illustrated instructions in English and Chinese. The <a href="https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip">full ZIP (26.38 MB)</a> adds 12 offline walkthrough videos. Both run the same editor.</p>
+          <p>Full ZIP SHA-256 <code>FB66B07CED301D775754B469C1F87EC2AF79D62F45E60E6D5C85576E12BFE6D3</code></p>
+          <p>Standard ZIP SHA-256 <code>66A737C20A78C9C48F56759BF6CFCDB486A2658132A2928A4715C731F1BDE59F</code></p>
           <p>This update protects edits made during saves and reloads. Undo and redo now track the saved text, and external changes stay with the correct tab.</p>
           <table class="release-table">
             <thead>
@@ -63,33 +66,32 @@
               <tr>
                 <td><code>TeXline.exe</code> (v2.0.0 native host)</td>
                 <td data-release-size>5,812,101 bytes</td>
-                <td><code id="release-core-sha" data-release-sha>122F5A6A2CE6D7CBC86F21A066DBC5EF0C0A6CB40A81F6BC872CDC3516948683</code></td>
+                <td><code id="release-core-sha" data-release-sha>002F73DAF7FBBB2396C824D4661CB84092E67ECEA961F34FC8AF7C10A6F6D743</code></td>
               </tr>
               <tr>
-                <td>Complete runtime (<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>)</td>
-                <td>34.5 MB</td>
-                <td>335 verified frontend/font/cmap assets</td>
+                <td>Extracted standard ZIP (<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>)</td>
+                <td>15.76 MB</td>
+                <td>323 assets in dist/</td>
               </tr>
             </tbody>
           </table>
           <div class="code-block">Get-FileHash .\TeXline.exe -Algorithm SHA256</div>
-          <p>Unsigned Windows release: Windows SmartScreen may show an unrecognized publisher prompt on first launch. Verify the SHA-256 checksum above before running.</p>
+          <p>This release is unsigned. Windows may show an unknown publisher warning. Verify the SHA-256 checksum above before running.</p>
         </section>
 
         <section class="doc-section">
           <h2>What is new in 2.0.0</h2>
           <ul>
-            <li><strong>Native Win32 C++20 + WebView2 architecture:</strong> Completely independent of Qt and TeXworks; ~11.5 MB full footprint with self-hosted Geist &amp; Geist Mono typography.</li>
-            <li><strong>Dual Windows &amp; Twin Floating Pages:</strong> Default independent Source and PDF windows with zero split-pane load, plus optional symmetric 50/50 floating folios with 14px corners and a floating Snell liquid glass PDF dock.</li>
-            <li><strong>Post-AI Authoring &amp; Zero-Polling Sync:</strong> Inline Track Changes for Codex, Claude, Gemini CLI, Ollama, and DPAPI-encrypted API providers; Win32 <code>ReadDirectoryChangesW</code> watcher and private off-folder cloud sync build caches for Dropbox / OneDrive / Syncthing.</li>
-            <li><strong>Book-Scale Performance:</strong> Verified on a 49,531-line / 8.18 MB book (3.7 ms typing p95, 0.9 ms inside math), 2,500-label virtual sidebar (1.0 ms), and 150-page compiled PDF (40.6 ms jump, 16-page GPU canvas cap).</li>
-            <li><strong>17 Modular Opt-In Extensions:</strong> Six curated appearance palettes + custom CSS injection, VS Code compatible snippet packs, cross-file label rename, arXiv clean bundler, SSH remote compilation, and unified <code>.patch</code> import.</li>
+            <li>Review suggestions from Codex CLI, Claude Code, Gemini CLI, Ollama or an OpenAI-compatible endpoint. Accept or reject individual edits in the source.</li>
+            <li>Compare edits from outside TeXline with your unsaved draft. If the file changes again while you review it, TeXline asks you to check the latest version.</li>
+            <li>Keep the source and PDF side by side or move them to separate displays. Press F11 to write with the controls tucked away.</li>
+            <li>Accepting or rejecting a suggestion now clears its markup. Undoing back to the saved text also clears the unsaved indicator.</li>
           </ul>
         </section>
 
         <section class="doc-section">
           <h2>Build from source</h2>
-          <div class="code-block">npm install &amp;&amp; npm run build<br>python build_native.py</div>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_portable.py</div>
           <p>Requires Node.js 20+ for the TypeScript + Vite frontend and WSL Ubuntu with MXE <code>x86_64-w64-mingw32.static-g++</code> for the native Win32 C++20 host. Output lands in <code>release/</code>.</p>
         </section>
 
@@ -107,9 +109,11 @@
         </header>
 
         <section class="doc-section">
-          <h2>构建产物与二进制校验</h2>
-          <p><a href="/downloads/TeXline-2.0.0-Portable-x64.zip" data-dl="portable" download>下载便携版 ZIP</a>（26.5 MB），解压后在解压目录中打开 <code>TeXline.exe</code></p>
-          <p>ZIP 的 SHA-256 <code>DA8B48BFA316D845207306DA89B53C40AA59147EC4E16EB33127ACDCBEE81BCD</code></p>
+          <h2>下载与校验</h2>
+          <p><a href="/downloads/TeXline-2.0.0-Portable-x64.zip" data-dl="portable" download>下载便携版 ZIP</a>（7.76 MB），解压后在解压目录中打开 <code>TeXline.exe</code></p>
+          <p>标准包内含中英文图文引导。<a href="https://github.com/novak382/TeXline/releases/download/v2.0.0/TeXline-2.0.0-Portable-x64-Full.zip">完整包（26.38 MB）</a>另含 12 段离线演示视频。两者的编辑功能相同。</p>
+          <p>完整包 SHA-256 <code>FB66B07CED301D775754B469C1F87EC2AF79D62F45E60E6D5C85576E12BFE6D3</code></p>
+          <p>标准包 SHA-256 <code>66A737C20A78C9C48F56759BF6CFCDB486A2658132A2928A4715C731F1BDE59F</code></p>
           <p>本次更新保护保存和重新加载期间输入的内容，修复撤销、重做后的未保存状态误判，以及外部改动提示串到其他标签页的问题</p>
           <table class="release-table">
             <thead>
@@ -119,33 +123,32 @@
               <tr>
                 <td><code>TeXline.exe</code>（v2.0.0 原生宿主）</td>
                 <td data-release-size-zh>5,812,101 字节</td>
-                <td><code data-release-sha>122F5A6A2CE6D7CBC86F21A066DBC5EF0C0A6CB40A81F6BC872CDC3516948683</code></td>
+                <td><code data-release-sha>002F73DAF7FBBB2396C824D4661CB84092E67ECEA961F34FC8AF7C10A6F6D743</code></td>
               </tr>
               <tr>
-                <td>完整运行时（<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>）</td>
-                <td>34.5 MB</td>
-                <td>335 份逐文件校验的前端、字体与离线 cmaps 资源</td>
+                <td>标准包解压后（<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>）</td>
+                <td>15.76 MB</td>
+                <td>dist/ 目录含 323 个文件</td>
               </tr>
             </tbody>
           </table>
           <div class="code-block">Get-FileHash .\TeXline.exe -Algorithm SHA256</div>
-          <p>未购买商业代码签名证书，Windows SmartScreen 首次运行可能提示未知发布者；运行前请先对照上方 SHA-256 校验值。</p>
+          <p>此版本未签名，Windows 可能提示未知发布者。请在运行前核对上方 SHA-256 校验值。</p>
         </section>
 
         <section class="doc-section">
           <h2>2.0.0 核心更新</h2>
           <ul>
-            <li><strong>全新原生 Win32 C++20 + WebView2 架构：</strong> 彻底脱离 Qt 与 TeXworks，完整体积约 11.5 MB，内嵌 Geist 与 Geist Mono 字体。</li>
-            <li><strong>默认独立双窗 + 可选对称双悬浮纸页：</strong> 双窗下零分栏内存开销；单窗下左右 50/50 等宽等高、四角 14px 圆角配底部物理 Snell 液态玻璃控制岛。</li>
-            <li><strong>AI 行内修订与云端同步工作流：</strong> 直连本机 Codex、Claude、Gemini CLI、Ollama 与 DPAPI 加密 API，所有修改走逐块审阅；Dropbox / OneDrive / Syncthing 目录自动隔离本地构建缓存，<code>Ctrl+Shift+T</code> 零重编一键原子发布 PDF。</li>
-            <li><strong>五万行书稿级压测通过：</strong> 49,531 行 / 8.18 MB 书稿正文敲击 p95 3.7 ms（公式内 0.9 ms），2,500 标签虚拟侧栏 1.0 ms，150 页书稿 PDF 跳页 40.6 ms 且活跃 GPU 画布封顶 16 页。</li>
-            <li><strong>17 项按需零负担扩展：</strong> 六套精调色板与自定义 CSS、VS Code 兼容片段包、跨文件标签重构、arXiv 投稿干净打包、SSH 远程编译与外部 <code>.patch</code> 导入审阅。</li>
+            <li>按需接入 Codex CLI、Claude Code、Gemini CLI、Ollama 或兼容 OpenAI 的接口，在源码中逐条接受或拒绝 AI 的修改。</li>
+            <li>其他工具改写同一份文件时，可以把外部改动与未保存的草稿逐处对照。审阅期间磁盘文件再次变化，TeXline 会提示重新核对。</li>
+            <li>源码与 PDF 可并排显示，也可以分别放在两台显示器上。按 F11 收起界面控件。</li>
+            <li>修复接受或拒绝建议后差异标记残留的问题。撤销到已保存的内容时，未保存标记也会消失。</li>
           </ul>
         </section>
 
         <section class="doc-section">
           <h2>从源码构建</h2>
-          <div class="code-block">npm install &amp;&amp; npm run build<br>python build_native.py</div>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_portable.py</div>
           <p>前端需 Node.js 20+，原生宿主需 WSL Ubuntu 与 MXE <code>x86_64-w64-mingw32.static-g++</code>，产物输出至 <code>release/</code> 目录。</p>
         </section>
 

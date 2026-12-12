@@ -63,7 +63,7 @@ export function createSpatialDeck({
         style.transform = reduce.matches
           ? `translateX(${x}%)`
           : `translate3d(${x}%, 0, ${(-140*abs).toFixed(1)}px) rotateY(${(-offset*10.5).toFixed(2)}deg) scale(${(1-0.11*abs).toFixed(4)})`;
-        style.filter = reduce.matches ? "" : `blur(${Math.min(2.4, abs*1.7).toFixed(2)}px)`;
+        style.filter = "";
         style.opacity = String(Math.max(0, 1 - 0.46*abs));
         style.zIndex = abs < 0.002 ? "4" : "2";
         style.pointerEvents = "";
@@ -237,6 +237,8 @@ export function createVideoScrubber({ trackEl, fillEl, thumbEl, getActiveVideo, 
     painted = value;
     if (fillEl) fillEl.style.transform = `scaleX(${value})`;
     if (thumbEl) thumbEl.style.left = `${100*value}%`;
+    const percent = String(Math.round(100*value));
+    if (trackEl.getAttribute("aria-valuenow") !== percent) trackEl.setAttribute("aria-valuenow", percent);
   }
 
   function playing() {

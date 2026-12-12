@@ -1,5 +1,4 @@
-import { COPY, THEATRE_SCENES, PALETTES } from './i18n.js';
-import { initLiquidGlass, refreshLiquidGlass } from './liquidGlass.js';
+/* global COPY, THEATRE_SCENES, PALETTES, renderThemeOptions */
 import {
   Spring1D,
   createMotionLoop,
@@ -7,31 +6,28 @@ import {
   rgbToCss,
   lerpOklab,
   createMagneticController,
-  createGimbalController,
 } from './springPhysics.js';
-import {
-  createHeroCausticField,
-  createVideoRefractionBridge,
-  createThemeOpticalLens,
-} from './opticalStage.js';
 import { createSpatialDeck, createVideoScrubber } from './spatialDeck.js';
+
+let glassEffects;
+let optics;
 
 const STATE = {
   lang: 'en',
   palette: 'light-classic',
   comparePalette: 'dark-obsidian',
   sceneIdx: 0,
-  release: null,
   activeShot: 'a',
   activeNavId: null,
   splitActive: true,
   splitNorm: 0.34,
+  themesNear: false,
+  themesInView: false,
+  scrolling: false,
 };
 
 const ENGINES = {
   motionLoop: null,
-  heroCaustic: null,
-  heroGimbal: null,
   videoBridge: null,
   spatialDeck: null,
   scrubber: null,
@@ -51,8 +47,10 @@ function themeShotUrl(paletteId, lang = STATE.lang) {
 function detectInitialLang() {
   const qs = new URLSearchParams(window.location.search).get('lang');
   if (qs === 'zh' || qs === 'en') return qs;
-  const saved = localStorage.getItem('texline_site_lang');
-  if (saved === 'zh' || saved === 'en') return saved;
+  try {
+    const saved = localStorage.getItem('texline_site_lang');
+    if (saved === 'zh' || saved === 'en') return saved;
+  } catch {}
   return 'en';
 }
 
@@ -94,24 +92,21 @@ function positionNavSpy(instant = false) {
   }
 }
 
-function preloadThemeShots(lang) {
-  for (const p of PALETTES) {
-    const pre = new Image();
-    pre.decoding = 'async';
-    pre.src = themeShotUrl(p.id, lang);
-  }
-}
-
 function updateThemeShotFallback(paletteId, instant = false) {
   const shotA = document.getElementById('theme-shot-a');
   const shotB = document.getElementById('theme-shot-b');
-  if (!shotA || !shotB) return;
+  if (!shotA || !shotB || !STATE.themesNear) return;
   const nextSrc = themeShotUrl(paletteId, STATE.lang);
+  if (ENGINES.themeLens && !ENGINES.themeLens.supported) {
+    shotA.src = nextSrc;
+    shotB.src = themeShotUrl(STATE.comparePalette, STATE.lang);
+    return;
+  }
   const curEl = STATE.activeShot === 'a' ? shotA : shotB;
   const nextEl = STATE.activeShot === 'a' ? shotB : shotA;
 
   if (instant || curEl.getAttribute('src') === nextSrc) {
-    curEl.src = nextSrc;
+    if (curEl.getAttribute('src') !== nextSrc) curEl.src = nextSrc;
     curEl.classList.add('active');
     nextEl.classList.remove('active');
     return;
@@ -160,13 +155,9 @@ function applyPaletteImmediate(paletteId, { instantShot = false, originNorm = nu
 
   document.querySelectorAll('.pal-chip').forEach((btn) => {
     const active = btn.dataset.palette === pal.id;
-    btn.classList.toggle('selected', active);
+    btn.tabIndex = active ? 0 : -1;
     btn.setAttribute('aria-checked', String(active));
   });
-
-  if (ENGINES.heroCaustic?.supported) {
-    ENGINES.heroCaustic.setPalette({ bgHex: pal.bg, accentHex: pal.accent, isDark: pal.isDark });
-  }
 
   updateThemeShotFallback(pal.id, instantShot);
 
@@ -185,7 +176,7 @@ function applyPaletteImmediate(paletteId, { instantShot = false, originNorm = nu
     }
   }
 
-  window.requestAnimationFrame(() => refreshLiquidGlass());
+  if (glassEffects) window.requestAnimationFrame(() => glassEffects.refreshLiquidGlass());
 }
 
 function getShellNormalizedOrigin(originEv) {
@@ -259,75 +250,70 @@ function transitionPalette(paletteId, originEv) {
 }
 
 function buildPaletteRow() {
-  const row = document.getElementById('palette-row');
-  if (!row) return;
-  const zh = STATE.lang === 'zh';
-  row.innerHTML = PALETTES.map(
-    (p) => `
-    <button type="button" class="pal-chip${STATE.palette === p.id ? ' selected' : ''}" data-palette="${p.id}" role="radio" aria-checked="${STATE.palette === p.id}">
-      <span class="pal-swatch" style="background:${p.bg}">
-        <span class="pal-swatch-rail" style="background:${p.chrome}"></span>
-        <span class="pal-swatch-body">
-          <span style="background:${p.accent};width:48%"></span>
-          <span style="background:${p.ink};opacity:0.48;width:78%"></span>
-          <span style="background:${p.ink};opacity:0.24;width:58%"></span>
-        </span>
-      </span>
-      <span class="pal-meta">
-        <span class="pal-name">${zh ? p.nameZh : p.nameEn}</span>
-        <span class="pal-dot" aria-hidden="true"></span>
-      </span>
-    </button>
-  `
-  ).join('');
-  row.querySelectorAll('.pal-chip').forEach((btn) => {
-    btn.addEventListener('click', (ev) => {
-      if (btn.dataset.palette !== STATE.palette) {
-        transitionPalette(btn.dataset.palette, ev);
-      }
-    });
+  renderThemeOptions(document.getElementById('palette-row'), STATE.lang, STATE.palette, (item, event) => {
+    if (item.id !== STATE.palette) transitionPalette(item.id, event);
   });
 }
 
-function playVideoFresh(video) {
-  if (!video) return;
-  try {
-    video.currentTime = 0;
-  } catch {
-    // ignore before metadata
+let playingVideo = null;
+const pageRoot = document.documentElement;
+
+function demoPath(video) {
+  return 'assets/media/demo_' + video.dataset.chapterVideo + '_' + STATE.lang;
+}
+
+function setDemoPoster(video) {
+  const url = demoPath(video) + '_poster.webp';
+  if (video.getAttribute('poster') !== url) video.poster = url;
+}
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const exposure = new Map();
+function syncVisibleVideo() {
+  let candidate = null;
+  if (!document.hidden && !pageRoot.classList.contains('watching-demo')) {
+    for (const [video, ratio] of exposure) {
+      if (ratio < 0.2 || video.closest('.theatre-slide:not(.active)')) continue;
+      if (!candidate || ratio > exposure.get(candidate)) candidate = video;
+    }
   }
-  const p = video.play();
-  if (p && typeof p.catch === 'function') p.catch(() => {});
+  // Crossing a scroll threshold must not restart a decoder or discard its position.
+  if (playingVideo === candidate) return;
+  playingVideo?.pause();
+  playingVideo = candidate;
+  ENGINES.scrubber?.setActive(Boolean(candidate?.closest('.theatre-slide')));
+  if (!candidate) return;
+  const src = demoPath(candidate) + (candidate.canPlayType('video/mp4; codecs="avc1.42E01E"') ? '.mp4' : '.webm');
+  if (candidate.getAttribute('src') !== src) candidate.src = src;
+  const button = candidate.parentNode.querySelector('.demo-play');
+  if (reducedMotion.matches) { button.hidden = false; return; }
+  button.hidden = true;
+  candidate.play()?.catch(() => { if (playingVideo === candidate) button.hidden = false; });
 }
 
 function syncMediaForLang() {
-  const lang = STATE.lang;
-  document.querySelectorAll('video[data-chapter-video]').forEach((vid) => {
-    const key = vid.dataset.chapterVideo;
-    const nextSrc = `assets/media/demo_${key}_${lang}.mp4`;
-    const nextPoster = `assets/media/demo_${key}_${lang}_poster.webp`;
-    if (vid.getAttribute('src') !== nextSrc) {
-      const wasActive = !vid.closest('.theatre-slide') || Boolean(vid.closest('.theatre-slide.active'));
-      vid.setAttribute('poster', nextPoster);
-      vid.setAttribute('src', nextSrc);
-      vid.load();
-      if (wasActive && vid.dataset.inView === '1') {
-        playVideoFresh(vid);
-      }
+  document.querySelectorAll('video[data-chapter-video]').forEach((video) => {
+    if (video.hasAttribute('poster')) setDemoPoster(video);
+    video.parentNode.querySelector('.demo-play')?.setAttribute('aria-label', STATE.lang === 'zh' ? '播放演示' : 'Play demo');
+    if (video.hasAttribute('src')) {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
     }
   });
+  playingVideo = null;
   document.querySelectorAll('img[data-theme-gallery]').forEach((img) => {
-    const pal = img.dataset.themeGallery;
-    img.src = themeShotUrl(pal, lang);
+    const url = themeShotUrl(img.dataset.themeGallery);
+    const source = img.parentElement.querySelector('source');
+    if (source.getAttribute('srcset') !== url) source.srcset = url;
+    const jpg = url.replace(/\.webp$/, '.jpg');
+    if (img.getAttribute('src') !== jpg) img.src = jpg;
   });
   updateThemeShotFallback(STATE.palette, true);
   if (ENGINES.themeLens?.supported) {
-    void ENGINES.themeLens.setInitial(
-      themeShotUrl(STATE.palette, lang),
-      themeShotUrl(STATE.comparePalette, lang)
-    );
+    void ENGINES.themeLens.setInitial(themeShotUrl(STATE.palette), themeShotUrl(STATE.comparePalette));
   }
-  preloadThemeShots(lang);
+  syncVisibleVideo();
 }
 
 function renderTheatreCaption(animate = false) {
@@ -353,16 +339,13 @@ function renderTheatreCaption(animate = false) {
   }
 }
 
-function syncTheatreActiveDom(nextIdx, restartMedia = true) {
+function syncTheatreActiveDom(nextIdx) {
   const slides = Array.from(document.querySelectorAll('.theatre-slide'));
   slides.forEach((s, i) => {
     const active = i === nextIdx;
     s.classList.toggle('active', active);
     const vid = s.querySelector('video');
-    if (vid) {
-      if (active && restartMedia) playVideoFresh(vid);
-      else if (!active) vid.pause();
-    }
+    if (vid && (active || Math.abs(i - nextIdx) === 1)) setDemoPoster(vid);
   });
 
   document.querySelectorAll('#theatre-seg .seg-btn').forEach((b, i) => {
@@ -373,9 +356,10 @@ function syncTheatreActiveDom(nextIdx, restartMedia = true) {
   positionSegThumb(document.getElementById('theatre-seg'));
   renderTheatreCaption(true);
   ENGINES.scrubber?.syncNow();
+  syncVisibleVideo();
 }
 
-function selectTheatreScene(nextIdx, { mode = 'deck', restartMedia = true } = {}) {
+function selectTheatreScene(nextIdx, { mode = 'deck' } = {}) {
   const total = THEATRE_SCENES.length;
   const wrapped = ((nextIdx % total) + total) % total;
   const prevIdx = STATE.sceneIdx;
@@ -388,17 +372,17 @@ function selectTheatreScene(nextIdx, { mode = 'deck', restartMedia = true } = {}
 
   STATE.sceneIdx = wrapped;
 
+  // Only tab transitions need this WebGL context. The first paint and swipes do not.
+  if (mode === 'refract' && optics && !ENGINES.videoBridge) {
+    const canvas = document.getElementById('theatre-refract-canvas');
+    if (canvas) ENGINES.videoBridge = optics.createVideoRefractionBridge(canvas);
+  }
   if (mode === 'refract' && ENGINES.videoBridge?.supported && fromVid && toVid) {
     // Optical Snell glass refraction wave morph on direct tab jump
-    if (toVid.preload === 'none') {
-      toVid.preload = 'auto';
-      toVid.load();
-    }
-    syncTheatreActiveDom(wrapped, restartMedia);
+    setDemoPoster(fromVid);
+    syncTheatreActiveDom(wrapped);
     ENGINES.spatialDeck?.goTo(wrapped, { instant: true, silent: true });
     void ENGINES.videoBridge.morph({
-      fromVideo: fromVid,
-      toVideo: toVid,
       fromPoster: fromVid.getAttribute('poster'),
       toPoster: toVid.getAttribute('poster'),
       direction: dir,
@@ -409,62 +393,20 @@ function selectTheatreScene(nextIdx, { mode = 'deck', restartMedia = true } = {}
   }
 
   ENGINES.videoBridge?.cancel();
-  syncTheatreActiveDom(wrapped, restartMedia);
+  syncTheatreActiveDom(wrapped);
   if (ENGINES.spatialDeck && mode !== 'from-deck') {
     ENGINES.spatialDeck.goTo(wrapped, { instant: mode === 'init', silent: true });
-  }
-}
-
-function initHeroStage() {
-  const heroSection = document.getElementById('top');
-  const causticCanvas = document.getElementById('hero-caustic-canvas');
-  const heroShell = document.getElementById('hero-cinema-shell');
-  const pal = getPaletteObj(STATE.palette);
-
-  if (causticCanvas) {
-    ENGINES.heroCaustic = createHeroCausticField(causticCanvas, {
-      bgHex: pal.bg,
-      accentHex: pal.accent,
-      isDark: pal.isDark,
-      intensityLight: 0.072,
-      intensityDark: 0.125,
-    });
-  }
-
-  if (heroShell && ENGINES.motionLoop) {
-    ENGINES.heroGimbal = createGimbalController(heroShell, ENGINES.motionLoop, {
-      maxPitch: 2.8,
-      maxYaw: 3.8,
-      stiffness: 165,
-      damping: 24,
-    });
-  }
-
-  if (heroSection && ENGINES.heroCaustic?.supported && 'IntersectionObserver' in window) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          ENGINES.heroCaustic.setActive(entry.isIntersecting);
-        }
-      },
-      { rootMargin: '120px 0px' }
-    );
-    io.observe(heroSection);
   }
 }
 
 function initTheatre() {
   const stageEl = document.getElementById('theatre-stage');
   const slides = Array.from(document.querySelectorAll('.theatre-slide'));
-  const refractCanvas = document.getElementById('theatre-refract-canvas');
+  slides.forEach((slide) => { slide.hidden = false; });
   const trackEl = document.getElementById('theatre-progress-track');
   const fillEl = document.getElementById('theatre-progress-fill');
   const thumbEl = document.getElementById('theatre-progress-thumb');
   if (!stageEl || !slides.length || !ENGINES.motionLoop) return;
-
-  if (refractCanvas) {
-    ENGINES.videoBridge = createVideoRefractionBridge(refractCanvas);
-  }
 
   ENGINES.spatialDeck = createSpatialDeck({
     stageEl,
@@ -477,7 +419,7 @@ function initTheatre() {
     },
     onChange: (idx) => {
       if (idx !== STATE.sceneIdx) {
-        selectTheatreScene(idx, { mode: 'from-deck', restartMedia: true });
+        selectTheatreScene(idx, { mode: 'from-deck' });
       }
     },
   });
@@ -506,6 +448,12 @@ function initTheatre() {
     if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
     if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
     if (ev.target === trackEl || ev.target === document.getElementById('theme-split-seam')) return;
+    if (ev.target.closest?.('#theatre-seg')) {
+      ev.preventDefault();
+      selectTheatreScene(STATE.sceneIdx + (ev.key === 'ArrowRight' ? 1 : -1), { mode: 'deck' });
+      document.querySelector('#theatre-seg .active')?.focus();
+      return;
+    }
     const r = stageEl.getBoundingClientRect();
     const vh = window.innerHeight || 900;
     if (r.top < vh * 0.72 && r.bottom > vh * 0.25) {
@@ -515,17 +463,33 @@ function initTheatre() {
   });
 }
 
-function initThemeOpticalStage() {
+function observeThemeOpticalStage() {
+  const shell = document.getElementById('theme-showcase-shell');
+  if (!shell) return;
+  const io = new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) return;
+    io.disconnect();
+    STATE.themesNear = true;
+    updateThemeShotFallback(STATE.palette, true);
+    import('./opticalStage.js').then(initThemeOpticalStage, () => initThemeOpticalStage(null));
+  }, { rootMargin: '120px 0px' });
+  io.observe(shell);
+}
+
+function initThemeOpticalStage(module) {
   const shell = document.getElementById('theme-showcase-shell');
   const canvas = document.getElementById('theme-optical-canvas');
   const seam = document.getElementById('theme-split-seam');
   if (!shell || !canvas || !ENGINES.motionLoop) return;
 
-  const lens = createThemeOpticalLens(canvas);
+  const lens = module?.createThemeOpticalLens(canvas) ?? {
+    supported: false, setActive() {}, setSplit() {}, async setInitial() {},
+  };
   ENGINES.themeLens = lens;
-  if (!lens.supported) return;
+  if (!lens.supported) updateThemeShotFallback(STATE.palette, true);
 
-  shell.classList.add('has-webgl', 'has-split');
+  shell.classList.toggle('has-webgl', lens.supported);
+  shell.classList.add('has-split');
   const splitSpring = new Spring1D({
     value: STATE.splitNorm,
     target: STATE.splitNorm,
@@ -559,7 +523,7 @@ function initThemeOpticalStage() {
   let dragging = false;
   let dragId = null;
 
-  const moveToClientX = (clientX, immediate = false) => {
+  const moveToClientX = (clientX) => {
     const r = shell.getBoundingClientRect();
     if (!r.width) return;
     const norm = Math.max(0.05, Math.min(0.95, (clientX - r.left) / r.width));
@@ -567,9 +531,9 @@ function initThemeOpticalStage() {
       STATE.splitActive = true;
       shell.classList.add('has-split');
     }
-    if (immediate) {
-      splitSpring.setTarget(norm);
-      ENGINES.motionLoop.wake();
+    if (reducedMotion.matches) {
+      splitSpring.snap(norm);
+      applySplitFrame();
     } else {
       splitSpring.setTarget(norm);
       ENGINES.motionLoop.wake();
@@ -586,7 +550,7 @@ function initThemeOpticalStage() {
     } catch {
       // ignore if capture unavailable
     }
-    moveToClientX(ev.clientX, true);
+    moveToClientX(ev.clientX);
   });
 
   shell.addEventListener('pointermove', (ev) => {
@@ -645,8 +609,9 @@ function initThemeOpticalStage() {
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          lens.setActive(entry.isIntersecting);
-          if (entry.isIntersecting) applySplitFrame();
+          STATE.themesInView = entry.isIntersecting;
+          lens.setActive(entry.isIntersecting && !STATE.scrolling);
+          if (entry.isIntersecting && !STATE.scrolling) applySplitFrame();
         }
       },
       { rootMargin: '220px 0px' }
@@ -659,7 +624,6 @@ function initMotionEngine() {
   const progressBar = document.getElementById('scroll-progress-bar');
   const heroShell = document.getElementById('hero-cinema-shell');
   const focusBand = document.getElementById('focus');
-  const focusFrame = document.getElementById('focus-frame');
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // Magnetic tactile pull on primary CTAs & theatre arrows
@@ -692,55 +656,49 @@ function initMotionEngine() {
     { passive: true }
   );
 
-  // Scroll-linked motion: progress bar, hero 3D lift + caustic scroll, Beat 3 OKLab atmosphere & chrome fade
-  let scrollRaf = 0;
-  const onScrollFrame = () => {
-    scrollRaf = 0;
-    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    const y = window.scrollY || 0;
-    if (progressBar) {
-      progressBar.style.transform = `scaleX(${Math.min(1, y / maxScroll).toFixed(4)})`;
-    }
+  // Keep document scrolling on the compositor. Resume optical work once the viewport settles.
+  const nativeProgress = CSS.supports('animation-timeline', 'scroll(root)');
+  let scrollTimer;
+  const settleViewport = () => {
+    const vh = window.innerHeight;
+    const y = window.scrollY;
+    const focusRect = focusBand?.getBoundingClientRect();
+    const maxScroll = !nativeProgress && progressBar
+      ? Math.max(1, pageRoot.scrollHeight - vh) : 1;
+    STATE.scrolling = false;
+    pageRoot.classList.remove('is-scrolling');
+    if (!nativeProgress && progressBar) progressBar.style.transform = 'scaleX(' + Math.min(1, y / maxScroll) + ')';
 
-    if (heroShell && !reduceMotion) {
-      const rect = heroShell.getBoundingClientRect();
-      const vh = window.innerHeight || 900;
-      const p = Math.max(0, Math.min(1, (vh * 0.92 - rect.top) / (vh * 0.72)));
-      ENGINES.heroGimbal?.setScrollLift((1 - p) * 3.8, 0.968 + p * 0.032);
-      ENGINES.heroCaustic?.setScroll(Math.min(1, y / Math.max(1, vh * 1.1)));
-    }
+    ENGINES.themeLens?.setActive(STATE.themesInView);
 
-    if (focusBand) {
-      const fr = focusBand.getBoundingClientRect();
-      const vh = window.innerHeight || 900;
-      const centerDist = Math.abs(fr.top + fr.height * 0.5 - vh * 0.5);
-      const presence = Math.max(0, Math.min(1, 1 - centerDist / (vh * 0.78)));
-
-      // Smooth OKLab warm-paper atmosphere breathing
+    if (focusRect) {
+      const distance = Math.abs(focusRect.top + focusRect.height * 0.5 - vh * 0.5);
+      const presence = Math.max(0, Math.min(1, 1 - distance / (vh * 0.78)));
       const pal = getPaletteObj(STATE.palette);
-      const fromRgb = hexToRgb(pal.bg);
-      const toRgb = hexToRgb(pal.isDark ? '#171411' : '#fcfaf6');
-      const blended = lerpOklab(fromRgb, toRgb, Math.min(1, presence * 1.25));
-      focusBand.style.setProperty('--focus-bg-live', rgbToCss(blended));
-
-      if (focusFrame && !reduceMotion) {
-        const sc = 0.974 + Math.min(1, presence * 1.15) * 0.026;
-        focusFrame.style.setProperty('--focus-scale', sc.toFixed(4));
-      }
-
-      // True Focus Sanctuary: dissolve website navbar when #focus owns the viewport
-      const inSanctuary = !reduceMotion && presence > 0.64 && fr.top < vh * 0.34 && fr.bottom > vh * 0.55;
+      const paper = hexToRgb(pal.isDark ? '#171411' : '#fcfaf6');
+      focusBand.style.setProperty('--focus-bg-live',
+        rgbToCss(lerpOklab(hexToRgb(pal.bg), paper, Math.min(1, presence * 1.25))));
+      const inSanctuary = !reduceMotion && presence > 0.64 && focusRect.top < vh * 0.34 && focusRect.bottom > vh * 0.55;
       document.body.classList.toggle('in-focus-sanctuary', inSanctuary);
       if (!inSanctuary) document.body.classList.remove('focus-nav-peek');
     }
+    syncVisibleVideo();
   };
 
-  const requestScrollFrame = () => {
-    if (!scrollRaf) scrollRaf = window.requestAnimationFrame(onScrollFrame);
-  };
-  window.addEventListener('scroll', requestScrollFrame, { passive: true });
-  window.addEventListener('resize', requestScrollFrame, { passive: true });
-  requestScrollFrame();
+  if (heroShell) {
+    window.addEventListener('scroll', () => {
+      if (!STATE.scrolling) {
+        STATE.scrolling = true;
+        pageRoot.classList.add('is-scrolling');
+        ENGINES.themeLens?.setActive(false);
+        ENGINES.videoBridge?.cancel();
+      }
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(settleViewport, 120);
+    }, { passive: true });
+    window.addEventListener('resize', settleViewport, { passive: true });
+    settleViewport();
+  }
 
   // Scroll reveal
   const revealEls = document.querySelectorAll('[data-reveal]');
@@ -761,29 +719,42 @@ function initMotionEngine() {
     revealEls.forEach((el) => el.classList.add('revealed'));
   }
 
-  // Smart video play/pause only while in viewport
+  // The workspace is drawn as vector type. Its animation only runs in view.
+  if (heroShell) {
+    new IntersectionObserver(([entry]) => {
+      heroShell.classList.toggle('in-view', entry.isIntersecting);
+    }).observe(heroShell);
+  }
   const videos = document.querySelectorAll('video[data-chapter-video]');
-  if ('IntersectionObserver' in window) {
-    const vo = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const vid = entry.target;
-          vid.dataset.inView = entry.isIntersecting ? '1' : '0';
-          const isSlide = Boolean(vid.closest('.theatre-slide'));
-          const isActiveSlide = !isSlide || Boolean(vid.closest('.theatre-slide.active'));
-          if (entry.isIntersecting && isActiveSlide) {
-            const p = vid.play();
-            if (p && typeof p.catch === 'function') p.catch(() => {});
-            if (isSlide) ENGINES.scrubber?.setActive(true);
-          } else {
-            vid.pause();
-            if (isSlide && isActiveSlide) ENGINES.scrubber?.setActive(false);
-          }
-        }
-      },
-      { threshold: 0.2 }
-    );
-    videos.forEach((v) => vo.observe(v));
+  if (videos.length) {
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const video = entry.target;
+        exposure.set(video, entry.isIntersecting ? entry.intersectionRatio : 0);
+        if (entry.isIntersecting && !video.closest('.theatre-slide:not(.active)')) setDemoPoster(video);
+      }
+      syncVisibleVideo();
+    }, { threshold: [0, 0.2, 0.5, 0.8, 1] });
+    videos.forEach((video) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'demo-play';
+      button.hidden = true;
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l12 7-12 7z"/></svg>';
+      button.addEventListener('click', () => {
+        video.play()?.then(() => { button.hidden = true; }).catch(() => { video.controls = true; });
+      });
+      video.parentNode.appendChild(button);
+      observer.observe(video);
+    });
+    document.addEventListener('visibilitychange', syncVisibleVideo);
+    document.getElementById('demo-dialog')?.addEventListener('close', syncVisibleVideo);
+    document.addEventListener('texline:dialog-open', syncVisibleVideo);
+    reducedMotion.addEventListener('change', () => {
+      playingVideo?.pause();
+      playingVideo = null;
+      syncVisibleVideo();
+    });
   }
 
   // Nav scroll-spy indicator
@@ -819,7 +790,7 @@ function initMotionEngine() {
 
 function applyI18n(lang) {
   STATE.lang = lang === 'zh' ? 'zh' : 'en';
-  localStorage.setItem('texline_site_lang', STATE.lang);
+  try { localStorage.setItem('texline_site_lang', STATE.lang); } catch {}
   document.documentElement.lang = STATE.lang === 'zh' ? 'zh-CN' : 'en';
 
   const dict = COPY[STATE.lang];
@@ -858,35 +829,6 @@ function applyI18n(lang) {
   });
 }
 
-async function hydrateData() {
-  try {
-    const rRes = await fetch('data/release.json').catch(() => null);
-    if (rRes && rRes.ok) STATE.release = await rRes.json();
-  } catch {
-    // defaults remain valid
-  }
-  if (STATE.release) {
-    document.querySelectorAll('[data-dl="portable"]').forEach((a) => {
-      a.href = STATE.release.downloads.portable.url;
-    });
-    const core = STATE.release.downloads?.coreBinary;
-    if (core?.sha256) {
-      document.querySelectorAll('[data-release-sha]').forEach((el) => {
-        el.textContent = core.sha256;
-      });
-    }
-    if (core?.size) {
-      document.querySelectorAll('[data-release-size]').forEach((el) => {
-        el.textContent = core.size;
-      });
-      const zhSize = core.size.replace(/\s*bytes\b/i, ' 字节');
-      document.querySelectorAll('[data-release-size-zh]').forEach((el) => {
-        el.textContent = zhSize;
-      });
-    }
-  }
-}
-
 function initAnalytics() {
   if (location.hostname === 'texline.dev' || location.hostname.endsWith('.texline.dev')) {
     const s = document.createElement('script');
@@ -914,7 +856,7 @@ function initControls() {
   }
 
   document.querySelectorAll('#theatre-seg .seg-btn').forEach((btn, idx) => {
-    btn.addEventListener('click', () => selectTheatreScene(idx, { mode: 'refract', restartMedia: true }));
+    btn.addEventListener('click', () => selectTheatreScene(idx, { mode: 'refract' }));
   });
   const prevBtn = document.getElementById('theatre-prev');
   const nextBtn = document.getElementById('theatre-next');
@@ -928,12 +870,11 @@ function initControls() {
   });
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+function startSite() {
+  document.documentElement.classList.add('interactive');
   ENGINES.motionLoop = createMotionLoop();
   initControls();
-  initHeroStage();
   initTheatre();
-  initThemeOpticalStage();
   initMotionEngine();
   applyI18n(detectInitialLang());
   window.requestAnimationFrame(() => {
@@ -941,7 +882,29 @@ document.addEventListener('DOMContentLoaded', () => {
     positionNavSpy(true);
     ENGINES.spatialDeck?.refresh();
   });
-  initLiquidGlass();
+  observeThemeOpticalStage();
+  document.fonts?.ready.then(() => {
+    positionAllSegThumbs(true);
+    positionNavSpy(true);
+  });
+  const glass = document.querySelector('.glass-switcher') || document.querySelector('.glass-surface');
+  if (glass) {
+    const near = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      near.disconnect();
+      import('./liquidGlass.js').then(module => {
+        glassEffects = module;
+        module.initLiquidGlass();
+      }).catch(() => { /* CSS glass is already visible. */ });
+      if (document.getElementById('theatre-stage')) {
+        import('./opticalStage.js').then(module => { optics = module; }).catch(() => {});
+      }
+    });
+    // The switches can peek into a short viewport before the demo is visible.
+    near.observe(document.getElementById('theatre-stage') || glass);
+  }
   initAnalytics();
-  void hydrateData();
-});
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startSite, { once: true });
+else startSite();
