@@ -19,6 +19,9 @@ for name in ('TeXline-v2.exe', 'WebView2Loader.dll'):
     shutil.copy2(tools.parent / 'release' / name, build / name)
 for name in ('dist', 'apple/companion'):
     shutil.copytree(tools.parent / 'release' / name, build / name)
+runtime = tools.parent / 'release' / 'runtime'
+if runtime.is_dir():
+    shutil.copytree(runtime, build / 'runtime')
 project = out / '中文 + sample'
 project.mkdir()
 fixture = project / 'cycle.tex'

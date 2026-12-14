@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>TeXline 2.0.1 — Release, Checksums &amp; Source</title>
-  <meta name="description" content="TeXline 2.0.1 for Windows 10/11 x64: native Win32 C++20 runtime, SHA-256 verification, build instructions, and known limits.">
-  <link rel="canonical" href="https://texline.dev/release.html">
+  <meta name="description" content="Get TeXline for Windows and macOS, verify your download, and pair TeXline Remote on iOS.">
+  <link rel="canonical" href="https://texline.dev/release">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
   <link rel="stylesheet" href="styles/site.css">
   <script defer src="scripts/i18n.js"></script>
-  <script defer src="scripts/boot.js"></script>
+  <script defer src="scripts/pages.js"></script>
 </head>
 <body data-page="release">
   <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
@@ -24,7 +24,7 @@
       <div class="nav-links">
         <a href="./" data-i18n="footerOverview">Overview</a>
         <a href="release.html" class="active" data-i18n="footerRelease">Release &amp; SHA-256</a>
-        <a href="media.html" data-i18n="footerMedia">Demos &amp; credits</a>
+        <a href="media.html" data-i18n="footerMedia">Credits</a>
       </div>
       <div class="nav-controls">
         <div class="seg-track" id="lang-seg" role="group" aria-label="Language">
@@ -44,44 +44,79 @@
 
   <main id="main" class="subpage-main">
     <div class="wrap">
+
+      <header class="subpage-head"><h1>TeXline 2.0.1</h1></header>
+      <section class="doc-section" id="downloads">
+        <div data-lang-block="en">
+          <h2>Windows 10/11 x64 · Quick Connect</h2>
+          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" download>Portable ZIP · 7.91 MB</a> · <a href="/downloads/TeXline-2.0.1-Portable-x64-Full.zip" download>Full ZIP · 61.56 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2">GitHub Release</a></p>
+          <p>Both builds include iOS pairing. The full ZIP includes Node.js 24.24.0 for pairing and 12 offline demos. Verify the unsigned ZIP, extract all files to a new folder and open <code>TeXline.exe</code>. Keep <code>apple/companion</code> and <code>dist</code> alongside it. Requires WebView2 and a local TeX Live or MiKTeX installation for typesetting.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>Windows 10/11 x64 · 快捷联动版</h2>
+          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" download>便携包 · 7.91 MB</a> · <a href="/downloads/TeXline-2.0.1-Portable-x64-Full.zip" download>完整包 · 61.56 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2">GitHub Release</a></p>
+          <p>两个包均支持 iOS 联动，完整包内置 Node.js 24.24.0 联动运行时和 12 段离线演示。此版未签名，核验后请完整解压到新文件夹，保留 <code>apple/companion</code> 和 <code>dist</code>，运行 <code>TeXline.exe</code>。需 WebView2，本地编译需安装 TeX Live 或 MiKTeX</p>
+        </div>
+        <p data-lang-block="en"><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">Personal non-commercial research license</a></p>
+        <p data-lang-block="zh" hidden><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">个人非商业研究许可</a></p>
+        <div class="code-block">Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256</div>
+        <p>Portable ZIP · SHA-256<br><code>7830FBB82718998CEC6A7FC4350905B6B8D1CB5B2AE0EA4808BFE5A93BD00837</code></p>
+        <p>Full ZIP · SHA-256<br><code>6ADB6E658C7A27806C0EAF72735A4C3BBADE96D8D6E37623240DE3E87DFB4619</code></p>
+      </section>
+
+      <section class="doc-section" id="mac">
+        <div data-lang-block="en">
+          <h2>macOS 14+ · Preview build 9</h2>
+          <p><a href="/downloads/TeXline-2.0.1-9-macOS-Universal.zip" download>Download the universal ZIP</a> (15.04 MB) for Apple silicon and Intel. Install MacTeX to compile locally. Press ⌘K and search for <strong>Get Started</strong> to see the six offline demos.</p>
+          <p>This <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9">preview</a> uses an ad hoc signature and has not been notarized. macOS may block the first launch. Verify the ZIP before opening it.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>macOS 14+ · 预览版构建 9</h2>
+          <p><a href="/downloads/TeXline-2.0.1-9-macOS-Universal.zip" download>下载通用包</a>（15.04 MB），支持 Apple 芯片和 Intel，安装 MacTeX 后可在本地编译，按 ⌘K 搜索「入门指南」查看六组离线演示</p>
+          <p><a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9">此预览版</a>使用临时签名，尚未通过 Apple 公证，macOS 可能阻止首次启动，请先校验 ZIP</p>
+        </div>
+        <div class="code-block">shasum -a 256 TeXline-2.0.1-9-macOS-Universal.zip</div>
+        <p>SHA-256 <code>9EDE4620DC1592CA8BBC96D9BBCC03B21CA751C5859796FCF5DE5607E1FB9193</code></p>
+      </section>
+
+      <section class="doc-section" id="mobile">
+        <div data-lang-block="en">
+          <h2>iOS · TeXline Remote 8</h2>
+          <p>Beta · Not yet on the App Store</p>
+          <p><a href="https://github.com/novak382/TeXline/blob/ios-v2.0.1-build.8/apple/README.md#mobile">Build from source in Xcode</a> on a Mac. Select <code>TeXlineiPad</code>, a device running iPadOS 17 or later and your signing team.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>iOS · TeXline Remote 构建 8</h2>
+          <p>测试版，尚未上架 App Store</p>
+          <p>在 Mac 上按<a href="https://github.com/novak382/TeXline/blob/ios-v2.0.1-build.8/apple/README.md#mobile">构建说明</a>操作，在 Xcode 中选择 <code>TeXlineiPad</code> 方案、运行 iPadOS 17 或更高版本的设备和自己的签名团队</p>
+        </div>
+      </section>
+
+      <section class="doc-section" id="pairing">
+        <div data-lang-block="en">
+          <h2>Pair TeXline Remote on iOS</h2>
+          <ol>
+            <li>Connect both devices to the same trusted Wi-Fi. The full Windows ZIP is ready to pair. For the portable ZIP or Mac build 9, install Node.js 24 or later.</li>
+            <li>Open a saved TeX file in a dedicated folder. Press <strong>Ctrl+Alt+I</strong> on Windows or <strong>⌘⌥I</strong> on Mac and choose <strong>Pair &amp; Remember</strong>.</li>
+            <li>Scan the QR code in TeXline Remote and confirm the host address. Sharing allows reading, editing and compiling in this folder. The LAN connection is unencrypted. Keep the code private and stop sharing when done. If campus Wi-Fi isolates devices, use a private network that permits peer connections.</li>
+          </ol>
+          <p>Follow the PDF as you compile, edit the source in TeXline Remote with ⌘Return to compile on the computer, or send back a copy annotated with Apple Pencil.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>连接 iOS 设备</h2>
+          <ol>
+            <li>两台设备连接同一可信 Wi-Fi。Windows 完整包可直接配对，便携版与 Mac 构建 9 需另装 Node.js 24 或更高版本</li>
+            <li>打开独立项目文件夹中已保存的主文稿，Windows 按 <strong>Ctrl+Alt+I</strong>，Mac 按 <strong>⌘⌥I</strong>，选择「配对并记住」</li>
+            <li>用 TeXline Remote 扫码并核对主机地址，共享允许读写和编译项目文件，局域网连接未加密，请保管好二维码，用完停止共享。若校园网隔离设备，请改用允许设备互访的私人网络</li>
+          </ol>
+          <p>电脑编译后，TeXline Remote 会刷新 PDF。也可以直接编辑源码，按 ⌘Return 让电脑编译，或用 Apple Pencil 手写批注并回传副本</p>
+        </div>
+      </section>
       <div data-lang-block="en">
-        <header class="subpage-head">
-          <p class="eyebrow">WINDOWS 10 / 11 X64 · RELEASE 2.0.1</p>
-          <h1>Release notes &amp; SHA-256</h1>
-          <p>TeXline 2.0 is a native Win32 C++20 + WebView2 LaTeX editor for Windows 10/11 x64. Requires a local <a href="https://tug.org/texlive/" target="_blank" rel="noopener">TeX Live</a> or <a href="https://miktex.org/" target="_blank" rel="noopener">MiKTeX</a> installation.</p>
-        </header>
-
-        <section class="doc-section" id="downloads">
-          <h2>Download and verify</h2>
-          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" data-dl="portable" download>Download the portable ZIP</a> (7.76 MB), extract it, and open <code>TeXline.exe</code> from the extracted folder.</p>
-          <p>The standard ZIP includes illustrated instructions in English and Chinese. The <a href="https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip">full ZIP (26.38 MB)</a> adds 12 offline walkthrough videos. Both run the same editor.</p>
-          <p>Full ZIP SHA-256 <code>A2BC58D660D1CC071CE618FEB3936E3B6BC80EDDF1E66EB10EE16C85F9077CAB</code></p>
-          <p>Standard ZIP SHA-256 <code>C433EEAE7063CB41A5AE854623FC548FE09E7C7559A87A898A1A734AC5852BEB</code></p>
-          <p>After an interruption, reopen TeXline from the same folder. Choose <strong>Open copies</strong> and compare the drafts with your files before saving.</p>
-          <table class="release-table">
-            <thead>
-              <tr><th>Artifact</th><th>Size</th><th>SHA-256</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>TeXline.exe</code> (v2.0.1 native host)</td>
-                <td data-release-size>5,814,363 bytes</td>
-                <td><code id="release-core-sha" data-release-sha>7C177B21C99BC956AA0D72D38CCAD661834D0E42ADD11F35CC94EB409F3A2B7C</code></td>
-              </tr>
-              <tr>
-                <td>Extracted standard ZIP (<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>)</td>
-                <td>15.77 MB</td>
-                <td>323 assets in dist/</td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="code-block">Get-FileHash .\TeXline.exe -Algorithm SHA256</div>
-          <p>This release is unsigned. Windows may show an unknown publisher warning. Verify the SHA-256 checksum above before running.</p>
-        </section>
-
         <section class="doc-section">
-          <h2>What is new in 2.0.1</h2>
+          <h2>Windows 2.0.1 changes</h2>
           <ul>
+            <li>Double-click PDF text to jump back to the source with SyncTeX. The iOS status entry appears once a device connects.</li>
             <li>Unsaved drafts stay in the local <code>.webview2-data</code> folder. The newest edits may still be pending when the app stops. Keep this folder private.</li>
             <li>Switching tabs no longer drops queued saves. Save As stops if another tab has the destination open.</li>
             <li>Finishing an IME composition in suggestion mode no longer changes the next tab.</li>
@@ -90,8 +125,8 @@
         </section>
 
         <section class="doc-section">
-          <h2>Build from source</h2>
-          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_portable.py</div>
+          <h2>Build for Windows</h2>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_portable.py --node-zip release/node-win-x64.zip</div>
           <p>Requires Node.js 20+ for the TypeScript + Vite frontend and WSL Ubuntu with MXE <code>x86_64-w64-mingw32.static-g++</code> for the native Win32 C++20 host. Output lands in <code>release/</code>.</p>
         </section>
 
@@ -100,45 +135,11 @@
           <p>Targets Windows 10/11 x64 with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11). Automated verification runs on an isolated 150% DPI desktop; physical mouse drag feel, live CJK IME candidate windows, foreground DWM composition, and multi-monitor hot-plugging remain best validated interactively on your machine.</p>
         </section>
       </div>
-
       <div data-lang-block="zh" hidden>
-        <header class="subpage-head">
-          <p class="eyebrow">WINDOWS 10 / 11 X64 · 2.0.1 正式版</p>
-          <h1>版本说明与 SHA-256 校验</h1>
-          <p>TeXline 2.0 是面向 Windows 10/11 x64 的原生 Win32 C++20 + WebView2 LaTeX 编辑器，需搭配本机 <a href="https://tug.org/texlive/" target="_blank" rel="noopener">TeX Live</a> 或 <a href="https://miktex.org/" target="_blank" rel="noopener">MiKTeX</a> 使用。</p>
-        </header>
-
         <section class="doc-section">
-          <h2>下载与校验</h2>
-          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" data-dl="portable" download>下载便携版 ZIP</a>（7.76 MB），解压后在解压目录中打开 <code>TeXline.exe</code></p>
-          <p>标准包内含中英文图文引导。<a href="https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip">完整包（26.38 MB）</a>另含 12 段离线演示视频。两者的编辑功能相同。</p>
-          <p>完整包 SHA-256 <code>A2BC58D660D1CC071CE618FEB3936E3B6BC80EDDF1E66EB10EE16C85F9077CAB</code></p>
-          <p>标准包 SHA-256 <code>C433EEAE7063CB41A5AE854623FC548FE09E7C7559A87A898A1A734AC5852BEB</code></p>
-          <p>程序意外退出后，请从原目录重新打开 TeXline，选择<strong>恢复为副本</strong>，对照原稿确认后再保存。</p>
-          <table class="release-table">
-            <thead>
-              <tr><th>产物</th><th>体积</th><th>SHA-256</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>TeXline.exe</code>（v2.0.1 原生宿主）</td>
-                <td data-release-size-zh>5,814,363 字节</td>
-                <td><code data-release-sha>7C177B21C99BC956AA0D72D38CCAD661834D0E42ADD11F35CC94EB409F3A2B7C</code></td>
-              </tr>
-              <tr>
-                <td>标准包解压后（<code>TeXline.exe</code> + <code>WebView2Loader.dll</code> + <code>dist/</code>）</td>
-                <td>15.77 MB</td>
-                <td>dist/ 目录含 323 个文件</td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="code-block">Get-FileHash .\TeXline.exe -Algorithm SHA256</div>
-          <p>此版本未签名，Windows 可能提示未知发布者。请在运行前核对上方 SHA-256 校验值。</p>
-        </section>
-
-        <section class="doc-section">
-          <h2>2.0.1 核心更新</h2>
+          <h2>Windows 2.0.1 更新</h2>
           <ul>
+            <li>双击 PDF 正文可通过 SyncTeX 跳回源码。iOS 状态栏入口在设备连接后显示</li>
             <li>未保存的草稿保存在本机 <code>.webview2-data</code> 目录。意外退出前最后几秒的修改可能还没写入。请勿把这个目录分享给他人。</li>
             <li>连续保存后立即切换标签，排队中的保存仍会写到原文件。另存为时，已在其他标签打开的文件受到保护。</li>
             <li>修复建议模式下中文输入结束后切换标签，输入内容可能改到另一份文档的问题。</li>
@@ -147,8 +148,8 @@
         </section>
 
         <section class="doc-section">
-          <h2>从源码构建</h2>
-          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_portable.py</div>
+          <h2>构建 Windows 版</h2>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_portable.py --node-zip release/node-win-x64.zip</div>
           <p>前端需 Node.js 20+，原生宿主需 WSL Ubuntu 与 MXE <code>x86_64-w64-mingw32.static-g++</code>，产物输出至 <code>release/</code> 目录。</p>
         </section>
 

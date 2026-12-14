@@ -85,14 +85,17 @@ class IpadCompanion {
         if (!bArg(&state, "saved")) state["saveFailed"] = true;
     }
     static fs::path nodePath() {
+        // The offline build pins its own runtime, even if Program Files has an older Node.
+        const auto bundled = fs::path(g_app.exeDir) / L"runtime" / L"node.exe";
+        std::error_code ec;
+        if (fs::is_regular_file(bundled, ec)) return bundled;
         wchar_t folder[MAX_PATH]{};
         if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, folder))) {
             auto node = fs::path(folder) / L"nodejs" / L"node.exe";
-            std::error_code ec;
             if (fs::is_regular_file(node, ec)) return node;
         }
         // Never search the shared project, current directory or a shell.
-        return fs::path(g_app.exeDir) / L"runtime" / L"node.exe";
+        return bundled;
     }
     bool write(const Json& command) {
         auto line = command.dump() + "\n";

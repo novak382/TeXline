@@ -522,9 +522,10 @@ export class PdfViewerController {
       if (ev.ctrlKey || ev.metaKey) { ev.preventDefault(); inv(ev); }
     });
     wrap.addEventListener('dblclick', (ev) => {
-      if (this.pointToCiteArmed) return;
-      const target = ev.target as HTMLElement | null;
-      if (!ev.ctrlKey && !ev.metaKey && target?.closest('.pdf-text-layer span')) return;
+      // Modifier clicks already handle SyncTeX or Point to Cite above.
+      if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey ||
+          ev.altKey || this.grabMode || this.pointToCiteArmed || this.callbacks.isOverlaySuppressed?.()) return;
+      if (ev.target instanceof Element && ev.target.closest('.pdf-link-hot, a, button, input, textarea, [contenteditable=true]')) return;
       ev.preventDefault();
       inv(ev);
     });

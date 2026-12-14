@@ -22,7 +22,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
   const control = (op: string, params = {}) => bridge.invoke<State>('ipad.control', { op, ...params });
   const errors: Record<string, string> = {
     access: t('请授权文稿所在的项目文件夹', 'Allow access to the project folder'),
-    node: IS_MACOS ? t('请安装 Node.js 24 或更高版本', 'Install Node.js 24 or later') : t('请安装 Node.js 24 或将 node.exe 放入程序的 runtime 文件夹', 'Install Node.js 24 or place node.exe in the runtime folder'),
+    node: IS_MACOS ? t('请安装 Node.js 24 或更高版本', 'Install Node.js 24 or later') : t('请使用内置运行时的完整包，或安装 Node.js 24 及以上版本', 'Use the full ZIP or install Node.js 24 or later'),
     missing: t('缺少联动组件，请检查 apple/companion 目录', 'Check the app’s apple/companion folder'),
     network: t('网络已变化，请在更多选项中选择地址', 'Choose an available address under More Options'),
     file: t('请选择已保存的 TeX 或 PDF 文件', 'Choose a saved TeX or PDF file'),
@@ -34,14 +34,14 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
   };
   let file = initial, saved = false, generation = 0, version = 0, connecting = false;
   const { box, close } = createModalShell({
-    title: t('iPad 联动', 'iPad Remote'), width: 416,
+    title: t('iOS 联动', 'iOS Remote'), width: 416,
     onClose: () => { version++; clearCode(); unsubscribe(); },
     bodyHtml: `<div id="ipad-remote">
       <div id="ipr-file"></div>
       <div id="ipr-config">
         <div class="ipr-muted" id="ipr-folder"></div>
         <div id="ipr-scope">${t('配对后可读写此文件夹并编译，明文连接仅限可信网络','Pairing allows edits and compilation in this folder. Use a trusted network only, traffic is unencrypted.')}</div>
-        <div id="ipr-cache" hidden>${t('私有缓存项目需发布 PDF 才能刷新','Publish cached PDFs to refresh on iPad')}</div>
+        <div id="ipr-cache" hidden>${t('私有缓存项目需发布 PDF 才能刷新','Publish cached PDFs to refresh on iOS')}</div>
         <details id="ipr-more">
           <summary>${t('更多选项','More Options')}</summary>
           <div class="ipr-row"><button class="btn-subtle" id="ipr-pick">${t('换文件','Choose File')}</button>
@@ -66,7 +66,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
     footerHtml: `<button class="btn-subtle" data-close>${t('关闭','Close')}</button>
       <button class="btn-subtle" id="ipr-stop" hidden>${t('停止共享','Stop Sharing')}</button>
       <button class="btn-save" id="ipr-only" hidden>${t('仅显示 PDF','PDF Only')}</button>
-      <button class="btn-save" id="ipr-start" disabled>${t('连接 iPad','Connect iPad')}</button>`,
+      <button class="btn-save" id="ipr-start" disabled>${t('连接 iOS 设备','Connect iOS device')}</button>`,
   });
   box.classList.add('ipad-remote-dialog');
   const get = <T extends HTMLElement = HTMLElement>(key: string) => qs<T>(box, '#ipr-' + key);
@@ -91,7 +91,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
     qr.make();
     image.src = qr.createDataURL(5, 20);
     get('code').hidden = false;
-    get('count').textContent = t('用 iPad 相机扫码','Scan with iPad Camera');
+    get('count').textContent = t('用 TeXline Remote 扫码','Scan with TeXline Remote');
     get('qr').textContent = t('隐藏二维码','Hide QR Code');
   }
   function fileInfo() {
@@ -111,10 +111,10 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
     note(s.saveFailed ? t('未能记住配对，本次仍可使用','Connected for this session only') :
       s.phase === 'starting' ? t('正在连接','Connecting') : '');
     if (s.phase !== 'ready') return;
-    get('count').textContent = s.clients ? t('已连接','Connected') : t('等待 iPad 连接','Waiting for iPad');
-    get('hint').textContent = s.clients ? t('在 iPad 上选择「阅读」或「源码」','Choose Reading or Source on iPad') :
-      s.saved ? t('打开 iPad 上的 TeXline，未连接时可重新扫码','Open TeXline on iPad, or scan again') :
-      t('在 iPad 点「连接」','Tap Connect on iPad');
+    get('count').textContent = s.clients ? t('已连接','Connected') : t('等待设备连接','Waiting for device');
+    get('hint').textContent = s.clients ? t('在 TeXline Remote 中打开文稿','Open your document in TeXline Remote') :
+      s.saved ? t('打开 TeXline Remote，未连接时可重新扫码','Open TeXline Remote or scan again') :
+      t('在 TeXline Remote 中点「连接」','Tap Connect in TeXline Remote');
     if (s.clients) {
       clearCode();
       if (connecting && !s.saveFailed) { connecting = false; close(); }
@@ -143,7 +143,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
     get('forget').hidden = !check.hasPair;
     const valid = /\.(tex|pdf)$/i.test(file);
     const localOnly = host.value === '127.0.0.1' && host.options.length === 1;
-    note(s.error ? errors[s.error] || errors.failed : localOnly ? t('仅本机测试，连接局域网后可与 iPad 配对','Local test only, join a LAN to pair') : '');
+    note(s.error ? errors[s.error] || errors.failed : localOnly ? t('仅本机测试，连接局域网后可配对','Local test only, join a LAN to pair') : '');
     start.textContent = !valid ? t('选择文件','Choose File') : saved ? t('重新连接','Reconnect') : t('配对并记住','Pair & Remember');
     start.disabled = !host.value;
     once.disabled = !valid || !host.value;
@@ -170,7 +170,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
   });
   get('qr').onclick = () => {
     if (get('code').hidden) void showCode();
-    else { clearCode(); get('count').textContent = t('等待 iPad 连接','Waiting for iPad'); }
+    else { clearCode(); get('count').textContent = t('等待设备连接','Waiting for device'); }
   };
   host.onchange = () => void idle({});
   get('pick').onclick = choose;

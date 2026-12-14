@@ -1,11 +1,11 @@
 # TeXline 与 iPhone、iPad 快速联动
 
-适用于 Windows 联动版、[Mac 预览版构建 9](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) 和 [TeXline Remote 构建 8](../apple/README.md#mobile)。iPhone 和 iPad 共用一个 App，电脑端的入口都叫「iPad 联动」。Mac 和 Windows 无需互连。先将设备连到同一个可信 Wi-Fi。
+适用于 Windows 快捷联动第二版、[Mac 预览版构建 9](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) 和 [TeXline Remote 构建 8](../apple/README.md#mobile)。iPhone 和 iPad 共用一个 App。先将移动设备和电脑连到同一个可信 Wi-Fi。已发布的 Mac 构建 9 与旧 Windows 包仍称「iPad 联动」。
 
 | 电脑 | 快捷键 | 菜单 | 依赖 |
 | --- | --- | --- | --- |
 | Mac | ⌘⌥I | 显示 → iPad 联动 | Node.js 24 以上，安装在 /opt/homebrew/bin/node 或 /usr/local/bin/node |
-| Windows | Ctrl+Alt+I | 右上角「…」→ 查看 → iPad 联动 | Node.js 24 x64，默认安装位置或应用 runtime 目录 |
+| Windows | Ctrl+Alt+I | 右上角「…」→ 查看 → iOS 联动 | 完整包内置运行时。便携包需另装 Node.js 24 或更高版本（x64） |
 
 首次在 Mac 上使用时，按系统提示授权项目文件夹和本地网络。请只选单独的可信项目目录。已发布的旧 Windows 2.0.1 ZIP 和 Mac 构建 3 不含快捷联动。
 
@@ -13,7 +13,13 @@
 
 **下次连接**　打开同一文稿，按相同快捷键，打开移动设备上的 TeXline Remote。配对仍有效时可以直接重连。单独打开电脑文稿不会自动启动共享。
 
-**停止**　点底部的「iPad」或再按快捷键，选择「停止共享」。退出电脑编辑器也会断开。停止保留配对，忘记后下次需重新扫码。
+**停止**　点底部的「iOS」（旧版为「iPad」）或再按快捷键，选择「停止共享」。退出电脑编辑器也会断开。停止保留配对，忘记后下次需重新扫码。
+
+## 能扫码，但连不上
+
+1. 在电脑的「更多选项」中检查网卡地址。局域网配对时不要选本机测试地址。切换网络后重新扫码。
+2. 有些校园网和访客网络会隔离设备。可换到允许设备互访的私人 Wi-Fi 或个人热点。不要把 17921 端口映射到公网。
+3. 已使用 Tailscale 时，构建 8 拒绝常见的 100.64.0.0/10 明文地址，直接替换二维码里的 IP 无法配对。若管理员已配置受限的 [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)，可在测试项目中验证仅监听本机的服务经 HTTPS 和 WSS 转发的方案。确认仅配对设备有权访问，使用有效证书、完整主机名和 TLS，禁止使用公开的 Funnel。此路径尚未通过 Apple 真机验证。
 
 **只用一次**　通过「更多选项 → 仅本次共享」建立临时连接。构建 4 的 iPad 不会用临时令牌替换已保存的配对。构建 3 的 iPad 可通过系统相机扫码或粘贴解析链接，但旧客户端可能记住已失效的临时令牌。
 

@@ -1,0 +1,48 @@
+TeXline Personal Research License, version 1.0
+
+Copyright (c) 2026 Jieyang Hu and the respective copyright holders.
+All rights not expressly granted are reserved.
+
+1. Scope
+
+This license covers the original TeXline code, documentation, artwork and
+application binaries distributed with this notice, including the Windows,
+macOS and iOS clients and the companion service ("TeXline"). Components
+with their own licenses, third-party works and material separately dedicated
+to the public domain retain their own terms. This license does not change
+the rights in manuscripts, PDFs, research results or other user content.
+
+2. Permission
+
+An individual may download, inspect, copy, build, run and modify TeXline
+privately on devices they control solely for their own personal,
+non-commercial research, study and evaluation, including security review.
+Keep this notice and all applicable third-party notices with your copies.
+You may publish your own research results and report findings without
+redistributing TeXline or disclosing private documents or credentials.
+
+3. Restrictions
+
+Except as permitted by applicable law or separately authorized in writing
+by the relevant rights holders, you may not
+
+ - redistribute, publish, sublicense or share TeXline, in source or binary
+   form, in whole or in substantial part, including modified versions,
+   whether free of charge or for payment
+ - submit, list or distribute TeXline through any app store, marketplace,
+   package registry or other distribution service
+ - use TeXline commercially, including in a commercial product, paid
+   service, hosted offering or work performed for commercial advantage.
+
+No trademark rights are granted. This license does not limit any rights
+you have independently under mandatory law, third-party licenses or the
+terms governing viewing and forking a public repository on its host.
+Other uses require separate permission.
+
+4. Termination and disclaimer
+
+Permission ends if you breach these terms. To the extent permitted by
+applicable law, TeXline is provided "as is", without any warranty, including
+merchantability, fitness for a particular purpose or non-infringement.
+To the extent permitted by applicable law, the authors and rights holders
+are not liable for damages arising from use of TeXline.

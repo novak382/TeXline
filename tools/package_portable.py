@@ -1,19 +1,34 @@
-"""Package the Windows build with static or animated offline onboarding."""
+"""Package the Windows editor and the self-contained Quick Connect edition."""
 
+import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
-import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "release"
 VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+NODE = "node-v24.24.0-win-x64"
+NODE_SHA256 = "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
+
+
+def runtime(path: Path) -> dict[str, bytes]:
+    # Read and verify the same archive, without installing Node or unpacking npm.
+    with path.open("rb") as stream:
+        if sha256(stream.read()).hexdigest() != NODE_SHA256:
+            raise ValueError(f"Expected the official {NODE}.zip")
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            return {f"runtime/{name}": archive.read(f"{NODE}/{name}")
+                    for name in ("node.exe", "LICENSE")}
 
 
 def collect_files() -> dict[str, bytes]:
     files = {
+        "LICENSE": (ROOT / "LICENSE").read_bytes(),
+        "ThirdPartyNotices.txt": (ROOT / "apple/Shared/ThirdPartyNotices.txt").read_bytes(),
         "TeXline.exe": (BUILD / "TeXline-v2.exe").read_bytes(),
         "WebView2Loader.dll": (BUILD / "WebView2Loader.dll").read_bytes(),
     }
@@ -37,7 +52,8 @@ def collect_files() -> dict[str, bytes]:
     return files
 
 
-def package(output: Path) -> None:
+def package(output: Path, node_zip: Path) -> None:
+    embedded = runtime(node_zip)
     files = collect_files()
     output.mkdir(parents=True, exist_ok=True)
     checksums = []
@@ -52,6 +68,9 @@ def package(output: Path) -> None:
                     if name == "dist/index.html":
                         data = data.replace(b"<html ", b'<html data-onboarding="posters" ', 1)
                 archive.writestr(name, data)
+            if full:
+                for name, data in embedded.items():
+                    archive.writestr(name, data)
         with ZipFile(path) as archive:
             if bad := archive.testzip():
                 raise ValueError(f"Failed CRC check for {bad}")
@@ -64,6 +83,8 @@ def package(output: Path) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2:
-        raise SystemExit("Usage: python tools/package_portable.py [empty-output-directory]")
-    package(Path(sys.argv[1]) if len(sys.argv) == 2 else BUILD / "packages" / VERSION)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, nargs="?", default=BUILD / "packages" / VERSION)
+    parser.add_argument("--node-zip", type=Path, required=True, help=f"Official {NODE}.zip")
+    args = parser.parse_args()
+    package(args.output, args.node_zip)

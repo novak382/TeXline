@@ -743,7 +743,7 @@ class TeXEditorApp {
         <footer class="statusbar">
           <div class="status-group"><span id="status-msg">就绪</span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
           <div class="status-group">
-            <button class="status-btn" id="status-ipad-btn" style="display:none">iPad</button>
+            <button class="status-btn" id="status-ipad-btn" style="display:none">iOS</button>
             <button class="status-btn" id="status-wordcount-btn" style="display:none"></button>
             <button class="status-btn" id="status-publish-btn" style="display:none">待发布</button>
             <button class="status-btn" id="status-review-btn">审阅</button><button class="status-btn" id="status-agent-btn">AI</button>
@@ -949,10 +949,10 @@ class TeXEditorApp {
       bridge.on('ipad.review', ({ name }) => this.showToast((this.lang === 'en' ? 'Received ' : '已收到批注副本 ') + name));
       const connected = document.getElementById('status-ipad-btn')!;
       connected.onclick = () => void this.openIpadRemote();
-      connected.title = this.lang === 'en' ? 'Manage iPad sharing' : '管理 iPad 联动';
+      connected.title = this.lang === 'en' ? 'Manage iOS sharing' : '管理 iOS 联动';
       bridge.on('ipad.state', ({ clients, phase, error }) => {
-        connected.style.display = phase || clients ? '' : 'none';
-        if (error && !document.getElementById('ipad-remote')) this.showToast(this.lang === 'en' ? 'iPad Remote stopped' : 'iPad 联动已停止');
+        connected.style.display = clients || (IS_MACOS && phase) ? '' : 'none';
+        if (error && !document.getElementById('ipad-remote')) this.showToast(this.lang === 'en' ? 'iOS Remote stopped' : 'iOS 联动已停止');
       });
     }
     this.scopeBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openScopePopover(ev.currentTarget as HTMLElement); });
@@ -3541,7 +3541,7 @@ class TeXEditorApp {
       mkSub(tr(l, 'menuView'), [
         [tr(l, 'menuLayoutDual'), '', () => void this.setWindowLayoutMode('dual', true), (this.settings.windowLayoutMode || 'dual') === 'dual'],
         [tr(l, 'menuLayoutSingle'), '', () => void this.setWindowLayoutMode('single', true), this.settings.windowLayoutMode === 'single'], null,
-        ...(supportsIpadSharing ? [[l === 'en' ? 'iPad Remote…' : 'iPad 联动…', ipadShortcut, () => void this.openIpadRemote()] as Spec] : []),
+        ...(supportsIpadSharing ? [[l === 'en' ? 'iOS Remote…' : 'iOS 联动…', ipadShortcut, () => void this.openIpadRemote()] as Spec] : []),
         [tr(l, 'menuFocusMode'), 'F11', () => this.setFocusMode(!this.focusMode), this.focusMode],
         [tr(l, 'menuBeamerMode'), 'Ctrl+Alt+B', () => void this.toggleBeamerMode(), Boolean(this.beamerCtrl?.isActive())],
         [tr(l, 'menuSidebar'), 'Ctrl+Shift+O', () => this.toggleSidebar(), this.isSidebarEffectivelyVisible()],
@@ -3624,7 +3624,7 @@ class TeXEditorApp {
       c('nexttab', tr(l, 'menuNextTab'), 'tab buffer next switch 标签 缓冲', () => this.cycleBuffer(1), 'Ctrl+Tab'),
       c('closetab', tr(l, 'menuCloseTab'), 'close tab buffer 关闭 标签', () => void this.closeBuffer(), 'Ctrl+W'),
       c('pdf', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuToggleSplitPdf') : tr(l, 'menuOpenPdf'), 'pdf preview split 预览 分栏', () => void this.handlePdfButtonClick(), 'Ctrl+Shift+P'),
-      ...(supportsIpadSharing ? [c('ipad-remote', l === 'en' ? 'iPad Remote' : 'iPad 联动', 'ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), ipadShortcut)] : []),
+      ...(supportsIpadSharing ? [c('ipad-remote', l === 'en' ? 'iOS Remote' : 'iOS 联动', 'ios ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), ipadShortcut)] : []),
       c('layout-toggle', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuSwitchDual') : tr(l, 'menuSwitchSingle'), 'window layout dual single split 双窗 单窗 分栏 布局', () => void this.setWindowLayoutMode(this.settings.windowLayoutMode === 'single' ? 'dual' : 'single', true)),
       ...(this.settings.windowLayoutMode === 'single' ? [] : [c('side', tr(l, 'menuSideBySide'), 'side by side tile 并排', () => { this.layoutActionSeq++; bridge.invoke('window.sideBySide').catch(() => {}); })]),
       c('synctex', tr(l, 'menuForwardSync'), 'sync forward pdf 跳转', () => void this.triggerForwardSync(), "Ctrl+'"),

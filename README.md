@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 7.90 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iPad source](apple/README.md#mobile) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect) · [简体中文](README.zh-CN.md)
+[Download for Windows · 7.91 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iOS source](apple/README.md#mobile) · [Website](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2) · [简体中文](README.zh-CN.md)
 
 TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
@@ -12,9 +12,13 @@ Suppose you ask an assistant to shorten a proof. It trims a sentence you were ha
 
 TeXline shows proposed changes alongside the original text. Accept the shorter sentence, reject the stronger claim, then check the result in the PDF. If another tool edits the file on disk while you have unsaved work, you can compare the two versions and merge individual changes.
 
-The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint. For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
+The assistant is optional. On Windows, connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint. For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
 
-[Watch a revision in the editor](https://texline.dev/assets/media/demo_ai_en.mp4)
+## From the PDF back to the source
+
+In the Windows edition, compile twice and focus the PDF. Press **Shift+B** to overlay the two builds. Red marks the previous version and blue marks the new one. Switch to Split to compare the layout on either side of a divider.
+
+Double-click text in the PDF to return to the corresponding source through SyncTeX. To cite a labeled equation, leave the insertion point in the source and **Ctrl+Shift-click** the equation. TeXline inserts a reference such as `\eqref{eq:orbit}`. **Ctrl+Alt+R** also arms Point to Cite.
 
 ## Writing and typesetting
 
@@ -36,13 +40,13 @@ If TeXline closes unexpectedly, start it again from the same folder and choose *
 
 TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the WebView2 profile beside the app (`.webview2-data`). Keep that folder private.
 
-## Write and annotate on iPad
+## Pair TeXline Remote on iOS
 
 [Build TeXline Remote 8 in Xcode](apple/README.md#mobile) for iPadOS 17 or later. Edit the source on iPad and compile on your computer, or use Apple Pencil to mark up the PDF and send back a separate copy.
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-Both Windows downloads and the Mac preview include Quick Connect. Install Node.js 24+ on the computer, open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
+Both Windows downloads and the Mac preview include Quick Connect. The full Windows ZIP includes its own runtime. For the portable ZIP or Mac build 9, install Node.js 24 or later. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
 
 Use a dedicated project folder on a trusted LAN. The default connection is unencrypted. Pairing credentials allow reading, writing and compiling files in the shared folder. Keep the QR code and pairing link private.
 
@@ -59,10 +63,10 @@ Requires macOS 14 or later on Apple silicon or Intel. The app is ad hoc signed a
 ## Run TeXline on Windows
 
 1. Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Runtime. To compile a document, install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/).
-2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP adds 12 offline videos and weighs 26.52 MB.
+2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP includes a private Node.js runtime for pairing and 12 offline videos. It weighs 61.56 MB.
 3. Extract the entire ZIP to a new folder and open `TeXline.exe`. Keep `dist/` and `WebView2Loader.dll` next to it.
 
-The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/SHA256SUMS) before running it.
+The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/SHA256SUMS) before running it.
 
 ```powershell
 Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
@@ -76,9 +80,14 @@ The frontend uses TypeScript, CodeMirror 6, KaTeX and PDF.js. The C++20 host use
 npm ci
 npm run build
 python build_native.py
-python tools/package_portable.py
+curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip
+python tools/package_portable.py --node-zip release/node-win-x64.zip
 ```
 
 Run `release/TeXline-v2.exe` to test the build. The last command writes both ZIPs and their checksums to `release/packages/2.0.1/`. To keep earlier packages, pass a fresh output directory as an argument.
 
 [Report a bug](https://github.com/novak382/TeXline/issues) · [Build and verification notes](docs/BASELINE.md)
+
+## License
+
+Individuals may inspect, build, run and modify TeXline locally for personal, non-commercial research, study and evaluation. Redistribution, app store submission and commercial use require separate permission. Your manuscripts and research results remain yours. See [LICENSE](LICENSE) for the terms and exceptions. Third-party components retain their own licenses.

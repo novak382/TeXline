@@ -4,7 +4,7 @@ import AVFoundation
 
 private enum Desktop: String, CaseIterable {
     case mac = "Mac", windows = "Windows"
-    var path: String { self == .mac ? "「显示」→「iPad 联动」" : "右上角「…」→「查看」→「iPad 联动」" }
+    var path: String { self == .mac ? "「显示」→「iOS 联动」" : "右上角「…」→「查看」→「iOS 联动」" }
     var shortcut: String { self == .mac ? "⌥⌘I" : "Ctrl + Alt + I" }
 }
 
@@ -41,7 +41,7 @@ private struct MenuPreview: View {
                         .background(.background, in: RoundedRectangle(cornerRadius: 6))
                 }
                 HStack(spacing: 20) {
-                    Text("iPad 联动…").fontWeight(.medium)
+                    Text("iOS 联动…").fontWeight(.medium)
                     Text(computer.shortcut)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 7)
@@ -318,7 +318,7 @@ struct PairingSheetView: View {
                 .fixedSize(horizontal: false, vertical: true)
             PasteButton(payloadType: String.self) { strings in
                 guard let raw = strings.first, let parsed = CompanionProfile.parsePairingURI(raw) else {
-                    feedback = "链接无效，请从电脑的「iPad 联动」重新复制"
+                    feedback = "链接无效，请从电脑的「iOS 联动」重新复制"
                     return
                 }
                 confirm(parsed)
@@ -334,7 +334,7 @@ struct PairingSheetView: View {
 
     private var help: some View {
         VStack(alignment: .leading, spacing: 22) {
-            step(1, "没有「iPad 联动」",
+            step(1, "没有「iOS 联动」",
                  computer == .mac ? "请使用 Mac 构建 4 或更新版本，在编辑器顶部的「显示」菜单中查找" :
                  "请使用支持联动的 Windows 版，在编辑器菜单的「查看」中查找")
             step(2, "只有「重新连接」", "在电脑上重新连接，再点「重新扫码」显示二维码")
@@ -375,7 +375,7 @@ struct PairingSheetView: View {
             }, unrecognized: { wrongCode = true })
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 12) {
-                    Text(wrongCode ? "请扫描 TeXline「iPad 联动」中的二维码" : "将电脑上的二维码完整放入画面")
+                    Text(wrongCode ? "请扫描 TeXline「iOS 联动」中的二维码" : "将电脑上的二维码完整放入画面")
                         .font(.headline).multilineTextAlignment(.center)
                     Button("找不到二维码？") { scanning = false; show(.help) }
                         .frame(minHeight: 44)

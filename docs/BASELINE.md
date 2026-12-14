@@ -1,5 +1,11 @@
 # 最近版本与验证基线
 
+## 2026-12-15 · Windows 2.0.1 Quick Connect 2
+
+- 双击 PDF 正文或页内空白触发 SyncTeX 反查。保留链接、抓手、放大镜、框选与指向引用各自的交互。Windows 状态栏在设备连接后显示 iOS 入口，协议名称与已保存的配对键保持兼容。共享前端和 Apple 菜单源码已更新名称。已发布的 Mac 9、Remote 8 仍沿用原菜单。
+- 便携包 7,907,196 字节，完整包 61,559,401 字节。完整包内置 Node.js 24.24.0 x64 和上游许可，优先于系统 Node。两包都带个人非商业研究许可及第三方声明。原生宿主 5,969,966 字节。发布校验见 website/data/release.json 与 Release 的 SHA256SUMS。
+- 隔离副本通过 npm ci、npm run build、python build_native.py、python tools/test_pdf_gestures.py 和两份解压包各自的 python tools/ipad_bench.py 测试。后者在隐藏桌面使用独立用户目录和回环模拟设备，覆盖配对、重连、编译刷新、双窗同步、批注回传、文件锁、忘记与停止监听。打包命令见 README。未在真机验证局域网、扫码、Pencil、双显示器与实体鼠标，未重建或签名 Apple 二进制，未覆盖用户当前安装。
+
 ## 2026-12-15 · macOS 2.0.1 构建 9
 
 - Mac 入门指南更换 6 组中英文实录与封面，使用 AppKit 隐藏窗口、WKWebView 逐帧采集和原生窗口按钮绘制。示例曲线由 XeLaTeX 与 TikZ 生成。AI 回复使用标明「示例」的预置内容，修订写入和接受操作由应用执行。
