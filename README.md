@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iPhone & iPad source](apple/README.md#mobile) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
+[Download for Windows · 7.90 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iPad source](apple/README.md#mobile) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect) · [简体中文](README.zh-CN.md)
 
 TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
@@ -36,16 +36,13 @@ If TeXline closes unexpectedly, start it again from the same folder and choose *
 
 TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the WebView2 profile beside the app (`.webview2-data`). Keep that folder private.
 
-## Read and annotate on iPad or iPhone
+## Write and annotate on iPad
 
-**TeXline Remote 2.0.1 (8)** is a single iOS and iPadOS app. Import a PDF and annotate it offline on either device. [Build it with Xcode](apple/README.md#mobile). There is no public App Store or TestFlight download yet.
+[Build TeXline Remote 8 in Xcode](apple/README.md#mobile) for iPadOS 17 or later. Edit the source on iPad and compile on your computer, or use Apple Pencil to mark up the PDF and send back a separate copy.
 
-- **iPad** can show your compiled PDF, send back a separate copy with Pencil annotations, or let you edit LaTeX with a keyboard while the computer displays the PDF.
-- **iPhone** can fetch the latest PDF, search, navigate the outline, bookmark pages, highlight text and share a copy with notes. Earlier annotations stay with their original revision.
+<img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-<p><img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" /> &nbsp; <img src="docs/media/remote/iphone-search.png" width="32%" alt="Searching a paper on iPhone" /></p>
-
-Install Node.js 24+ on the computer. Open a saved main file or PDF, press **⌘⌥I** on Mac or **Ctrl+Alt+I** on Windows and choose **Pair & Remember**. The desktop menu is called **iPad 联动** for both devices. **The Windows 2.0.1 ZIP predates Quick Connect.** Build the current source to use it on Windows.
+Both Windows downloads and the Mac preview include Quick Connect. Install Node.js 24+ on the computer, open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
 
 Use a dedicated project folder on a trusted LAN. The default connection is unencrypted. Pairing credentials allow reading, writing and compiling files in the shared folder. Keep the QR code and pairing link private.
 
@@ -62,10 +59,10 @@ Requires macOS 14 or later on Apple silicon or Intel. The app is ad hoc signed a
 ## Run TeXline on Windows
 
 1. Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Runtime. To compile a document, install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/).
-2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP adds 12 offline videos and weighs 26.38 MB.
+2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP adds 12 offline videos and weighs 26.52 MB.
 3. Extract the entire ZIP to a new folder and open `TeXline.exe`. Keep `dist/` and `WebView2Loader.dll` next to it.
 
-The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.1/SHA256SUMS) before running it.
+The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/SHA256SUMS) before running it.
 
 ```powershell
 Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256

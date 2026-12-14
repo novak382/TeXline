@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iPhone 与 iPad 源码](apple/README.md#mobile) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
+[下载 Windows 便携版 · 7.90 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iPad 源码](apple/README.md#mobile) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect) · [English](README.md)
 
 TeXline 是一款本地 LaTeX 编辑器，提供 Windows 版和 macOS 预览版。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -36,16 +36,13 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 
 停止输入约 750 毫秒后，TeXline 会安排保存本机草稿。连续输入时约每 3 秒保存一次，最后几秒的修改可能来不及写入。草稿正文存放在程序旁的 WebView2 用户目录（`.webview2-data`），没有单独加密。请勿分享这个目录。
 
-## 在 iPad 上圈改，在 iPhone 上查阅
+## 在 iPad 上写作与批注
 
-**TeXline Remote 2.0.1 构建 8** 是一个同时支持 iPhone 和 iPad 的项目。两端都能直接打开本机 PDF，离线阅读和批注。当前提供 [Xcode 构建说明](apple/README.md#mobile)，尚无 App Store 或 TestFlight 下载链接。
+在 iPadOS 17 或更新版本上使用 [TeXline Remote 构建 8](apple/README.md#mobile)，需用 Xcode 构建。可以在 iPad 上编辑源码、让电脑编译，也可以用 Apple Pencil 手写批注，发回一份独立的 PDF 副本。
 
-- **iPad** 可以显示电脑编译的 PDF，用 Apple Pencil 批注后发回独立副本。接上键盘也能在 iPad 编辑源码，让电脑显示 PDF。
-- **iPhone** 可以取阅电脑最新生成的 PDF，搜索、使用目录和书签、选文高亮、写备注，并分享批注副本。旧稿的批注保留在旧稿上。
+<img src="docs/media/remote/ipad-pencil.png" width="43%" alt="iPad 手写批注" />
 
-<p><img src="docs/media/remote/ipad-pencil.png" width="43%" alt="iPad 手写批注" /> &nbsp; <img src="docs/media/remote/iphone-search.png" width="32%" alt="iPhone 搜索论文" /></p>
-
-电脑端安装 Node.js 24 或更高版本，打开已保存的主文稿或 PDF，Mac 按 **⌘⌥I**，Windows 联动版按 **Ctrl+Alt+I**。在「iPad 联动」中选择「配对并记住」，用手机或平板扫码。**上方 Windows 2.0.1 便携包尚不含快捷联动**，需从当前源码构建。
+两个 Windows 下载包和 Mac 预览版都支持快捷联动。电脑端安装 Node.js 24 或更高版本，打开已保存的文稿。Windows 按 **Ctrl+Alt+I**，Mac 按 **⌘⌥I**，选择「配对并记住」后用 iPad 扫码。
 
 只在可信局域网共享独立项目目录。默认连接为明文，配对凭据允许读写和编译共享目录内的文件。请勿公开二维码或链接。
 
@@ -62,10 +59,10 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 ## Windows 第一次使用
 
 1. 系统需为 Windows 10 或 11 x64，并已安装 Microsoft Edge WebView2 Runtime。编译文档还需要本机有 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
-2. 下载[标准包](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip)或[完整包](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip)。两者的编辑功能和中英文图文引导相同。完整包另含 12 段离线演示视频，大小为 26.38 MB。
+2. 下载[标准包](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64.zip)或[完整包](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/TeXline-2.0.1-Portable-x64-Full.zip)。两者的编辑功能和中英文图文引导相同。完整包另含 12 段离线演示视频，大小为 26.52 MB。
 3. 把整个 ZIP 解压到新文件夹，打开 `TeXline.exe`。请把同目录的 `dist/` 和 `WebView2Loader.dll` 一起保留。
 
-当前 Windows 版本未签名。运行前可在 PowerShell 中计算下载包的哈希值，与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/v2.0.1/SHA256SUMS) 对照。
+当前 Windows 版本未签名。运行前可在 PowerShell 中计算下载包的哈希值，与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect/SHA256SUMS) 对照。
 
 ```powershell
 Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
