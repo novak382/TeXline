@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import CryptoKit
 import Combine
 import Security
@@ -34,8 +35,16 @@ public struct CompanionProfile: Codable, Equatable, Sendable {
             || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 169 && ip[1] == 254)
     }
 
+    private var validHost: Bool {
+        if IPv6Address(host) != nil && !host.contains("%") { return useTLS }
+        return host.utf8.count <= 253 && host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
+            (1...63).contains($0.utf8.count) && $0.first != "-" && $0.last != "-" &&
+                $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
+
     public var isConfigured: Bool {
-        permitsTransport && !host.isEmpty && host.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        validHost && permitsTransport && !host.isEmpty && host.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
             && host.rangeOfCharacter(from: CharacterSet(charactersIn: "/?#@")) == nil
             && (1...65535).contains(port) && !token.isEmpty && token.utf8.allSatisfy { (33...126).contains($0) }
     }
@@ -71,6 +80,7 @@ public struct CompanionProfile: Codable, Equatable, Sendable {
             return nil
         }
         let items = comps.queryItems ?? []
+        guard items.allSatisfy({ $0.value != nil }) else { return nil }
         let host = items.first(where: { $0.name == "host" })?.value ?? ""
         guard let port = Int(items.first(where: { $0.name == "port" })?.value ?? "17921") else { return nil }
         let token = items.first(where: { $0.name == "token" })?.value ?? ""

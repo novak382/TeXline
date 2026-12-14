@@ -22,6 +22,15 @@ struct MacServices {
 
     static func test() async throws {
         let uri = "texline://pair?host=127.0.0.1&port=17921&token=fixture%2B1&tls=1"
+        let serve = "texline://pair?host=writer.example.ts.net&port=443&tls=1&token=fixture"
+        let secure = CompanionProfile.parsePairingURI(serve)
+        try check(secure?.wsURL?.absoluteString == "wss://writer.example.ts.net:443/ws" &&
+                  secure?.pdfURL(path: "paper.pdf")?.scheme == "https", "HTTPS/WSS Serve vector")
+        for bad in ["100.64.0.1", "100.127.255.254", "writer.example.ts.net", "bad%3A443.local",
+                    "bad%5Cname.local", "10.0.0.7&tls", "10.0.0.7&port"] {
+            try check(CompanionProfile.parsePairingURI("texline://pair?host=" + bad + "&token=fixture") == nil,
+                      "reject malformed or nonlocal plaintext address")
+        }
         let paired = CompanionProfile.parsePairingURI(uri)
         try check(paired?.wsURL?.absoluteString == "wss://127.0.0.1:17921/ws" && paired?.token == "fixture+1", "Remote pair URI and TLS")
         let pdfURI = paired?.pdfURL(path: "/测试 + 1/a+b.pdf")
