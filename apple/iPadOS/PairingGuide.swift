@@ -219,7 +219,7 @@ struct PairingSheetView: View {
             step(2, computer.path, "或在电脑上按 " + (computer == .mac ? "Option + Command + I" : computer.shortcut))
             if !typeSize.isAccessibilitySize { MenuPreview(computer: computer).frame(height: 108) }
             step(3, "点「配对并记住」", "轻点下方扫描按钮，用后置相机对准电脑上的二维码")
-            Button("找不到二维码？") { show(.help) }.frame(minHeight: 44)
+            Button { show(.help) } label: { Text("找不到二维码？").frame(minHeight: 44).contentShape(Rectangle()) }
         }
     }
 
@@ -242,23 +242,26 @@ struct PairingSheetView: View {
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule)
                 .disabled(requesting).accessibilityIdentifier("pair.scan")
-                Button("粘贴链接或手动连接") { show(.alternatives) }.frame(minHeight: 44)
-            } else if waiting {
-                HStack(spacing: 12) {
-                    ProgressView().tint(.accentColor)
-                    Text("正在连接").font(.headline)
-                }
-                .frame(maxWidth: .infinity, minHeight: 56)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("pair.progress")
+                secondaryAction("粘贴链接或手动连接") { show(.alternatives) }
             } else {
-                Button(action: connect) {
-                    Text(active ? "返回" : feedback.isEmpty ? "连接" : "重试")
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                }.buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule)
-                .accessibilityIdentifier("pair.confirm")
-                Button(active ? "连接其他电脑" : "重新扫码") { show(.guide) }.frame(minHeight: 44)
+                Button(action: { if !waiting { connect() } }) {
+                    HStack(spacing: 10) {
+                        if waiting { ProgressView().tint(.white) }
+                        Text(waiting ? "正在连接" : active ? "返回" : feedback.isEmpty ? "连接" : "重试")
+                    }.frame(maxWidth: .infinity, minHeight: 28)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule)
+                .allowsHitTesting(!waiting)
+                .accessibilityIdentifier(waiting ? "pair.progress" : "pair.confirm")
+                secondaryAction(active ? "连接其他电脑" : "重新扫码") { show(.guide) }
+                    .disabled(waiting).opacity(waiting ? 0 : 1).accessibilityHidden(waiting)
             }
+        }
+    }
+
+    private func secondaryAction(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }
     }
 
