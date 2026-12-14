@@ -1,4 +1,5 @@
 import { bridge, ProjectEntry } from '../../bridge/nativeBridge';
+import { joinPlatformPath } from '../../bridge/platform';
 import { escHtml, mountModal, qs } from '../../ui/dom';
 import { L } from '../../ui/i18n';
 
@@ -66,7 +67,8 @@ export function openProjectFilesModal(opts: {
     qs(opsEl, '#pf-new-go').addEventListener('click', async () => {
       const rel = qs<HTMLInputElement>(opsEl, '#pf-new-name').value.trim();
       if (!rel || !opts.docDir) return;
-      const full = `${opts.docDir}\\${rel.replace(/\//g, '\\')}`;
+      if (rel.split(/[\\/]/).includes('..')) return;
+      const full = joinPlatformPath(opts.docDir, rel);
       const r = await bridge.invoke<{ ok: boolean; error?: string }>('file.create', { path: full, content: '% New TeX file\n' });
       statusEl.textContent = r.ok ? L(`已创建 ${rel}`, `Created ${rel}`) : L(`创建失败：${r.error || ''}`, `Create failed: ${r.error || ''}`);
       if (r.ok) { selectedPath = full; void renderFilesTab(); }
@@ -88,7 +90,8 @@ export function openProjectFilesModal(opts: {
     qs(opsEl, '#pf-rename-go').addEventListener('click', async () => {
       const nextRel = qs<HTMLInputElement>(opsEl, '#pf-rename-to').value.trim().replace(/\\/g, '/');
       if (!nextRel || nextRel === selRel) return;
-      const newFull = `${opts.docDir}\\${nextRel.replace(/\//g, '\\')}`;
+      if (nextRel.split('/').includes('..')) return;
+      const newFull = joinPlatformPath(opts.docDir, nextRel);
       const mv = await bridge.invoke<{ ok: boolean; error?: string }>('file.renameMove', { oldPath: sel.fullPath, newPath: newFull });
       if (!mv.ok) { statusEl.textContent = L(`移动失败：${mv.error || ''}`, `Move failed: ${mv.error || ''}`); return; }
       const oldNoExt = selRel.replace(/\.(tex|bib)$/i, ''), newNoExt = nextRel.replace(/\.(tex|bib)$/i, '');

@@ -1,3 +1,4 @@
+import { joinPlatformPath } from '../../bridge/platform';
 import { bridge } from '../../bridge/nativeBridge';
 import { escHtml, mountModal, qs } from '../../ui/dom';
 import { L } from '../../ui/i18n';
@@ -69,8 +70,8 @@ export function openBibliographyModal(opts: {
   const refM = /\\(?:bibliography|addbibresource)\{([^}]+)\}/.exec(opts.currentTex);
   if (refM && opts.docDir) {
     const first = refM[1].split(',')[0].trim();
-    bibPath = `${opts.docDir}\\${(first.endsWith('.bib') ? first : `${first}.bib`).replace(/\//g, '\\')}`;
-  } else if (opts.docDir) bibPath = `${opts.docDir}\\references.bib`;
+    bibPath = joinPlatformPath(opts.docDir, first.endsWith('.bib') ? first : first + '.bib');
+  } else if (opts.docDir) bibPath = joinPlatformPath(opts.docDir, 'references.bib');
 
   const modal = mountModal({
     boxStyle: 'width:880px;height:600px',

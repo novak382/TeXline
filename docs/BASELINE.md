@@ -1,5 +1,43 @@
 # 最近版本与验证基线
 
+## 2026-12-14 Windows 快速联动（已安装，兼容 iPadOS Remote 2.0.1 Build 3）
+
+- [使用说明](IPAD_REMOTE.md)。当前文稿首次按 Ctrl+Alt+I，选择「配对并记住」，面板自动显示本地二维码，已连接后收起。已授权同一路径及主机地址时，快捷键可直接重新启动，普通启动和打开文件不会开启共享。任何时候都能从「视图 → iPad 联动」管理。连接后状态栏出现 iPad 入口，断开后隐藏。默认按可用 Wi-Fi、以太网等顺序推荐，换网卡、换文稿、临时共享与忘记配对收入「更多选项」。iPad 源码模式的呈现及远程编译可直接触发原生独立 PDF 窗，无需预选显示模式。
+- Windows 仅在主动选择记住且客户端已连接后，使用当前 Windows 用户的 DPAPI 加密保存最近一份配对，路径为私有用户配置目录下的 `ipad-pair.bin`，绑定完整文稿路径和所选 IP。停止关闭监听，保留已记住的授权，忘记后不可复用。仅本次共享使用独立随机密钥。此机制沿用 Build 3 的持有令牌访问模型，未引入设备认证或网络加密，仍限可信网络和项目。
+- 在独立工作副本中运行 `npm run build` 和原生构建脚本副本，WSL 临时目录与输出目录隔离。原生 EXE 为 5,968,942 字节，SHA-256 为 `8479d85e9450e5d9f7db96c611ceea1c203016a4a0e964d753989ccb3e5b3e42`。便携包 `TeXline-Windows-iPad-QuickConnect-2.0.1.zip` 含 349 项及独立样稿，SHA-256 为 `be47c12a0e9bf0ebaea4c442bd98356210c44b76c000057d4043453ff80caddb`。
+- 隐藏桌面 `python tools/ipad_bench.py <新目录>` 实测自动推荐本机 Wi-Fi 地址，测试进程只绑定回环，私有配置。模拟客户端通过首次扫码界面、状态栏显隐、两次编译刷新、跨文件和地址隔离、同一文稿重启服务复用配对、双向定位、批注副本、仅显示 PDF、忘记及临时密钥、退出释放端口。前端桥接、Companion 19 项和 4 条额外 PASS、97 个共享 RPC 名称、保存与改稿 25 项均通过。未验证相机识别、真实 iPad 上钥匙串重连、Pencil 及外接键盘。
+- 确认日用版已退出后，将旧版 347 个文件与上一版便携包逐项核对，再在 D 盘暂存新版并替换程序、前端、启动脚本和说明。安装目录 `<安装目录>` 和回退目录 `<安装目录>\validation\pre-quickconnect-20261214` 分别与对应便携包的 347 个文件逐项核对 SHA-256，均包含 342 个 dist 文件。保留用户配置、原快捷方式与更早的备份，未启动日用配置。
+
+## 2026-12-14 Windows 对接 TeXline Remote 2.0.1 Build 3（已安装）
+
+- 交接包 `TeXline-Windows-iPad-2.0.1-3.zip` 通过包内校验，按 `Merge/files.tsv` 核对本次工作区，8 个 BASE 和 1 个 NEW，无分叉。隔离运行原包后再合并三组改动。保留 Windows 既有光学刷新、灯箱、指哪引哪、双窗和外部改稿处理，未替换 Swift 工程。没有电脑间同步。
+- [使用与真机验收](IPAD_REMOTE.md)。仅 WebView2 编辑器提供「视图 → iPad 联动」和命令面板入口，无常驻图标。选择主文件与网卡后才创建 Node 24 进程。限定单个本机私网 IPv4 或回环地址，使用稳定端口 17921 以匹配 Build 3 的离线目标身份，每次启动换密钥。用户主动显示本地二维码或复制链接。面板关闭可继续共享，显式停止或退出会关闭管道并回收所属 Job。联动共享项目目录的读写和编译权限，HTTP/WS 明文，仅用于可信网络和可信项目。Node、TeX 和 iPad 客户端需另备。
+- [原生控制](../native/src/ipad_companion.h) 与 [Windows 管道](../apple/companion/windows.mjs) 复用 [共享服务](../apple/companion/server.mjs)。Windows 仅本地调用 `ipad.control`。电脑显示模式把呈现、高亮送入原生 PDF 窗，反向坐标经 SyncTeX 交给活跃源码端。勾选「iPad 写稿」后可以最小化编辑器。未改写用户的同步目录发布策略。
+- 原包在本机 TeX Live 2023 反向定位失败，GBK 中文目录按 UTF-8 解码后触发工作区越界。现按整段输出解码，核对 SyncTeX 报告的 Output 和请求 PDF，再校验 Input 位于工作区且存在。已增加 NTFS 目录联接、备用数据流、文件占用和上传摘要验证。批注只创建副本，收件箱按内容校验重试。
+- 隔离副本用 Node 24.14、`npm ci`、`npm run build` 后执行 `build_native.py` 的独立副本，仅将 WSL 临时目录名替换为本轮唯一名字，MXE 编译通过。EXE 为 5,958,436 字节，SHA-256 为 `23671cd943a8a99a1e532ba7519ea82095400fa282741373fe6f34ea142dbacf`。完整便携 ZIP 含 349 项，额外带交接包 Example 样稿，SHA-256 为 `73e8a17c11fc5cec9042045ea64a5f5863dd8fa346e079665dbb824b89b7a961`。
+- 自动化。隐藏桌面运行 `node apple/tools/test_bridge.mjs` 通过，`node apple/tools/test_companion_e2e.mjs` 19 项通过，另有独立显示与连续刷新、直接打开 PDF、远程批注、离线收件箱 4 条 PASS，无跳过。使用真实 pdflatex、BibTeX、SyncTeX。静态脚本 `python apple/tools/verify_rpc_parity.py` 核对 97 个共享方法名和 1 个 Windows 专有控制方法，未验证 macOS 运行行为。
+- Windows 实机自动化。运行 `python tools/ipad_bench.py <新建测试目录>`，脚本仅在新建的发布副本替换验证模块并接入模拟客户端，私有配置与隐藏桌面。真实 Win32、WebView2、Node、NTFS 与 TeX，回环地址，合成样稿。验证空闲控件隐藏、配对轮换、二维码生成收起、文件占用拒写、两次 Windows 编译通知、模拟保存编译、两类副本内容、PDF 窗渲染与正反向路由、仅显示 PDF、停止与退出释放端口。上传测试用不同字节的合成 PDF，未测试真实 Pencil 笔迹。
+- Windows 回归。隔离 `STABILITY_MODE.json` 25/25，覆盖外部冲突、异步保存、撤销、切换和合成输入法事件。`tools/recovery_bench.py` 首轮窗口探针在第 45 秒结束，窗口就绪标记晚约 2 秒。仅在临时测试副本把探针等待上限改为 120 秒，原断言复测全部通过，准备 4 项、恢复 10 项、双窗移出屏幕后恢复 5 项。
+- 确认日用版已退出后，在 D 盘暂存并核验，再更新至 `<安装目录>\TeXline.exe`。通过同卷文件替换切换主程序，已按便携包逐项校验 347 个安装文件的 SHA-256，包含 342 个 dist 文件、主程序、原有同版本加载器、两个 Companion 脚本和使用说明。未安装样稿，保留原快捷方式和用户配置。旧版主程序、加载器和 336 个 dist 文件已校验并保留在 `<安装目录>\validation\pre-ipad-2.0.1-3-20261214`。
+- 未验证项目包括物理局域网与防火墙、相机扫码唤起、Apple Pencil 真笔迹和 PDFKit 显示、外接键盘、真机断线与离线重启及确认同步、物理多屏与前台输入法。安装后未启动日用配置。
+
+## 2026-12-13 2.0.1 编译后光学刷新、0ms 灯箱双模态对比（硫酸纸叠影 + 光学卷帘）与 PDF「指哪引哪」（已安装）
+
+新增三项紧耦合的 PDF ↔ 源码交互能力并完成一轮工作室级前端视觉打磨，同步覆盖独立双窗 PDF 与单窗分栏 PDF，严格保持零常驻轮询、100% 原始 TeX 字体渲染与单步可撤销编辑：
+
+- **编译后光学揭示、边缘光针与大面积重排感知（[pdfOpticalStage.ts](../src/pdf/pdfOpticalStage.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[theme.css](../src/styles/theme.css)）：**
+  - 同文件重编重载时按页保留上一版离屏位图快照（LRU 上限 10 页，不阻塞主渲染），经 480px 降采样亮度差分（行像素阈值 ≥ 2，支持单个数学上标或符号变动识别）精准区分局部微调与大面积重排（如插图引发的纵向大位移与换页溢出）；
+  - 局部改动时以 `440ms` 钴蓝银光学细丝揭示新页，改动处改用 **2px 纸面边缘光针 + 无硬边羽化柔光**（`.pdf-diff-bloom`，彻底去除生硬平涂蓝框）；遇到大面积重排（纵向覆盖 > 36% 或跨页重排 > 30%）时自动抑制大蓝块，仅在重排起点绘制一条渐隐的 2px 水平光学基准线（`.pdf-reflow-horizon`），并轻弹 `2.2s` 自动淡出的 `版面重排 · +1 页` 微胶囊（点击可直达 0ms 光学卷帘）；无视觉变化时走 `300ms` 极轻微光，开启减弱动效时自动跳过。
+- **0ms 灯箱瞬闪、硫酸纸叠影与可拖拽光学卷帘（[pdfOpticalStage.ts](../src/pdf/pdfOpticalStage.ts)、[pointToCiteUi.ts](../src/pdf/pointToCiteUi.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)）：**
+  - 按住 `B` 或 `\` 零延迟瞬切上一版编译画面（左上角液态玻璃胶囊标注页数增减），松手即回当前版；按 `Shift+B` 或在 PDF「查看」菜单开启「灯箱对比」：局部改动默认进入**硫酸纸追踪叠影**（未改动正文柔化为浅银灰 `rgb(146,146,146)`，删去染朱红、新增染钴蓝，夜间纸色 `tint-night` 取消反色滤镜直接在 `#11141b` 暗纸绘制），大面积重排自动切入**0ms 可拖拽光学卷帘分屏**（左侧旧版、右侧新版，带磨砂玻璃 `‹ ›` 拖拽手柄），左上角 `[ 叠影 | 卷帘 ]` 分段胶囊支持随时一键互切（单窗下严格隔离 CodeMirror 与输入框焦点；独立 PDF 窗胶囊固定于 44px 玻璃顶栏下方，实测 `top = 51px`）。
+- **PDF「指哪引哪」（[pointToCite.ts](../src/pdf/pointToCite.ts)、[pointToCiteUi.ts](../src/pdf/pointToCiteUi.ts)、[pdfLinkPreview.ts](../src/pdf/pdfLinkPreview.ts)、[latexEditor.ts](../src/editor/latexEditor.ts)、[main.ts](../src/main.ts)、[tex_engine.cpp](../native/src/tex_engine.cpp)）：**
+  - 原生层新增异步 RPC `tex.readAuxLabels`（选取最新 `<stem>.aux` 并递归安全读取 `\@input{}`，拦截重解析点与路径逃逸）及不夺取焦点的跨窗通道 `window.editorPointToCite` / `window.pdfCiteResult`；
+  - 支持 `Ctrl+Shift+点击`、「指向引用」点选模式（`Ctrl+Alt+R` / PDF `···` 菜单）与划词浮层「引用」三种入口，联立超链接锚点、`.aux` `\newlabel` 与 SyncTeX 源码环境（免疫嵌套 `cases`/矩阵内部 `\\` 换行）；自动插入 `\eqref{...}` / `\cref{...}` / `\ref{...}` 或在已有 `\ref{...}` 内追加 `, key`，以单一可撤销事务写入编辑器并呈现通透底边钴蓝光晕（`.cm-cite-flash`）；PDF 端配双环光学对焦涟漪、双层排版确认胶囊（轻图标 + 等宽语法令牌）与高透多行候选弹层（支持数字键 `1`–`9` 与方向键，打开时自动清理旧提示）。
+- **验收、安装与体积：**
+  - 核心单测 `verify_pdf_features.mjs` 172 项断言通过；前端 `npm run build`（`tsc --noEmit && vite build`）与原生 `python build_native.py` 零警告；改动 UI 文件零中文句号。
+  - 在独立副本、私有 `--user-data-dir` 与隔离隐藏桌面运行 `OPTICAL_CITE_MODE` 端到端实测（含 0ms 光学卷帘分屏拖拽定位、亮/暗硫酸纸叠影、键盘焦点隔离、单/双窗指向引用、多行 `align` 候选弹层、一步撤销与跨窗英文同步），**19/19 项断言全部通过**（`allPassed = true`），并逐帧目检局部边缘光针、插图换页 2px 水平基准线、光学卷帘、硫酸纸叠影与双层引用提示截图。隐藏桌面未替代物理鼠标手感、真实输入法、前台 DWM 合成与双屏交互。
+  - 确认无运行中实例后原子安装至 `<安装目录>\TeXline.exe`（5,831,945 字节，SHA-256 `46C5A7E94652370AC150F49D9922AC59574B93D458CD832F73C9E1BE5F6766E4`，`WebView2Loader.dll` 与 336 份 `dist/` 资源逐文件 SHA-256 校验一致，未新增快捷方式；回退快照保存于 `<安装目录>\validation\v202-optical-cite-20261213-2316\installed-before`；项目目录实测 **0.438 GB**）。
+
 ## 2026-12-12 2.0.1 保存、草稿恢复与多文件扫描
 
 - 旧版 2.0.0 加入新用例后复现三个失败项 `queuedAcrossTabs`、`saveAsOpenTab`、`imeTabIsolation`。2.0.1 标准包和完整包分别通过 25 项保存与同步检查。单独加载审阅测试入口，验证接受、拒绝、全部接受、批量拒绝与撤销、外部版本确认。

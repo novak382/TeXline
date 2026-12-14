@@ -15,7 +15,8 @@
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.5",
     "katex": "^0.16.21",
-    "pdfjs-dist": "^4.10.38"
+    "pdfjs-dist": "^4.10.38",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "typescript": "^5.8.2",

@@ -459,6 +459,118 @@ static std::string computeAuxGroupSig(const fs::path& cacheDir, const std::wstri
     return any ? fnv1aHex(h) : std::string();
 }
 
+static bool isSafeRelativeAuxSubpath(const std::string& raw, fs::path& outRel) {
+    std::string s = trimStr(raw);
+    if (s.empty() || s.size() > 260) return false;
+    if (s.find(':') != std::string::npos || s[0] == '/' || s[0] == '\\') return false;
+    fs::path rel = fs::path(utf8ToWide(s)).lexically_normal();
+    if (rel.empty() || rel.is_absolute()) return false;
+    for (const auto& part : rel) {
+        if (part == L".." || part == L".") return false;
+    }
+    outRel = rel;
+    return true;
+}
+
+Json readAuxGroupTexts(const std::wstring& pdfPath, const std::wstring& docDir, const std::wstring& userDataDir) {
+    Json res = Json::object();
+    Json arr = Json::array();
+    if (pdfPath.empty()) { res["ok"] = false; res["auxTexts"] = std::move(arr); return res; }
+
+    std::error_code ec;
+    fs::path pdfP(pdfPath);
+    std::wstring stem = pdfP.stem().wstring();
+    if (stem.empty()) { res["ok"] = false; res["auxTexts"] = std::move(arr); return res; }
+
+    std::wstring effDocDir = !docDir.empty() ? docDir : pdfP.parent_path().wstring();
+    std::vector<fs::path> searchDirs;
+    auto pushDir = [&](const fs::path& d) {
+        if (d.empty()) return;
+        std::wstring low = d.wstring();
+        std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+        for (const auto& existing : searchDirs) {
+            std::wstring elow = existing.wstring();
+            std::transform(elow.begin(), elow.end(), elow.begin(), ::towlower);
+            if (elow == low) return;
+        }
+        searchDirs.push_back(d);
+    };
+
+    pushDir(pdfP.parent_path());
+    if (!effDocDir.empty()) {
+        pushDir(fs::path(resolveBuildCacheDirW(effDocDir, userDataDir, true)));
+        pushDir(fs::path(resolveBuildCacheDirW(effDocDir, userDataDir, false)));
+        pushDir(fs::path(effDocDir));
+    }
+
+    fs::path chosenDir;
+    fs::path rootAux;
+    fs::file_time_type newestTime{};
+    bool foundAny = false;
+    for (const auto& dir : searchDirs) {
+        if (isRedirectingReparsePointW(dir.wstring())) continue;
+        fs::path cand = dir / (stem + L".aux");
+        if (fs::is_regular_file(cand, ec) && !isRedirectingReparsePointW(cand.wstring())) {
+            auto mt = fs::last_write_time(cand, ec);
+            if (!foundAny || (!ec && mt > newestTime)) {
+                foundAny = true;
+                newestTime = mt;
+                chosenDir = dir;
+                rootAux = cand;
+            }
+        }
+    }
+
+    if (!foundAny) {
+        res["ok"] = false;
+        res["auxTexts"] = std::move(arr);
+        return res;
+    }
+
+    std::vector<std::pair<fs::path, int>> queue;
+    std::vector<std::wstring> visited;
+    auto markVisited = [&](const fs::path& p) -> bool {
+        std::wstring low = p.lexically_normal().wstring();
+        std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+        for (const auto& v : visited) if (v == low) return false;
+        visited.push_back(std::move(low));
+        return true;
+    };
+
+    if (markVisited(rootAux)) queue.push_back({rootAux, 0});
+    size_t idx = 0;
+    while (idx < queue.size() && arr.arr.size() < 24) {
+        auto [curPath, depth] = queue[idx++];
+        if (isRedirectingReparsePointW(curPath.wstring())) continue;
+        std::string txt = readTextFileLimited(curPath, 2 * 1024 * 1024);
+        if (txt.empty()) continue;
+        arr.arr.push_back(Json(txt));
+        if (depth >= 3) continue;
+        std::istringstream iss(txt);
+        std::string line;
+        while (std::getline(iss, line)) {
+            size_t pos = 0;
+            while ((pos = line.find("\\@input{", pos)) != std::string::npos) {
+                auto end = line.find('}', pos + 8);
+                if (end == std::string::npos) break;
+                fs::path rel;
+                if (end > pos + 8 && isSafeRelativeAuxSubpath(line.substr(pos + 8, end - pos - 8), rel)) {
+                    fs::path subPath = chosenDir / rel;
+                    if (fs::is_regular_file(subPath, ec) && markVisited(subPath)) {
+                        queue.push_back({subPath, depth + 1});
+                    }
+                }
+                pos = end + 1;
+            }
+        }
+    }
+
+    res["ok"] = !arr.arr.empty();
+    res["auxDir"] = wideToUtf8(chosenDir.wstring());
+    res["auxTexts"] = std::move(arr);
+    return res;
+}
+
 enum class BibKind { None, Bibtex, Biber };
 struct BibNeedInfo { BibKind kind = BibKind::None; std::string sig; bool bblExists = false; };
 

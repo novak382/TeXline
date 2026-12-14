@@ -34,7 +34,7 @@ def main() -> int:
         "-Ivendor/webview2 -Isrc "
         "src/main.cpp src/tex_engine.cpp src/extra_ops.cpp src/credential_store.cpp src/agent_engine.cpp src/lsp_client.cpp app.res "
         "-mwindows -municode "
-        "-lole32 -lshlwapi -lshell32 -ldwmapi -lwinhttp -lcrypt32 -luuid -luser32 -lgdi32 "
+        "-lole32 -lshlwapi -lshell32 -ldwmapi -lwinhttp -lcrypt32 -luuid -luser32 -lgdi32 -liphlpapi "
         "-o TeXline-v2.exe\n"
         "ls -lh TeXline-v2.exe\n"
     )
@@ -61,6 +61,10 @@ def main() -> int:
         f.write(cat.stdout)
     loader_src = os.path.join(NATIVE_DIR, "vendor", "webview2", "WebView2Loader.dll")
     shutil.copy2(loader_src, os.path.join(RELEASE_DIR, "WebView2Loader.dll"))
+    companion = os.path.join("apple", "companion")
+    os.makedirs(os.path.join(RELEASE_DIR, companion), exist_ok=True)
+    for name in ("server.mjs", "windows.mjs"):
+        shutil.copy2(os.path.join(ROOT, companion, name), os.path.join(RELEASE_DIR, companion, name))
     dist_src = os.path.join(ROOT, "dist")
     dist_dst = os.path.join(RELEASE_DIR, "dist")
     if os.path.isdir(dist_src):

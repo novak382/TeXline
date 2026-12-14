@@ -3,7 +3,16 @@ import { bridge, AppInitPayload } from './bridge/nativeBridge';
 
 async function bootstrap(): Promise<void> {
   const mode = new URLSearchParams(window.location.search).get('mode') || 'editor';
-  const init = bridge.isNative ? await bridge.invoke<AppInitPayload>('app.init') : null;
+  const display = mode === 'pdf' && bridge.transport === 'remote-ws';
+  const init = bridge.isNative ? await bridge.invoke<AppInitPayload>('app.init', display ? { display } : {}) : null;
+  if (display) {
+    document.documentElement.classList.add('companion-display');
+    document.title = 'TeXline · PDF';
+    bridge.on('remote.connectionState', (ev: {connected?: boolean}) => {
+      if (ev.connected) window.location.reload();
+      else document.title = 'TeXline · PDF · 已断开';
+    });
+  }
   if (mode === 'pdf' || init?.role === 'pdf') {
     void import('./ui/liquidGlass').then((m) => m.initLiquidGlassMotion()).catch(() => {});
     const { PdfWindowApp } = await import('./ui/pdfWindow');

@@ -1027,7 +1027,611 @@ async function verifyRecovery(app: TeXlineAppInstance, dir: string, prepare: boo
   }
 }
 
+// Isolated hidden-desktop end-to-end verification for Optical Reveal,
+// 0ms Light-Table Blink/Onion-Skin Diff, and Point-to-Cite (single + dual window).
+async function verifyOpticalAndPointToCite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const results: Record<string, any> = { checks: {}, details: {} };
+  const capture = async (rel: string, target: 'editor' | 'pdf' = 'editor', waitMs = 180) => {
+    if (waitMs > 0) await sleep(waitMs);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, rel), target }).catch(() => {});
+  };
+  const cjkRe = /[\u4e00-\u9fff]/;
+  const pdfStates: any[] = [];
+  const offState = bridge.on('pdf.stateChanged', (st: any) => { if (st) pdfStates.push(st); });
+  const waitPdfState = async (kind: string, reqId: string, timeoutMs = 4500) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const hit = pdfStates.find((s) => s?.verifyKind === kind && (!reqId || s?.reqId === reqId));
+      if (hit) return hit;
+      await sleep(50);
+    }
+    return null;
+  };
+  const lineNumOf = (txt: string, needle: string): number => {
+    const idx = txt.indexOf(needle);
+    if (idx < 0) return 1;
+    return txt.slice(0, idx).split('\n').length;
+  };
+
+  try {
+    const baseTex = [
+      '\\documentclass[11pt]{article}',
+      '\\usepackage{amsmath,amsthm}',
+      '\\usepackage[hidelinks]{hyperref}',
+      '\\newtheorem{theorem}{Theorem}',
+      '\\begin{document}',
+      '\\section{Spectral Estimates}\\label{sec:spectral}',
+      'Consider a $d$-regular random graph with adjacency matrix $A$ and non-backtracking matrix $B$.',
+      '\\begin{theorem}[Spectral Radius Bound]\\label{thm:spectral}',
+      'For every sequence of sparse random graphs, $|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_{\\mathrm{P}}(1)$.',
+      '\\end{theorem}',
+      'Its spectrum is governed by the Ihara--Bass identity:',
+      '\\begin{equation}\\label{eq:ihara}',
+      '  \\det(I - u B) = (1 - u^2)^{m - n} \\det(I - u A + u^2 (D - I)).',
+      '\\end{equation}',
+      'Expanding around the bulk edge yields the coupled bounds:',
+      '\\begin{align}',
+      '  \\Phi_1(u) &= \\begin{cases} 1 - u^2, & |u| < 1, \\\\ 0, & |u| \\ge 1, \\end{cases} \\label{eq:align1} \\\\',
+      '  \\Phi_2(u) &= \\operatorname{tr}(B^k) - \\rho(B)^k. \\label{eq:align2}',
+      '\\end{align}',
+      'By the identity',
+      '',
+      '\\end{document}',
+      '',
+    ].join('\n');
+
+    const paperPath = joinWinPath(verifyDir, 'optical_cite_paper.tex');
+    await bridge.invoke('file.write', { path: paperPath, content: baseTex, expectedSha256: '__ABSENT__' });
+    await app.openFileByPath(paperPath);
+    await sleep(220);
+
+    // Ensure Chinese UI & Single-Window Twin-Folio first
+    app.settings.language = 'zh';
+    app.applyLanguageUi();
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 60, y: 50, width: 1360, height: 840, maximized: false, animate: false }).catch(() => {});
+    await app.setWindowLayoutMode('single', false);
+    await sleep(250);
+
+    // Build #1
+    const c1 = await app.compileCurrentFile();
+    await sleep(850);
+    const emb = await app.ensureEmbeddedPdfPane();
+    results.checks.build1Ok = Boolean(c1?.ok && emb.getCurrentPdfPath());
+    results.checks.noPrevBeforeBuild2 = !emb.hasPreviousBuild();
+
+    // Edit & Build #2 (trigger Optical Reveal + pixel diff)
+    const rev2 = baseTex
+      .replace('\\section{Spectral Estimates}', '\\section{Spectral Gap Estimates}')
+      .replace('(1 - u^2)^{m - n}', '(1 - u^2)^{m - n + 1}');
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), rev2);
+    await app.saveCurrentFile(true);
+    const c2 = await app.compileCurrentFile();
+    await sleep(950);
+    const embDelta = emb.getOpticalBuildDelta();
+    results.details.embDelta = embDelta;
+    results.checks.build2Ok = Boolean(c2?.ok);
+    results.checks.embHasPrevBuild = emb.hasPreviousBuild();
+    results.checks.embChangedPagesDetected = embDelta.changedPages.length >= 1;
+
+    // Blink Mode in Single Window
+    const blinkOn = emb.setBlinkMode(true);
+    await sleep(160);
+    const blinkOverlays = document.querySelectorAll('#emb-pdf-stage .pdf-lighttable-overlay').length;
+    const blinkBadge = document.getElementById('emb-lt-badge')?.textContent || '';
+    results.details.blinkBadge = blinkBadge;
+    results.checks.singleBlinkOk = Boolean(blinkOn && emb.isBlinkActive() && blinkOverlays >= 1 && blinkBadge.includes('上一版') && !blinkBadge.includes('。'));
+    await capture('01_single_blink_zh.png', 'editor', 120);
+    emb.setBlinkMode(false);
+
+    // Onion-Skin Diff in Light Mode (with segmented [叠影 | 卷帘] capsule)
+    const onionOn = emb.setOnionDiffMode(true);
+    await sleep(180);
+    const onionOverlays = document.querySelectorAll('#emb-pdf-stage .pdf-onion-overlay').length;
+    const onionBadge = document.getElementById('emb-lt-badge')?.textContent || '';
+    results.details.onionBadge = onionBadge;
+    results.checks.singleOnionLightOk = Boolean(onionOn && emb.isOnionDiffActive() && onionOverlays >= 1 && onionBadge.includes('叠影') && onionBadge.includes('卷帘') && !onionBadge.includes('。'));
+    await capture('02_single_onion_light_zh.png', 'editor', 120);
+
+    // Switch to 0ms Optical Split Curtain via segmented glass capsule
+    document.querySelector<HTMLButtonElement>('#emb-lt-badge [data-lt-mode="split"]')?.click();
+    await sleep(160);
+    emb.setSplitRatio(0.62);
+    await sleep(80);
+    const splitRailEl = document.querySelector<HTMLElement>('#emb-pdf-stage .pdf-split-rail');
+    results.checks.singleSplitCurtainOk = Boolean(
+      emb.isSplitCompareActive()
+      && document.querySelectorAll('#emb-pdf-stage .pdf-split-prev-canvas').length >= 1
+      && splitRailEl && splitRailEl.style.left.startsWith('62')
+    );
+    await capture('02b_single_split_zh.png', 'editor', 100);
+    // Switch back to Onion-Skin for Night paper no-double-invert check
+    document.querySelector<HTMLButtonElement>('#emb-lt-badge [data-lt-mode="onion"]')?.click();
+    await sleep(160);
+
+    // Onion-Skin Diff in Night Paper Mode (verify filter: none, no double-inversion!)
+    app.settings.pdfPaperColor = 'night';
+    emb.applySettings(app.settings);
+    await sleep(180);
+    const nightOnionCanvas = document.querySelector<HTMLCanvasElement>('#emb-pdf-stage .pdf-onion-overlay');
+    const nightOnionFilter = nightOnionCanvas ? window.getComputedStyle(nightOnionCanvas).filter : 'missing';
+    results.details.nightOnionFilter = nightOnionFilter;
+    results.checks.singleOnionNightNoDoubleInvert = nightOnionFilter === 'none';
+    await capture('03_single_onion_night_zh.png', 'editor', 120);
+
+    // Turn off Onion-Skin & restore white paper
+    emb.setOnionDiffMode(false);
+    app.settings.pdfPaperColor = 'white';
+    emb.applySettings(app.settings);
+    await sleep(140);
+    results.checks.singleLightTableCleanExit = Boolean(
+      !emb.isOnionDiffActive() && !emb.isBlinkActive()
+      && document.querySelectorAll('#emb-pdf-stage .pdf-onion-overlay, #emb-pdf-stage .pdf-lighttable-overlay').length === 0
+      && !document.getElementById('emb-lt-badge')?.classList.contains('visible')
+    );
+
+    // Keyboard Isolation: pressing 'b' inside CodeMirror must NOT trigger Blink
+    app.editor.focus();
+    const cmContent = document.querySelector<HTMLElement>('#editor-host .cm-content');
+    cmContent?.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true, cancelable: true }));
+    await sleep(60);
+    results.checks.editorKeyIsolationOk = !emb.isBlinkActive();
+
+    // Point-to-Cite in Single Window: locate eq:ihara via real SyncTeX forward
+    const curTxt = app.editor.getText();
+    const proseMarker = 'By the identity';
+    const caretPos = curTxt.indexOf(proseMarker) + proseMarker.length;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(caretPos) });
+    const beforeCiteText = app.editor.getText();
+
+    const eqLine = lineNumOf(curTxt, '\\det(I - u B)');
+    const fwdEq = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', {
+      texPath: paperPath, pdfPath: emb.getCurrentPdfPath(), line: eqLine, col: 4,
+    });
+    results.details.fwdEq = fwdEq;
+
+    emb.setPointToCiteArmed(true);
+    await sleep(120);
+    const armedBadge = document.getElementById('emb-lt-badge')?.textContent || '';
+    results.checks.singleCiteArmedOk = Boolean(emb.isPointToCiteArmed() && armedBadge.includes('指向引用') && !armedBadge.includes('。'));
+    await capture('04_single_cite_armed_zh.png', 'editor', 100);
+
+    const pageMeta = (emb as any).viewer.getPageMeta(fwdEq.page || 1);
+    const metaW = pageMeta?.widthPt || 612;
+    const metaH = pageMeta?.heightPt || 792;
+    const toFrac = (f: { x?: number; y?: number; w?: number; h?: number }, fxFallback: number, fyFallback: number) => ({
+      xFrac: Math.max(0.06, Math.min(0.94, ((f.x ?? fxFallback * metaW) + (f.w ?? 20) * 0.5) / metaW)),
+      yFrac: Math.max(0.06, Math.min(0.94, ((f.y ?? fyFallback * metaH) - (f.h ?? 10) * 0.5) / metaH)),
+    });
+    const wrap1 = document.querySelector<HTMLElement>(`#emb-pdf-stage .pdf-page-wrap[data-page="${fwdEq.page || 1}"]`);
+    const eqPos = toFrac(fwdEq, 0.42, 0.36);
+    const citeEqRes = wrap1 ? await emb.triggerPointToCiteAtFraction(fwdEq.page || 1, eqPos.xFrac, eqPos.yFrac) : null;
+    await sleep(180);
+    const afterEqText = app.editor.getText();
+    results.details.citeEqRes = citeEqRes;
+    results.checks.singleCiteEquationOk = Boolean(
+      citeEqRes?.status === 'inserted'
+      && citeEqRes.key === 'eq:ihara'
+      && citeEqRes.insertText === '\\eqref{eq:ihara}'
+      && afterEqText.includes('By the identity \\eqref{eq:ihara}')
+      && !emb.isPointToCiteArmed()
+      && Boolean(document.querySelector('#emb-pdf-stage .pdf-cite-toast.visible'))
+    );
+    await capture('05_single_cite_inserted_zh.png', 'editor', 100);
+
+    // 1-step Undo restores exact pre-insert text
+    undo(app.editor.view);
+    await sleep(80);
+    results.checks.singleCiteUndoOk = app.editor.getText() === beforeCiteText;
+
+    // Context-aware insertion inside existing \ref{eq:ihara|}
+    const insideRef = beforeCiteText.replace('By the identity', 'By \\ref{eq:ihara}');
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), insideRef);
+    const insidePos = insideRef.indexOf('\\ref{eq:ihara}') + '\\ref{eq:ihara'.length;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(insidePos) });
+    const thmLine = lineNumOf(insideRef, 'For every sequence of sparse random graphs');
+    const fwdThm = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', {
+      texPath: paperPath, pdfPath: emb.getCurrentPdfPath(), line: thmLine, col: 4,
+    });
+    const thmPos = toFrac(fwdThm, 0.34, 0.28);
+    const citeThmRes = await emb.triggerPointToCiteAtFraction(fwdThm.page || 1, thmPos.xFrac, thmPos.yFrac);
+    await sleep(160);
+    results.details.citeThmRes = citeThmRes;
+    results.checks.singleCiteInsideRefBareOk = Boolean(
+      citeThmRes?.status === 'inserted'
+      && citeThmRes.key === 'thm:spectral'
+      && app.editor.getText().includes('\\ref{eq:ihara, thm:spectral}')
+    );
+    // Restore clean prose text
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), beforeCiteText);
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(beforeCiteText.indexOf(proseMarker) + proseMarker.length) });
+    await sleep(80);
+
+    // Multi-row align + nested cases row disambiguation + Snell glass candidate picker test
+    const alignRow2Line = lineNumOf(beforeCiteText, '\\Phi_2(u)');
+    const fwdAlign = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', {
+      texPath: paperPath, pdfPath: emb.getCurrentPdfPath(), line: alignRow2Line, col: 4,
+    });
+    const alignPos = toFrac(fwdAlign, 0.38, 0.48);
+    const alignRes = await emb.triggerPointToCiteAtFraction(fwdAlign.page || 1, alignPos.xFrac, alignPos.yFrac);
+    await sleep(180);
+    results.details.alignRes = alignRes;
+    let pickerOk = false;
+    if (alignRes?.status === 'ambiguous' && alignRes.candidates && alignRes.candidates.length >= 2) {
+      const pickerItems = document.querySelectorAll<HTMLButtonElement>('#emb-pdf-stage .pdf-cite-picker.visible .pdf-cite-picker-item');
+      const expectedKey = alignRes.candidates[1].key;
+      await capture('06_single_cite_picker_zh.png', 'editor', 100);
+      if (pickerItems.length >= 2) {
+        pickerItems[1].click();
+        await sleep(220);
+        pickerOk = app.editor.getText().includes(`\\eqref{${expectedKey}}`)
+          && document.querySelectorAll('#emb-pdf-stage .pdf-cite-picker').length === 0;
+      }
+    } else if (alignRes?.status === 'inserted' && alignRes.key === 'eq:align2') {
+      // SyncTeX + outer-math row counter cleanly resolved row 2 despite nested cases!
+      // Now also verify the Snell glass ambiguity picker end-to-end
+      undo(app.editor.view);
+      await sleep(60);
+      const wr = wrap1?.getBoundingClientRect();
+      (emb as any).presentCiteResult(
+        { reqId: 'demo-pick', pdfPath: emb.getCurrentPdfPath(), page: 1, xPt: 220, yPt: 400, clientX: wr ? wr.left + wr.width * 0.52 : 900, clientY: wr ? wr.top + wr.height * 0.48 : 420 },
+        {
+          reqId: 'demo-pick',
+          status: 'ambiguous',
+          candidates: [
+            { key: 'eq:align1', kind: 'equation', numberText: '2', displayLabel: '(2)', sourceLine: alignRow2Line - 1, filePath: paperPath, score: 90 },
+            { key: 'eq:align2', kind: 'equation', numberText: '3', displayLabel: '(3)', sourceLine: alignRow2Line, filePath: paperPath, score: 90 },
+          ],
+        },
+      );
+      await sleep(180);
+      const pickerItems = document.querySelectorAll<HTMLButtonElement>('#emb-pdf-stage .pdf-cite-picker.visible .pdf-cite-picker-item');
+      await capture('06_single_cite_picker_zh.png', 'editor', 100);
+      if (pickerItems.length === 2) {
+        pickerItems[1].click();
+        await sleep(220);
+        pickerOk = app.editor.getText().includes('\\eqref{eq:align2}')
+          && document.querySelectorAll('#emb-pdf-stage .pdf-cite-picker').length === 0;
+      }
+    }
+    results.checks.singleAlignCiteOk = pickerOk;
+
+    // Part C: Dual-Window Independent PDF + English Zero-CJK-Leak Check
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), rev2.replace('(1 - u^2)^{m - n + 1}', '(1 - u^2)^{m - n + 2}'));
+    await app.saveCurrentFile(true);
+    app.saveSettings({ language: 'en' });
+    app.applyLanguageUi();
+    await app.setWindowLayoutMode('dual', false);
+    await sleep(250);
+    await app.openSeparatePdfWindow(false);
+    await sleep(750);
+
+    // Recompile build #3 while dual PDF window is open -> triggers Optical Reveal in pdfWindow
+    const c3 = await app.compileCurrentFile();
+    await sleep(1100);
+    results.checks.dualBuild3Ok = Boolean(c3?.ok);
+
+    pdfStates.length = 0;
+    await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'onion', demoReqId: 'dual-onion' });
+    const dualOnion = await waitPdfState('lightTable', 'dual-onion');
+    results.details.dualOnion = dualOnion;
+    results.checks.dualOnionEnOk = Boolean(
+      dualOnion?.hasPrevBuild
+      && dualOnion?.onionActive
+      && (dualOnion?.onionOverlays || 0) >= 1
+      && (dualOnion?.delta?.changedPages?.length || 0) >= 1
+      && (dualOnion?.badgeTop || 0) >= 48
+      && dualOnion?.badgeVisible
+      && typeof dualOnion?.badgeText === 'string'
+      && dualOnion.badgeText.includes('Diff')
+      && dualOnion.badgeText.includes('Split')
+      && !cjkRe.test(dualOnion.badgeText)
+    );
+    await capture('07_dual_onion_en.png', 'pdf', 140);
+
+    await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'off', demoReqId: 'dual-off' });
+    await waitPdfState('lightTable', 'dual-off');
+
+    // Dual-Window Point-to-Cite without stealing focus
+    const dualTxt = app.editor.getText();
+    const dualCaret = dualTxt.indexOf(proseMarker) + proseMarker.length;
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(dualCaret) });
+    await bridge.invoke('window.pdfForwardSync', {
+      demoPointToCite: {
+        page: fwdThm.page || 1,
+        xFrac: thmPos.xFrac,
+        yFrac: thmPos.yFrac,
+      },
+    });
+    await sleep(650);
+    results.checks.dualCiteInsertedOk = app.editor.getText().includes('By the identity \\ref{thm:spectral}');
+    await capture('08_dual_cite_inserted_en.png', 'pdf', 120);
+
+    // Restore defaults cleanly
+    app.saveSettings({ language: 'zh' });
+    app.applyLanguageUi();
+    results.allPassed = Object.values(results.checks).every((v) => v === true);
+  } catch (err) {
+    results.error = String(err);
+    results.allPassed = false;
+  } finally {
+    offState();
+    await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'optical_cite_report.json'), text: JSON.stringify(results, null, 2) });
+    await sleep(120);
+    await bridge.invoke('window.close');
+  }
+}
+
+async function runReleaseGifRecorder(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const capture = async (rel: string, target: 'editor' | 'pdf' = 'editor', waitMs = 0) => {
+    if (waitMs > 0) await sleep(waitMs);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, rel), target }).catch(() => {});
+  };
+  const lineNumOf = (txt: string, needle: string): number => {
+    const idx = txt.indexOf(needle);
+    return idx < 0 ? 1 : txt.slice(0, idx).split('\n').length;
+  };
+  const resetToSingleCleanTab = async (filePath: string) => {
+    await app.openFileByPath(filePath);
+    const keepId = (app as any).activeBufferId;
+    const extras = app.openBuffers.filter((b) => b.id !== keepId).map((b) => b.id);
+    for (const bid of extras) {
+      const idx = app.openBuffers.findIndex((b) => b.id === bid);
+      if (idx >= 0) app.openBuffers.splice(idx, 1);
+    }
+    (app as any).renderBufferTabs?.();
+    await sleep(140);
+  };
+
+  try {
+    const docV1 = [
+      '\\documentclass[11pt]{article}',
+      '\\usepackage{amsmath,amsthm}',
+      '\\usepackage[hidelinks]{hyperref}',
+      '\\newtheorem{theorem}{Theorem}',
+      '\\begin{document}',
+      '\\section{Spectral Estimates}\\label{sec:spectral}',
+      'Consider a $d$-regular random graph with adjacency matrix $A$ and non-backtracking matrix $B$.',
+      '\\begin{theorem}[Spectral Radius Bound]\\label{thm:spectral}',
+      'For every sequence of sparse random graphs, $|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_{\\mathrm{P}}(1)$.',
+      '\\end{theorem}',
+      'Its spectrum is governed by the Ihara--Bass identity:',
+      '\\begin{equation}\\label{eq:ihara}',
+      '  \\det(I - u B) = (1 - u^2)^{m - n} \\det(I - u A + u^2 (D - I)).',
+      '\\end{equation}',
+      'Expanding around the bulk edge yields the coupled bounds:',
+      '\\begin{align}',
+      '  \\Phi_1(u) &= \\begin{cases} 1 - u^2, & |u| < 1, \\\\ 0, & |u| \\ge 1, \\end{cases} \\label{eq:align1} \\\\',
+      '  \\Phi_2(u) &= \\operatorname{tr}(B^k) - \\rho(B)^k. \\label{eq:align2}',
+      '\\end{align}',
+      'By the identity',
+      '',
+      '\\end{document}',
+      '',
+    ].join('\n');
+
+    const docV2 = docV1
+      .replace('\\section{Spectral Estimates}', '\\section{Spectral Gap Estimates}')
+      .replace('o_{\\mathrm{P}}(1)', 'O_{\\mathrm{P}}(n^{-1/3})')
+      .replace('(1 - u^2)^{m - n}', '(1 - u^2)^{m - n + 1}');
+
+    const paperPath = joinWinPath(verifyDir, 'spectral_paper.tex');
+    await bridge.invoke('file.write', { path: paperPath, content: docV1, expectedSha256: '__ABSENT__' });
+    app.saveSettings({ language: 'zh', showOutline: false, pdfPaperColor: 'white' });
+    app.applyLanguageUi();
+    app.applySettingsToDom();
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 80, y: 50, width: 1280, height: 780, maximized: false, animate: false }).catch(() => {});
+    await resetToSingleCleanTab(paperPath);
+    await app.setWindowLayoutMode('single', false);
+    await sleep(220);
+
+    // Build v1
+    await app.compileCurrentFile();
+    await sleep(850);
+    const emb = await app.ensureEmbeddedPdfPane();
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(docV1.indexOf('\\det(I - u B)')) });
+    await sleep(160);
+    await capture('g1_00_before.png', 'editor', 100);
+
+    // Edit to v2 & show stale pill briefly
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), docV2);
+    await app.saveCurrentFile(true);
+    await capture('g1_01_edited.png', 'editor', 160);
+
+    // Compile v2 and burst-capture during optical scanline reveal + changed-region bloom
+    await app.compileCurrentFile();
+    // Wait until embeddedPdf has started the optical reveal canvas or bloom
+    const t0 = Date.now();
+    while (Date.now() - t0 < 1200) {
+      if (document.querySelector('#emb-pdf-stage .pdf-optical-reveal-canvas, #emb-pdf-stage .pdf-diff-bloom')) break;
+      await sleep(15);
+    }
+    for (let i = 0; i < 20; i++) {
+      await capture(`g1_burst_${String(i).padStart(2, '0')}.png`, 'editor', 0);
+      await sleep(35);
+    }
+    await sleep(450);
+    await capture('g1_99_settled.png', 'editor', 100);
+
+    // GIF 2: Light-Table Blink & Archival Tracing-Paper Onion-Skin (Light + Night)
+    await capture('g2_01_current.png', 'editor', 100);
+    emb.setBlinkMode(true);
+    await capture('g2_02_blink_prev.png', 'editor', 180);
+    emb.setBlinkMode(false);
+    await capture('g2_03_current.png', 'editor', 140);
+    emb.setOnionDiffMode(true);
+    await capture('g2_04_onion_light.png', 'editor', 200);
+    app.settings.pdfPaperColor = 'night';
+    emb.applySettings(app.settings);
+    await capture('g2_05_onion_night.png', 'editor', 220);
+    emb.setOnionDiffMode(false);
+    app.settings.pdfPaperColor = 'white';
+    emb.applySettings(app.settings);
+    await capture('g2_06_clean.png', 'editor', 180);
+
+    // GIF 4: Figure Insertion Page-Spill Reflow (Zero Giant Blue Slab + Insertion Horizon + 0ms Optical Split Curtain)
+    const reflowV1 = [
+      '\\documentclass[11pt]{article}',
+      '\\usepackage{amsmath,amsthm}',
+      '\\usepackage[margin=1.05in]{geometry}',
+      '\\newtheorem{theorem}{Theorem}',
+      '\\begin{document}',
+      '\\section{Spectral Estimates}\\label{sec:spectral}',
+      'Consider a $d$-regular random graph $G = (V, E)$ on $n$ vertices with adjacency matrix $A$ and non-backtracking operator $B$. Understanding the separation between the Perron eigenvalue and the bulk radius is central to community recovery and rapid mixing.',
+      '',
+      '\\begin{theorem}[Spectral Radius Bound]\\label{thm:spectral}',
+      'For every sequence of sparse $d$-regular random graphs with fixed degree $d \\ge 3$, the second eigenvalue satisfies $|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + O_{\\mathrm{P}}(n^{-1/3})$.',
+      '\\end{theorem}',
+      '',
+      'The non-backtracking spectrum relates directly to the graph Laplacian through the Ihara--Bass determinant identity:',
+      '\\begin{equation}\\label{eq:ihara}',
+      '  \\det(I - u B) = (1 - u^2)^{m - n} \\det(I - u A + u^2 (D - I)).',
+      '\\end{equation}',
+      '',
+      '\\section{Coupled Resolvent Expansions}\\label{sec:resolvent}',
+      'Expanding the resolvent around the bulk boundary $|z| = \\sqrt{d - 1}$ yields two coupled spectral functionals governing the edge fluctuations of random walks:',
+      '\\begin{align}',
+      '  \\Phi_1(u) &= \\begin{cases} 1 - u^2, & |u| < 1, \\\\ 0, & |u| \\ge 1, \\end{cases} \\label{eq:align1} \\\\',
+      '  \\Phi_2(u) &= \\operatorname{tr}(B^k) - \\rho(B)^k. \\label{eq:align2}',
+      '\\end{align}',
+      '',
+      '\\section{Concluding Remarks}\\label{sec:conclude}',
+      'Combining Theorem~\\ref{thm:spectral} with the identity~\\eqref{eq:ihara} gives an explicit non-asymptotic control on eigenvector delocalization. In particular, all bulk eigenmodes remain uniformly spread across vertex neighborhoods while outlier directions align closely with the planted partition. Further extensions to inhomogeneous degree distributions and weighted hypergraphs follow by replacing $(D - I)$ with the corresponding degree-shifted operator in~\\eqref{eq:ihara}.',
+      '',
+      'Moreover, the spectral stability of the non-backtracking matrix persists under moderate edge perturbations and random subsampling. When a vanishing fraction of edges is rewired, the local tree-like structure around typical vertices remains intact, ensuring that the limiting spectral measure converges weakly to the Kesten--McKay law while isolated eigenvalues outside the disk of radius $\\sqrt{d-1}$ stay separated from the bulk edge with high probability.',
+      '',
+      'Finally, from an algorithmic perspective, power iteration applied to the deflated operator converges in $O(\\log n)$ matrix-vector products whenever the signal-to-noise ratio exceeds the Kesten--Stigum threshold. This makes spectral initialization both statistically optimal up to the information-theoretic barrier and computationally practical for large-scale sparse networks.',
+      '\\end{document}',
+      '',
+    ].join('\n');
+    const figBlk = [
+      '',
+      '\\begin{figure}[h]',
+      '  \\centering',
+      '  \\setlength{\\unitlength}{1pt}',
+      '  \\begin{picture}(300,235)',
+      '    \\linethickness{0.8pt}',
+      '    \\put(0,0){\\framebox(300,235){}}',
+      '    \\put(24,36){\\vector(1,0){252}}',
+      '    \\put(150,20){\\vector(0,1){196}}',
+      '    \\put(150,118){\\circle{120}}',
+      '    \\put(150,118){\\circle*{4}}',
+      '    \\put(232,118){\\circle*{6}}',
+      '    \\put(186,154){\\circle*{4}}',
+      '    \\put(114,82){\\circle*{4}}',
+      '    \\put(220,130){\\footnotesize $\\lambda_1 = d-1$}',
+      '    \\put(158,200){\\footnotesize $\\mathrm{Im}(z)$}',
+      '    \\put(250,20){\\footnotesize $\\mathrm{Re}(z)$}',
+      '    \\put(48,196){\\footnotesize Bulk disk $|z| \\le \\sqrt{d-1}$}',
+      '  \\end{picture}',
+      '  \\caption{Eigenvalue distribution of the non-backtracking matrix $B$ in the complex plane.}',
+      '  \\label{fig:spectrum}',
+      '\\end{figure}',
+      '',
+    ].join('\n');
+    const reflowV2 = reflowV1.replace('\\begin{theorem}[Spectral Radius Bound]', figBlk + '\\begin{theorem}[Spectral Radius Bound]');
+    const reflowPath = joinWinPath(verifyDir, 'reflow_modern.tex');
+    await bridge.invoke('file.write', { path: reflowPath, content: reflowV1, expectedSha256: '__ABSENT__' });
+    await resetToSingleCleanTab(reflowPath);
+    await app.compileCurrentFile();
+    await sleep(850);
+    await capture('g4_00_before.png', 'editor', 120);
+
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), reflowV2);
+    await app.saveCurrentFile(true);
+    const fp = reflowV2.indexOf('\\begin{figure}');
+    app.editor.view.dispatch({ selection: EditorSelection.cursor(fp), effects: EditorView.scrollIntoView(fp, { y: 'start', yMargin: 40 }) });
+    await capture('g4_01_edited.png', 'editor', 140);
+
+    await app.compileCurrentFile();
+    const tr0 = Date.now();
+    while (Date.now() - tr0 < 1200) {
+      if (document.querySelector('#emb-pdf-stage .pdf-reflow-horizon, #emb-pdf-stage .pdf-optical-reveal-canvas')) break;
+      await sleep(15);
+    }
+    await capture('g4_02_horizon.png', 'editor', 80);
+    await sleep(750);
+    await capture('g4_03_settled_whisper.png', 'editor', 100);
+
+    // Auto-select Split Curtain on reflow via Shift+B equivalent (toggleOnionDiff)
+    emb.toggleOnionDiff();
+    await sleep(160);
+    const ratios = [0.50, 0.34, 0.20, 0.32, 0.50, 0.68, 0.80, 0.64, 0.48];
+    for (let i = 0; i < ratios.length; i++) {
+      emb.setSplitRatio(ratios[i]);
+      await capture(`g4_split_${String(i).padStart(2, '0')}.png`, 'editor', 70);
+    }
+    emb.setSplitCompareMode(false);
+    await capture('g4_09_clean.png', 'editor', 140);
+
+    // Restore spectral_paper.tex for GIF 3 (Point-to-Cite)
+    await resetToSingleCleanTab(paperPath);
+    await app.compileCurrentFile();
+    await sleep(750);
+
+    // GIF 3: Point-to-Cite (armed -> equation insert + ripple + flash -> multi-row picker -> pick)
+    const proseMarker = 'By the identity';
+    const caretPos = docV2.indexOf(proseMarker) + proseMarker.length;
+    app.editor.view.dispatch({
+      selection: EditorSelection.cursor(caretPos),
+      effects: EditorView.scrollIntoView(caretPos, { y: 'center' }),
+    });
+    await capture('g3_01_idle.png', 'editor', 180);
+
+    emb.setPointToCiteArmed(true);
+    await capture('g3_02_armed.png', 'editor', 160);
+
+    const pageMeta = (emb as any).viewer.getPageMeta(1);
+    const metaW = pageMeta?.widthPt || 612;
+    const metaH = pageMeta?.heightPt || 792;
+    const toFrac = (f: { x?: number; y?: number; w?: number; h?: number }) => ({
+      xFrac: Math.max(0.06, Math.min(0.94, ((f.x ?? 220) + (f.w ?? 20) * 0.5) / metaW)),
+      yFrac: Math.max(0.06, Math.min(0.94, ((f.y ?? 300) - (f.h ?? 10) * 0.5) / metaH)),
+    });
+    const fwdEq = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', {
+      texPath: paperPath, pdfPath: emb.getCurrentPdfPath(), line: lineNumOf(docV2, '\\det(I - u B)'), col: 4,
+    });
+    const eqPos = toFrac(fwdEq);
+    const eqPromise = emb.triggerPointToCiteAtFraction(fwdEq.page || 1, eqPos.xFrac, eqPos.yFrac);
+    await sleep(60);
+    await capture('g3_03_ripple.png', 'editor', 0);
+    await eqPromise;
+    await capture('g3_04_inserted_eq.png', 'editor', 140);
+
+    // Append " and" and trigger multi-row align candidate picker
+    const curPos = app.editor.view.state.selection.main.head;
+    app.editor.view.dispatch({ changes: { from: curPos, to: curPos, insert: ' and' }, selection: EditorSelection.cursor(curPos + 4) });
+    await sleep(900);
+    const fwdAlign = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', {
+      texPath: paperPath, pdfPath: emb.getCurrentPdfPath(), line: lineNumOf(docV2, '\\Phi_2(u)'), col: 4,
+    });
+    const alignPos = toFrac(fwdAlign);
+    await emb.triggerPointToCiteAtFraction(fwdAlign.page || 1, alignPos.xFrac, alignPos.yFrac);
+    await capture('g3_05_picker_open.png', 'editor', 180);
+
+    // Highlight second candidate before clicking
+    const items = document.querySelectorAll<HTMLButtonElement>('#emb-pdf-stage .pdf-cite-picker.visible .pdf-cite-picker-item');
+    if (items.length >= 2) {
+      items[1].dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      await capture('g3_06_picker_hover.png', 'editor', 140);
+      items[1].click();
+      await capture('g3_07_picker_inserted.png', 'editor', 180);
+    }
+    await sleep(950);
+    await capture('g3_08_final.png', 'editor', 100);
+    await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'gif_demo_done.json'), text: JSON.stringify({ ok: true }) });
+  } catch (err) {
+    await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'gif_demo_done.json'), text: JSON.stringify({ ok: false, error: String(err) }) });
+  } finally {
+    await sleep(120);
+    await bridge.invoke('window.close');
+  }
+}
+
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const gifDemo = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GIF_DEMO_MODE.json') }).catch(() => null);
+  if (gifDemo?.content) return runReleaseGifRecorder(app, verifyDir);
+  const opticalCite = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'OPTICAL_CITE_MODE.json') }).catch(() => null);
+  if (opticalCite?.content) return verifyOpticalAndPointToCite(app, verifyDir);
   const p0 = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'P0_MODE.json') }).catch(() => null);
   if (p0?.content) return verifyRecovery(app, verifyDir, JSON.parse(p0.content).prepare === true);
   const stability = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'STABILITY_MODE.json') }).catch(() => null);

@@ -1,3 +1,5 @@
+import { isWebKitEngine } from '../bridge/platform';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const LIQUID_LENS_SELECTOR = [
@@ -154,6 +156,13 @@ function syncElementLens(el: HTMLElement): void {
 export function initLiquidGlassMotion(): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
+  // Safari/WKWebView does not support Chromium's SVG backdrop-filter: url(#...).
+  // On macOS / iPadOS, native SwiftUI/AppKit Liquid Glass owns primary chrome
+  // while in-page popovers use clean GPU-accelerated WebKit backdrop blur.
+  if (isWebKitEngine()) {
+    document.documentElement.classList.add('apple-webkit');
+    return;
+  }
   const observed = new WeakSet<HTMLElement>();
   const ro = new ResizeObserver((entries) => { for (const e of entries) { const t = e.target as HTMLElement; if (t.isConnected) syncElementLens(t); } });
   const attachAll = () => document.querySelectorAll<HTMLElement>(LIQUID_LENS_SELECTOR).forEach((el) => {

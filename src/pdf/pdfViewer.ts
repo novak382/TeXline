@@ -1,14 +1,17 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PdfPaperColor, PdfFitMode } from '../bridge/nativeBridge';
+import { buildPdfResourceUrl, getMaxHydratedPdfPages } from '../bridge/platform';
 import type { Lang } from '../ui/i18n';
 import { PdfLinkHoverPopover, PdfResolvedDest, mountPdfLinkLayer } from './pdfLinkPreview';
+import { PdfOpticalStage, OpticalBuildDelta } from './pdfOpticalStage';
+import type { CiteClickRequest } from './pointToCiteUi';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export function openAuthenticPdfTask(filePath: string): pdfjsLib.PDFDocumentLoadingTask {
   return pdfjsLib.getDocument({
-    url: `https://texline.pdf/file?path=${encodeURIComponent(filePath)}&t=${Date.now()}`,
+    url: buildPdfResourceUrl(filePath),
     cMapUrl: new URL('/pdfjs/cmaps/', window.location.href).href, cMapPacked: true,
     standardFontDataUrl: new URL('/pdfjs/standard_fonts/', window.location.href).href,
     useSystemFonts: false, disableFontFace: false, useWorkerFetch: false, isEvalSupported: false,
@@ -28,6 +31,8 @@ export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: 
 
 export interface PdfViewerCallbacks {
   onInverseSync: (page: number, xPt: number, yPt: number) => void;
+  onPointToCite?: (req: CiteClickRequest) => void;
+  onOpticalDeltaChange?: (delta: OpticalBuildDelta, hasReflow: boolean) => void;
   onStatusChange: (currentPage: number, numPages: number, zoomPercent: number) => void;
   onHistoryChange?: (canBack: boolean) => void;
   onOpenExternalUrl?: (url: string) => void;
@@ -48,7 +53,7 @@ export interface PageMeta {
 }
 
 export class PdfViewerController {
-  private static readonly MAX_HYDRATED_PAGES = 16;
+  private static readonly MAX_HYDRATED_PAGES = getMaxHydratedPdfPages();
   private static readonly MAX_PAGE_CACHE = 36;
   private doc: pdfjsLib.PDFDocumentProxy | null = null;
   private pageCache = new Map<number, pdfjsLib.PDFPageProxy>();
@@ -72,7 +77,13 @@ export class PdfViewerController {
   private activeFindQuery = '';
   private activeFindPage = 0;
   private grabMode = false;
+  private pointToCiteArmed = false;
   private destroyed = false;
+  private opticalStage: PdfOpticalStage;
+  private pendingOpticalToken = -1;
+  private blinkActive = false;
+  private onionDiffActive = false;
+  private splitCompareActive = false;
   private loupeTask: pdfjsLib.RenderTask | null = null;
   private loupeReqId = 0;
   private linkPopover: PdfLinkHoverPopover;
@@ -84,15 +95,20 @@ export class PdfViewerController {
   private onWinMouseUp: () => void;
 
   constructor(private container: HTMLElement, private scrollEl: HTMLElement, private callbacks: PdfViewerCallbacks) {
+    this.opticalStage = new PdfOpticalStage({
+      isReduceMotion: () => document.documentElement.classList.contains('reduce-motion') || window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      isNightMode: () => this.container.classList.contains('tint-night'),
+      maxSnapshots: 10,
+    });
     this.linkPopover = new PdfLinkHoverPopover(container, {
       getLang: () => this.callbacks.getLang?.() || 'zh',
       getDoc: () => this.doc,
       getPage: (p) => this.getCachedPage(this.doc!, p),
       getScale: () => this.activeScale,
-      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
+      isSuppressed: () => this.grabMode || this.pointToCiteArmed || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
       onJumpDest: (dest) => this.goToDest(dest),
     });
-    this.onScroll = () => { this.linkPopover.hideNow(); this.reportCurrentPage(); this.scheduleHydrateWindow(); };
+    this.onScroll = () => { this.linkPopover.hideNow(); this.reportCurrentPage(); this.scheduleHydrateWindow(); this.opticalStage.syncActiveOverlays(this.pages); };
     this.onWheel = (ev: WheelEvent) => { if (ev.ctrlKey) { ev.preventDefault(); this.linkPopover.hideNow(); void this.setZoom(this.activeScale * (ev.deltaY < 0 ? 1.1 : 1 / 1.1)); } };
     this.scrollEl.addEventListener('scroll', this.onScroll, { passive: true });
     this.scrollEl.addEventListener('wheel', this.onWheel, { passive: false });
@@ -119,7 +135,9 @@ export class PdfViewerController {
   }
 
   destroy(): void {
-    this.destroyed = true; this.renderToken++; this.loadToken++; this.cancelLoupe();
+    this.destroyed = true; this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.cancelLoupe();
+    this.opticalStage.destroy();
+    this.blinkActive = false; this.onionDiffActive = false; this.splitCompareActive = false;
     if (this.hydrateRaf !== null) { window.cancelAnimationFrame(this.hydrateRaf); this.hydrateRaf = null; }
     this.cancelAllTextLayers(); this.linkPopover.destroy();
     if (this.resizeTimer) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; }
@@ -189,8 +207,39 @@ export class PdfViewerController {
     })();
   }
 
-  setPaperColor(color: PdfPaperColor): void { this.container.classList.remove('tint-white', 'tint-warm', 'tint-cool', 'tint-sage', 'tint-night'); this.container.classList.add(`tint-${color}`); }
+  setPaperColor(color: PdfPaperColor): void {
+    this.container.classList.remove('tint-white', 'tint-warm', 'tint-cool', 'tint-sage', 'tint-night');
+    this.container.classList.add(`tint-${color}`);
+    if (this.onionDiffActive || this.blinkActive || this.splitCompareActive) this.opticalStage.syncActiveOverlays(this.pages);
+  }
   setMouseTool(mode: 'select' | 'grab'): void { this.grabMode = mode === 'grab'; this.scrollEl.classList.toggle('grab-mode', this.grabMode); if (this.grabMode) this.linkPopover.hideNow(); }
+  setPointToCiteArmed(armed: boolean): void {
+    this.pointToCiteArmed = armed;
+    this.scrollEl.classList.toggle('cite-pick-mode', armed);
+    if (armed) this.linkPopover.hideNow();
+  }
+  isPointToCiteArmed(): boolean { return this.pointToCiteArmed; }
+  setBlinkMode(active: boolean): boolean {
+    this.blinkActive = this.opticalStage.setBlinkMode(active, this.pages);
+    return this.blinkActive;
+  }
+  setOnionDiffMode(active: boolean): boolean {
+    this.onionDiffActive = this.opticalStage.setOnionDiffMode(active, this.pages);
+    if (this.onionDiffActive) this.splitCompareActive = false;
+    return this.onionDiffActive;
+  }
+  setSplitCompareMode(active: boolean, initialRatio?: number): boolean {
+    this.splitCompareActive = this.opticalStage.setSplitCompareMode(active, this.pages, initialRatio);
+    if (this.splitCompareActive) this.onionDiffActive = false;
+    return this.splitCompareActive;
+  }
+  setSplitRatio(ratio: number): void { this.opticalStage.setSplitRatio(ratio); }
+  isBlinkActive(): boolean { return this.blinkActive; }
+  isOnionDiffActive(): boolean { return this.onionDiffActive; }
+  isSplitCompareActive(): boolean { return this.splitCompareActive; }
+  hasOpticalReflow(): boolean { return this.opticalStage.hasReflow(); }
+  getOpticalBuildDelta(): OpticalBuildDelta { return this.opticalStage.getBuildDelta(); }
+  hasPreviousBuild(): boolean { return this.opticalStage.getBuildDelta().hasPrevBuild; }
   getFitMode(): PdfFitMode { return this.fitMode; }
   getActiveScale(): number { return this.activeScale; }
   getNumPages(): number { return this.pages.length; }
@@ -355,7 +404,10 @@ export class PdfViewerController {
   }
 
   clear(emptyMessage = ''): void {
-    this.renderToken++; this.loadToken++; this.findGen++; this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
+    this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.findGen++; this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
+    this.opticalStage.clear();
+    this.blinkActive = false; this.onionDiffActive = false; this.splitCompareActive = false;
+    this.callbacks.onOpticalDeltaChange?.(this.opticalStage.getBuildDelta(), false);
     if (this.hydrateRaf !== null) { window.cancelAnimationFrame(this.hydrateRaf); this.hydrateRaf = null; }
     this.historyStack = []; this.callbacks.onHistoryChange?.(false);
     this.findCache = { query: '', pages: [], idx: -1 };
@@ -366,10 +418,11 @@ export class PdfViewerController {
     this.callbacks.onStatusChange(0, 0, Math.round(this.activeScale * 100));
   }
 
-  async loadPdf(filePath: string): Promise<boolean> {
+  async loadPdf(filePath: string, opts?: { opticalReveal?: boolean }): Promise<boolean> {
     if (!filePath) { this.clear(); return false; }
     const loadId = ++this.loadToken, prevScrollTop = this.scrollEl.scrollTop;
     const isReload = filePath.toLowerCase() === this.currentPath.toLowerCase() && this.pages.length > 0;
+    const prevPagesCount = this.pages.length;
     this.currentPath = filePath;
     this.findGen++;
     this.findCache = { query: '', pages: [], idx: -1 };
@@ -378,16 +431,27 @@ export class PdfViewerController {
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
       loadingTask = pdfjsLib.getDocument({
-        url: `https://texline.pdf/file?path=${encodeURIComponent(filePath)}&t=${Date.now()}`,
+        url: buildPdfResourceUrl(filePath),
         cMapUrl: new URL('/pdfjs/cmaps/', window.location.href).href, cMapPacked: true,
         standardFontDataUrl: new URL('/pdfjs/standard_fonts/', window.location.href).href,
         useSystemFonts: false, disableFontFace: false, useWorkerFetch: false, isEvalSupported: false,
       });
       const nextDoc = await loadingTask.promise;
       if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
+      const wantOptical = isReload && opts?.opticalReveal !== false;
+      if (wantOptical) {
+        this.opticalStage.capturePreviousBuild(filePath, this.pages, prevPagesCount);
+        this.opticalStage.setCurrentPageCount(nextDoc.numPages);
+      } else {
+        this.opticalStage.clear();
+        this.blinkActive = false;
+        this.onionDiffActive = false;
+        this.splitCompareActive = false;
+      }
       const prevDoc = this.doc; this.cancelLoupe(); this.linkPopover.hideNow(); this.pageCache.clear(); this.doc = nextDoc;
-      try { await this.renderAllPages(isReload, isReload); } finally { if (prevDoc && prevDoc !== nextDoc) prevDoc.destroy().catch(() => {}); }
+      try { await this.renderAllPages(isReload, isReload, wantOptical); } finally { if (prevDoc && prevDoc !== nextDoc) prevDoc.destroy().catch(() => {}); }
       if (isReload && !this.destroyed && loadId === this.loadToken) this.setScrollTop(prevScrollTop);
+      this.callbacks.onOpticalDeltaChange?.(this.opticalStage.getBuildDelta(), this.opticalStage.hasReflow());
       this.reportCurrentPage(); return true;
     } catch (err) { loadingTask?.destroy().catch(() => {}); console.error('PDF load failed:', err); return false; }
   }
@@ -431,8 +495,34 @@ export class PdfViewerController {
     canvas.style.width = `${cssW}px`; canvas.style.height = `${cssH}px`; wrap.appendChild(canvas);
     const meta: PageMeta = { pageNum, wrap, canvas, widthPt, heightPt, scale, hydrated: false, stale: true, geometryVerified: pageNum === 1, lastUsedSeq: 0 };
     const inv = (ev: MouseEvent) => { const r = wrap.getBoundingClientRect(); this.callbacks.onInverseSync(pageNum, (ev.clientX - r.left) / meta.scale, (ev.clientY - r.top) / meta.scale); };
-    wrap.addEventListener('click', (ev) => { if (ev.ctrlKey || ev.metaKey) { ev.preventDefault(); inv(ev); } });
+    const citeAt = (ev: MouseEvent, destName?: string) => {
+      const r = wrap.getBoundingClientRect();
+      this.callbacks.onPointToCite?.({
+        page: pageNum,
+        xPt: (ev.clientX - r.left) / meta.scale,
+        yPt: (ev.clientY - r.top) / meta.scale,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        destName,
+      });
+    };
+    wrap.addEventListener('click', (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        citeAt(ev);
+        return;
+      }
+      if (this.pointToCiteArmed && ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        citeAt(ev);
+        return;
+      }
+      if (ev.ctrlKey || ev.metaKey) { ev.preventDefault(); inv(ev); }
+    });
     wrap.addEventListener('dblclick', (ev) => {
+      if (this.pointToCiteArmed) return;
       const target = ev.target as HTMLElement | null;
       if (!ev.ctrlKey && !ev.metaKey && target?.closest('.pdf-text-layer span')) return;
       ev.preventDefault();
@@ -470,13 +560,25 @@ export class PdfViewerController {
     } catch { /* ignore cancelled text layer */ }
     if (token !== this.renderToken || this.destroyed || !meta.wrap.isConnected) return;
 
-    // 2. Hyperlink Layer (click jump + cropped authentic TeX hover preview)
+    // 2. Hyperlink Layer (click jump + cropped authentic TeX hover preview + Ctrl+Shift+Click Point-to-Cite)
     await mountPdfLinkLayer({
       doc, page, wrap: meta.wrap, scale: meta.scale,
       popover: this.linkPopover,
       onJumpDest: (d) => this.goToDest(d),
       onOpenExternal: (u) => this.callbacks.onOpenExternalUrl?.(u),
-      isSuppressed: () => this.grabMode || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
+      onPointToCiteLink: (destName, ev) => {
+        const r = meta.wrap.getBoundingClientRect();
+        this.callbacks.onPointToCite?.({
+          page: meta.pageNum,
+          xPt: (ev.clientX - r.left) / meta.scale,
+          yPt: (ev.clientY - r.top) / meta.scale,
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+          destName: destName || undefined,
+        });
+      },
+      isPointToCiteArmed: () => this.pointToCiteArmed,
+      isSuppressed: () => this.grabMode || this.pointToCiteArmed || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
     });
     if (this.activeFindQuery) this.applyFindSpanHighlightsForPage(meta, this.activeFindQuery, this.activeFindPage);
   }
@@ -563,6 +665,8 @@ export class PdfViewerController {
     meta.canvas.getContext('2d', { alpha: false })?.drawImage(off, 0, 0);
     meta.widthPt = vp1.width; meta.heightPt = vp1.height; meta.scale = scale;
     meta.hydrated = true; meta.stale = false; meta.geometryVerified = true; meta.lastUsedSeq = ++this.pageUseSeq;
+    const isCompileOptical = token === this.pendingOpticalToken;
+    this.opticalStage.onPageReloaded(meta, meta.canvas, isCompileOptical);
     if (geomChanged) this.callbacks.onPageGeometryChange?.(meta.pageNum, meta);
     await this.attachInteractiveLayers(doc, page, meta, token);
   }
@@ -629,9 +733,11 @@ export class PdfViewerController {
     }
   }
 
-  private async renderAllPages(preserveScroll: boolean, doubleBuffer: boolean): Promise<void> {
+  private async renderAllPages(preserveScroll: boolean, doubleBuffer: boolean, opticalReveal = false): Promise<void> {
     const doc = this.doc; if (!doc || this.destroyed) return;
     const token = ++this.renderToken, prevTop = this.scrollEl.scrollTop, numPages = doc.numPages;
+    this.pendingOpticalToken = opticalReveal ? token : -1;
+    if (!opticalReveal) this.opticalStage.cancelTransientAnimations();
     if (this.hydrateRaf !== null) { window.cancelAnimationFrame(this.hydrateRaf); this.hydrateRaf = null; }
     this.linkPopover.hideNow();
     const firstPage = await this.getCachedPage(doc, 1);
@@ -658,6 +764,7 @@ export class PdfViewerController {
         }
       }
       await this.ensureVisibleWindowHydrated(token);
+      if (this.pendingOpticalToken === token) this.pendingOpticalToken = -1;
       if (token === this.renderToken && !this.destroyed) { if (preserveScroll) this.setScrollTop(prevTop); else this.reportCurrentPage(); }
       return;
     }
@@ -675,6 +782,7 @@ export class PdfViewerController {
     this.reportCurrentPage();
     if (token !== this.renderToken || this.destroyed) return;
     await this.ensureVisibleWindowHydrated(token);
+    if (this.pendingOpticalToken === token) this.pendingOpticalToken = -1;
   }
 
   highlightSyncBox(pageNum: number, xPt: number, yPt: number, wPt: number, hPt: number): void {

@@ -58,6 +58,7 @@ export interface EditorCallbacks {
 const WRAP_PAIRS: Record<string, string> = { '{': '}', '(': ')', '[': ']', '$': '$' };
 const BLOCK_ENV_RE = /^\s*\\(begin|end)\{(theorem|lemma|proposition|corollary|proof|definition|remark|example|equation\*?|align\*?|gather\*?|multline\*?|abstract)\}/;
 const setPulseLineEffect = StateEffect.define<number | null>();
+const setCiteFlashEffect = StateEffect.define<{ from: number; to: number } | null>();
 const setScopeRangeEffect = StateEffect.define<{ fromLine: number; toLine: number } | null>();
 
 function selectedLineSpan(state: EditorState) {
@@ -76,6 +77,23 @@ const pulseLineField = StateField.define<DecorationSet>({
         next = e.value == null || e.value < 1 || e.value > tr.state.doc.lines
           ? Decoration.none
           : Decoration.set([Decoration.line({ class: 'cm-synctex-pulse' }).range(tr.state.doc.line(e.value).from)]);
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const citeFlashField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    let next = decos.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setCiteFlashEffect)) {
+        const v = e.value;
+        next = (!v || v.from < 0 || v.to <= v.from || v.to > tr.state.doc.length)
+          ? Decoration.none
+          : Decoration.set([Decoration.mark({ class: 'cm-cite-flash' }).range(v.from, v.to)]);
       }
     }
     return next;
@@ -365,6 +383,7 @@ export class LatexEditorController {
   private savedDoc: Text | null;
   private currentVersion = 0;
   private pulseTimer: number | null = null;
+  private citeFlashTimer: number | null = null;
   private outlineTimer: number | null = null;
   private outlineIdleId: number | null = null;
   private lastOutlineSig = '';
@@ -480,7 +499,7 @@ export class LatexEditorController {
       bracketMatching(), this.wrapComp.of(EditorView.lineWrapping),
       search({ createPanel: () => ({ dom: document.createElement('div'), top: true }) }),
       ...texlineSyntaxExtension, livingManuscriptExtension, liveMathExtension,
-      createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, scopeField,
+      createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, citeFlashField, scopeField,
       snippetHighlightField, selectionContrastPlugin, this.spotlightComp.of([]),
       wrapInputHandler, domHandlers, customKeymap, keymap.of([...defaultKeymap, ...historyKeymap]), updateListener,
     ];
@@ -671,6 +690,40 @@ export class LatexEditorController {
       annotations: [Transaction.userEvent.of('input.apply'), isolateHistory.of('full')],
     });
     this.view.focus();
+  }
+
+  getCursorContext(beforeChars = 180, afterChars = 40): { from: number; to: number; before: string; after: string } {
+    const doc = this.view.state.doc;
+    const sel = this.view.state.selection.main;
+    return {
+      from: sel.from,
+      to: sel.to,
+      before: doc.sliceString(Math.max(0, sel.from - beforeChars), sel.from),
+      after: doc.sliceString(sel.to, Math.min(doc.length, sel.to + afterChars)),
+    };
+  }
+
+  insertCiteAtCursor(insertText: string): { from: number; to: number } {
+    const sel = this.view.state.selection.main;
+    const from = sel.from, to = sel.to;
+    const insLen = this.view.state.toText(insertText).length;
+    const endPos = from + insLen;
+    const flashFrom = insertText.startsWith(' ') ? from + 1 : from;
+    this.view.dispatch({
+      changes: { from, to, insert: insertText },
+      selection: EditorSelection.cursor(endPos),
+      effects: [
+        EditorView.scrollIntoView(endPos, { y: 'nearest' }),
+        setCiteFlashEffect.of(endPos > flashFrom ? { from: flashFrom, to: endPos } : null),
+      ],
+      annotations: [Transaction.userEvent.of('input.cite'), isolateHistory.of('full')],
+    });
+    if (this.citeFlashTimer) window.clearTimeout(this.citeFlashTimer);
+    this.citeFlashTimer = window.setTimeout(() => {
+      this.citeFlashTimer = null;
+      this.view.dispatch({ effects: setCiteFlashEffect.of(null) });
+    }, 950);
+    return { from: flashFrom, to: endPos };
   }
 
   getHeadings(): OutlineHeading[] { return this.cachedHeadings; }

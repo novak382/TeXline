@@ -1,4 +1,5 @@
 import { bridge } from '../../bridge/nativeBridge';
+import { dirnamePath, joinPlatformPath, normalizePathForCompare } from '../../bridge/platform';
 import { L, isEnUi } from '../../ui/i18n';
 
 export interface ArticleSection {
@@ -25,15 +26,16 @@ const DEFAULT_ENV_LABELS_EN: Record<string, string> = {
   remark: 'Remark', rem: 'Remark', example: 'Example', ex: 'Example', proof: 'Proof', assumption: 'Assumption', claim: 'Claim', conjecture: 'Conjecture',
 };
 
-const dirOf = (p: string) => p.replace(/[\\/][^\\/]+$/, '');
+const dirOf = (p: string) => dirnamePath(p);
 function resolveTexInclude(baseDir: string, raw: string): string {
   const c = raw.trim().replace(/^["']|["']$/g, '');
   if (!baseDir || !c || c.includes(':') || c.startsWith('/') || c.startsWith('\\')) return '';
   const withExt = /\.[a-zA-Z0-9]+$/.test(c) ? c : `${c}.tex`;
   const parts = withExt.replace(/\\/g, '/').split('/').filter(Boolean);
   if (!parts.length || parts.some((p) => p === '..' || p === '.')) return '';
-  const joined = `${baseDir}\\${parts.join('\\')}`;
-  return joined.toLowerCase().startsWith(baseDir.toLowerCase() + '\\') ? joined : '';
+  const joined = joinPlatformPath(baseDir, ...parts);
+  const normBase = normalizePathForCompare(baseDir).replace(/\/+$/, '') + '/';
+  return normalizePathForCompare(joined).startsWith(normBase) ? joined : '';
 }
 
 function stripLineComment(line: string): string {

@@ -1,3 +1,4 @@
+import { dirnamePath as dirnameOf, joinPlatformPath } from '../bridge/platform';
 const BLOCKED_MACROS = new Set(
   'begin end documentclass usepackage RequirePackage newcommand renewcommand providecommand def edef gdef xdef let input include subfile label ref eqref pageref autoref cref Cref cite citet citep section subsection subsubsection chapter part paragraph title author date maketitle left right bigl bigr Bigl Bigr biggl biggr Biggl Biggr frac dfrac tfrac sqrt sum prod int iint iiint oint lim text textbf textit textrm texttt mathbb mathcal mathbf mathrm mathsf mathfrak boldsymbol bm operatorname hline quad qquad par item caption includegraphics bibliography bibliographystyle'
     .split(' ').map((w) => '\\' + w)
@@ -103,20 +104,18 @@ export function extractLatexMacros(texSource: string, target: Record<string, str
   return target;
 }
 
-const dirnameOf = (p: string) => { const n = p.replace(/\//g, '\\'), i = n.lastIndexOf('\\'); return i >= 0 ? n.slice(0, i) : ''; };
-
 function resolveTexInclude(baseDir: string, raw: string): string | null {
   const c = raw.trim().replace(/^["']|["']$/g, '');
   if (!baseDir || !c || c.includes(':') || c.startsWith('/') || c.startsWith('\\')) return null;
   const parts = c.replace(/\\/g, '/').split('/').filter(Boolean);
   if (!parts.length || parts.some((s) => s === '..' || s === '.')) return null;
-  const rel = parts.join('\\'), joined = `${baseDir}\\${/\.[a-zA-Z0-9]+$/.test(rel) ? rel : `${rel}.tex`}`;
-  return joined.toLowerCase().startsWith(baseDir.toLowerCase() + '\\') ? joined : null;
+  const rel = parts.join('/');
+  return joinPlatformPath(baseDir, /\.[a-zA-Z0-9]+$/.test(rel) ? rel : rel + '.tex');
 }
 
 export async function extractProjectMacros(mainText: string, mainPath: string, readFileFn?: (absPath: string) => Promise<string | null>): Promise<Record<string, string>> {
   const macros: Record<string, string> = {}, baseDir = mainPath ? dirnameOf(mainPath) : '', visited = new Set<string>();
-  if (mainPath) visited.add(mainPath.replace(/\//g, '\\').toLowerCase());
+  if (mainPath) visited.add(mainPath.toLowerCase());
   let loaded = 0;
   const visit = async (src: string, curDir: string, depth: number): Promise<void> => {
     if (!readFileFn || depth > 2 || loaded >= MAX_INCLUDES) return;

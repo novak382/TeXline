@@ -7,7 +7,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
 #include <windows.h>
+#include <shlobj.h>
 #include <windowsx.h>
 #include <initguid.h>
 #include <objbase.h>
@@ -485,7 +487,7 @@ static bool buildFileReadJson(const std::wstring& wp, Json& res, std::string& er
     return true;
 }
 
-static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& defName = L"", bool en = false) {
+static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& defName = L"", bool en = false, bool ipad = false) {
     IFileDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg))) || !dlg) return {};
     if (save) {
@@ -508,6 +510,9 @@ static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& de
             dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Save LaTeX Document" : L"保存 LaTeX 文档"); dlg->SetDefaultExtension(L"tex");
         }
         if (!defName.empty()) dlg->SetFileName(defName.c_str());
+    } else if (ipad) {
+        COMDLG_FILTERSPEC flt[] = {{L"TeX / PDF", L"*.tex;*.pdf"}};
+        dlg->SetFileTypes(1, flt); dlg->SetTitle(en ? L"Share with iPad" : L"与 iPad 共享");
     } else {
         COMDLG_FILTERSPEC flt[] = {{L"TeX Documents (*.tex;*.bib;*.cls;*.sty)", L"*.tex;*.bib;*.cls;*.sty"}, {L"All Files (*.*)", L"*.*"}};
         dlg->SetFileTypes(2, flt); dlg->SetTitle(en ? L"Open LaTeX Document" : L"打开 LaTeX 文档");
@@ -754,6 +759,8 @@ static void tileSideBySide() {
     }
 }
 
+#include "ipad_companion.h"
+
 static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     Json req; if (!Json::parse(rawJson, req) || req.type != Json::Object) return;
     Json id = req.get("id") ? *req.get("id") : Json(0);
@@ -762,6 +769,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     auto reply = [&](const Json& r) { sendResponse(slot, id, r); };
     auto ok = [&]() { sendResponse(slot, id, Json(true)); };
 
+    if (m == "ipad.control" && slot.role == "editor") return reply(g_ipad.control(p));
     if (m == "app.init") {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
@@ -856,6 +864,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.pdfRestoreState") { if (p) { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.restoreState", *p); g_app.hasPendingPdfRestore = false; } else { g_app.pendingPdfRestore = *p; g_app.hasPendingPdfRestore = true; } } return ok(); }
     if (m == "window.openSettingsOnEditor") { focusEditorHwnd(); emitEvent(g_app.editorWin, "editor.openSettings", p ? *p : Json::object()); return ok(); }
     if (m == "window.editorInverseSync") { focusEditorHwnd(); if (p) emitEvent(g_app.editorWin, "editor.inverseSync", *p); return ok(); }
+    if (m == "window.editorPointToCite") { if (p && g_app.editorWin.hwnd && g_app.editorWin.ready) emitEvent(g_app.editorWin, "editor.pointToCite", *p); return ok(); }
+    if (m == "window.pdfCiteResult") { if (p && g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.citeResult", *p); return ok(); }
     if (m == "window.pdfForwardSync") {
         ensurePdfWindowCreated(true);
         if (p) {
@@ -936,7 +946,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     }
     if (m == "file.openDialog" || m == "file.saveDialog") {
         bool sv = (m == "file.saveDialog"); Json r = Json::object();
-        r["path"] = wideToUtf8(showFileDialog(slot.hwnd, sv, sv ? wArg(p, "defaultName", "untitled.tex") : L"", isEnUiFromSettings()));
+        r["path"] = wideToUtf8(showFileDialog(slot.hwnd, sv, sv ? wArg(p, "defaultName", "untitled.tex") : L"", isEnUiFromSettings(), bArg(p, "ipad")));
         return reply(r);
     }
     if (m == "file.read") { Json r; std::string err; return buildFileReadJson(wArg(p, "path"), r, err) ? reply(r) : sendError(slot, id, err); }
@@ -1293,7 +1303,11 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return runAsyncRpc(slot, id, [host, port, https, mw = wArg(p, "method", "GET"), pw = wArg(p, "path", "/"), body = std::move(body), hdrs]() { return httpRequestJson(host, port, https, mw, pw, body, hdrs); });
     }
     if (m == "synctex.forward") return runAsyncRpc(slot, id, [tp = wArg(p, "texPath"), pp = wArg(p, "pdfPath"), ln = iArg(p, "line", 1), col = iArg(p, "col", 0)]() { return runSynctexForward(snapshotTexTools(), tp, ln, col, pp); });
+    if (m == "synctex.inverse" && slot.role == "pdf" && g_ipad.inverse(p)) {
+        Json r = Json::object(); r["routed"] = true; return reply(r);
+    }
     if (m == "synctex.inverse") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), pg = iArg(p, "page", 1), x = nArg(p, "x"), y = nArg(p, "y"), fb = wArg(p, "fallbackDocDir")]() { return runSynctexInverse(snapshotTexTools(), pp, pg, x, y, fb); });
+    if (m == "tex.readAuxLabels") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), dd = wArg(p, "docDir"), ud = g_app.userDataDir]() { return readAuxGroupTexts(pp, dd, ud); });
 
     if (m == "debug.capturePng") {
         WindowSlot& cs = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
@@ -1510,6 +1524,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (DragQueryFileW(hd, 0, fb, (DWORD)std::size(fb)) > 0) { Json ev = Json::object(); ev["path"] = wideToUtf8(fb); emitEvent(*slot, "file.dropped", ev); }
             DragFinish(hd); return 0;
         }
+        case WM_APP_IPAD: g_ipad.drain(); return 0;
         case WM_APP_POST_JS: {
             std::queue<std::string> batch;
             { std::lock_guard<std::mutex> lk(slot->queueMutex); std::swap(batch, slot->jsQueue); }
@@ -1526,9 +1541,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             cancelWindowAnim(*slot);
             if (slot->role == "pdf") {
                 if (!g_app.pdfWatcherTargetsEditor.load()) g_app.pdfWatcher.stop();
+                g_ipad.pdfClosed();
             }
             if (slot->role == "editor") {
                 g_app.shuttingDown.store(true);
+                g_ipad.stop();
                 if (g_app.ipcHwnd) { DestroyWindow(g_app.ipcHwnd); g_app.ipcHwnd = nullptr; }
                 g_app.fileWatcher.stop(); g_app.pdfWatcher.stop(); g_app.compiler.stopCompile(); stopRemoteCompileSsh();
             }

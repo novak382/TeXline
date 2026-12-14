@@ -17,6 +17,9 @@ def collect_files() -> dict[str, bytes]:
         "TeXline.exe": (BUILD / "TeXline-v2.exe").read_bytes(),
         "WebView2Loader.dll": (BUILD / "WebView2Loader.dll").read_bytes(),
     }
+    files["iPad-Remote.md"] = (ROOT / "docs" / "IPAD_REMOTE.md").read_bytes()
+    for name in ("apple/companion/server.mjs", "apple/companion/windows.mjs"):
+        files[name] = (BUILD / name).read_bytes()
     for path in sorted((BUILD / "dist").rglob("*")):
         if path.is_file():
             files[path.relative_to(BUILD).as_posix()] = path.read_bytes()

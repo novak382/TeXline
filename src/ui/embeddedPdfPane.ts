@@ -1,5 +1,10 @@
 import { bridge, AppSettings, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { PdfViewerController } from '../pdf/pdfViewer';
+import {
+  CiteClickRequest, PointToCitePayload, PointToCiteResult,
+  showCiteTargetRipple, showCiteFeedbackPill, showCiteCandidatePicker, closeCiteCandidatePicker,
+  renderLightTableCapsule,
+} from '../pdf/pointToCiteUi';
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
 import { monoIcon, renderShortcutKeycaps } from './icons';
 import { Lang, tr } from './i18n';
@@ -16,6 +21,7 @@ export interface EmbeddedPdfCallbacks {
   getSettings: () => AppSettings;
   onPatchSettings: (patch: Partial<AppSettings>) => void;
   onInverseSync: (file: string, line: number, col: number) => void;
+  onPointToCite?: (payload: PointToCitePayload) => Promise<PointToCiteResult>;
   onRequestCompile: () => void;
   onRequestPublishPdf: () => void;
   onRequestPdfSource: (source: 'local' | 'sync') => void;
@@ -79,6 +85,10 @@ export class EmbeddedPdfPaneController {
   private lastPointerOverPdf = false;
   private pendingSelection: { text: string; page: number; xPt: number; yPt: number; wPt: number; hPt: number; anchorX: number; anchorY: number } | null = null;
   private activePopover: HTMLElement | null = null;
+  private blinkKeyHeld = false;
+  private reflowWhisperActive = false;
+  private reflowWhisperTimer: number | null = null;
+  private citeReqSeq = 0;
 
   private stageEl!: HTMLElement;
   private scrollEl!: HTMLElement;
@@ -86,6 +96,7 @@ export class EmbeddedPdfPaneController {
   private emptyTitleEl!: HTMLElement;
   private emptyCompileBtn!: HTMLButtonElement;
   private diffPillBtn!: HTMLButtonElement;
+  private ltBadgeEl!: HTMLElement;
   private annSegEl!: HTMLElement;
   private annOrigBtn!: HTMLButtonElement;
   private annViewBtn!: HTMLButtonElement;
@@ -110,6 +121,7 @@ export class EmbeddedPdfPaneController {
   private selPillEl!: HTMLElement;
   private selCopyBtn!: HTMLButtonElement;
   private selAnnBtn!: HTMLButtonElement;
+  private selCiteBtn!: HTMLButtonElement;
   private selSrcBtn!: HTMLButtonElement;
   private viewPopover!: HTMLElement;
   private morePopover!: HTMLElement;
@@ -124,6 +136,13 @@ export class EmbeddedPdfPaneController {
     this.mountDom();
     this.viewer = new PdfViewerController(this.stageEl, this.scrollEl, {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
+      onPointToCite: (req) => void this.triggerPointToCite(req),
+      onOpticalDeltaChange: (delta, hasReflow) => {
+        if (delta.hasPrevBuild && hasReflow && !this.viewer.isBlinkActive() && !this.viewer.isOnionDiffActive() && !this.viewer.isSplitCompareActive()) {
+          this.flashReflowWhisper();
+        }
+        this.syncLightTableBadge();
+      },
       onStatusChange: (cur, total, zoom) => {
         this.zoomLabelEl.textContent = `${zoom}%`;
         this.pageInputEl.value = total > 0 ? String(cur) : '0';
@@ -141,7 +160,7 @@ export class EmbeddedPdfPaneController {
       onPageGeometryChange: (pageNum) => this.repositionAnnotationBadgesForPage(pageNum),
       onPagesRebuilt: () => this.renderAnnotationBadges(),
       getLang: () => this.lang,
-      isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
+      isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive || this.viewer.isPointToCiteArmed(),
       isHoverPreviewEnabled: () => this.settings.pdfHoverPreviewEnabled !== false,
     });
     this.annManager = new PdfAnnotationManager(() => this.syncAnnotationUi());
@@ -164,6 +183,7 @@ export class EmbeddedPdfPaneController {
       <div class="emb-top-pills">
         <div class="emb-top-left">
           <button type="button" class="emb-top-pill emb-diff-pill" id="emb-diff-pill">修订稿 · 返回正文</button>
+          <div class="emb-top-pill pdf-lt-badge emb-lt-badge" id="emb-lt-badge" aria-live="polite"></div>
           <div class="emb-top-pill pdf-ann-seg emb-ann-seg" id="emb-ann-seg">
             <button type="button" class="active" id="emb-ann-orig">原稿</button>
             <button type="button" id="emb-ann-view">批注稿</button>
@@ -209,6 +229,8 @@ export class EmbeddedPdfPaneController {
         <span class="pdf-sel-sep" aria-hidden="true"></span>
         <button type="button" class="pdf-sel-btn" id="emb-sel-ann">批注</button>
         <span class="pdf-sel-sep" aria-hidden="true"></span>
+        <button type="button" class="pdf-sel-btn" id="emb-sel-cite">引用</button>
+        <span class="pdf-sel-sep" aria-hidden="true"></span>
         <button type="button" class="pdf-sel-btn" id="emb-sel-src">源码</button>
       </div>
       <div class="popover" id="emb-popover-view"></div>
@@ -218,7 +240,7 @@ export class EmbeddedPdfPaneController {
     const $ = <T extends HTMLElement>(id: string) => this.hostEl.querySelector<T>(`#${id}`)!;
     this.stageEl = $('emb-pdf-stage'); this.scrollEl = $('emb-pdf-scroll');
     this.emptyEl = $('emb-pdf-empty'); this.emptyTitleEl = $('emb-empty-title'); this.emptyCompileBtn = $('emb-empty-compile');
-    this.diffPillBtn = $('emb-diff-pill'); this.annSegEl = $('emb-ann-seg');
+    this.diffPillBtn = $('emb-diff-pill'); this.ltBadgeEl = $('emb-lt-badge'); this.annSegEl = $('emb-ann-seg');
     this.annOrigBtn = $('emb-ann-orig'); this.annViewBtn = $('emb-ann-view'); this.statusChipBtn = $('emb-status-chip');
     this.findBarEl = $('emb-pdf-find-bar'); this.findInputEl = $('emb-pdf-find-input');
     this.findStatusEl = $('emb-pdf-find-status'); this.findGoBtn = $('emb-pdf-find-go');
@@ -229,7 +251,7 @@ export class EmbeddedPdfPaneController {
     this.zoomLabelEl = $('emb-zoom-label'); this.findToggleBtn = $('emb-btn-find');
     this.loupeBtn = $('emb-btn-loupe'); this.viewMenuBtn = $('emb-btn-view'); this.moreMenuBtn = $('emb-btn-more');
     this.selPillEl = $('emb-pdf-sel-pill'); this.selCopyBtn = $('emb-sel-copy');
-    this.selAnnBtn = $('emb-sel-ann'); this.selSrcBtn = $('emb-sel-src');
+    this.selAnnBtn = $('emb-sel-ann'); this.selCiteBtn = $('emb-sel-cite'); this.selSrcBtn = $('emb-sel-src');
     this.viewPopover = $('emb-popover-view'); this.morePopover = $('emb-popover-more');
   }
 
@@ -266,17 +288,52 @@ export class EmbeddedPdfPaneController {
       if (!this.isHostVisible()) return;
       const mod = ev.ctrlKey || ev.metaKey;
       const k = ev.key.toLowerCase();
+      const editable = this.isEditableTarget(ev.target) || this.isEditableTarget(document.activeElement);
+      if (!editable && !mod && !ev.altKey) {
+        if (!ev.shiftKey && (k === 'b' || ev.key === '\\') && !ev.repeat) {
+          if (this.viewer.hasPreviousBuild()) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.blinkKeyHeld = true;
+            this.viewer.setBlinkMode(true);
+            this.syncLightTableBadge();
+          }
+          return;
+        }
+        if (ev.shiftKey && k === 'b') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.toggleOnionDiff();
+          return;
+        }
+      }
+      if (mod && ev.altKey && !ev.shiftKey && k === 'r') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.setPointToCiteArmed(!this.viewer.isPointToCiteArmed());
+        return;
+      }
       if (mod && k === 'f') { ev.preventDefault(); ev.stopPropagation(); this.toggleFindBar(true); return; }
       if (mod && (ev.key === '=' || ev.key === '+')) { ev.preventDefault(); ev.stopPropagation(); this.viewer.zoomIn(); return; }
       if (mod && ev.key === '-') { ev.preventDefault(); ev.stopPropagation(); this.viewer.zoomOut(); return; }
       if (mod && ev.key === '0') { ev.preventDefault(); ev.stopPropagation(); this.cb.onPatchSettings({ pdfFitMode: 'actual' }); void this.viewer.setFitMode('actual'); return; }
       if (ev.key === 'Escape') {
-        const hadPdfOverlay = this.marqueeArmed || Boolean(this.marqueeBoxEl) || this.loupePinned || this.findBarEl.classList.contains('visible') || Boolean(this.activePopover);
+        const hadPdfOverlay = this.marqueeArmed || Boolean(this.marqueeBoxEl) || this.loupePinned
+          || this.findBarEl.classList.contains('visible') || Boolean(this.activePopover)
+          || this.viewer.isPointToCiteArmed() || this.viewer.isBlinkActive()
+          || this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive();
         if (hadPdfOverlay) {
           ev.preventDefault(); ev.stopPropagation();
           this.cancelMarquee();
           if (this.loupePinned) { this.setLoupePinned(false); this.hideLoupe(); }
           if (this.findBarEl.classList.contains('visible')) this.toggleFindBar(false);
+          closeCiteCandidatePicker(this.stageEl);
+          this.clearReflowWhisper();
+          if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
+          if (this.blinkKeyHeld || this.viewer.isBlinkActive()) { this.blinkKeyHeld = false; this.viewer.setBlinkMode(false); }
+          if (this.viewer.isOnionDiffActive()) this.viewer.setOnionDiffMode(false);
+          if (this.viewer.isSplitCompareActive()) this.viewer.setSplitCompareMode(false);
+          this.syncLightTableBadge();
           this.closePopovers();
         }
       }
@@ -351,6 +408,23 @@ export class EmbeddedPdfPaneController {
       this.annManager.openComposerPopover({
         anchorX: Math.max(12, s.anchorX - 160), anchorY: Math.max(12, s.anchorY),
         page: s.page, xPt: s.xPt, yPt: s.yPt, wPt: s.wPt, hPt: s.hPt, excerpt: s.text.slice(0, 140),
+      });
+    });
+    this.selCiteBtn.addEventListener('click', () => {
+      const s = this.pendingSelection; if (!s) return;
+      window.getSelection()?.removeAllRanges();
+      this.hideSelectionPill();
+      const wrap = this.scrollEl.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${s.page}"]`);
+      const wr = wrap?.getBoundingClientRect();
+      const sc = this.viewer.getPageMeta(s.page)?.scale || (wr ? wr.width / 595.28 : 1);
+      const xPt = s.xPt + s.wPt * 0.5;
+      const yPt = s.yPt + s.hPt * 0.5;
+      void this.triggerPointToCite({
+        page: s.page,
+        xPt,
+        yPt,
+        clientX: wr ? wr.left + xPt * sc : s.anchorX,
+        clientY: wr ? wr.top + yPt * sc : s.anchorY,
       });
     });
     this.selSrcBtn.addEventListener('click', () => {
@@ -433,9 +507,16 @@ export class EmbeddedPdfPaneController {
         this.altHeld = true;
         this.updateLoupeAt(this.lastPointerX, this.lastPointerY);
       }
-      if (ev.key === 'Escape' && (this.marqueeArmed || this.marqueeBoxEl || this.loupePinned || this.activePopover)) {
+      if (ev.key === 'Escape' && (this.marqueeArmed || this.marqueeBoxEl || this.loupePinned || this.activePopover || this.viewer.isPointToCiteArmed() || this.viewer.isBlinkActive() || this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive())) {
         this.cancelMarquee();
         if (this.loupePinned) { this.setLoupePinned(false); this.hideLoupe(); }
+        closeCiteCandidatePicker(this.stageEl);
+        this.clearReflowWhisper();
+        if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
+        if (this.blinkKeyHeld || this.viewer.isBlinkActive()) { this.blinkKeyHeld = false; this.viewer.setBlinkMode(false); }
+        if (this.viewer.isOnionDiffActive()) this.viewer.setOnionDiffMode(false);
+        if (this.viewer.isSplitCompareActive()) this.viewer.setSplitCompareMode(false);
+        this.syncLightTableBadge();
         this.closePopovers();
       }
       if (ev.altKey && ev.key === 'ArrowLeft' && this.lastPointerOverPdf) {
@@ -443,8 +524,17 @@ export class EmbeddedPdfPaneController {
       }
     });
     const endAlt = () => { this.altHeld = false; if (!this.loupePinned) this.hideLoupe(); };
-    this.onWin('keyup', (ev) => { if (ev.key === 'Alt') endAlt(); });
-    this.onWin('blur', () => { endAlt(); if (this.marqueeBoxEl) this.cancelMarquee(); });
+    const endBlink = () => {
+      if (!this.blinkKeyHeld && !this.viewer.isBlinkActive()) return;
+      this.blinkKeyHeld = false;
+      this.viewer.setBlinkMode(false);
+      this.syncLightTableBadge();
+    };
+    this.onWin('keyup', (ev) => {
+      if (ev.key === 'Alt') endAlt();
+      if (ev.key.toLowerCase() === 'b' || ev.key === '\\') endBlink();
+    });
+    this.onWin('blur', () => { endAlt(); endBlink(); if (this.marqueeBoxEl) this.cancelMarquee(); });
   }
 
   private cancelMarquee(): void {
@@ -495,9 +585,11 @@ export class EmbeddedPdfPaneController {
     this.moreMenuBtn.title = tr(l, 'menuMoreTitle');
     this.selCopyBtn.textContent = l === 'en' ? 'Copy' : '复制';
     this.selAnnBtn.textContent = l === 'en' ? 'Annotate' : '批注';
+    this.selCiteBtn.textContent = l === 'en' ? 'Cite' : '引用';
     this.selSrcBtn.textContent = l === 'en' ? 'Source' : '源码';
     this.dockEl.setAttribute('aria-label', l === 'en' ? 'PDF controls' : 'PDF 控制栏');
     this.syncStatusChip();
+    this.syncLightTableBadge();
   }
 
   public getCurrentPdfPath(): string { return this.currentPdfPath; }
@@ -510,10 +602,194 @@ export class EmbeddedPdfPaneController {
     this.annViewSeq++;
     this.annManager.closeComposerPopover(true);
     this.cancelMarquee();
+    closeCiteCandidatePicker(this.stageEl);
+    this.clearReflowWhisper();
+    this.setPointToCiteArmed(false);
+    this.blinkKeyHeld = false;
+    this.viewer.setBlinkMode(false);
+    this.viewer.setOnionDiffMode(false);
+    this.viewer.setSplitCompareMode(false);
+    this.syncLightTableBadge();
     this.closePopovers();
     this.hideSelectionPill();
     this.hideLoupe();
     this.viewer.hideLinkPreview();
+  }
+
+  private isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return true;
+    return Boolean(target.closest('.cm-editor, .modal-overlay, .cmd-palette'));
+  }
+
+  private clearReflowWhisper(): void {
+    this.reflowWhisperActive = false;
+    if (this.reflowWhisperTimer !== null) {
+      window.clearTimeout(this.reflowWhisperTimer);
+      this.reflowWhisperTimer = null;
+    }
+  }
+
+  private flashReflowWhisper(): void {
+    this.clearReflowWhisper();
+    this.reflowWhisperActive = true;
+    this.reflowWhisperTimer = window.setTimeout(() => {
+      this.reflowWhisperTimer = null;
+      this.reflowWhisperActive = false;
+      this.syncLightTableBadge();
+    }, 2200);
+  }
+
+  public setPointToCiteArmed(armed: boolean): void {
+    if (armed) {
+      this.clearReflowWhisper();
+      this.cancelMarquee();
+      if (this.loupePinned) this.setLoupePinned(false);
+      this.hideSelectionPill();
+      closeCiteCandidatePicker(this.stageEl);
+    }
+    this.viewer.setPointToCiteArmed(armed);
+    this.syncLightTableBadge();
+  }
+  public isPointToCiteArmed(): boolean { return this.viewer.isPointToCiteArmed(); }
+  public setBlinkMode(active: boolean): boolean {
+    if (!active) this.blinkKeyHeld = false;
+    else this.clearReflowWhisper();
+    const res = this.viewer.setBlinkMode(active);
+    this.syncLightTableBadge();
+    return res;
+  }
+  public setOnionDiffMode(active: boolean): boolean {
+    if (active) this.clearReflowWhisper();
+    const res = this.viewer.setOnionDiffMode(active);
+    this.syncLightTableBadge();
+    return res;
+  }
+  public setSplitCompareMode(active: boolean, initialRatio?: number): boolean {
+    if (active) this.clearReflowWhisper();
+    const res = this.viewer.setSplitCompareMode(active, initialRatio);
+    this.syncLightTableBadge();
+    return res;
+  }
+  public setSplitRatio(ratio: number): void { this.viewer.setSplitRatio(ratio); }
+  public isBlinkActive(): boolean { return this.viewer.isBlinkActive(); }
+  public isOnionDiffActive(): boolean { return this.viewer.isOnionDiffActive(); }
+  public isSplitCompareActive(): boolean { return this.viewer.isSplitCompareActive(); }
+  public hasPreviousBuild(): boolean { return this.viewer.hasPreviousBuild(); }
+  public hasOpticalReflow(): boolean { return this.viewer.hasOpticalReflow(); }
+  public getOpticalBuildDelta() { return this.viewer.getOpticalBuildDelta(); }
+  public toggleOnionDiff(): void {
+    this.clearReflowWhisper();
+    if (this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive()) {
+      this.viewer.setOnionDiffMode(false);
+      this.viewer.setSplitCompareMode(false);
+      this.syncLightTableBadge();
+      return;
+    }
+    if (!this.viewer.hasPreviousBuild()) {
+      this.showTransientChip(this.lang === 'en' ? 'Compile again to compare' : '再次编译后可对比');
+      return;
+    }
+    if (this.viewer.hasOpticalReflow()) this.viewer.setSplitCompareMode(true, 0.5);
+    else this.viewer.setOnionDiffMode(true);
+    this.syncLightTableBadge();
+  }
+
+  private syncLightTableBadge(): void {
+    if (!this.ltBadgeEl || !this.viewer) return;
+    const delta = this.viewer.getOpticalBuildDelta();
+    const mode = this.viewer.isBlinkActive() ? 'blink'
+      : this.viewer.isSplitCompareActive() ? 'split'
+      : this.viewer.isOnionDiffActive() ? 'onion'
+      : this.viewer.isPointToCiteArmed() ? 'cite'
+      : this.reflowWhisperActive ? 'reflowWhisper'
+      : 'none';
+    renderLightTableCapsule(this.ltBadgeEl, {
+      mode,
+      lang: this.lang,
+      pageDelta: delta.pageDelta,
+      changedPagesCount: delta.changedPages.length,
+      hasReflow: this.viewer.hasOpticalReflow(),
+      onSelectOnion: () => { this.clearReflowWhisper(); this.viewer.setOnionDiffMode(true); this.syncLightTableBadge(); },
+      onSelectSplit: () => { this.clearReflowWhisper(); this.viewer.setSplitCompareMode(true, 0.5); this.syncLightTableBadge(); },
+      onExit: () => {
+        this.clearReflowWhisper();
+        if (this.viewer.isBlinkActive()) { this.blinkKeyHeld = false; this.viewer.setBlinkMode(false); }
+        else if (this.viewer.isSplitCompareActive()) this.viewer.setSplitCompareMode(false);
+        else if (this.viewer.isOnionDiffActive()) this.viewer.setOnionDiffMode(false);
+        else if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
+        this.syncLightTableBadge();
+      },
+    });
+  }
+
+  public async triggerPointToCiteAtFraction(page: number, xFrac: number, yFrac: number, destName?: string): Promise<PointToCiteResult | null> {
+    const p = page || this.viewer.getCurrentPageNumber() || 1;
+    const wrap = this.scrollEl.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${p}"]`);
+    if (!wrap) return null;
+    const r = wrap.getBoundingClientRect();
+    const sc = this.viewer.getPageMeta(p)?.scale || (r.width / 595.28);
+    const cx = r.left + r.width * xFrac;
+    const cy = r.top + r.height * yFrac;
+    return this.triggerPointToCite({
+      page: p,
+      xPt: (cx - r.left) / sc,
+      yPt: (cy - r.top) / sc,
+      clientX: cx,
+      clientY: cy,
+      destName,
+    });
+  }
+
+  private async triggerPointToCite(req: CiteClickRequest): Promise<PointToCiteResult | null> {
+    const snapPath = this.loadedPdfPath || this.currentPdfPath;
+    if (!snapPath || !this.cb.onPointToCite) return null;
+    const seq = this.loadSeq;
+    const meta = this.viewer.getPageMeta(req.page);
+    if (meta) {
+      const wr = meta.wrap.getBoundingClientRect();
+      showCiteTargetRipple(meta.wrap, req.clientX - wr.left, req.clientY - wr.top);
+    }
+    const basePayload: PointToCitePayload = {
+      reqId: `emb-cite-${++this.citeReqSeq}-${Date.now()}`,
+      pdfPath: snapPath,
+      synctexPdfPath: this.syncMeta?.synctexPdfPath || undefined,
+      docDir: this.syncMeta?.docDir || undefined,
+      ...req,
+    };
+    const res = await this.cb.onPointToCite(basePayload);
+    if (seq !== this.loadSeq) return null;
+    this.presentCiteResult(basePayload, res);
+    return res;
+  }
+
+  private presentCiteResult(basePayload: PointToCitePayload, res: PointToCiteResult): void {
+    const en = this.lang === 'en';
+    if (res.status === 'inserted') {
+      if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
+      const inserted = res.insertText || res.key || '';
+      showCiteFeedbackPill(this.stageEl, basePayload.clientX, basePayload.clientY, en ? 'Inserted' : '已插入', false, inserted);
+      return;
+    }
+    if (res.status === 'ambiguous' && res.candidates && res.candidates.length > 0) {
+      showCiteCandidatePicker(this.stageEl, basePayload.clientX, basePayload.clientY, res.candidates, this.lang, (cand) => {
+        if (!this.cb.onPointToCite) return;
+        const seq = this.loadSeq;
+        const nextPayload: PointToCitePayload = {
+          ...basePayload,
+          reqId: `emb-cite-${++this.citeReqSeq}-${Date.now()}`,
+          pickedKey: cand.key,
+          pickedKind: cand.kind,
+        };
+        void this.cb.onPointToCite(nextPayload).then((pickRes) => {
+          if (seq !== this.loadSeq) return;
+          this.presentCiteResult(nextPayload, pickRes);
+        });
+      });
+      return;
+    }
+    showCiteFeedbackPill(this.stageEl, basePayload.clientX, basePayload.clientY, res.message || (en ? 'No \\label found here' : '此处未找到 \\label'), true);
   }
 
   public setSyncMeta(meta: PdfSyncMetaPayload | null): void {
@@ -541,9 +817,14 @@ export class EmbeddedPdfPaneController {
     if (isPathChange) {
       this.annManager.closeComposerPopover(true);
       this.cancelMarquee();
+      closeCiteCandidatePicker(this.stageEl);
+      this.clearReflowWhisper();
+      this.setPointToCiteArmed(false);
+      this.blinkKeyHeld = false;
       this.hideSelectionPill();
       this.hideLoupe();
       this.viewer.clear();
+      this.syncLightTableBadge();
       this.loadedPdfPath = '';
       this.displayedPdfPath = '';
       await this.annManager.loadForPdf('');
@@ -602,7 +883,12 @@ export class EmbeddedPdfPaneController {
     this.annManager.closeComposerPopover(true);
     void this.annManager.loadForPdf('');
     this.cancelMarquee();
+    closeCiteCandidatePicker(this.stageEl);
+    this.clearReflowWhisper();
+    this.setPointToCiteArmed(false);
+    this.blinkKeyHeld = false;
     this.viewer.clear();
+    this.syncLightTableBadge();
     this.toggleFindBar(false);
     this.closePopovers();
     this.hideSelectionPill();
@@ -623,6 +909,16 @@ export class EmbeddedPdfPaneController {
   public resumeWatching(): void {
     this.watchingActive = true;
     this.updatePdfWatch();
+  }
+
+  public returnFromReview(page: number): void {
+    if (Number.isInteger(page) && page > 0 && page <= this.viewer.getNumPages() && page !== this.viewer.getCurrentPageNumber())
+      this.viewer.goToPage(page, true);
+  }
+
+  public reviewTarget() {
+    return this.displayedPdfPath && this.viewer.getNumPages() > 0
+      ? { path: this.displayedPdfPath, page: this.viewer.getCurrentPageNumber() || 1 } : null;
   }
 
   public async refit(): Promise<void> {
@@ -937,6 +1233,7 @@ export class EmbeddedPdfPaneController {
     sep();
     add(l === 'en' ? 'Zoom In' : '放大', '', () => this.viewer.zoomIn());
     add(l === 'en' ? 'Zoom Out' : '缩小', '', () => this.viewer.zoomOut());
+    add(l === 'en' ? 'Light-Table Diff' : '灯箱对比', 'Shift+B', () => this.toggleOnionDiff(), this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive());
     sep();
     lbl(tr(l, 'setSecPdfPaper'));
     for (const [id, k] of [['white', 'setPdfWhite'], ['warm', 'setPdfWarm'], ['cool', 'setPdfCool'], ['sage', 'setPdfSage'], ['night', 'setPdfNight']] as [PdfPaperColor, Parameters<typeof tr>[1]][]) {
@@ -969,7 +1266,9 @@ export class EmbeddedPdfPaneController {
       if (this.displayedPdfPath || this.currentPdfPath) bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {});
     });
     sep();
+    add(l === 'en' ? 'Point to Cite' : '指向引用', 'Ctrl+Alt+R', () => this.setPointToCiteArmed(!this.viewer.isPointToCiteArmed()), this.viewer.isPointToCiteArmed());
     add(l === 'en' ? 'Box Annotation…' : '框选批注…', '', () => {
+      this.setPointToCiteArmed(false);
       this.marqueeArmed = true;
       this.scrollEl.classList.add('marquee-active');
       this.syncStatusChip();
@@ -1003,6 +1302,8 @@ export class EmbeddedPdfPaneController {
 
   public destroy(): void {
     this.pauseWatching();
+    this.clearReflowWhisper();
+    closeCiteCandidatePicker(this.stageEl);
     if (this.stateReportTimer) window.clearTimeout(this.stateReportTimer);
     if (this.deferredReloadTimer) window.clearTimeout(this.deferredReloadTimer);
     if (this.transientChipTimer) window.clearTimeout(this.transientChipTimer);

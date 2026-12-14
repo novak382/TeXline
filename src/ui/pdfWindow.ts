@@ -1,5 +1,10 @@
 import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { PdfViewerController } from '../pdf/pdfViewer';
+import {
+  CiteClickRequest, PointToCitePayload, PointToCiteResult,
+  showCiteTargetRipple, showCiteFeedbackPill, showCiteCandidatePicker, closeCiteCandidatePicker,
+  renderLightTableCapsule,
+} from '../pdf/pointToCiteUi';
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './icons';
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
 import { Lang, tr } from './i18n';
@@ -45,6 +50,11 @@ export class PdfWindowApp {
   private lastLoadAt = 0;
   private pendingExternalReload = false;
   private deferredReloadTimer: number | null = null;
+  private blinkKeyHeld = false;
+  private reflowWhisperActive = false;
+  private reflowWhisperTimer: number | null = null;
+  private citeReqSeq = 0;
+  private pendingCiteReqs = new Map<string, PointToCitePayload>();
 
   private shellEl!: HTMLElement;
   private bodyEl!: HTMLElement;
@@ -72,7 +82,9 @@ export class PdfWindowApp {
   private selPillEl!: HTMLElement;
   private selCopyBtn!: HTMLButtonElement;
   private selAnnBtn!: HTMLButtonElement;
+  private selCiteBtn!: HTMLButtonElement;
   private selSrcBtn!: HTMLButtonElement;
+  private ltBadgeEl!: HTMLElement;
   private pendingSelection: { text: string; page: number; xPt: number; yPt: number; wPt: number; hPt: number; anchorX: number; anchorY: number } | null = null;
   private activePopover: HTMLElement | null = null;
   private viewPopover!: HTMLElement;
@@ -96,6 +108,13 @@ export class PdfWindowApp {
 
     this.viewer = new PdfViewerController(this.bodyEl, document.getElementById('pdf-scroll')!, {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
+      onPointToCite: (req) => this.triggerPointToCite(req),
+      onOpticalDeltaChange: (delta, hasReflow) => {
+        if (delta.hasPrevBuild && hasReflow && !this.viewer.isBlinkActive() && !this.viewer.isOnionDiffActive() && !this.viewer.isSplitCompareActive()) {
+          this.flashReflowWhisper();
+        }
+        this.syncLightTableBadge();
+      },
       onStatusChange: (cur, total, zoom) => {
         this.zoomLabelEl.textContent = `${zoom}%`;
         this.pageInputEl.value = total > 0 ? String(cur) : '0';
@@ -112,7 +131,7 @@ export class PdfWindowApp {
       onPageGeometryChange: (pageNum) => { this.repositionAnnotationBadgesForPage(pageNum); },
       onPagesRebuilt: () => { this.renderAnnotationBadges(); },
       getLang: () => this.lang,
-      isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive,
+      isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive || this.viewer.isPointToCiteArmed(),
       isHoverPreviewEnabled: () => this.settings.pdfHoverPreviewEnabled !== false,
     });
     this.navBackBtn.classList.add('pdf-toolbar-auto-hide');
@@ -131,6 +150,7 @@ export class PdfWindowApp {
         this.shellEl.classList.toggle('fullscreen', st.fullscreen);
       }
     });
+    if (bridge.transport === 'webview2') bridge.on('ipad.miss', () => { this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData'); });
     bridge.on('pdf.load', async (ev: { pdfPath: string; title?: string; syncMeta?: PdfSyncMetaPayload }) => {
       if (ev?.pdfPath) {
         if (ev.syncMeta !== undefined) this.syncMeta = ev.syncMeta;
@@ -147,6 +167,16 @@ export class PdfWindowApp {
       await this.applySavedReadingState(st);
     });
     bridge.on('pdf.stale', (ev: { stale?: boolean }) => this.setStale(Boolean(ev?.stale)));
+    bridge.on('pdf.dockAction', (ev: { action?: string }) => {
+      switch (ev?.action) {
+        case 'prevPage': { const cur = this.viewer.getCurrentPageNumber(); if (cur > 1) this.viewer.goToPage(cur - 1); break; }
+        case 'nextPage': { const cur = this.viewer.getCurrentPageNumber(); if (cur < this.viewer.getNumPages()) this.viewer.goToPage(cur + 1); break; }
+        case 'zoomOut': this.viewer.zoomOut(); break;
+        case 'zoomIn': this.viewer.zoomIn(); break;
+        case 'toggleLightTable': this.toggleOnionDiff(); break;
+        case 'toggleCiteMode': this.setPointToCiteArmed(!this.viewer.isPointToCiteArmed()); break;
+      }
+    });
     bridge.on('pdf.syncMeta', (meta: PdfSyncMetaPayload) => {
       if (!meta) return;
       // Only accept metadata matching the currently displayed PDF so switching editor tabs cannot hijack viewer actions
@@ -177,7 +207,70 @@ export class PdfWindowApp {
       }
       void this.replayPendingExternalReload();
     });
-    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLoupeX?: number; demoLoupeY?: number; demoAnnNote?: { excerpt: string; comment: string; xFrac?: number; yFrac?: number } | false; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom'; demoZoomScale?: number; demoReqId?: string }) => {
+    bridge.on('pdf.citeResult', (res: PointToCiteResult) => this.handleCiteResult(res));
+    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLoupeX?: number; demoLoupeY?: number; demoAnnNote?: { excerpt: string; comment: string; xFrac?: number; yFrac?: number } | false; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom'; demoZoomScale?: number; demoReqId?: string; demoLightTable?: 'blink' | 'onion' | 'split' | 'off' | 'status'; demoSplitRatio?: number; armCite?: 'toggle' | boolean; demoArmCite?: boolean; demoPointToCite?: { page?: number; xFrac?: number; yFrac?: number; destName?: string } }) => {
+      if (ev?.demoLightTable) {
+        if (ev.demoLightTable === 'blink') this.viewer.setBlinkMode(true);
+        else if (ev.demoLightTable === 'onion') this.viewer.setOnionDiffMode(true);
+        else if (ev.demoLightTable === 'split') this.viewer.setSplitCompareMode(true, ev.demoSplitRatio ?? 0.5);
+        else if (ev.demoLightTable === 'off') { this.blinkKeyHeld = false; this.viewer.setBlinkMode(false); this.viewer.setOnionDiffMode(false); this.viewer.setSplitCompareMode(false); }
+        this.syncLightTableBadge();
+        const onionEl = document.querySelector<HTMLCanvasElement>('.pdf-onion-overlay');
+        bridge.invoke('window.pdfReportState', {
+          verifyKind: 'lightTable',
+          reqId: ev.demoReqId || '',
+          mode: ev.demoLightTable,
+          hasPrevBuild: this.viewer.hasPreviousBuild(),
+          blinkActive: this.viewer.isBlinkActive(),
+          onionActive: this.viewer.isOnionDiffActive(),
+          splitActive: this.viewer.isSplitCompareActive(),
+          delta: this.viewer.getOpticalBuildDelta(),
+          blinkOverlays: document.querySelectorAll('.pdf-lighttable-overlay').length,
+          onionOverlays: document.querySelectorAll('.pdf-onion-overlay').length,
+          splitOverlays: document.querySelectorAll('.pdf-split-prev-canvas').length,
+          onionFilter: onionEl ? window.getComputedStyle(onionEl).filter : '',
+          badgeVisible: this.ltBadgeEl.classList.contains('visible'),
+          badgeText: this.ltBadgeEl.textContent || '',
+          badgeTop: Math.round(this.ltBadgeEl.getBoundingClientRect().top),
+          paperColor: this.settings.pdfPaperColor || 'white',
+        }).catch(() => {});
+        return;
+      }
+      if (ev?.armCite !== undefined) {
+        const next = ev.armCite === 'toggle' ? !this.viewer.isPointToCiteArmed() : Boolean(ev.armCite);
+        this.setPointToCiteArmed(next);
+        return;
+      }
+      if (ev?.demoArmCite !== undefined) {
+        this.setPointToCiteArmed(Boolean(ev.demoArmCite));
+        bridge.invoke('window.pdfReportState', {
+          verifyKind: 'armCite',
+          reqId: ev.demoReqId || '',
+          armed: this.viewer.isPointToCiteArmed(),
+          badgeVisible: this.ltBadgeEl.classList.contains('visible'),
+          badgeText: this.ltBadgeEl.textContent || '',
+        }).catch(() => {});
+        return;
+      }
+      if (ev?.demoPointToCite) {
+        const p = ev.demoPointToCite.page || this.viewer.getCurrentPageNumber() || 1;
+        const wrap = document.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${p}"]`);
+        if (wrap) {
+          const r = wrap.getBoundingClientRect();
+          const sc = this.viewer.getPageMeta(p)?.scale || (r.width / 595.28);
+          const cx = r.left + r.width * (ev.demoPointToCite.xFrac ?? 0.45);
+          const cy = r.top + r.height * (ev.demoPointToCite.yFrac ?? 0.42);
+          this.triggerPointToCite({
+            page: p,
+            xPt: (cx - r.left) / sc,
+            yPt: (cy - r.top) / sc,
+            clientX: cx,
+            clientY: cy,
+            destName: ev.demoPointToCite.destName,
+          });
+        }
+        return;
+      }
       if (ev?.demoPerfCmd) {
         void (async () => {
           const t0 = performance.now();
@@ -189,7 +282,7 @@ export class PdfWindowApp {
             } else if (ev.demoPerfCmd === 'zoom' && ev.demoZoomScale) {
               await this.viewer.setZoom(ev.demoZoomScale);
             } else if (ev.demoPerfCmd === 'reload' && this.currentPdfPath) {
-              await this.viewer.loadPdf(this.currentPdfPath);
+              await this.viewer.loadPdf(this.currentPdfPath, { opticalReveal: false });
             } else if (ev.demoPerfCmd === 'overlapZoom') {
               // Fire two rapid overlapping zoom requests to verify hydration queue drains the newest token cleanly
               const p1 = this.viewer.setZoom(1.1);
@@ -361,7 +454,8 @@ export class PdfWindowApp {
   private async handleInverseSync(page: number, xPt: number, yPt: number): Promise<void> {
     if (!this.currentPdfPath) return;
     const fbDir = this.syncMeta?.docDir || '';
-    let res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.currentPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
+    let res = await bridge.invoke<{ routed?: boolean; ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.currentPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
+    if (res?.routed) return;
     if ((!res?.ok || !res.line) && this.syncMeta?.synctexPdfPath && this.syncMeta.synctexPdfPath.toLowerCase() !== this.currentPdfPath.toLowerCase()) {
       res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.syncMeta.synctexPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
     }
@@ -399,7 +493,7 @@ export class PdfWindowApp {
       if (this.loadedPdfPath !== snapPdfPath || this.viewer.getNumPages() <= 0) return;
       bridge.invoke('window.pdfReportState', {
         pdfPath: snapPdfPath,
-        pdfPage: this.viewer.getCurrentPageNumber(), pdfScrollTop: Math.round(this.viewer.getScrollTop()),
+        totalPages: this.viewer.getNumPages(), pdfPage: this.viewer.getCurrentPageNumber(), pdfScrollTop: Math.round(this.viewer.getScrollTop()),
         pdfFitMode: this.viewer.getFitMode(), pdfScale: Math.round(this.viewer.getActiveScale() * 1000) / 1000,
       }).catch(() => {});
     }, 450);
@@ -439,6 +533,7 @@ export class PdfWindowApp {
       </div>
       <main class="pdf-window-body tint-white" id="pdf-window-body">
         <div class="pdf-pane-primary" id="pdf-pane-primary"><div class="pdf-scroll" id="pdf-scroll"></div></div>
+        <div class="pdf-lt-badge" id="pdf-lt-badge" aria-live="polite"></div>
         <div class="pdf-loupe" id="pdf-loupe" aria-hidden="true"><canvas class="pdf-loupe-canvas" id="pdf-loupe-canvas"></canvas><div class="pdf-loupe-crosshair"></div><span class="pdf-loupe-badge">2.5×</span></div>
       </main>
       <div class="pdf-float-dock" id="pdf-float-dock" role="toolbar" aria-label="PDF 控制栏">
@@ -464,6 +559,8 @@ export class PdfWindowApp {
         <span class="pdf-sel-sep" aria-hidden="true"></span>
         <button type="button" class="pdf-sel-btn" id="btn-sel-ann">批注</button>
         <span class="pdf-sel-sep" aria-hidden="true"></span>
+        <button type="button" class="pdf-sel-btn" id="btn-sel-cite">引用</button>
+        <span class="pdf-sel-sep" aria-hidden="true"></span>
         <button type="button" class="pdf-sel-btn" id="btn-sel-src">源码</button>
       </div>
       <div class="popover" id="popover-view"></div><div class="popover" id="popover-more"></div>
@@ -478,7 +575,8 @@ export class PdfWindowApp {
     this.zoomLabelEl = $('pdf-zoom-label'); this.prevPageBtn = $('btn-pdf-prev'); this.nextPageBtn = $('btn-pdf-next');
     this.pageInputEl = $('pdf-page-input'); this.pageTotalEl = $('pdf-page-total');
     this.loupeEl = $('pdf-loupe'); this.loupeCanvasEl = $('pdf-loupe-canvas');
-    this.selPillEl = $('pdf-sel-pill'); this.selCopyBtn = $('btn-sel-copy'); this.selAnnBtn = $('btn-sel-ann'); this.selSrcBtn = $('btn-sel-src');
+    this.ltBadgeEl = $('pdf-lt-badge');
+    this.selPillEl = $('pdf-sel-pill'); this.selCopyBtn = $('btn-sel-copy'); this.selAnnBtn = $('btn-sel-ann'); this.selCiteBtn = $('btn-sel-cite'); this.selSrcBtn = $('btn-sel-src');
     this.viewPopover = $('popover-view'); this.morePopover = $('popover-more');
   }
 
@@ -504,9 +602,154 @@ export class PdfWindowApp {
     this.pageInputEl.title = tr(l, 'pdfPageInputTitle');
     this.selCopyBtn.textContent = l === 'en' ? 'Copy' : '复制';
     this.selAnnBtn.textContent = l === 'en' ? 'Annotate' : '批注';
+    this.selCiteBtn.textContent = l === 'en' ? 'Cite' : '引用';
     this.selSrcBtn.textContent = l === 'en' ? 'Source' : '源码';
     document.getElementById('pdf-float-dock')?.setAttribute('aria-label', l === 'en' ? 'PDF controls' : 'PDF 控制栏');
     this.syncDockStatus();
+    this.syncLightTableBadge();
+  }
+
+  private isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+  }
+
+  private clearReflowWhisper(): void {
+    this.reflowWhisperActive = false;
+    if (this.reflowWhisperTimer !== null) {
+      window.clearTimeout(this.reflowWhisperTimer);
+      this.reflowWhisperTimer = null;
+    }
+  }
+
+  private flashReflowWhisper(): void {
+    this.clearReflowWhisper();
+    this.reflowWhisperActive = true;
+    this.reflowWhisperTimer = window.setTimeout(() => {
+      this.reflowWhisperTimer = null;
+      this.reflowWhisperActive = false;
+      this.syncLightTableBadge();
+    }, 2200);
+  }
+
+  private syncLightTableBadge(): void {
+    if (!this.ltBadgeEl || !this.viewer) return;
+    const delta = this.viewer.getOpticalBuildDelta();
+    const mode = this.viewer.isBlinkActive() ? 'blink'
+      : this.viewer.isSplitCompareActive() ? 'split'
+      : this.viewer.isOnionDiffActive() ? 'onion'
+      : this.viewer.isPointToCiteArmed() ? 'cite'
+      : this.reflowWhisperActive ? 'reflowWhisper'
+      : 'none';
+    renderLightTableCapsule(this.ltBadgeEl, {
+      mode,
+      lang: this.lang,
+      pageDelta: delta.pageDelta,
+      changedPagesCount: delta.changedPages.length,
+      hasReflow: this.viewer.hasOpticalReflow(),
+      onSelectOnion: () => { this.clearReflowWhisper(); this.viewer.setOnionDiffMode(true); this.syncLightTableBadge(); },
+      onSelectSplit: () => { this.clearReflowWhisper(); this.viewer.setSplitCompareMode(true, 0.5); this.syncLightTableBadge(); },
+      onExit: () => {
+        this.clearReflowWhisper();
+        if (this.viewer.isBlinkActive()) { this.blinkKeyHeld = false; this.viewer.setBlinkMode(false); }
+        else if (this.viewer.isSplitCompareActive()) this.viewer.setSplitCompareMode(false);
+        else if (this.viewer.isOnionDiffActive()) this.viewer.setOnionDiffMode(false);
+        else if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
+        this.syncLightTableBadge();
+      },
+    });
+  }
+
+  private setPointToCiteArmed(armed: boolean): void {
+    if (armed) {
+      this.clearReflowWhisper();
+      if (this.marqueeArmed) {
+        this.marqueeArmed = false;
+        document.getElementById('pdf-scroll')?.classList.remove('marquee-active');
+      }
+      if (this.loupePinned) this.setLoupePinned(false);
+      this.hideSelectionPill();
+      closeCiteCandidatePicker(this.bodyEl);
+    }
+    this.viewer.setPointToCiteArmed(armed);
+    this.syncLightTableBadge();
+  }
+
+  private toggleOnionDiff(): void {
+    this.clearReflowWhisper();
+    if (this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive()) {
+      this.viewer.setOnionDiffMode(false);
+      this.viewer.setSplitCompareMode(false);
+      this.syncLightTableBadge();
+      return;
+    }
+    if (!this.viewer.hasPreviousBuild()) {
+      showCiteFeedbackPill(this.bodyEl, window.innerWidth * 0.5, 76, this.lang === 'en' ? 'Compile again to compare' : '再次编译后可对比', true);
+      return;
+    }
+    if (this.viewer.hasOpticalReflow()) this.viewer.setSplitCompareMode(true, 0.5);
+    else this.viewer.setOnionDiffMode(true);
+    this.syncLightTableBadge();
+  }
+
+  private triggerPointToCite(req: CiteClickRequest): void {
+    if (!this.currentPdfPath) return;
+    const meta = this.viewer.getPageMeta(req.page);
+    if (meta) {
+      const wr = meta.wrap.getBoundingClientRect();
+      showCiteTargetRipple(meta.wrap, req.clientX - wr.left, req.clientY - wr.top);
+    }
+    this.dispatchCiteRequest({
+      reqId: `cite-${++this.citeReqSeq}-${Date.now()}`,
+      pdfPath: this.currentPdfPath,
+      synctexPdfPath: this.syncMeta?.synctexPdfPath || undefined,
+      docDir: this.syncMeta?.docDir || undefined,
+      ...req,
+    });
+  }
+
+  private dispatchCiteRequest(payload: PointToCitePayload): void {
+    this.pendingCiteReqs.set(payload.reqId, payload);
+    if (this.pendingCiteReqs.size > 24) {
+      const oldest = this.pendingCiteReqs.keys().next().value;
+      if (oldest) this.pendingCiteReqs.delete(oldest);
+    }
+    bridge.invoke('window.editorPointToCite', payload as unknown as Record<string, unknown>).catch(() => {
+      this.pendingCiteReqs.delete(payload.reqId);
+    });
+  }
+
+  private handleCiteResult(res: PointToCiteResult): void {
+    if (!res) return;
+    const req = res.reqId ? this.pendingCiteReqs.get(res.reqId) : undefined;
+    if (res.reqId) this.pendingCiteReqs.delete(res.reqId);
+    const cx = req?.clientX ?? window.innerWidth * 0.5;
+    const cy = req?.clientY ?? window.innerHeight * 0.35;
+    const en = this.lang === 'en';
+    if (res.status === 'inserted') {
+      if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
+      const inserted = res.insertText || res.key || '';
+      showCiteFeedbackPill(this.bodyEl, cx, cy, en ? 'Inserted' : '已插入', false, inserted);
+      return;
+    }
+    if (res.status === 'ambiguous' && res.candidates && res.candidates.length > 0) {
+      showCiteCandidatePicker(this.bodyEl, cx, cy, res.candidates, this.lang, (cand) => {
+        const base = req || {
+          reqId: '', pdfPath: this.currentPdfPath, synctexPdfPath: this.syncMeta?.synctexPdfPath || undefined,
+          docDir: this.syncMeta?.docDir || undefined, page: this.viewer.getCurrentPageNumber() || 1,
+          xPt: 0, yPt: 0, clientX: cx, clientY: cy,
+        };
+        this.dispatchCiteRequest({
+          ...base,
+          reqId: `cite-${++this.citeReqSeq}-${Date.now()}`,
+          pickedKey: cand.key,
+          pickedKind: cand.kind,
+        });
+      });
+      return;
+    }
+    showCiteFeedbackPill(this.bodyEl, cx, cy, res.message || (en ? 'No \\label found here' : '此处未找到 \\label'), true);
   }
 
   private hideSelectionPill(): void {
@@ -642,6 +885,23 @@ export class PdfWindowApp {
         excerpt: p.text.slice(0, 180),
       });
     };
+    this.selCiteBtn.onclick = () => {
+      const p = this.pendingSelection; if (!p) return;
+      this.hideSelectionPill();
+      window.getSelection()?.removeAllRanges();
+      const wrap = document.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${p.page}"]`);
+      const wr = wrap?.getBoundingClientRect();
+      const sc = this.viewer.getPageMeta(p.page)?.scale || (wr ? wr.width / 595.28 : 1);
+      const xPt = p.xPt + p.wPt * 0.5;
+      const yPt = p.yPt + p.hPt * 0.5;
+      this.triggerPointToCite({
+        page: p.page,
+        xPt,
+        yPt,
+        clientX: wr ? wr.left + xPt * sc : p.anchorX,
+        clientY: wr ? wr.top + yPt * sc : p.anchorY,
+      });
+    };
     this.selSrcBtn.onclick = () => {
       const p = this.pendingSelection; if (!p) return;
       this.hideSelectionPill();
@@ -696,8 +956,42 @@ export class PdfWindowApp {
     });
     window.addEventListener('keydown', (ev) => {
       const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
+      const editable = this.isEditableTarget(ev.target);
       if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && !ev.repeat) { this.altHeld = true; this.viewer.hideLinkPreview(); this.hideSelectionPill(); if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY); }
-      if (ev.key === 'Escape') { this.closePopovers(); this.annManager.closeComposerPopover(true); this.toggleFindBar(false); this.viewer.hideLinkPreview(); this.hideSelectionPill(); window.getSelection()?.removeAllRanges(); if (this.loupePinned) this.setLoupePinned(false); this.marqueeArmed = false; scrollEl.classList.remove('marquee-active'); }
+      if (!editable && !mod && !ev.altKey) {
+        if (!ev.shiftKey && (k === 'b' || ev.key === '\\') && !ev.repeat) {
+          if (this.viewer.hasPreviousBuild()) {
+            ev.preventDefault();
+            this.blinkKeyHeld = true;
+            this.viewer.setBlinkMode(true);
+            this.syncLightTableBadge();
+          }
+          return;
+        }
+        if (ev.shiftKey && k === 'b') {
+          ev.preventDefault();
+          this.toggleOnionDiff();
+          return;
+        }
+      }
+      if (mod && ev.altKey && !ev.shiftKey && k === 'r') {
+        ev.preventDefault();
+        this.setPointToCiteArmed(!this.viewer.isPointToCiteArmed());
+        return;
+      }
+      if (ev.key === 'Escape') {
+        this.closePopovers(); this.annManager.closeComposerPopover(true); this.toggleFindBar(false);
+        this.viewer.hideLinkPreview(); this.hideSelectionPill(); window.getSelection()?.removeAllRanges();
+        closeCiteCandidatePicker(this.bodyEl);
+        this.clearReflowWhisper();
+        if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
+        if (this.blinkKeyHeld || this.viewer.isBlinkActive()) { this.blinkKeyHeld = false; this.viewer.setBlinkMode(false); }
+        if (this.viewer.isOnionDiffActive()) this.viewer.setOnionDiffMode(false);
+        if (this.viewer.isSplitCompareActive()) this.viewer.setSplitCompareMode(false);
+        this.syncLightTableBadge();
+        if (this.loupePinned) this.setLoupePinned(false);
+        this.marqueeArmed = false; scrollEl.classList.remove('marquee-active');
+      }
       if (ev.key === 'F11') { ev.preventDefault(); bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}); }
       if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); this.viewer.goBack(); }
       if (mod && k === 'c' && this.pendingSelection && !this.isCompiling && !this.isStale) {
@@ -713,8 +1007,17 @@ export class PdfWindowApp {
       if (mod && ev.key === "'") { ev.preventDefault(); bridge.invoke('window.focusEditor').catch(() => {}); }
     });
     const endAlt = () => { this.altHeld = false; if (!this.loupePinned) this.hideLoupe(); };
-    window.addEventListener('keyup', (e) => { if (e.key === 'Alt') endAlt(); });
-    window.addEventListener('blur', endAlt);
+    const endBlink = () => {
+      if (!this.blinkKeyHeld && !this.viewer.isBlinkActive()) return;
+      this.blinkKeyHeld = false;
+      this.viewer.setBlinkMode(false);
+      this.syncLightTableBadge();
+    };
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'Alt') endAlt();
+      if (e.key.toLowerCase() === 'b' || e.key === '\\') endBlink();
+    });
+    window.addEventListener('blur', () => { endAlt(); endBlink(); });
   }
 
   private async loadPdf(path: string, title?: string): Promise<void> {
@@ -723,7 +1026,12 @@ export class PdfWindowApp {
     if (isPathChange) {
       this.annManager?.closeComposerPopover(true);
       this.hideSelectionPill();
+      closeCiteCandidatePicker(this.bodyEl);
+      this.clearReflowWhisper();
+      this.setPointToCiteArmed(false);
+      this.blinkKeyHeld = false;
       this.viewer.clear();
+      this.syncLightTableBadge();
       this.loadedPdfPath = '';
       this.displayedPdfPath = '';
       await this.annManager.loadForPdf('');
@@ -842,6 +1150,7 @@ export class PdfWindowApp {
     add(tr(l, 'setFitActual'), 'Ctrl+0', () => setMode('actual'), mode === 'actual');
     sep();
     add(l === 'en' ? 'Vector Loupe' : '放大镜', 'Alt', () => this.setLoupePinned(!this.loupePinned), this.loupePinned);
+    add(l === 'en' ? 'Light-Table Diff' : '灯箱对比', 'Shift+B', () => this.toggleOnionDiff(), this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive());
     add(l === 'en' ? 'Full Screen' : '全屏显示', 'F11', () => bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}), this.isFullscreen);
     sep();
     add(l === 'en' ? 'Zoom In' : '放大', 'Ctrl++', () => this.viewer.zoomIn());
@@ -874,7 +1183,9 @@ export class PdfWindowApp {
     add(tr(l, 'menuSwitchSingle'), '', () => bridge.invoke('window.requestLayoutMode', { mode: 'single' }).catch(() => {}));
     add(l === 'en' ? 'Print / Open Externally…' : '打印 / 系统打开…', '', () => bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {}));
     sep();
+    add(l === 'en' ? 'Point to Cite' : '指向引用', 'Ctrl+Alt+R', () => this.setPointToCiteArmed(!this.viewer.isPointToCiteArmed()), this.viewer.isPointToCiteArmed());
     add(l === 'en' ? 'Box Annotation…' : '框选批注…', '', () => {
+      this.setPointToCiteArmed(false);
       this.marqueeArmed = true; document.getElementById('pdf-scroll')?.classList.add('marquee-active');
       this.statusLeftEl.textContent = l === 'en' ? 'Drag to annotate (Esc)' : '拖动框选批注 (Esc)';
     });

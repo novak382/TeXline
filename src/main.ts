@@ -2,7 +2,14 @@ import {
   bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS,
   CompileDoneEvent, Diagnostic, PreloadedDoc, ProjectEntry, SyncFolderInfo, SyncProjectPolicy, WindowBounds, WindowLayoutMode,
 } from './bridge/nativeBridge';
+import './styles/ipad.css';
+import { IS_IPADOS, joinPlatformPath } from './bridge/platform';
 import { LatexEditorController, OutlineHeading, LabelAnchor, EditorBufferSnapshot } from './editor/latexEditor';
+import {
+  parseAuxLabels, resolveLabelsByDestName, resolveLabelsAtSourceLine,
+  detectDocumentUsesCleveref, buildCiteInsertion,
+} from './pdf/pointToCite';
+import type { PointToCitePayload, PointToCiteResult } from './pdf/pointToCiteUi';
 import type { Text } from '@codemirror/state';
 import { DraftRecovery, type DraftCopy } from './features/collaboration/draftRecovery';
 import { AmbientContextChipController, ContextActionKind } from './editor/contextChips';
@@ -402,6 +409,9 @@ class TeXEditorApp {
         this.recordRecentFile(init.initialDoc.path, !this.verifyMode);
         await this.finishFileHydration(init.initialDoc.path, init.initialDoc.content, init.initialDoc.existingPdf || '', coldGen);
       }
+    } else if (IS_IPADOS && init?.activePdfPath && !init.initialFile) {
+      this.currentPdfPath = init.activePdfPath;
+      await this.setPadMode('read');
     } else if (init?.initialFile) {
       if (this.activeBufferId === coldBufId && this.docGeneration === coldGen) await this.openFileByPath(init.initialFile);
     } else if (!init?.verifyDir && !drafts?.length && this.activeBufferId === coldBufId && this.docGeneration === coldGen) {
@@ -410,7 +420,7 @@ class TeXEditorApp {
       else if (this.settings.startupAction === 'open') void this.openFileDialog();
     }
     if (drafts?.length) await this.offerDrafts(drafts);
-    else if (!init?.verifyDir && !this.settings.onboardingCompleted && !init?.initialDoc?.path && !init?.initialFile) window.setTimeout(() => void this.openOnboardingGuide(), 220);
+    else if (!init?.verifyDir && !this.settings.onboardingCompleted && !init?.initialDoc?.path && !init?.initialFile && !init?.activePdfPath) window.setTimeout(() => void this.openOnboardingGuide(), 220);
     if (init?.verifyDir && init.allowCapture) {
       window.setTimeout(async () => {
         try { const { runVerificationSuite } = await import('./verifySuite'); await runVerificationSuite(this, init.verifyDir); }
@@ -441,6 +451,20 @@ class TeXEditorApp {
   private bindNativeEvents(): void {
     bridge.on('window.state', (st: { maximized: boolean }) => {
       this.updateMaxIcons(st.maximized); this.shellEl.classList.toggle('maximized', st.maximized); this.scheduleWorkspaceSnapshot();
+    });
+    bridge.on('remote.connectionState', (ev: { connected: boolean }) => {
+      if (!ev.connected) return;
+      const path = this.currentFilePath;
+      if (path) void bridge.invoke('file.watch', { path, isSync: this.isDropboxDoc })
+        .then(() => { if (this.currentFilePath === path) void this.handleExternalChange(); }).catch(() => {});
+      if (IS_IPADOS && this.isSingleWindowSplitVisible()) {
+        if (this.currentPdfPath) void this.syncEmbeddedPdfForCurrentDoc();
+        else this.watchFirstPadPdf();
+      } else if (IS_IPADOS && this.padChoice === 'source' && this.currentPdfPath) {
+        void bridge.invoke('display.present', {path:this.currentPdfPath}).catch(() => {});
+      } else if (this.currentPdfPath && this.isSingleWindowSplitVisible()) {
+        void bridge.invoke('pdf.watch', { path: this.currentPdfPath, target: 'editor' }).catch(() => {});
+      }
     });
     bridge.on('app.beforeClose', () => void this.requestWindowClose());
     bridge.on('app.openFile', (ev: { path?: string }) => {
@@ -474,14 +498,24 @@ class TeXEditorApp {
     });
     bridge.on('compile.done', (ev: CompileDoneEvent) => this.handleCompileDone(ev));
     bridge.on('pdf.externalChanged', (ev: { path?: string }) => {
-      if (ev?.path) this.embeddedPdf?.handleExternalChanged(ev.path);
+      if (IS_IPADOS && ev?.path && !this.currentPdfPath && this.padPdfVisible() && !this.isCompiling &&
+          ev.path === this.currentFilePath.replace(/\.tex$/i, '.pdf')) {
+        this.currentPdfPath = ev.path;
+        void this.syncEmbeddedPdfForCurrentDoc();
+      } else if (ev?.path) this.embeddedPdf?.handleExternalChanged(ev.path);
     });
     bridge.on('editor.requestLayoutMode', (ev: { mode?: WindowLayoutMode }) => {
       if (ev?.mode === 'single' || ev?.mode === 'dual') void this.setWindowLayoutMode(ev.mode, true);
     });
     bridge.on('editor.inverseSync', async (ev: { file?: string; line?: number }) => {
+      if (this.padReading()) await this.setPadMode('source');
       if (ev?.file && ev.file.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(ev.file);
       if (ev?.line) this.editor.jumpToLine(ev.line, true);
+    });
+    bridge.on('editor.pointToCite', async (payload: PointToCitePayload) => {
+      if (!payload) return;
+      const res = await this.handlePointToCite(payload);
+      bridge.invoke('window.pdfCiteResult', res as unknown as Record<string, unknown>).catch(() => {});
     });
     bridge.on('editor.requestCompile', () => void this.compileCurrentFile());
     bridge.on('editor.requestPublishPdf', (ev?: { localPdfPath?: string }) => {
@@ -628,7 +662,7 @@ class TeXEditorApp {
         getSelection: () => { const s = this.editor.view.state.selection.main; return { from: s.from, to: s.to }; },
         getDiagnostics: () => this.diagnostics,
         getBackendConfig: () => ({
-          backend: (this.settings.agentBackend || 'codex') as AgentBackendId,
+          backend: (this.settings.agentBackend || (window.__TEXLINE_STORE__ ? 'openai' : 'codex')) as AgentBackendId,
           model: this.settings.agentModel || '',
           effort: this.settings.agentEffort || '',
           serviceTier: (this.settings.agentServiceTier || '') as '' | 'standard' | 'fast' | 'flex',
@@ -661,6 +695,14 @@ class TeXEditorApp {
           <button class="tb-btn primary-text" id="btn-scope"><span id="scope-label">全文</span>${ICONS.chevron}</button>
           <button class="tb-btn" id="btn-find">${ICONS.search}</button>
           <div class="titlebar-drag" id="titlebar-drag"></div>
+          ${IS_IPADOS ? `<div id="pad-modes" role="group" aria-label="工作区">
+            <button data-pad="source" title="⌘⌥1">源码</button>
+            <button data-pad="split" title="⌘⌥2">并排</button>
+            <button data-pad="read" title="⌘⌥3">阅读</button>
+          </div>
+          <button class="tb-btn" id="pad-ink" aria-label="手写批注" title="手写批注 ⌘⇧M">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 20 12 6l4.5 14M10 12h4M9 16h6"/></svg>
+          </button>` : ''}
           <button class="tb-btn error-pill" id="btn-problems" style="display:none"></button>
           <button class="tb-btn icon-only compile-pill-btn" id="btn-compile-main">${ICONS.play}</button>
           <button class="tb-btn icon-only pdf-icon-btn muted-text" id="btn-pdf-window">${ICONS.dualPane}</button>
@@ -674,6 +716,7 @@ class TeXEditorApp {
         </div>
         <div class="scope-banner" id="scope-banner"><span id="scope-banner-text"></span><button class="btn-link-muted" id="btn-scope-reset">返回全文</button></div>
         <main class="workspace" id="workspace">
+          ${IS_IPADOS ? '<button id="pad-shade" aria-label="收起侧栏"></button>' : ''}
           <aside class="sidebar" id="sidebar">${this.buildNormalSidebarHtml()}</aside>
           <div class="split-stage" id="split-stage">
             <section class="editor-pane" id="editor-pane">
@@ -698,6 +741,7 @@ class TeXEditorApp {
         <footer class="statusbar">
           <div class="status-group"><span id="status-msg">就绪</span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
           <div class="status-group">
+            <button class="status-btn" id="status-ipad-btn" style="display:none">iPad</button>
             <button class="status-btn" id="status-wordcount-btn" style="display:none"></button>
             <button class="status-btn" id="status-publish-btn" style="display:none">待发布</button>
             <button class="status-btn" id="status-review-btn">审阅</button><button class="status-btn" id="status-agent-btn">AI</button>
@@ -896,7 +940,18 @@ class TeXEditorApp {
     this.bufferTabsEl.addEventListener('wheel', (ev) => { if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { ev.preventDefault(); this.bufferTabsEl.scrollLeft += ev.deltaY; } }, { passive: false });
     on('btn-file-tree', 'click', (ev: Event) => { ev.stopPropagation(); void this.openProjectPopover(ev.currentTarget as HTMLElement); });
     this.sidebarBtn.addEventListener('click', () => this.toggleSidebar());
-    on('btn-find', 'click', () => void this.openFindBar(false));
+    on('btn-find', 'click', () => this.padReading() ? this.embeddedPdf?.openFindBar() : void this.openFindBar(false));
+    if (IS_IPADOS) this.bindPad();
+    if (bridge.transport === 'webview2') {
+      bridge.on('ipad.review', ({ name }) => this.showToast((this.lang === 'en' ? 'Received ' : '已收到批注副本 ') + name));
+      const connected = document.getElementById('status-ipad-btn')!;
+      connected.onclick = () => void this.openIpadRemote();
+      connected.title = this.lang === 'en' ? 'Manage iPad sharing' : '管理 iPad 联动';
+      bridge.on('ipad.state', ({ clients, error }) => {
+        connected.style.display = clients ? '' : 'none';
+        if (error && !document.getElementById('ipad-remote')) this.showToast(this.lang === 'en' ? 'iPad Remote stopped' : 'iPad 联动已停止');
+      });
+    }
     this.scopeBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openScopePopover(ev.currentTarget as HTMLElement); });
     on('btn-scope-reset', 'click', () => this.setSectionScope(null));
     this.problemBtn.addEventListener('click', () => { this.diagDrawerEl.classList.toggle('visible'); this.renderDiagBody(); });
@@ -994,7 +1049,7 @@ class TeXEditorApp {
     const modKeys: Record<string, () => void> = {
       'k': () => this.openCommandPalette('commands'), 'p': () => this.openCommandPalette('files'),
       'f': () => {
-        if (this.isSingleWindowSplitVisible() && this.embeddedPdfEl.contains(document.activeElement)) this.embeddedPdf?.openFindBar();
+        if (this.padReading() || (this.isSingleWindowSplitVisible() && this.embeddedPdfEl.contains(document.activeElement))) this.embeddedPdf?.openFindBar();
         else void this.openFindBar(false);
       },
       'h': () => void this.openFindBar(true),
@@ -1007,6 +1062,10 @@ class TeXEditorApp {
       'shift+s': () => void this.saveFileAs(), 'shift+p': () => void this.handlePdfButtonClick(),
       'shift+o': () => this.toggleSidebar(),
       'alt+m': () => void this.openCollabDrawer('comments', true), 'alt+b': () => void this.toggleBeamerMode(),
+      'alt+r': () => void this.togglePointToCiteFromEditor(),
+    };
+    if (bridge.transport === 'webview2') modKeys['alt+i'] = () => {
+      if (!document.querySelector('body > .modal-backdrop.visible')) void this.openIpadRemote(true);
     };
     window.addEventListener('keydown', (ev) => {
       if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || this.editor.view.composing) return;
@@ -1127,7 +1186,7 @@ class TeXEditorApp {
     const showPub = Boolean(this.isDropboxDoc && this.pendingPublish && this.localBuiltPdfPath);
     const hasPendingRev = (this.lastReviewCounts.comments + this.lastReviewCounts.changes) > 0;
     const showRev = Boolean(this.settings.showStatusReview) || hasPendingRev;
-    const showAi = Boolean(this.settings.showStatusAi);
+    const showAi = !IS_IPADOS && Boolean(this.settings.showStatusAi);
     if (this.statusWordCountBtn) {
       this.statusWordCountBtn.style.display = showWc ? '' : 'none';
       if (!showWc) this.statusWordCountBtn.textContent = '';
@@ -1201,10 +1260,16 @@ class TeXEditorApp {
 
   private isSidebarEffectivelyVisible(): boolean {
     const inBeamer = Boolean(this.beamerCtrl?.isActive());
+    if (IS_IPADOS && !inBeamer) return this.padSidebar && !this.focusMode;
     return inBeamer ? !this.focusMode : (this.settings.showOutline && !this.sidebarAutoHiddenBySingle && !this.focusMode);
   }
 
   public toggleSidebar(): void {
+    if (IS_IPADOS) {
+      this.padSidebar = !this.padSidebar;
+      this.updateSidebarVisibility();
+      return;
+    }
     if (this.sidebarAutoHiddenBySingle) {
       this.sidebarAutoHiddenBySingle = false;
       this.settings.showOutline = true;
@@ -1221,6 +1286,7 @@ class TeXEditorApp {
     const show = this.isSidebarEffectivelyVisible();
     if (!show && this.sidebarEl.contains(document.activeElement)) (document.activeElement as HTMLElement | null)?.blur?.();
     this.sidebarEl.classList.toggle('hidden', !show);
+    if (IS_IPADOS) this.shellEl.classList.toggle('pad-sidebar', show && !inBeamer);
     (this.sidebarEl as any).inert = !show;
     this.sidebarBtn.classList.toggle('active', show);
     this.sidebarBtn.setAttribute('aria-pressed', String(show));
@@ -1480,7 +1546,8 @@ class TeXEditorApp {
 
   private createEmptyBufferEntry(): OpenBuffer {
     return {
-      draftKey: crypto.randomUUID(),
+      // Safari over LAN HTTP may expose getRandomValues without randomUUID.
+      draftKey: crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''),
       id: `buf-${this.nextBufferSeq++}`, filePath: '', untitledSeq: this.nextUntitledSeq++, stateSnap: null,
       lastKnownMtime: 0, lastKnownSha256: '', lastKnownHasBom: false, diagnostics: [], lspDiagnostics: [],
       currentPdfPath: '', dirtySinceCompile: false, lastExternalSyncSnapshot: null, scopedHeading: null,
@@ -1842,6 +1909,7 @@ class TeXEditorApp {
     bridge.invoke('file.watch', { path: filePath, isSync: this.isDropboxDoc }).catch(() => {});
     this.dirtySinceCompile = this.editor.getDocVersion() !== 0;
     this.pdfBtn.classList.toggle('is-stale', this.dirtySinceCompile && Boolean(existingPdf)); this.currentPdfPath = existingPdf || '';
+    if (IS_IPADOS) { this.padCompiled = false; this.syncLayoutClasses(); }
     this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility(); this.pushPdfSyncMeta();
     this.syncActiveBufferMeta(false);
     if (this.isDropboxDoc) void this.checkConflictCopiesForActiveDoc();
@@ -1879,7 +1947,9 @@ class TeXEditorApp {
           ? { pdfPage: saved.pdfPage, pdfScrollTop: saved.pdfScrollTop, pdfFitMode: saved.pdfFitMode, pdfScale: saved.pdfScale }
           : null;
         if (this.currentPdfPath) await emb.loadPdf(this.currentPdfPath, { syncMeta: this.buildCurrentPdfSyncMeta(), restore });
-        else emb.clear();
+        else { emb.clear(); this.watchFirstPadPdf(); }
+      } else if (IS_IPADOS && this.padChoice === 'source' && this.currentPdfPath) {
+        void bridge.invoke('display.present', {path:this.currentPdfPath}).catch(() => {});
       }
       return;
     }
@@ -2027,7 +2097,7 @@ class TeXEditorApp {
 
   private async writeFileAs(doc: Text): Promise<boolean> {
     const startGen = this.docGeneration, prevPath = this.currentFilePath;
-    const picked = await bridge.invoke<{ path: string }>('file.saveDialog', { defaultName: this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex' : this.getActiveBuffer()?.recoveredName || 'untitled.tex' });
+    const picked = await bridge.invoke<{ path: string; exclusive?: boolean }>('file.saveDialog', { defaultName: this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || 'untitled.tex' : this.getActiveBuffer()?.recoveredName || 'untitled.tex' });
     if (!picked.path || startGen !== this.docGeneration) return false;
     if (prevPath && this.normDirKey(picked.path) === this.normDirKey(prevPath)) return this.writeCurrentFile(doc);
     const blocked = (path: string): boolean => {
@@ -2038,7 +2108,7 @@ class TeXEditorApp {
     if (blocked(picked.path)) return false;
     try {
       const snapshot = doc.toString();
-      const existingRd = await bridge.invoke<PreloadedDoc>('file.read', { path: picked.path }).catch(() => null);
+      const existingRd = picked.exclusive ? null : await bridge.invoke<PreloadedDoc>('file.read', { path: picked.path }).catch(() => null);
       if (startGen !== this.docGeneration) return false;
       if (blocked(existingRd?.path || picked.path)) return false;
       if (prevPath && existingRd?.path && this.normDirKey(existingRd.path) === this.normDirKey(prevPath)) return this.writeCurrentFile(doc);
@@ -2203,7 +2273,7 @@ class TeXEditorApp {
       this.workspaceMemory.patch(snapPath, {
         editorBounds: edB?.open ? { x: edB.x, y: edB.y, width: edB.width, height: edB.height, maximized: edB.maximized } : undefined,
         pdfBounds: pdfB?.open ? { x: pdfB.x, y: pdfB.y, width: pdfB.width, height: pdfB.height, maximized: pdfB.maximized } : undefined,
-        pdfOpen: this.settings.windowLayoutMode === 'single' ? (this.settings.singleWindowPdfVisible !== false) : Boolean(pdfB?.open),
+        pdfOpen: this.settings.windowLayoutMode === 'single' ? this.padPdfVisible() : Boolean(pdfB?.open),
       });
     }
     if (flush) await this.workspaceMemory.flush();
@@ -2223,27 +2293,170 @@ class TeXEditorApp {
   }
 
   // ---- Dual-Window vs Single-Window Split Layout ----
+  // The tablet layout belongs to this scene. Never save it into the host's settings.
+  private padChoice: 'source' | 'split' | 'read' | null = null;
+  private padSidebar = false;
+  private padCompiled = false;
+  private padLandscape = window.innerWidth > window.innerHeight;
+  private padWide = () => window.innerWidth >= 820;
+  private padMode() {
+    if (!IS_IPADOS || this.focusMode || this.beamerCtrl?.isActive() || this.welcomeView?.isVisible()) return 'source';
+    if (this.padChoice === 'split' && !this.padWide()) return 'read';
+    if (this.padChoice) return this.padChoice;
+    if (!this.currentPdfPath) return 'source';
+    return this.padWide() && this.padLandscape ? 'split' : this.padCompiled ? 'read' : 'source';
+  }
+  private padReading() { return IS_IPADOS && this.padMode() === 'read'; }
+  private padPdfVisible() { return IS_IPADOS ? this.padMode() !== 'source' : this.settings.singleWindowPdfVisible !== false; }
+
+  private watchFirstPadPdf(): void {
+    if (!IS_IPADOS || !/\.tex$/i.test(this.currentFilePath) || this.currentPdfPath) return;
+    const source = this.currentFilePath;
+    const path = source.replace(/\.tex$/i, '.pdf');
+    // Subscribe before stat so the first desktop build cannot slip through a reconnect.
+    void bridge.invoke('pdf.watch', { path }).then(() => bridge.invoke<{exists?: boolean}>('file.stat', {path})).then(st => {
+      if (st?.exists && !this.isCompiling && this.currentFilePath === source && !this.currentPdfPath && this.padPdfVisible()) {
+        this.currentPdfPath = path;
+        void this.syncEmbeddedPdfForCurrentDoc();
+      }
+    }).catch(() => {});
+  }
+
+  private bindPad(): void {
+    let tap: { x: number; y: number; id: number; start: number } | undefined;
+    this.shellEl.addEventListener('pointerdown', ev => {
+      tap = undefined;
+      if (!this.padReading() || !ev.isPrimary || ev.pointerType === 'pen' || ev.button !== 0 || this.padSidebar) return;
+      const target = ev.target as Element;
+      if (target.closest('button,input,a,.pdf-link-hot,.pdf-ann-badge,.marquee-active,.cite-pick-mode,.grab-mode') ||
+          !target.closest('#emb-pdf-scroll .pdf-page-wrap') || window.getSelection()?.isCollapsed === false) return;
+      tap = { x: ev.clientX, y: ev.clientY, id: ev.pointerId, start: ev.timeStamp };
+    });
+    this.shellEl.addEventListener('pointercancel', () => { tap = undefined; });
+    this.shellEl.addEventListener('pointerup', ev => {
+      const start = tap;
+      tap = undefined;
+      if (start && ev.pointerId === start.id && ev.timeStamp - start.start < 280 && this.padReading() &&
+          Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 7 && window.getSelection()?.isCollapsed !== false)
+        this.shellEl.classList.toggle('pad-immersive');
+    });
+    const strip = document.createElement('div');
+    strip.id = 'pad-keys';
+    strip.setAttribute('role', 'toolbar');
+    strip.setAttribute('aria-label', 'LaTeX');
+    for (const [left, right] of [['\\',''],['{','}'],['[',']'],['$','$'],['^',''],['_',''],['&',''],['%',''],['\\frac{','}{}'],['\\sqrt{','}']]) {
+      const button = document.createElement('button');
+      button.textContent = left + right;
+      button.onpointerdown = e => e.preventDefault();
+      button.onclick = () => {
+        const v = this.editor.view;
+        if (v.composing || v.state.readOnly) return;
+        const { from, to } = v.state.selection.main;
+        const selected = right ? v.state.sliceDoc(from, to) : '';
+        v.dispatch({ changes: { from, to, insert: left + selected + right },
+          selection: { anchor: from + left.length + selected.length }, userEvent: 'input.type', scrollIntoView: true });
+        v.focus();
+      };
+      strip.appendChild(button);
+    }
+    document.getElementById('editor-pane')!.appendChild(strip);
+    document.querySelectorAll<HTMLButtonElement>('[data-pad]').forEach(btn => {
+      btn.onclick = () => void this.setPadMode(btn.dataset.pad as 'source' | 'split' | 'read');
+    });
+    window.addEventListener('pad-review-return', event => {
+      const page = (event as CustomEvent<number>).detail;
+      if (this.padPdfVisible()) this.embeddedPdf?.returnFromReview(page);
+    });
+    document.getElementById('pad-ink')!.onclick = () => void this.openPadInk();
+    document.getElementById('pad-shade')!.onclick = () => this.toggleSidebar();
+    this.sidebarEl.addEventListener('click', ev => {
+      if (this.padSidebar && (ev.target as Element).closest('.sidebar-item')) {
+        this.toggleSidebar();
+        if (this.padReading()) void this.setPadMode('source');
+      }
+    }, true);
+    window.addEventListener('resize', () => {
+      if (!document.documentElement.classList.contains('pad-typing')) this.padLandscape = window.innerWidth > window.innerHeight;
+      const shown = this.shellEl.classList.contains('single-pdf-open');
+      this.syncLayoutClasses();
+      if (!shown && this.isSingleWindowSplitVisible()) void this.syncEmbeddedPdfForCurrentDoc();
+      if (shown && !this.padPdfVisible()) this.embeddedPdf?.pauseWatching();
+    });
+    window.addEventListener('keydown', ev => {
+      if (ev.isComposing || ev.keyCode === 229 || this.editor.view.composing || ev.defaultPrevented ||
+          document.querySelector('.modal-backdrop.visible') || this.focusMode || this.beamerCtrl?.isActive()) return;
+      if (ev.key === 'Escape' && this.shellEl.classList.contains('pad-immersive')) {
+        ev.preventDefault(); this.shellEl.classList.remove('pad-immersive'); return;
+      }
+      if (ev.key === 'Escape' && this.padSidebar) { ev.preventDefault(); this.toggleSidebar(); return; }
+      if (!ev.metaKey || ev.ctrlKey) return;
+      if (ev.altKey && !ev.shiftKey && /^Digit[123]$/.test(ev.code)) {
+        ev.preventDefault();
+        void this.setPadMode(ev.code === 'Digit1' ? 'source' : ev.code === 'Digit2' ? 'split' : 'read');
+        if (ev.code === 'Digit1') this.editor.view.focus();
+      } else if (ev.shiftKey && !ev.altKey && ev.code === 'KeyM') {
+        ev.preventDefault();
+        void this.openPadInk();
+      }
+    }, true);
+  }
+
+  private async setPadMode(mode: 'source' | 'split' | 'read'): Promise<void> {
+    if (this.padSidebar) this.toggleSidebar();
+    if (mode === 'split' && !this.padWide()) mode = 'read';
+    const shown = this.shellEl.classList.contains('single-pdf-open');
+    this.shellEl.classList.remove('pad-immersive');
+    this.padChoice = mode;
+    if (mode === 'source' && this.currentPdfPath) {
+      void bridge.invoke('display.present', {path:this.currentPdfPath}).catch(() => {});
+    }
+    const seq = ++this.layoutSwitchSeq;
+    this.syncLayoutClasses();
+    if (!this.padPdfVisible()) {
+      this.embeddedPdf?.pauseWatching();
+      this.embeddedPdf?.closeOverlaysForHide();
+      this.editor.view.requestMeasure();
+      return;
+    }
+    if (this.padReading()) (document.activeElement as HTMLElement)?.blur();
+    if (!shown || !this.embeddedPdf?.reviewTarget()) await this.syncEmbeddedPdfForCurrentDoc();
+    if (seq !== this.layoutSwitchSeq) return;
+    if (this.padReading()) document.getElementById('emb-pdf-scroll')?.focus({ preventScroll: true });
+    void this.embeddedPdf?.refit();
+    this.editor.view.requestMeasure();
+  }
+
+  private async openPadInk(): Promise<void> {
+    if (bridge.transport !== 'webkit') return;
+    if (!this.padPdfVisible()) await this.setPadMode('read');
+    const target = this.embeddedPdf?.reviewTarget();
+    if (!target) { this.showToast(tr(this.lang, 'toastCompileFirst')); return; }
+    try {
+      await bridge.invoke('ipad.markup', target);
+    } catch { this.showToast(this.lang === 'en' ? 'Unable to open the PDF' : '无法打开 PDF'); }
+  }
+
   private isSingleWindowSplitVisible(): boolean {
     return this.settings.windowLayoutMode === 'single'
-      && this.settings.singleWindowPdfVisible !== false
+      && this.padPdfVisible()
       && !this.focusMode
       && !this.beamerCtrl?.isActive()
       && !this.welcomeView?.isVisible();
   }
 
   public setSplitRatio(ratio: number, persist = true): void {
-    const clamped = Math.round(Math.max(0.28, Math.min(0.74, ratio)) * 1000) / 1000;
+    const clamped = Math.round(Math.max(IS_IPADOS ? 0.36 : 0.28, Math.min(IS_IPADOS ? 0.64 : 0.74, ratio)) * 1000) / 1000;
     this.settings.singleWindowSplitRatio = clamped;
     this.splitStageEl?.style.setProperty('--split-left', (clamped * 100).toFixed(2));
     this.splitStageEl?.style.setProperty('--split-right', ((1 - clamped) * 100).toFixed(2));
-    if (persist) this.saveSettings({ singleWindowSplitRatio: clamped });
+    if (persist && !IS_IPADOS) this.saveSettings({ singleWindowSplitRatio: clamped });
   }
 
   private updatePdfButtonChrome(): void {
     if (!this.pdfBtn) return;
     const l = this.lang;
     const isSingle = this.settings.windowLayoutMode === 'single';
-    const isOpen = isSingle && this.settings.singleWindowPdfVisible !== false;
+    const isOpen = isSingle && this.padPdfVisible();
     const tip = isSingle ? tr(l, isOpen ? 'pdfSplitHideTitle' : 'pdfSplitShowTitle') : tr(l, 'pdfBtnTitle');
     this.pdfBtn.title = tip;
     this.pdfBtn.setAttribute('aria-label', tip);
@@ -2268,7 +2481,18 @@ class TeXEditorApp {
   private syncLayoutClasses(): void {
     if (!this.shellEl) return;
     const isSingle = this.settings.windowLayoutMode === 'single';
-    const showSplit = isSingle && this.settings.singleWindowPdfVisible !== false;
+    const showSplit = isSingle && this.padPdfVisible();
+    if (IS_IPADOS) {
+      this.shellEl.classList.toggle('pad-reading', this.padReading());
+      if (!this.padReading()) this.shellEl.classList.remove('pad-immersive');
+      const ink = document.getElementById('pad-ink')!;
+      ink.hidden = bridge.transport !== 'webkit';
+      ink.setAttribute('aria-label', this.lang === 'en' ? 'Markup' : '手写批注');
+      this.shellEl.querySelectorAll<HTMLButtonElement>('[data-pad]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.pad === this.padMode()));
+        btn.textContent = ({ source: ['源码','Code'], split: ['并排','Split'], read: ['阅读','Read'] } as Record<string,string[]>)[btn.dataset.pad!][this.lang === 'en' ? 1 : 0];
+      });
+    }
     this.shellEl.classList.toggle('single-window-mode', isSingle);
     this.shellEl.classList.toggle('single-pdf-open', showSplit);
     this.shellEl.classList.toggle('beamer-active', Boolean(this.beamerCtrl?.isActive()));
@@ -2302,7 +2526,7 @@ class TeXEditorApp {
       try { this.splitResizerEl.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
       this.splitResizerEl.classList.remove('dragging');
       this.shellEl.classList.remove('is-resizing-split');
-      this.saveSettings({ singleWindowSplitRatio: this.settings.singleWindowSplitRatio });
+      if (!IS_IPADOS) this.saveSettings({ singleWindowSplitRatio: this.settings.singleWindowSplitRatio });
       void this.embeddedPdf?.refit();
     };
     this.splitResizerEl.addEventListener('pointerup', finish);
@@ -2326,12 +2550,14 @@ class TeXEditorApp {
             this.saveSettings(patch);
           },
           onInverseSync: async (file, line) => {
+            if (this.padReading()) await this.setPadMode('source');
             if (file && file.toLowerCase() !== this.currentFilePath.toLowerCase()) {
               const opened = await this.openFileByPath(file);
               if (!opened) return;
             }
             if (line) this.editor.jumpToLine(line, true);
           },
+          onPointToCite: (payload) => this.handlePointToCite(payload),
           onRequestCompile: () => void this.compileCurrentFile(),
           onRequestPublishPdf: () => void this.publishCurrentPdf(),
           onRequestPdfSource: async (source) => {
@@ -2367,6 +2593,104 @@ class TeXEditorApp {
     return this.embeddedPdfEnsurePromise;
   }
 
+  public async togglePointToCiteFromEditor(): Promise<void> {
+    if (this.settings.windowLayoutMode === 'single') {
+      if (!this.isSingleWindowSplitVisible()) await this.handlePdfButtonClick();
+      const emb = await this.ensureEmbeddedPdfPane();
+      if (!this.currentPdfPath) {
+        this.showToast(this.lang === 'en' ? 'Compile a PDF first' : '请先编译生成 PDF');
+        return;
+      }
+      emb.setPointToCiteArmed(!emb.isPointToCiteArmed());
+      return;
+    }
+    if (!this.currentPdfPath) {
+      this.showToast(this.lang === 'en' ? 'Compile a PDF first' : '请先编译生成 PDF');
+      return;
+    }
+    await this.openSeparatePdfWindow(false);
+    bridge.invoke('window.pdfForwardSync', { armCite: 'toggle' }).catch(() => {});
+  }
+
+  public async handlePointToCite(payload: PointToCitePayload): Promise<PointToCiteResult> {
+    const reqId = payload.reqId || '';
+    if (!this.editor) return { reqId, status: 'error' };
+    const en = this.lang === 'en';
+    const docText = this.editor.getText();
+    let hasCleveref = detectDocumentUsesCleveref(docText);
+    if (!hasCleveref && this.articleStruct?.rootPath && this.articleStruct.rootPath.toLowerCase() !== this.currentFilePath.toLowerCase() && bridge.isNative) {
+      const rootRd = await bridge.invoke<{ content?: string }>('file.read', { path: this.articleStruct.rootPath }).catch(() => null);
+      if (rootRd?.content) hasCleveref = detectDocumentUsesCleveref(rootRd.content);
+    }
+    const { before: textBeforeCursor, after: textAfterCursor } = this.editor.getCursorContext(120, 40);
+
+    const commitKey = (key: string, kind: NonNullable<PointToCitePayload['pickedKind']>): PointToCiteResult => {
+      const ins = buildCiteInsertion({ key, kind, hasCleveref, textBeforeCursor, textAfterCursor });
+      this.editor.insertCiteAtCursor(ins.insertText);
+      const shown = ins.insertText.trim();
+      this.setStatus((l) => l === 'en' ? `Inserted ${shown}` : `已插入 ${shown}`);
+      return { reqId, status: 'inserted', insertText: shown, key };
+    };
+
+    if (payload.pickedKey) {
+      return commitKey(payload.pickedKey, payload.pickedKind || 'other');
+    }
+
+    const activeDocDir = payload.docDir || (this.currentFilePath ? this.currentFilePath.replace(/[\\/][^\\/]+$/, '') : '');
+    const auxRes = bridge.isNative
+      ? await bridge.invoke<{ ok?: boolean; auxTexts?: string[] }>('tex.readAuxLabels', {
+          pdfPath: payload.synctexPdfPath || payload.pdfPath,
+          docDir: activeDocDir,
+        }).catch(() => ({ ok: false, auxTexts: [] as string[] }))
+      : { ok: false, auxTexts: [] as string[] };
+    const auxMap = parseAuxLabels(Array.isArray(auxRes?.auxTexts) ? auxRes.auxTexts : []);
+
+    if (payload.destName) {
+      const destHits = resolveLabelsByDestName(payload.destName, auxMap);
+      if (destHits.length === 1) return commitKey(destHits[0].key, destHits[0].kind);
+      if (destHits.length > 1) return { reqId, status: 'ambiguous', candidates: destHits };
+    }
+
+    if (!bridge.isNative) return { reqId, status: 'empty' };
+    let syncRes = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', {
+      pdfPath: payload.pdfPath, page: payload.page, x: payload.xPt, y: payload.yPt, fallbackDocDir: activeDocDir,
+    }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number; col?: number }));
+
+    if ((!syncRes?.ok || !syncRes.line) && payload.synctexPdfPath && payload.synctexPdfPath.toLowerCase() !== payload.pdfPath.toLowerCase()) {
+      syncRes = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', {
+        pdfPath: payload.synctexPdfPath, page: payload.page, x: payload.xPt, y: payload.yPt, fallbackDocDir: activeDocDir,
+      }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number; col?: number }));
+    }
+
+    if (!syncRes?.ok || !syncRes.line) {
+      return { reqId, status: 'empty', message: en ? 'No SyncTeX position here' : '此处无 SyncTeX 位置数据' };
+    }
+
+    const targetFile = syncRes.file || this.currentFilePath;
+    let sourceText = docText;
+    if (targetFile && targetFile.toLowerCase() !== this.currentFilePath.toLowerCase()) {
+      const rd = await bridge.invoke<{ content?: string }>('file.read', { path: targetFile }).catch(() => null);
+      if (rd?.content) sourceText = rd.content;
+    }
+
+    const customTheoremEnvs = this.articleStruct?.customEnvLabels ? Object.keys(this.articleStruct.customEnvLabels) : [];
+    const candidates = resolveLabelsAtSourceLine({
+      sourceText,
+      filePath: targetFile,
+      lineNumber: syncRes.line,
+      auxMap,
+      customTheoremEnvs,
+    });
+
+    if (candidates.length === 0) {
+      return { reqId, status: 'empty', message: en ? 'No \\label found here' : '此处未找到 \\label' };
+    }
+    if (candidates.length > 1 && (candidates[0].score - candidates[1].score) < 10) {
+      return { reqId, status: 'ambiguous', candidates };
+    }
+    return commitKey(candidates[0].key, candidates[0].kind);
+  }
+
   private async syncEmbeddedPdfForCurrentDoc(): Promise<void> {
     if (!this.isSingleWindowSplitVisible()) return;
     const snapGen = this.docGeneration;
@@ -2381,14 +2705,16 @@ class TeXEditorApp {
     } else {
       emb.setSyncMeta(this.buildCurrentPdfSyncMeta());
       emb.clear();
+      this.watchFirstPadPdf();
     }
   }
 
   public async setWindowLayoutMode(mode: WindowLayoutMode, persist = true, prevOverride?: WindowLayoutMode): Promise<void> {
+    if (IS_IPADOS) mode = 'single';
     const lSeq = ++this.layoutSwitchSeq;
     const prev = prevOverride ?? this.settings.windowLayoutMode;
     this.settings.windowLayoutMode = mode;
-    if (mode === 'single') this.settings.singleWindowPdfVisible = true;
+    if (!IS_IPADOS && mode === 'single') this.settings.singleWindowPdfVisible = true;
     if (persist) {
       this.saveSettings({
         windowLayoutMode: mode,
@@ -2419,7 +2745,7 @@ class TeXEditorApp {
         }
       }
       if (lSeq !== this.layoutSwitchSeq || this.settings.windowLayoutMode !== 'single') return;
-      if (window.innerWidth < 1100 && this.settings.showOutline && !this.beamerCtrl?.isActive()) {
+      if (!IS_IPADOS && window.innerWidth < 1100 && this.settings.showOutline && !this.beamerCtrl?.isActive()) {
         this.sidebarAutoHiddenBySingle = true;
         this.updateSidebarVisibility();
       }
@@ -2440,6 +2766,7 @@ class TeXEditorApp {
   }
 
   public async toggleSingleWindowPdf(forceVisible?: boolean): Promise<void> {
+    if (IS_IPADOS) return this.setPadMode((forceVisible ?? !this.padPdfVisible()) ? (this.padWide() ? 'split' : 'read') : 'source');
     if (this.settings.windowLayoutMode !== 'single') {
       await this.openSeparatePdfWindow(true);
       return;
@@ -2467,7 +2794,10 @@ class TeXEditorApp {
 
   private async openRevisionOrExternalPdf(pdfPath: string, title: string): Promise<void> {
     if (this.settings.windowLayoutMode === 'single') {
-      if (this.settings.singleWindowPdfVisible === false) {
+      if (IS_IPADOS && !this.padPdfVisible()) {
+        this.padChoice = this.padWide() ? 'split' : 'read';
+        this.syncLayoutClasses();
+      } else if (!IS_IPADOS && this.settings.singleWindowPdfVisible === false) {
         this.settings.singleWindowPdfVisible = true;
         this.saveSettings({ singleWindowPdfVisible: true });
         this.syncLayoutClasses();
@@ -2490,13 +2820,18 @@ class TeXEditorApp {
   }
 
   async openSeparatePdfWindow(focus = true): Promise<void> {
+    // Background preview requests must leave an explicitly chosen iPad source screen intact.
+    if (IS_IPADOS && !focus && this.padChoice === 'source') return;
     if (this.settings.windowLayoutMode === 'single') {
       if (!this.currentPdfPath) {
         if (focus) await this.toggleSingleWindowPdf(true);
         else this.embeddedPdf?.clear();
         return;
       }
-      if (this.settings.singleWindowPdfVisible === false) {
+      if (IS_IPADOS && !this.padPdfVisible()) {
+        this.padChoice = this.padWide() ? 'split' : 'read';
+        this.syncLayoutClasses();
+      } else if (!IS_IPADOS && this.settings.singleWindowPdfVisible === false) {
         this.settings.singleWindowPdfVisible = true;
         this.saveSettings({ singleWindowPdfVisible: true });
         this.syncLayoutClasses();
@@ -2852,14 +3187,14 @@ class TeXEditorApp {
       return null;
     }
     const res = await donePromise;
-    if (res.ok && res.pdfPath && openPdfAfter && this.docGeneration === saveRes.docGen && this.currentFilePath === saveRes.filePath) await this.openSeparatePdfWindow(false);
+    if (!IS_IPADOS && res.ok && res.pdfPath && openPdfAfter && this.docGeneration === saveRes.docGen && this.currentFilePath === saveRes.filePath) await this.openSeparatePdfWindow(false);
     return res;
   }
   stopCompile(): void { if (bridge.isNative) bridge.invoke('tex.stop').catch(() => {}); }
 
   public async cleanCacheAndRebuild(): Promise<void> {
     if (!bridge.isNative || !this.currentFilePath || this.isCompiling) return;
-    const r = await bridge.invoke<{ ok: boolean; error?: string }>('tex.cleanCache', { docDir: this.getDocDir() }).catch(() => ({ ok: false, error: 'RPC error' } as { ok: boolean; error?: string }));
+    const r = await bridge.invoke<{ ok: boolean; error?: string }>('tex.cleanCache', { docDir: this.getDocDir(), rootPath: this.lastCompileRootPath || this.currentFilePath }).catch(() => ({ ok: false, error: 'RPC error' } as { ok: boolean; error?: string }));
     if (!r.ok && r.error) { this.showToast(r.error); return; }
     this.setStatus((l) => tr(l, 'toastCacheCleaned'));
     await this.compileCurrentFile(true);
@@ -2899,6 +3234,13 @@ class TeXEditorApp {
       if (ev.wroteBack && ev.syncPdfPath) this.syncedPdfPath = ev.syncPdfPath;
       if (this.isDropboxDoc) this.pendingPublish = !ev.wroteBack;
       this.currentPdfPath = (this.followSyncPdf && !ev.wroteBack && this.syncedPdfPath) ? this.syncedPdfPath : ev.pdfPath;
+      if (IS_IPADOS) {
+        if (!this.padChoice && !this.focusMode && !this.beamerCtrl?.isActive()) {
+          this.padCompiled = true;
+          if (this.padReading()) (document.activeElement as HTMLElement)?.blur();
+        }
+        this.syncLayoutClasses();
+      }
       this.dirtySinceCompile = !unchanged;
       this.pdfBtn.classList.toggle('is-stale', !unchanged);
       bridge.invoke('window.notifyPdfStale', { stale: !unchanged }).catch(() => {});
@@ -2949,7 +3291,7 @@ class TeXEditorApp {
         if (d.line <= 0) return;
         const norm = (p: string) => p.replace(/\//g, '\\').toLowerCase();
         if (d.file && this.currentFilePath && norm(d.file) !== norm(this.currentFilePath)) {
-          const full = /^[a-zA-Z]:/.test(d.file) ? d.file : `${this.getDocDir()}\\${d.file.replace(/^\.[\\/]/, '').replace(/\//g, '\\')}`;
+          const full = /^(?:[a-zA-Z]:|[\\/])/.test(d.file) ? d.file : joinPlatformPath(this.getDocDir(), d.file.replace(/^\.[\\/]/, ''));
           void this.openFileByPath(full).then((ok) => { if (ok) this.editor.jumpToLine(d.line, true); });
         } else {
           this.editor.jumpToLine(d.line, true);
@@ -2973,6 +3315,13 @@ class TeXEditorApp {
       if (snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
     }
     if (res.ok && res.page) {
+      if (IS_IPADOS && this.padChoice === 'source') {
+        const reply = await bridge.invoke<{delivered:number}>('display.forward', {path:snapPdf, page:res.page,
+          x:res.x ?? 72, y:res.y ?? 72, w:res.w ?? 180, h:res.h ?? 14}).catch(() => null);
+        if (reply?.delivered) return true;
+        this.showToast(this.lang === 'en' ? 'Open PDF Screen on the computer' : '请在电脑上打开 PDF Screen 链接');
+        return false;
+      }
       await this.openSeparatePdfWindow(true);
       if (snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
       const fx = res.x ?? 72, fy = res.y ?? 72, fw = res.w ?? 180, fh = res.h ?? 14;
@@ -3164,8 +3513,8 @@ class TeXEditorApp {
         [tr(l, 'menuCloseTab'), 'Ctrl+W', () => void this.closeBuffer()], null,
         [tr(l, 'menuProjectFiles'), '', () => void this.openProjectFiles()],
         [l === 'en' ? 'Review & Collaboration…' : '审阅与协作…', 'Ctrl+Shift+R', () => void this.openCollabDrawer('comments')],
-        [l === 'en' ? 'AI Assistant…' : 'AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist')],
-        [tr(l, 'menuGit'), '', () => void this.openGitModal()], [tr(l, 'menuLatexDiff'), '', () => void this.openLatexDiff()],
+        ...(!IS_IPADOS ? [[l === 'en' ? 'AI Assistant…' : 'AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist')],
+        [tr(l, 'menuGit'), '', () => void this.openGitModal()]] as Spec[] : []), [tr(l, 'menuLatexDiff'), '', () => void this.openLatexDiff()],
         ...(this.lastExternalSyncSnapshot ? [[tr(l, 'menuReviewLastSync'), '', () => void this.openLastExternalSyncReview()] as Spec] : []),
       ]),
       mkSub(tr(l, 'menuEdit'), [
@@ -3189,6 +3538,7 @@ class TeXEditorApp {
       mkSub(tr(l, 'menuView'), [
         [tr(l, 'menuLayoutDual'), '', () => void this.setWindowLayoutMode('dual', true), (this.settings.windowLayoutMode || 'dual') === 'dual'],
         [tr(l, 'menuLayoutSingle'), '', () => void this.setWindowLayoutMode('single', true), this.settings.windowLayoutMode === 'single'], null,
+        ...(bridge.transport === 'webview2' ? [[l === 'en' ? 'iPad Remote…' : 'iPad 联动…', 'Ctrl+Alt+I', () => void this.openIpadRemote()] as Spec] : []),
         [tr(l, 'menuFocusMode'), 'F11', () => this.setFocusMode(!this.focusMode), this.focusMode],
         [tr(l, 'menuBeamerMode'), 'Ctrl+Alt+B', () => void this.toggleBeamerMode(), Boolean(this.beamerCtrl?.isActive())],
         [tr(l, 'menuSidebar'), 'Ctrl+Shift+O', () => this.toggleSidebar(), this.isSidebarEffectivelyVisible()],
@@ -3239,7 +3589,7 @@ class TeXEditorApp {
     });
     this.contextMenuPopover.append(this.mkSep());
     add(l === 'en' ? 'Add Comment' : '添加批注', 'Ctrl+Alt+M', () => void this.openCollabDrawer('comments', true));
-    add(l === 'en' ? 'Ask AI…' : '发送至 AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist'));
+    if (!IS_IPADOS) add(l === 'en' ? 'Ask AI…' : '发送至 AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist'));
     this.contextMenuPopover.append(this.mkSep());
     add(tr(l, 'menuGotoDef'), 'F12', () => void this.gotoDefinitionAtCursor());
     add(tr(l, 'menuFormatDoc'), 'Shift+Alt+F', () => void this.formatCurrentDocument());
@@ -3256,6 +3606,12 @@ class TeXEditorApp {
     if (kind === 'theorem') void this.pinAtCursor(); else if (kind === 'math-toggle') this.editor.toggleMathMode(); else void this.editObjectAtCursor();
   }
 
+  private async openIpadRemote(quick = false): Promise<void> {
+    const { openIpadRemote } = await import('./ui/ipadRemote');
+    await openIpadRemote(this.lang === 'en', this.currentFilePath || '', this.isDropboxDoc && !this.dropboxWriteBack,
+      file => this.openBuffers.some(buf => buf.filePath?.toLowerCase() === file.toLowerCase() && this.isBufferDirty(buf)), quick);
+  }
+
   private getCommands(): CommandItem[] {
     const l = this.lang;
     const c = (id: string, label: string, keywords: string, run: () => void, shortcut?: string): CommandItem => ({ id, label, shortcut, keywords, run });
@@ -3265,9 +3621,11 @@ class TeXEditorApp {
       c('nexttab', tr(l, 'menuNextTab'), 'tab buffer next switch 标签 缓冲', () => this.cycleBuffer(1), 'Ctrl+Tab'),
       c('closetab', tr(l, 'menuCloseTab'), 'close tab buffer 关闭 标签', () => void this.closeBuffer(), 'Ctrl+W'),
       c('pdf', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuToggleSplitPdf') : tr(l, 'menuOpenPdf'), 'pdf preview split 预览 分栏', () => void this.handlePdfButtonClick(), 'Ctrl+Shift+P'),
+      ...(bridge.transport === 'webview2' ? [c('ipad-remote', l === 'en' ? 'iPad Remote' : 'iPad 联动', 'ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), 'Ctrl+Alt+I')] : []),
       c('layout-toggle', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuSwitchDual') : tr(l, 'menuSwitchSingle'), 'window layout dual single split 双窗 单窗 分栏 布局', () => void this.setWindowLayoutMode(this.settings.windowLayoutMode === 'single' ? 'dual' : 'single', true)),
       ...(this.settings.windowLayoutMode === 'single' ? [] : [c('side', tr(l, 'menuSideBySide'), 'side by side tile 并排', () => { this.layoutActionSeq++; bridge.invoke('window.sideBySide').catch(() => {}); })]),
       c('synctex', tr(l, 'menuForwardSync'), 'sync forward pdf 跳转', () => void this.triggerForwardSync(), "Ctrl+'"),
+      c('point-to-cite', l === 'en' ? 'Point to Cite from PDF' : 'PDF 指向引用', 'point cite ref eqref cref pdf 指向 引用 公式 定理', () => void this.togglePointToCiteFromEditor(), 'Ctrl+Alt+R'),
       c('focus', tr(l, 'menuFocusMode'), 'focus zen 专注', () => this.setFocusMode(!this.focusMode), 'F11'),
       c('preflight', tr(l, 'menuPreflight'), 'preflight check lint 体检 检查', () => void this.openPreflightCheck(), 'Ctrl+Shift+L'),
       c('latexdiff', tr(l, 'menuLatexDiff'), 'latexdiff diff revision 修订 对比', () => void this.openLatexDiff()),
@@ -3308,9 +3666,9 @@ class TeXEditorApp {
       c('tpl', tr(l, 'menuFromTemplate'), 'template 模板', () => void this.openTemplates()),
       c('collab', l === 'en' ? 'Review & Collaboration' : '审阅与协作', 'review comment track changes 协作 审阅', () => void this.openCollabDrawer('comments'), 'Ctrl+Shift+R'),
       c('comment-add', l === 'en' ? 'Add Comment' : '添加批注', 'comment note 批注', () => void this.openCollabDrawer('comments', true), 'Ctrl+Alt+M'),
-      c('agent', l === 'en' ? 'AI Assistant' : 'AI 助手', 'ai agent codex claude gemini openai 助手', () => void this.openAgentDrawer('assist'), 'Ctrl+Shift+A'),
+      ...(!IS_IPADOS ? [c('agent', l === 'en' ? 'AI Assistant' : 'AI 助手', 'ai agent codex claude gemini openai 助手', () => void this.openAgentDrawer('assist'), 'Ctrl+Shift+A'),
       c('agent-login', l === 'en' ? 'AI Models & Sign In' : 'AI 模型与登录', 'login auth api key 登录 模型', () => void this.openAgentDrawer('accounts')),
-      c('git', tr(l, 'menuGit'), 'git commit branch merge 版本', () => void this.openGitModal()),
+      c('git', tr(l, 'menuGit'), 'git commit branch merge 版本', () => void this.openGitModal())] : []),
       c('snips', tr(l, 'menuSnippets'), 'snippets 片段', () => void this.openSnippetManager()),
       c('env', tr(l, 'menuEnvDiag'), 'environment diagnose 环境 诊断', () => void this.openEnvDiagnostics()),
       c('ext-settings', l === 'en' ? 'Extensions & Optional Features' : '扩展与可选功能…', 'extension plugin optional dark theme 扩展 可选 暗色', () => void this.openSettings('extensions')),
@@ -4079,6 +4437,7 @@ class TeXEditorApp {
   }
   public async openTemplates(): Promise<void> { (await import('./features/collaboration/templatesModal')).openTemplatesModal((p) => void this.openFileByPath(p)); }
   public async openGitModal(): Promise<void> {
+    if (IS_IPADOS) return this.showToast(this.lang === 'en' ? 'Git is unavailable remotely' : '远程工作区不支持 Git');
     (await import('./features/collaboration/gitModal')).openGitCollaborationModal({ workDir: this.getDocDir(), hasUnsavedEdits: () => this.editor.isDirty(), onAfterCheckoutOrMerge: () => { if (this.currentFilePath) void this.openFileByPath(this.currentFilePath, { forceReload: true }); } });
   }
   public async openEnvDiagnostics(): Promise<void> { (await import('./features/collaboration/envDiagModal')).openEnvDiagnosticsModal(); }
@@ -4095,7 +4454,7 @@ class TeXEditorApp {
   public async openCollabDrawer(tab?: CollabTab, focusComment = false): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.agentDrawer?.close(); (await this.ensureCollabDrawer()).open(tab, focusComment); }
   public async toggleCollabDrawer(tab?: CollabTab): Promise<void> { if (this.collabDrawer?.isVisible() && !tab) this.collabDrawer.close(); else await this.openCollabDrawer(tab); }
   public async openCollabDrawerInspect(id: string): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.agentDrawer?.close(); (await this.ensureCollabDrawer()).inspectItem(id); }
-  public async openAgentDrawer(view?: 'assist' | 'accounts'): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.collabDrawer?.close(); (await this.ensureAgentDrawer()).open(view); }
+  public async openAgentDrawer(view?: 'assist' | 'accounts'): Promise<void> { if (IS_IPADOS) return; if (this.focusMode) this.setFocusMode(false); this.collabDrawer?.close(); (await this.ensureAgentDrawer()).open(view); }
   public async toggleAgentDrawer(view?: 'assist' | 'accounts'): Promise<void> { if (this.agentDrawer?.isVisible() && !view) this.agentDrawer.close(); else await this.openAgentDrawer(view); }
 
   public async formatCurrentDocument(): Promise<{ ok: boolean; usedExternal: boolean; changed: boolean }> {

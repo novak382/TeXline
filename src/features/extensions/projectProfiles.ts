@@ -1,3 +1,4 @@
+import { joinPlatformPath } from '../../bridge/platform';
 import { bridge, AppSettings } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
 import type { Lang } from '../../ui/i18n';
@@ -18,7 +19,7 @@ const VALID_ENGINES = new Set(['auto', 'xelatex', 'pdflatex', 'lualatex', 'latex
 
 export async function loadProjectProfiles(docDir: string): Promise<ProjectProfileManifest | null> {
   if (!bridge.isNative || !docDir) return null;
-  const manifestPath = `${docDir}\\.texline.json`;
+  const manifestPath = joinPlatformPath(docDir, '.texline.json');
   const st = await bridge.invoke<{ exists: boolean }>('file.stat', { path: manifestPath }).catch(() => ({ exists: false }));
   if (!st?.exists) return null;
   const rd = await bridge.invoke<{ content?: string }>('file.read', { path: manifestPath }).catch(() => null);
@@ -41,8 +42,7 @@ export async function loadProjectProfiles(docDir: string): Promise<ProjectProfil
 }
 
 export function resolveProfileRootPath(docDir: string, rootRel: string): string {
-  const clean = rootRel.replace(/\//g, '\\').replace(/^\\+/, '');
-  return `${docDir}\\${clean}`;
+  return joinPlatformPath(docDir, rootRel);
 }
 
 export function openProjectProfilesModal(opts: {
@@ -136,7 +136,7 @@ export function openProjectProfilesModal(opts: {
   saveBtn.addEventListener('click', async () => {
     if (!loaded || !opts.docDir) return;
     saveBtn.disabled = true;
-    const p = `${opts.docDir}\\.texline.json`;
+    const p = joinPlatformPath(opts.docDir, '.texline.json');
     manifest.defaultProfile = manifest.profiles[0]?.name || '';
     type WrRes = { ok?: boolean; conflict?: boolean; error?: string };
     const wr: WrRes = await bridge.invoke<WrRes>('file.write', {
@@ -156,7 +156,7 @@ export function openProjectProfilesModal(opts: {
   render();
   void (async () => {
     if (bridge.isNative && opts.docDir) {
-      const p = `${opts.docDir}\\.texline.json`;
+      const p = joinPlatformPath(opts.docDir, '.texline.json');
       const st = await bridge.invoke<{ exists: boolean }>('file.stat', { path: p }).catch(() => ({ exists: false }));
       if (st?.exists) {
         const rd = await bridge.invoke<{ content?: string; sha256?: string }>('file.read', { path: p }).catch(() => null);

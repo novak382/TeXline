@@ -3002,3 +3002,437 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 .layout-card-thumb svg { width: 100%; height: 100%; display: block; }
 .layout-card-name { font-size: 12.2px; font-weight: 500; color: var(--ink-primary); padding: 0 2px; }
+
+/* === OPTICAL COMPILE REVEAL, 0MS LIGHT-TABLE (DIFF + SPLIT CURTAIN) & POINT-TO-CITE === */
+.pdf-optical-reveal-canvas,
+.pdf-lighttable-overlay,
+.pdf-onion-overlay,
+.pdf-split-prev-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 6; display: block;
+}
+/* Onion-skin diff paints night paper (#11141b) and diff inks directly; never double-invert */
+.pdf-window-body.tint-night .pdf-page-wrap canvas.pdf-onion-overlay {
+  filter: none !important;
+}
+
+/* Localized edit feedback: editorial margin light-pin + feathered paper wash (zero flat box edges) */
+.pdf-diff-bloom {
+  position: absolute; pointer-events: none; z-index: 5; border-radius: 4px;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.088) 0%, rgba(59, 130, 246, 0.036) 56%, rgba(37, 99, 235, 0) 100%);
+  transform-origin: left center;
+  animation: pdfDiffBloom 1.32s var(--ease-out) both;
+}
+.pdf-diff-bloom::before {
+  content: ''; position: absolute; left: -3px; top: 1px; bottom: 1px; width: 2px; border-radius: 99px;
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.18) 0%, rgba(37, 99, 235, 0.86) 50%, rgba(37, 99, 235, 0.18) 100%);
+  box-shadow: 0 0 8px rgba(37, 99, 235, 0.28);
+}
+.pdf-window-body.tint-night .pdf-diff-bloom {
+  background: linear-gradient(90deg, rgba(96, 165, 250, 0.145) 0%, rgba(96, 165, 250, 0.055) 58%, rgba(96, 165, 250, 0) 100%);
+}
+.pdf-window-body.tint-night .pdf-diff-bloom::before {
+  background: linear-gradient(180deg, rgba(147, 197, 253, 0.20) 0%, rgba(147, 197, 253, 0.92) 50%, rgba(147, 197, 253, 0.20) 100%);
+  box-shadow: 0 0 10px rgba(96, 165, 250, 0.42);
+}
+@keyframes pdfDiffBloom {
+  0% { opacity: 0; transform: translateX(-3px); }
+  16% { opacity: 1; transform: translateX(0); }
+  66% { opacity: 0.88; transform: translateX(0); }
+  100% { opacity: 0; transform: translateX(0); }
+}
+
+/* Large vertical reflow feedback: single whisper-thin insertion horizon hairline (zero blue slab) */
+.pdf-reflow-horizon {
+  position: absolute; left: 7%; right: 7%; height: 2px; margin-top: -1px;
+  pointer-events: none; z-index: 7; border-radius: 99px;
+  background: linear-gradient(90deg, transparent 0%, rgba(37, 99, 235, 0.58) 14%, rgba(147, 197, 253, 0.96) 50%, rgba(37, 99, 235, 0.58) 86%, transparent 100%);
+  box-shadow: 0 0 14px rgba(37, 99, 235, 0.34);
+  transform-origin: center center;
+  animation: pdfReflowHorizon 1.18s var(--ease-out) both;
+}
+.pdf-window-body.tint-night .pdf-reflow-horizon {
+  background: linear-gradient(90deg, transparent 0%, rgba(96, 165, 250, 0.72) 14%, rgba(224, 242, 254, 0.96) 50%, rgba(96, 165, 250, 0.72) 86%, transparent 100%);
+  box-shadow: 0 0 16px rgba(96, 165, 250, 0.46);
+}
+@keyframes pdfReflowHorizon {
+  0% { opacity: 0; transform: scaleX(0.32); }
+  20% { opacity: 1; transform: scaleX(1); }
+  68% { opacity: 0.78; transform: scaleX(1); }
+  100% { opacity: 0; transform: scaleX(1.03); }
+}
+
+/* 0ms Interactive Optical Split Curtain (previous build left | current build right) */
+.pdf-split-rail {
+  position: absolute; top: 0; bottom: 0; width: 28px; margin-left: -14px;
+  z-index: 12; cursor: ew-resize; touch-action: none; user-select: none;
+}
+.pdf-split-rail::before {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1.5px; margin-left: -0.75px;
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.16) 0%, rgba(37, 99, 235, 0.78) 12%, rgba(37, 99, 235, 0.78) 88%, rgba(37, 99, 235, 0.16) 100%);
+  box-shadow: 0 0 12px rgba(37, 99, 235, 0.26), -1px 0 0 rgba(255, 255, 255, 0.80);
+  transition: width 0.12s ease, box-shadow 0.12s ease;
+}
+.pdf-split-rail::after {
+  content: ''; position: absolute; top: 0; bottom: 0; right: 50%; width: 16px; pointer-events: none;
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0), rgba(15, 23, 42, 0.055));
+}
+.pdf-split-rail.is-dragging::before {
+  box-shadow: 0 0 16px rgba(37, 99, 235, 0.42), -1px 0 0 rgba(255, 255, 255, 0.92);
+}
+.pdf-split-handle {
+  position: absolute; top: 44%; left: 50%; transform: translate(-50%, -50%);
+  width: 30px; height: 30px; padding: 0; border: 0; border-radius: 99px;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: ew-resize; color: var(--accent-cool);
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(12px) saturate(180%);
+  -webkit-backdrop-filter: blur(12px) saturate(180%);
+  box-shadow: 0 6px 20px -4px rgba(15, 23, 42, 0.18), 0 0 0 0.5px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  transition: transform 0.16s var(--spring), box-shadow 0.16s ease;
+}
+.pdf-split-rail:hover .pdf-split-handle,
+.pdf-split-rail.is-dragging .pdf-split-handle {
+  transform: translate(-50%, -50%) scale(1.09);
+  box-shadow: 0 10px 26px -6px rgba(37, 99, 235, 0.30), 0 0 0 1px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+.pdf-window-body.tint-night .pdf-split-rail::before {
+  background: linear-gradient(180deg, rgba(96, 165, 250, 0.20) 0%, rgba(147, 197, 253, 0.86) 14%, rgba(147, 197, 253, 0.86) 86%, rgba(96, 165, 250, 0.20) 100%);
+  box-shadow: 0 0 14px rgba(96, 165, 250, 0.36);
+}
+.pdf-window-body.tint-night .pdf-split-rail::after {
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.26));
+}
+.pdf-window-body.tint-night .pdf-split-handle {
+  background: rgba(24, 30, 44, 0.90); color: #93c5fd;
+  box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.62), 0 0 0 0.5px rgba(255, 255, 255, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* Contextual Optical Capsule (Blink / Diff-Split Segmented Dock / Point-to-Cite / Reflow Whisper) */
+.pdf-lt-badge {
+  display: none; align-items: center; gap: 5px; height: 30px; padding: 0 4px;
+  border: 0; border-radius: 15px; white-space: nowrap;
+  isolation: isolate; background: var(--lg-dock-fill);
+  backdrop-filter: var(--lg-lens-url, blur(14px) saturate(180%));
+  -webkit-backdrop-filter: var(--lg-lens-url, blur(14px) saturate(180%));
+  box-shadow: var(--lg-crystal-shadow);
+  color: var(--ink-primary); font-size: 11.6px; font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+#pdf-lt-badge {
+  position: absolute; top: 56px; left: 16px; z-index: 65;
+}
+.shell.fullscreen #pdf-lt-badge { top: 14px; }
+.pdf-lt-badge.visible { display: inline-flex; animation: popReveal 0.16s var(--spring); }
+
+.pdf-lt-action {
+  height: 26px; padding: 0 9px; border: 0; border-radius: 13px; background: transparent;
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+  color: inherit; font-size: inherit; font-weight: inherit; font-family: inherit;
+  transition: background-color 0.12s ease;
+}
+.pdf-lt-action:hover { background: rgba(15, 23, 42, 0.045); }
+.pdf-lt-dot {
+  width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: #64748b;
+  box-shadow: 0 0 0 2px rgba(100, 116, 139, 0.18);
+}
+.pdf-lt-badge.is-whisper .pdf-lt-dot {
+  background: var(--accent-cool); box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.18);
+}
+.pdf-lt-badge.is-cite .pdf-lt-action { color: var(--accent-cool); }
+.pdf-lt-delta {
+  padding: 1px 6px; border-radius: 99px; font-size: 10.6px; font-weight: 560;
+  background: rgba(37, 99, 235, 0.10); color: var(--accent-cool);
+}
+.pdf-lt-hint {
+  font-size: 10.6px; font-weight: 500; color: var(--ink-muted); margin-left: 1px;
+}
+
+.pdf-lt-seg {
+  display: inline-flex; align-items: center; height: 24px; padding: 2px; gap: 1px;
+  border-radius: 12px; background: rgba(15, 23, 42, 0.055);
+}
+.pdf-lt-seg-btn {
+  height: 20px; padding: 0 9px; border: 0; border-radius: 10px; background: transparent;
+  color: var(--ink-secondary); font-size: 11.3px; font-weight: 520; cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.pdf-lt-seg-btn:hover:not(.active) { color: var(--ink-primary); }
+.pdf-lt-seg-btn.active {
+  background: rgba(255, 255, 255, 0.94); color: var(--ink-primary);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(15, 23, 42, 0.04);
+}
+.pdf-lt-meta {
+  padding: 0 3px 0 4px; font-size: 11.3px; font-weight: 500; color: var(--ink-secondary);
+}
+.pdf-lt-exit {
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 99px; background: transparent;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink-muted); cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.pdf-lt-exit:hover { background: rgba(15, 23, 42, 0.07); color: var(--ink-primary); }
+
+.pdf-scroll.cite-pick-mode .pdf-page-wrap { cursor: crosshair; }
+.pdf-scroll.cite-pick-mode .pdf-text-layer { user-select: none; -webkit-user-select: none; }
+
+/* Leica-style dual concentric optical focus lock */
+.pdf-cite-ripple {
+  position: absolute; width: 32px; height: 32px; margin-left: -16px; margin-top: -16px;
+  border-radius: 50%; border: 1.4px solid rgba(37, 99, 235, 0.80);
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.09), 0 0 14px rgba(37, 99, 235, 0.24);
+  pointer-events: none; z-index: 8;
+  animation: pdfCiteRipple 500ms var(--ease-out) forwards;
+}
+.pdf-cite-ripple-core {
+  position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px;
+  border-radius: 50%; background: var(--accent-cool);
+  box-shadow: 0 0 8px rgba(37, 99, 235, 0.65);
+  animation: pdfCiteCore 340ms var(--ease-out) forwards;
+}
+.pdf-window-body.tint-night .pdf-cite-ripple {
+  border-color: rgba(147, 197, 253, 0.88);
+  box-shadow: 0 0 0 4px rgba(96, 165, 250, 0.14), 0 0 16px rgba(96, 165, 250, 0.34);
+}
+.pdf-window-body.tint-night .pdf-cite-ripple-core { background: #93c5fd; }
+@keyframes pdfCiteRipple {
+  0% { opacity: 0.98; transform: scale(0.32); }
+  58% { opacity: 0.62; transform: scale(1.18); }
+  100% { opacity: 0; transform: scale(1.62); }
+}
+@keyframes pdfCiteCore {
+  0% { opacity: 1; transform: scale(1.25); }
+  65% { opacity: 0.8; transform: scale(0.9); }
+  100% { opacity: 0; transform: scale(0.3); }
+}
+
+/* Two-tone editorial cite confirmation pill */
+.pdf-cite-toast {
+  z-index: 730; display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px; border-radius: 99px;
+  pointer-events: none; white-space: nowrap; max-width: 360px; overflow: hidden;
+  isolation: isolate; background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(16px) saturate(185%);
+  -webkit-backdrop-filter: blur(16px) saturate(185%);
+  box-shadow: 0 12px 30px -8px rgba(15, 23, 42, 0.16), 0 0 0 0.5px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  color: var(--ink-primary); font-size: 11.6px; font-weight: 500;
+  opacity: 0; transform: translateY(5px) scale(0.96);
+  transition: opacity 0.16s var(--ease-out), transform 0.2s var(--spring);
+}
+.pdf-cite-toast.visible { opacity: 1; transform: translateY(0) scale(1); }
+.pdf-cite-toast.is-muted { color: var(--ink-secondary); }
+.pdf-cite-toast-ico { color: var(--accent-cool); flex-shrink: 0; }
+.pdf-cite-toast-verb { color: var(--ink-secondary); font-weight: 480; }
+.pdf-cite-toast-code {
+  font-family: var(--editor-font); font-size: 11.5px; font-weight: 540;
+  color: var(--ink-primary); padding: 1.5px 6px; border-radius: 6px;
+  background: rgba(37, 99, 235, 0.08);
+  overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Elevated frosted Snell glass candidate picker */
+.pdf-cite-picker {
+  z-index: 740; min-width: 224px; max-width: 344px; padding: 6px;
+  border-radius: 15px; display: flex; flex-direction: column; gap: 2px;
+  isolation: isolate; background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  box-shadow: 0 18px 44px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -4px rgba(15, 23, 42, 0.07), 0 0 0 0.5px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  opacity: 0; transform: translateY(5px) scale(0.965);
+  transition: opacity 0.14s var(--ease-out), transform 0.18s var(--spring);
+}
+.pdf-cite-picker.visible { opacity: 1; transform: translateY(0) scale(1); }
+.pdf-cite-picker-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 8px 6px; font-size: 11px; font-weight: 520; color: var(--ink-muted);
+}
+.pdf-cite-picker-head-l { display: inline-flex; align-items: center; gap: 5px; }
+.pdf-cite-picker-ico { color: var(--accent-cool); flex-shrink: 0; }
+.pdf-cite-picker-head-r { font-variant-numeric: tabular-nums; opacity: 0.72; font-size: 10.4px; }
+.pdf-cite-picker-item {
+  position: relative; width: 100%; height: 31px; padding: 0 9px; border: 0; border-radius: 9px;
+  background: transparent; display: flex; align-items: center; gap: 8px;
+  cursor: pointer; text-align: left; color: var(--ink-primary);
+  transition: background-color 0.11s ease;
+}
+.pdf-cite-picker-item::before {
+  content: ''; position: absolute; left: 2px; top: 7px; bottom: 7px; width: 2px; border-radius: 99px;
+  background: var(--accent-cool); opacity: 0; transform: scaleY(0.4);
+  transition: opacity 0.12s ease, transform 0.14s var(--spring);
+}
+.pdf-cite-picker-item.is-selected,
+.pdf-cite-picker-item:hover { background: rgba(37, 99, 235, 0.085); }
+.pdf-cite-picker-item.is-selected::before { opacity: 1; transform: scaleY(1); }
+.pdf-cite-picker-num {
+  min-width: 24px; padding: 1px 5px; border-radius: 5px; text-align: center;
+  background: rgba(37, 99, 235, 0.09); color: var(--accent-cool);
+  font-family: var(--editor-font); font-size: 11px; font-weight: 600; flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-cite-picker-key {
+  font-family: var(--editor-font); font-size: 11.8px; color: var(--ink-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
+}
+.pdf-cite-picker-idx {
+  font-size: 10.5px; color: var(--ink-muted); font-variant-numeric: tabular-nums; flex-shrink: 0;
+}
+
+/* Night PDF & Dark Theme cohesion */
+.shell.pdf-night-mode .pdf-lt-badge,
+.shell.pdf-night-mode .pdf-cite-toast,
+.shell.pdf-night-mode .pdf-cite-picker,
+.emb-pdf-stage.tint-night .pdf-cite-toast,
+.emb-pdf-stage.tint-night .pdf-cite-picker {
+  background: linear-gradient(180deg, rgba(28, 34, 48, 0.88) 0%, rgba(18, 22, 32, 0.80) 100%);
+  box-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.62), 0 0 0 0.5px rgba(255, 255, 255, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+}
+.shell.pdf-night-mode .pdf-lt-seg,
+.emb-pdf-stage.tint-night .pdf-lt-seg { background: rgba(255, 255, 255, 0.08); }
+.shell.pdf-night-mode .pdf-lt-seg-btn,
+.emb-pdf-stage.tint-night .pdf-lt-seg-btn { color: #94a3b8; }
+.shell.pdf-night-mode .pdf-lt-seg-btn.active,
+.emb-pdf-stage.tint-night .pdf-lt-seg-btn.active {
+  background: rgba(255, 255, 255, 0.16); color: #f8fafc;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.shell.pdf-night-mode .pdf-lt-action:hover,
+.emb-pdf-stage.tint-night .pdf-lt-action:hover,
+.shell.pdf-night-mode .pdf-lt-exit:hover,
+.emb-pdf-stage.tint-night .pdf-lt-exit:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }
+.shell.pdf-night-mode .pdf-lt-badge.is-cite .pdf-lt-action,
+.emb-pdf-stage.tint-night .pdf-lt-badge.is-cite .pdf-lt-action,
+.shell.pdf-night-mode .pdf-lt-delta,
+.emb-pdf-stage.tint-night .pdf-lt-delta,
+.shell.pdf-night-mode .pdf-cite-toast-ico,
+.emb-pdf-stage.tint-night .pdf-cite-toast-ico,
+.shell.pdf-night-mode .pdf-cite-picker-ico,
+.emb-pdf-stage.tint-night .pdf-cite-picker-ico,
+.shell.pdf-night-mode .pdf-cite-picker-num,
+.emb-pdf-stage.tint-night .pdf-cite-picker-num { color: #93c5fd; }
+.shell.pdf-night-mode .pdf-lt-delta,
+.emb-pdf-stage.tint-night .pdf-lt-delta,
+.shell.pdf-night-mode .pdf-cite-toast-code,
+.emb-pdf-stage.tint-night .pdf-cite-toast-code,
+.shell.pdf-night-mode .pdf-cite-picker-num,
+.emb-pdf-stage.tint-night .pdf-cite-picker-num { background: rgba(96, 165, 250, 0.16); }
+.shell.pdf-night-mode .pdf-cite-toast-code,
+.emb-pdf-stage.tint-night .pdf-cite-toast-code,
+.shell.pdf-night-mode .pdf-cite-picker-key,
+.emb-pdf-stage.tint-night .pdf-cite-picker-key { color: #f1f5f9; }
+.shell.pdf-night-mode .pdf-cite-toast-verb,
+.emb-pdf-stage.tint-night .pdf-cite-toast-verb,
+.shell.pdf-night-mode .pdf-cite-toast.is-muted,
+.emb-pdf-stage.tint-night .pdf-cite-toast.is-muted,
+.shell.pdf-night-mode .pdf-lt-meta,
+.emb-pdf-stage.tint-night .pdf-lt-meta,
+.shell.pdf-night-mode .pdf-cite-picker-head,
+.emb-pdf-stage.tint-night .pdf-cite-picker-head,
+.shell.pdf-night-mode .pdf-cite-picker-idx,
+.emb-pdf-stage.tint-night .pdf-cite-picker-idx { color: #94a3b8; }
+.shell.pdf-night-mode .pdf-cite-picker-item.is-selected,
+.shell.pdf-night-mode .pdf-cite-picker-item:hover,
+.emb-pdf-stage.tint-night .pdf-cite-picker-item.is-selected,
+.emb-pdf-stage.tint-night .pdf-cite-picker-item:hover { background: rgba(96, 165, 250, 0.18); }
+
+/* Airy editorial CodeMirror newly-inserted citation underline shimmer */
+.cm-cite-flash {
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.03) 0%, rgba(37, 99, 235, 0.13) 100%);
+  box-shadow: inset 0 -1.5px 0 rgba(37, 99, 235, 0.68);
+  animation: cmCiteFlash 1050ms var(--ease-out) both;
+}
+:root.theme-dark .cm-cite-flash {
+  background: linear-gradient(180deg, rgba(96, 165, 250, 0.05) 0%, rgba(96, 165, 250, 0.19) 100%);
+  box-shadow: inset 0 -1.5px 0 rgba(147, 197, 253, 0.78);
+}
+@keyframes cmCiteFlash {
+  0% { background: linear-gradient(180deg, rgba(37, 99, 235, 0.07) 0%, rgba(37, 99, 235, 0.22) 100%); box-shadow: inset 0 -1.5px 0 rgba(37, 99, 235, 0.85); }
+  58% { background: linear-gradient(180deg, rgba(37, 99, 235, 0.03) 0%, rgba(37, 99, 235, 0.11) 100%); box-shadow: inset 0 -1.5px 0 rgba(37, 99, 235, 0.55); }
+  100% { background: transparent; box-shadow: none; }
+}
+
+:root.reduce-motion .pdf-diff-bloom,
+:root.reduce-motion .pdf-reflow-horizon,
+:root.reduce-motion .pdf-cite-ripple,
+:root.reduce-motion .pdf-cite-ripple-core,
+:root.reduce-motion .cm-cite-flash { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .pdf-diff-bloom, .pdf-reflow-horizon, .pdf-cite-ripple, .pdf-cite-ripple-core, .cm-cite-flash { animation: none !important; }
+}
+
+/* === APPLE PLATFORMS (macOS & iPadOS WKWebView + NATIVE LIQUID GLASS COHESION) === */
+:root.platform-macos .win-controls,
+:root.platform-macos .chrome-rule,
+:root.platform-macos .top-resize-strip,
+:root.platform-ipados .win-controls,
+:root.platform-ipados .chrome-rule,
+:root.platform-ipados .top-resize-strip {
+  display: none !important;
+}
+:root.platform-macos .shell:not(.fullscreen) > .chrome-top {
+  padding-left: 78px;
+}
+:root.platform-macos .shell.single-window-mode:not(.focus-mode):not(.fullscreen) > .chrome-top {
+  padding-left: 80px;
+}
+:root.platform-ipados .shell > .chrome-top {
+  padding-top: env(safe-area-inset-top, 0px);
+  height: calc(44px + env(safe-area-inset-top, 0px));
+}
+:root.platform-ipados .pdf-float-dock,
+:root.platform-ipados .emb-pdf-dock {
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  height: 40px;
+}
+:root.platform-ipados .pdf-dock-btn,
+:root.platform-ipados .tb-btn {
+  min-width: 34px; min-height: 34px;
+}
+/* When native SwiftUI Liquid Glass overlays host the PDF dock on macOS/iPadOS 26+, hide redundant web dock */
+:root.apple-native-glass .pdf-float-dock {
+  display: none !important;
+}
+/* WebKit fallback glass: crisp GPU blur + specular rim without Chromium-only SVG url() filters */
+:root.apple-webkit .focus-capsule,
+:root.apple-webkit .tl-find-bar,
+:root.apple-webkit .ambient-chip-btn,
+:root.apple-webkit .pdf-float-dock,
+:root.apple-webkit .pdf-sel-pill,
+:root.apple-webkit .pdf-find-bar,
+:root.apple-webkit .popover,
+:root.apple-webkit .submenu-panel,
+:root.apple-webkit .completion-popup,
+:root.apple-webkit .tl-peek-card,
+:root.apple-webkit .tl-diag-tooltip,
+:root.apple-webkit .math-preview-card,
+:root.apple-webkit .pdf-link-preview,
+:root.apple-webkit .pdf-lt-badge,
+:root.apple-webkit .pdf-cite-toast,
+:root.apple-webkit .pdf-cite-picker {
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(185%);
+}
+
+.companion-display :is(.win-controls, #btn-to-source, #btn-pdf-recompile, .top-resize-strip) { display:none !important }
+.companion-display #pdf-scroll:not(:has(.pdf-page-wrap))::after {
+  content:'等待电脑编译 PDF'; position:absolute; inset:42% 0 auto; text-align:center;
+  font-size:16px; color:var(--ink-muted); pointer-events:none;
+}
+
+.ipad-remote-dialog [hidden] { display: none !important; }
+.ipad-remote-dialog .workbench-foot { flex-wrap: wrap; }
+.ipad-remote-dialog button:disabled { opacity: .45; cursor: default; }
+#ipad-remote { display: grid; gap: 10px; font-size: 13px; line-height: 1.55; }
+#ipr-file { font-weight: 600; overflow-wrap: anywhere; }
+#ipr-folder { overflow-wrap: anywhere; margin-top: -8px; user-select: text; }
+#ipad-remote .ipr-muted, #ipr-scope { color: var(--ink-secondary); font-size: 12px; }
+#ipr-scope, #ipr-more { margin-top: 12px; }
+#ipr-more summary { cursor: pointer; color: var(--accent, #2563eb); }
+#ipad-remote .ipr-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+#ipr-host { min-width: 0; width: auto; flex: 1; }
+#ipr-pair { text-align: center; }
+#ipr-code img { max-width: 100%; margin-top: 8px; border-radius: 8px; }
+#ipr-links { justify-content: center; }
+#ipr-note, #ipr-cache { font-size: 12px; }
+#ipr-link { width: 100%; }

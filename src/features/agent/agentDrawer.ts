@@ -366,6 +366,7 @@ export class AgentDrawerController {
         <div class="sd-bulk-row" style="margin-top:6px">${activeHttp !== 'ollama' && hasKey ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-del-key">${en ? 'Remove' : '清除'}</button>` : ''}<button type="button" class="btn-primary sd-btn-sm" id="ag-save-http">${en ? 'Save' : '保存'}</button></div>
       </div></section>`;
 
+    if (window.__TEXLINE_STORE__) body.querySelector<HTMLElement>('#ag-refresh-cli')!.closest('section')!.hidden = true;
     body.querySelector<HTMLElement>('#ag-refresh-cli')!.onclick = () => void this.refreshConnections(true);
     body.querySelectorAll<HTMLButtonElement>('[data-cli-install]').forEach((b) => {
       b.onclick = () => { const id = b.dataset.cliInstall!; this.expandedInstallCli = this.expandedInstallCli === id ? null : id; this.render(); };

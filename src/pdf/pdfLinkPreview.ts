@@ -428,11 +428,13 @@ export interface MountLinkLayerOptions {
   popover: PdfLinkHoverPopover;
   onJumpDest: (dest: PdfResolvedDest) => void;
   onOpenExternal?: (url: string) => void;
+  onPointToCiteLink?: (destName: string, ev: MouseEvent) => void;
+  isPointToCiteArmed?: () => boolean;
   isSuppressed?: () => boolean;
 }
 
 export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HTMLElement | null> {
-  const { doc, page, wrap, scale, popover, onJumpDest, onOpenExternal, isSuppressed } = opts;
+  const { doc, page, wrap, scale, popover, onJumpDest, onOpenExternal, onPointToCiteLink, isPointToCiteArmed, isSuppressed } = opts;
   let annots: any[] = [];
   try { annots = await page.getAnnotations({ intent: 'display' }); } catch { return null; }
   const links = annots.filter((a) => a && a.subtype === 'Link' && Array.isArray(a.rect) && a.rect.length === 4 && (a.dest || a.url));
@@ -462,6 +464,20 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
       el.addEventListener('mouseenter', (ev) => { if (ev.buttons === 0) popover.scheduleShow(el, a.dest); });
       el.addEventListener('mouseleave', () => popover.scheduleHide());
       el.addEventListener('click', async (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          popover.hideNow();
+          onPointToCiteLink?.(typeof a.dest === 'string' ? a.dest : '', ev);
+          return;
+        }
+        if (isPointToCiteArmed?.()) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          popover.hideNow();
+          onPointToCiteLink?.(typeof a.dest === 'string' ? a.dest : '', ev);
+          return;
+        }
         if (ev.ctrlKey || ev.metaKey || isSuppressed?.()) return;
         ev.preventDefault();
         ev.stopPropagation();

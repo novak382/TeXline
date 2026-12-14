@@ -1,3 +1,5 @@
+import { formatShortcutForPlatform } from '../bridge/platform';
+
 export function renderMonoSvg(body: string, extraClass = ''): string {
   const cls = extraClass ? `tl-mono ${extraClass}` : 'tl-mono';
   return `<svg xmlns="http://www.w3.org/2000/svg" class="${cls}" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -55,6 +57,7 @@ export const stopIcon = compileSvg('<rect x="3" y="3" width="10" height="10" rx=
 
 export function renderShortcutKeycaps(shortcut?: string): string {
   if (!shortcut) return '';
-  const safe = shortcut.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const localized = formatShortcutForPlatform(shortcut);
+  const safe = localized.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   return `<span class="kbd-hint" aria-label="${safe}">${safe}</span>`;
 }

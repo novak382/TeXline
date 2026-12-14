@@ -127,7 +127,15 @@ def main() -> int:
     cpp_rpcs = extract_cpp_rpcs(CPP_MAIN.read_text(encoding="utf-8"))
     swift_rpcs = extract_swift_rpcs(SWIFT_DISPATCHER.read_text(encoding="utf-8"))
 
-    missing = sorted(cpp_rpcs - swift_rpcs)
+    # Local process management belongs to the Win32 editor, never a remote peer.
+    windows_only = {"ipad.control"}
+    server = (APPLE_DIR / "companion" / "server.mjs").read_text(encoding="utf-8")
+    if not windows_only <= cpp_rpcs or windows_only & swift_rpcs or "ipad.control" in server:
+        print("FAIL: unexpected Windows-only process control surface")
+        return 1
+    print("Windows-only RPCs:", sorted(windows_only))
+    shared = cpp_rpcs - windows_only
+    missing = sorted(shared - swift_rpcs)
     extra = sorted(swift_rpcs - cpp_rpcs)
 
     print(f"Windows main.cpp RPC count       : {len(cpp_rpcs)}")
@@ -172,7 +180,7 @@ def main() -> int:
             print(" ", h)
         return 1
 
-    print(f"PASS: {len(cpp_rpcs)}/{len(cpp_rpcs)} RPC names match (payloads and behavior not checked), {len(swift_files)} Swift files balanced, 0 Chinese periods")
+    print(f"PASS: {len(shared)}/{len(shared)} shared RPC names match (payloads and behavior not checked), {len(swift_files)} Swift files balanced, 0 Chinese periods")
     return 0
 
 
