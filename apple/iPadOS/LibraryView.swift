@@ -64,14 +64,128 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        Group {
+            if library.papers.isEmpty && transport.workspaceID == nil {
+                welcome
+            } else {
+                collection
+            }
+        }
+        .tint(.accentColor)
+        .disabled(library.busy)
+        .overlay {
+            if library.busy {
+                ProgressView(progress.isEmpty ? "正在导入" : progress)
+                    .padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            }
+        }
+        .alert("移除本机文稿", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } }), presenting: remove) { item in
+            Button("移除", role: .destructive) { library.remove(item); if library.pending.isEmpty { pendingOnly = false } }
+            Button("取消", role: .cancel) {}
+        } message: { value in Text(value.title + (value.pending ? " 的待同步批注也将移除" : " 及本机批注将被移除")) }
+        .alert("同步 PDF 副本到电脑", isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }), presenting: request) { value in
+            Button("同步 \(value.papers.count) 份") { Task { await confirm(value) } }
+            Button("取消", role: .cancel) {}
+        } message: { value in Text(value.description) }
+    }
+
+    @Environment(\.colorScheme) private var appearance
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var wordmark: some View {
+        HStack(alignment: .lastTextBaseline, spacing: 2) {
+            Text("TeXline").font(.system(size: 36, weight: .bold)).tracking(-1.2)
+            Rectangle().fill(Color.accentColor).frame(width: 18, height: 4).accessibilityHidden(true)
+        }
+    }
+
+    private var welcome: some View {
+        GeometryReader { geo in
+            let wide = geo.size.width >= 720 && !typeSize.isAccessibilitySize
+            ScrollView {
+                VStack(alignment: .leading, spacing: wide ? 32 : 22) {
+                    wordmark
+                    let layout = wide ? AnyLayout(HStackLayout(spacing: 22)) : AnyLayout(VStackLayout(spacing: 16))
+                    layout {
+                        startButton(true, wide: wide, small: geo.size.width < 430)
+                        startButton(false, wide: wide, small: geo.size.width < 430)
+                    }
+                }
+                .frame(maxWidth: wide ? 880 : 460)
+                .padding(.horizontal, wide ? 44 : 20)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var connecting: Bool { transport.connectionState == .connecting }
+    private var connectTitle: String {
+        if connecting { return "正在连接" }
+        if case .error = transport.connectionState { return "重新连接" }
+        return "连接电脑"
+    }
+    private var connectHint: String {
+        if case .error = transport.connectionState { return "未连接，轻点检查配对" }
+        return transport.profile.isConfigured ? transport.profile.host : "扫码联动 Mac 或 Windows"
+    }
+
+    private func startButton(_ computer: Bool, wide: Bool, small: Bool) -> some View {
+        let dark = appearance == .dark
+        let wash = computer ? Color(red: 0.89, green: 0.93, blue: 1) : Color(red: 0.954, green: 0.952, blue: 0.94)
+        let night = computer ? Color(red: 0.08, green: 0.13, blue: 0.23) : Color(white: 0.115)
+        let layout = wide ? AnyLayout(VStackLayout(alignment: .leading, spacing: 18)) :
+                            AnyLayout(HStackLayout(spacing: 12))
+        return Button {
+            if computer { pairing = true } else { openFile = true }
+        } label: {
+            layout {
+                if !typeSize.isAccessibilitySize {
+                    LibraryArt(computer: computer)
+                        .aspectRatio(1.52, contentMode: .fit)
+                        .frame(maxWidth: wide ? .infinity : (small ? 85 : 108), maxHeight: wide ? 236 : 92)
+                }
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(computer ? connectTitle : "打开 PDF").font(wide ? .title.bold() : .title3.bold())
+                        Text(computer ? (small && !transport.profile.isConfigured ? "扫码配对" : connectHint) : (small ? "阅读和批注" : "在 iPad 上阅读和批注"))
+                            .font(wide ? .body : .subheadline)
+                            .foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                    if computer && connecting { ProgressView() }
+                    else if wide {
+                        Image(systemName: "arrow.up.right").font(.title3.weight(.medium)).foregroundStyle(.secondary)
+                    } else {
+                        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(wide ? 32 : 18)
+            .frame(maxWidth: .infinity, minHeight: wide ? 0 : 150)
+            .background(dark ? night : wash, in: RoundedRectangle(cornerRadius: wide ? 32 : 24))
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: wide ? 32 : 24))
+        }
+        .buttonStyle(.plain).hoverEffect(.highlight)
+        .keyboardShortcut(computer ? "i" : "o", modifiers: computer ? [.command, .option] : .command)
+        .accessibilityIdentifier(computer ? "start.pair" : "start.pdf")
+    }
+
+    private var collection: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    desktop
+                    if transport.workspaceID != nil {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 14) { roles }.fixedSize()
+                            VStack(alignment: .leading) { roles }
+                        }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+                    }
                     HStack(spacing: 12) {
-                        Text("本机文稿").font(.title2.bold())
+                        Text("文稿").font(.title2.bold())
                         Spacer()
-                        Button { openFile = true } label: { Label("打开 PDF", systemImage: "folder") }
+                        Button { openFile = true } label: { Label("打开 PDF", systemImage: "plus") }
                             .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
                             .keyboardShortcut("o")
                     }
@@ -89,71 +203,35 @@ struct LibraryView: View {
                         }.font(.callout.weight(.medium))
                     }
                     if library.papers.isEmpty {
-                        ContentUnavailableView("在 iPad 上阅读和批注", systemImage: "doc.richtext",
-                                               description: Text("打开或拖入 PDF，原文件保持不变"))
-                            .frame(minHeight: 290)
+                        ContentUnavailableView("还没有本机文稿", systemImage: "doc.richtext", description: Text("打开或拖入 PDF 就能开始批注"))
                     } else if shown.isEmpty {
                         ContentUnavailableView.search(text: filter)
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 202, maximum: 330), spacing: 22)], alignment: .leading, spacing: 30) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 218, maximum: 330), spacing: 22)], alignment: .leading, spacing: 30) {
                             ForEach(shown) { paper in card(paper) }
                         }
                     }
                 }.frame(maxWidth: 1030).padding(.horizontal, 24).padding(.vertical, 20).frame(maxWidth: .infinity)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("TeXline")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $filter, prompt: "搜索本机文稿")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { pairing = true } label: { Image(systemName: "link") }.accessibilityLabel("远程主机")
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { pairing = true } label: {
+                        if transport.connectionState == .connected {
+                            Image(systemName: "link.circle.fill").foregroundStyle(.green).accessibilityLabel("管理配对")
+                        } else { Label(connectTitle, systemImage: "qrcode.viewfinder").labelStyle(.titleAndIcon) }
+                    }.keyboardShortcut("i", modifiers: [.command, .option])
                 }
             }
-            .disabled(library.busy)
-            .overlay { if library.busy { ProgressView(progress.isEmpty ? "正在导入" : progress).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
+            .searchable(text: $filter, prompt: "搜索本机文稿")
         }
-        .alert("移除本机文稿", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } }), presenting: remove) { item in
-            Button("移除", role: .destructive) { library.remove(item); if library.pending.isEmpty { pendingOnly = false } }
-            Button("取消", role: .cancel) {}
-        } message: { value in Text(value.title + (value.pending ? " 的待同步批注也将移除" : " 及本机批注将被移除")) }
-        .alert("同步 PDF 副本到电脑", isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }), presenting: request) { value in
-            Button("同步 \(value.papers.count) 份") { Task { await confirm(value) } }
-            Button("取消", role: .cancel) {}
-        } message: { value in Text(value.description) }
-    }
-
-    private var desktop: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "desktopcomputer").font(.title2)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(transport.connectionState == .connected ? transport.profile.host : "电脑工作区").font(.headline)
-                    Text(transport.connectionState == .connected ? (transport.workspaceRoot ?? "已连接") :
-                            transport.connectionState == .connecting ? "正在连接" : "未连接").lineLimit(1).truncationMode(.middle).font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if transport.connectionState != .connected {
-                    if transport.connectionState == .connecting { ProgressView() }
-                    else if transport.profile.isConfigured {
-                        Button("重新连接") { transport.connect() }.buttonStyle(.bordered)
-                        Button { pairing = true } label: { Image(systemName: "qrcode") }.accessibilityLabel("换一台电脑")
-                    } else { Button("连接电脑") { pairing = true }.buttonStyle(.bordered) }
-                } else { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-            }
-            if transport.workspaceID != nil {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { roles }.fixedSize()
-                    VStack(alignment: .leading) { roles }
-                }
-            }
-        }.padding(20).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
     }
 
     @ViewBuilder private var roles: some View {
-        Button { enter("read") } label: { Label("iPad 显示 PDF", systemImage: "doc.richtext") }.buttonStyle(.bordered)
-        Button { enter("source") } label: { Label("iPad 编辑源码", systemImage: "chevron.left.forwardslash.chevron.right") }.buttonStyle(.bordered)
-        Button { enter("split") } label: { Label("并排", systemImage: "rectangle.split.2x1") }.buttonStyle(.bordered)
+        Button { enter("read") } label: { Label("阅读 PDF", systemImage: "doc.richtext") }
+        Button { enter("source") } label: { Label("编辑源码", systemImage: "chevron.left.forwardslash.chevron.right") }
+        Button { enter("split") } label: { Label("并排", systemImage: "rectangle.split.2x1") }
     }
 
     private func card(_ paper: LocalPaper) -> some View {

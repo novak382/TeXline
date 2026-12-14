@@ -5,11 +5,13 @@ import VisionKit
 /// Scanning never connects or writes to Keychain by itself.
 struct PairScanner: UIViewControllerRepresentable {
     let finish: (CompanionProfile?) -> Void
+    let unrecognized: () -> Void
 
     @MainActor final class Delegate: NSObject, DataScannerViewControllerDelegate {
         let finish: (CompanionProfile?) -> Void
         var finished = false
-        init(_ finish: @escaping (CompanionProfile?) -> Void) { self.finish = finish }
+        let unrecognized: () -> Void
+        init(_ owner: PairScanner) { finish = owner.finish; unrecognized = owner.unrecognized }
 
         func complete(_ profile: CompanionProfile?) {
             guard !finished else { return }
@@ -25,6 +27,7 @@ struct PairScanner: UIViewControllerRepresentable {
                     complete(profile)
                     return
                 }
+                unrecognized()
             }
         }
 
@@ -34,7 +37,7 @@ struct PairScanner: UIViewControllerRepresentable {
         }
     }
 
-    func makeCoordinator() -> Delegate { Delegate(finish) }
+    func makeCoordinator() -> Delegate { Delegate(self) }
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],

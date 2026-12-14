@@ -76,6 +76,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: TeXline Remote
+        CURRENT_PROJECT_VERSION: "5"
         PRODUCT_BUNDLE_IDENTIFIER: dev.texline.ipados
         TARGETED_DEVICE_FAMILY: "2"
         SUPPORTS_MACCATALYST: NO

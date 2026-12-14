@@ -2,8 +2,6 @@ import SwiftUI
 import UIKit
 import WebKit
 import UniformTypeIdentifiers
-import AVFoundation
-import VisionKit
 
 // Keep the iPadOS 17-compatible SwiftUI property wrapper across SDK generations.
 private typealias ViewState<Value> = SwiftUI.State<Value>
@@ -13,7 +11,6 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 public struct iPadWorkspaceView: View {
     @ObservedObject public var transport: RemoteRpcTransport
     @ViewState private var showPairingSheet = false
-    @ViewState private var enterAfterPair = false
     @ViewState private var review: PaperReview?
     @StateObject private var library = LocalLibrary()
     @ViewState private var libraryVisible = false
@@ -73,7 +70,7 @@ public struct iPadWorkspaceView: View {
             Button("好") {}
         } message: { Text(library.message) }
         .sheet(isPresented: $showPairingSheet) {
-            PairingSheetView(transport: transport, isPresented: $showPairingSheet, onConnect: { enterAfterPair = true })
+            PairingSheetView(transport: transport, isPresented: $showPairingSheet, onConnect: { libraryVisible = false })
         }
         .onChange(of: transport.pairingDraft, initial: true) { _, draft in
             if draft != nil && review == nil { showPairingSheet = true }
@@ -82,14 +79,6 @@ public struct iPadWorkspaceView: View {
             if phase == .active { transport.resumeIfNeeded() }
         }
         .onChange(of: transport.workspaceID) { _, _ in focused = false }
-        .onChange(of: transport.connectionState) { _, state in
-            if state == .connected && review == nil && transport.workspaceID != nil && !showPairingSheet {
-                // Keep the offline library visible on background reconnects.
-                if enterAfterPair { libraryVisible = false }
-                enterAfterPair = false
-            }
-            if case .error = state { enterAfterPair = false }
-        }
         .onAppear {
             if !library.papers.isEmpty { libraryVisible = true }
             if transport.profile.isConfigured && transport.connectionState == .disconnected {
@@ -123,7 +112,7 @@ public struct iPadWorkspaceView: View {
             Button { transport.chooseRole?("read") } label: { Label("iPad 显示 PDF", systemImage: "doc.richtext") }
             Button { transport.chooseRole?("source") } label: { Label("iPad 编辑源码", systemImage: "chevron.left.forwardslash.chevron.right") }
             Divider()
-            Button { showPairingSheet = true } label: { Label("远程主机", systemImage: "link") }
+            Button { showPairingSheet = true } label: { Label("连接电脑", systemImage: "link") }
         } label: {
             Image(systemName: transport.connectionState == .connected ? "link" : "wifi.exclamationmark")
                 .font(.system(size: 16, weight: .medium))
@@ -137,7 +126,7 @@ public struct iPadWorkspaceView: View {
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("远程主机")
+        .accessibilityLabel("连接电脑")
         .accessibilityValue(statusTitle)
         .help(statusTitle)
     }
@@ -376,151 +365,6 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
                     result = .object(obj)
                 }
                 return result
-            }
-        }
-    }
-}
-
-struct PairingSheetView: View {
-    @ObservedObject var transport: RemoteRpcTransport
-    @Binding var isPresented: Bool
-    var onConnect: () -> Void = {}
-
-    @ViewState private var host: String = ""
-    @ViewState private var portText: String = "17921"
-    @ViewState private var token: String = ""
-    @ViewState private var useTLS: Bool = false
-    @ViewState private var advanced = false
-    @ViewState private var scanning = false
-    @ViewState private var feedback: String = ""
-
-    @ViewState private var confirmForget = false
-    private var candidate: CompanionProfile {
-        CompanionProfile(host: host, port: Int(portText) ?? 0, useTLS: useTLS, token: token)
-    }
-    private func fill(_ profile: CompanionProfile) {
-        host = profile.host
-        portText = String(profile.port)
-        token = profile.token
-        useTLS = profile.useTLS
-        feedback = ""
-        advanced = false
-    }
-
-    private func connect() {
-        let next = CompanionProfile(host: host, port: Int(portText) ?? 0, useTLS: useTLS, token: token)
-        guard next.wsURL != nil else { feedback = "请检查主机地址和端口，公网连接须启用 TLS"; return }
-        transport.pairingDraft = nil
-        isPresented = false
-        onConnect()
-        transport.saveAndConnect(next)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    if candidate.isConfigured {
-                        Label("\(host):\(portText)", systemImage: "desktopcomputer")
-                            .font(.headline).textSelection(.enabled)
-                        if !useTLS {
-                            Label("仅连接可信电脑，局域网内的文稿、PDF 和令牌以明文传输", systemImage: "lock.open")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        Button("连接", action: connect)
-                            .frame(maxWidth: .infinity).buttonStyle(.borderedProminent).controlSize(.large)
-                    } else {
-                        Label("连接 Mac 或 Windows", systemImage: "qrcode.viewfinder").font(.headline)
-                        Text("在电脑打开文稿，Mac 按 ⌘⌥I，Windows 按 Ctrl+Alt+I，选择「配对并记住」")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    if DataScannerViewController.isSupported {
-                        Button {
-                            Task { @MainActor in
-                                if await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable {
-                                    scanning = true
-                                } else { feedback = "相机不可用，请粘贴电脑端的配对链接" }
-                            }
-                        } label: { Label("扫描电脑二维码", systemImage: "qrcode.viewfinder") }
-                    }
-                    PasteButton(payloadType: String.self) { strings in
-                        guard let raw = strings.first, let parsed = CompanionProfile.parsePairingURI(raw) else {
-                            feedback = "请粘贴电脑端复制的配对链接"
-                            return
-                        }
-                        fill(parsed)
-                    }.buttonBorderShape(.capsule).labelStyle(.titleAndIcon)
-                    DisclosureGroup("手动输入", isExpanded: $advanced) {
-                        TextField("主机地址", text: $host)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("端口", text: $portText)
-                            .keyboardType(.numberPad)
-                        SecureField("访问令牌", text: $token)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Toggle("启用 TLS", isOn: $useTLS)
-                    }
-                } header: {
-                    Text("配对链接")
-                }
-                .onChange(of: [host, portText, String(useTLS)]) { _, _ in
-                    let saved = transport.profile
-                    if !saved.token.isEmpty && token == saved.token &&
-                        (host != saved.host || portText != String(saved.port) || useTLS != saved.useTLS) {
-                        token = ""
-                        feedback = "主机已更改，请重新输入令牌"
-                    }
-                }
-
-                Section {
-                    NavigationLink("隐私政策") {
-                        ScrollView { Text(ApplePrivacy.notice).frame(maxWidth: 580, alignment: .leading).padding() }
-                            .navigationTitle("隐私政策")
-                    }
-                    if transport.hasSavedProfile {
-                        Button("移除配对", role: .destructive) { confirmForget = true }
-                    }
-                }
-                if !feedback.isEmpty || !transport.lastErrorText.isEmpty {
-                    Section("状态") {
-                        Text(feedback.isEmpty ? transport.lastErrorText : feedback)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .sheet(isPresented: $scanning) {
-                NavigationStack {
-                    PairScanner { profile in
-                        scanning = false
-                        if let profile { fill(profile) }
-                        else { feedback = "扫描不可用，请粘贴配对链接" }
-                    }
-                    .navigationTitle("扫描电脑二维码")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("取消") { scanning = false } }
-                    }
-                }
-            }
-            .alert("移除已保存的主机和令牌？", isPresented: $confirmForget) {
-                Button("取消", role: .cancel) {}
-                Button("移除", role: .destructive) { isPresented = false; transport.forgetHost() }
-            }
-            .navigationTitle("远程主机")
-            .onDisappear { transport.pairingDraft = nil }
-            .presentationDetents([.large])
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { isPresented = false }
-                }
-            }
-            .onChange(of: transport.pairingDraft, initial: true) { _, draft in
-                fill(draft ?? transport.profile)
             }
         }
     }
