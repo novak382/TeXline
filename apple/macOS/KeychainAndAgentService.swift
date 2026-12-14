@@ -193,64 +193,79 @@ public final class KeychainAndAgentService: @unchecked Sendable {
     ) -> JSONValue {
         let jobId = params.string("jobId").isEmpty ? UUID().uuidString : params.string("jobId")
         let cliId = params.string("cliId", default: params.string("cli"))
-        let args = params.stringArray("args")
-        guard !args.isEmpty else {
-            return .object(["ok": .bool(false), "error": .string("尚未配置此命令行工具的非交互调用参数")])
+        let prompt = params.string("prompt")
+        let model = params.string("model")
+        guard !prompt.isEmpty, !model.hasPrefix("-"), !model.contains("\0"),
+              let exe = texService.resolveExecutable(cliId), ["codex","claude","gemini"].contains(cliId) else {
+            return .object(["ok": .bool(false), "error": .string("无法启动命令行助手")])
         }
-        let stdinText = params.string("stdin")
-        let cwd = params.string("cwd", default: NSHomeDirectory())
-
-        guard ["codex", "claude", "gemini"].contains(cliId), let exe = texService.resolveExecutable(cliId) else {
-            return .object(["ok": .bool(false), "error": .string("\(cliId) CLI not found")])
-        }
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: exe)
-        proc.arguments = args
-        proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = texService.searchPaths().joined(separator: ":")
-        proc.environment = env
-
-        let outPipe = Pipe()
-        let inPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = outPipe
-        proc.standardInput = inPipe
-
-        emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("started")]))
-        outPipe.fileHandleForReading.readabilityHandler = { h in
-            let chunk = h.availableData
-            guard !chunk.isEmpty else { return }
-            if let text = String(data: chunk, encoding: .utf8) {
-                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("delta"), "text": .string(text)]))
+        var args: [String]
+        switch cliId {
+        case "codex":
+            args = ["exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check"]
+            let effort = params.string("reasoningEffort")
+            if ["minimal","low","medium","high","xhigh"].contains(effort) {
+                args += ["-c", "model_reasoning_effort=\"\(effort)\""]
             }
+            if params.string("serviceTier") == "fast" { args += ["-c", "service_tier=\"fast\""] }
+        case "claude":
+            args = ["-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
+        default:
+            args = ["--approval-mode", "plan", "-p", "Follow the TeXline instructions on stdin without using tools."]
         }
-        proc.terminationHandler = { [weak self] p in
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            self?.lock.lock()
-            self?.activeCliProcs.removeValue(forKey: jobId)
-            self?.lock.unlock()
-            if p.terminationStatus == 0 {
-                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("done")]))
-            } else {
-                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("error"), "error": .string("exit code \(p.terminationStatus)")]))
-            }
-        }
-
+        if !model.isEmpty { args += ["--model", model] }
+        if cliId == "codex" { args.append("-") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let proc = Process(), pipe = Pipe()
         do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            // No document text in process arguments, no full stdin pipe blocking the UI.
+            let input = dir.appendingPathComponent("input")
+            try Data(prompt.utf8).write(to: input)
+            let handle = try FileHandle(forReadingFrom: input)
+            defer { try? handle.close() }
+            try FileManager.default.removeItem(at: input)
+            proc.standardInput = handle
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            proc.executableURL = URL(fileURLWithPath: exe)
+            proc.arguments = args
+            proc.currentDirectoryURL = dir
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = texService.searchPaths().joined(separator: ":")
+            proc.environment = env
             try proc.run()
-            lock.lock()
-            activeCliProcs[jobId] = proc
-            lock.unlock()
-            if !stdinText.isEmpty {
-                inPipe.fileHandleForWriting.write(Data(stdinText.utf8))
-            }
-            inPipe.fileHandleForWriting.closeFile()
-            return rpcOk(["jobId": .string(jobId)])
         } catch {
+            try? FileManager.default.removeItem(at: dir)
             return .object(["ok": .bool(false), "error": .string(error.localizedDescription)])
         }
+        lock.withLock { activeCliProcs[jobId] = proc }
+        emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("started")]))
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer {
+                try? FileManager.default.removeItem(at: dir)
+                _ = self?.lock.withLock { self?.activeCliProcs.removeValue(forKey: jobId) }
+            }
+            // Drain stdout before emitting done, including split UTF-8 characters.
+            var pending = Data()
+            while true {
+                let chunk = pipe.fileHandleForReading.availableData
+                pending.append(chunk)
+                if !pending.isEmpty, chunk.isEmpty || pending.count > 65536 || String(data: pending, encoding: .utf8) != nil {
+                    emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("delta"),
+                                                 "text": .string(String(decoding: pending, as: UTF8.self))]))
+                    pending.removeAll()
+                }
+                if chunk.isEmpty { break }
+            }
+            proc.waitUntilExit()
+            if proc.terminationStatus == 0 {
+                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("done")]))
+            } else {
+                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("error"), "error": .string("exit code \(proc.terminationStatus)")]))
+            }
+        }
+        return rpcOk(["jobId": .string(jobId)])
     }
 
     @MainActor
@@ -428,7 +443,7 @@ public final class KeychainAndAgentService: @unchecked Sendable {
     public func runCustomCommand(params: [String: JSONValue]) async -> JSONValue {
         let exeRaw = params.string("executable")
         let args = params.stringArray("args")
-        let cwd = params.string("cwd", default: NSHomeDirectory())
+        let cwd = params.string("workDir", default: params.string("cwd", default: NSHomeDirectory()))
         guard !exeRaw.isEmpty, let exe = texService.resolveExecutable(exeRaw) else {
             return .object(["ok": .bool(false), "error": .string("executable not found: \(exeRaw)")])
         }
@@ -486,6 +501,7 @@ public final class KeychainAndAgentService: @unchecked Sendable {
                     cont.resume(returning: .object([
                         "ok": .bool(proc.terminationStatus == 0),
                         "exitCode": .number(Double(proc.terminationStatus)),
+                        "stdoutUtf8Valid": .bool(String(data: out, encoding: .utf8) != nil),
                         "stdout": .string(String(decoding: out, as: UTF8.self)),
                         "stderr": .string(String(decoding: err, as: UTF8.self)),
                     ]))
