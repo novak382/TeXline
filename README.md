@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iOS source](apple/README.md#mobile) · [Website](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup) · [简体中文](README.zh-CN.md)
+[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS source · 33.66 MB](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup) · [简体中文](README.zh-CN.md)
 
 TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
@@ -12,7 +12,7 @@ Suppose you ask an assistant to shorten a proof. It trims a sentence you were ha
 
 TeXline shows proposed changes alongside the original text. Accept the shorter sentence, reject the stronger claim, then check the result in the PDF. If another tool edits the file on disk while you have unsaved work, you can compare the two versions and merge individual changes.
 
-The assistant is optional. On Windows, connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint. For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
+The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint on Windows and the Mac direct preview. For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
 
 ## From the PDF back to the source
 
@@ -42,25 +42,23 @@ TeXline queues a local checkpoint after 750 ms of inactivity or about every thre
 
 ## Pair TeXline Remote on iOS
 
-[Build TeXline Remote 8 in Xcode](apple/README.md#mobile) for iPadOS 17 or later. Edit the source on iPad and compile on your computer, or use Apple Pencil to mark up the PDF and send back a separate copy.
+[Build TeXline Remote 9 in Xcode](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) for iPadOS and iOS 17 or later. On iPad, edit the source and compile on your computer, or use Apple Pencil to mark up the PDF and send back a separate copy. On iPhone, read and annotate local or paired PDFs.
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-The Windows installer and [Mac direct preview 10](apple/DIRECT.md) include the Quick Connect runtime. On Mac build 9, install Node.js 24 or later. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
+Both the Windows installer and [Mac preview build 10](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.10) bundle the Quick Connect runtime — no separate Node.js installation is needed. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad or iPhone.
 
 Use a dedicated project folder on a trusted LAN. The default connection is unencrypted. Pairing credentials allow reading, writing and compiling files in the shared folder. Keep the QR code and pairing link private.
 
-[Setup and screenshots](apple/README.md#mobile) · [Pairing guide in Chinese](docs/IPAD_REMOTE.md)
+[iOS source release and SHA-256](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Setup and screenshots](apple/README.md#mobile) · [Pairing guide in Chinese](docs/IPAD_REMOTE.md)
 
 ## macOS preview
 
-[Build 10 DMG and verification](apple/DIRECT.md) · Drag to Applications. Includes the iOS pairing runtime. This ad hoc preview has no Apple notarization and was rejected by Gatekeeper during testing.
+Build 10 ships as a drag-to-Applications DMG with the Quick Connect runtime (`Node.js 24.24.0`), six bilingual [Mac walkthroughs](apple/macOS/Onboarding) (press **⌘K** and search for **Get Started**), local CLI assistants, custom commands and SSH compilation.
 
-Build 9 includes six [Mac walkthroughs](apple/macOS/Onboarding) in English and Chinese. Press ⌘K and search for **Get Started**. This build also fixes saving suggested edits for review.
+[DMG preview · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.10) · [Build direct DMG](apple/DIRECT.md) · [Sandboxed build notes](apple/README.md)
 
-[Universal ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) · [Build for macOS](apple/README.md)
-
-Requires macOS 14 or later on Apple silicon or Intel. The app is ad hoc signed and has not been notarized by Apple. macOS may block it on first launch. Install [MacTeX](https://tug.org/mactex/) to typeset, grant access to your project folder in the File menu, then press ⌘Return. The sandboxed build excludes CLI assistants, custom commands and remote compilation.
+Requires macOS 14 or later on Apple silicon or Intel. Install [MacTeX](https://tug.org/mactex/) for local typesetting. The preview is ad hoc signed and has not been notarized by Apple; if macOS blocks first launch, open **System Settings → Privacy & Security → Open Anyway**, or build from source.
 
 ## Run TeXline on Windows
 
