@@ -236,6 +236,7 @@ enum AppleInteractions {
               window.dispatchEvent(new KeyboardEvent('keydown',{metaKey:true,altKey:command!=='ink',shiftKey:command==='ink',code,cancelable:true}));
             }
             break;
+          case 'ipadRemote': window.dispatchEvent(new Event('texline-ipad-connect')); break;
           case 'mainMenu': (visible(byId('btn-main-menu')) ? byId('btn-main-menu') : byId('focus-menu-btn'))?.click(); break;
           case 'projectMenu': byId('btn-file-tree')?.click(); break;
           case 'scopeMenu': byId('btn-scope')?.click(); break;

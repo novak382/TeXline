@@ -8,10 +8,22 @@
 	<true/>
 	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
 	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
 	<array>
+		<string>/usr/local/bin/node</string>
+		<string>/opt/homebrew/bin/node</string>
+		<string>/opt/homebrew/Cellar/</string>
+		<string>/opt/homebrew/opt/</string>
+		<string>/usr/local/Cellar/</string>
+		<string>/usr/local/opt/</string>
+		<string>/opt/homebrew/etc/openssl@3/openssl.cnf</string>
+		<string>/opt/homebrew/etc/openssl@4/openssl.cnf</string>
+		<string>/usr/local/etc/openssl@3/openssl.cnf</string>
+		<string>/usr/local/etc/openssl@4/openssl.cnf</string>
 		<string>/Library/TeX/</string>
 		<string>/usr/local/texlive/</string>
 	</array>

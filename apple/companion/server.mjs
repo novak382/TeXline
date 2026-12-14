@@ -288,7 +288,7 @@ export function createCompanionServer(options = {}) {
   const clients = new Set();
   let displayedPdf = '';
   let activeEditor = null;
-  // The managed Windows display is a local sink, never a network RPC target.
+  // The managed desktop display is a local sink, never a network RPC target.
   const desktop = options.onDisplay ? {
     display: true, close() {},
     sendJson({ event, data }) { options.onDisplay(event, data); },
@@ -489,6 +489,7 @@ export function createCompanionServer(options = {}) {
           version: '2.0.1',
           role: client.display ? 'pdf' : 'editor',
           initialFile: initFile,
+          rememberPairing: options.remember !== false,
           workspaceRoot,
           activePdfPath: ready ? candidate : '',
           activePdfTitle: ready ? path.basename(candidate) : 'PDF',

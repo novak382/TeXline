@@ -150,7 +150,7 @@ export class PdfWindowApp {
         this.shellEl.classList.toggle('fullscreen', st.fullscreen);
       }
     });
-    if (bridge.transport === 'webview2') bridge.on('ipad.miss', () => { this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData'); });
+    if (bridge.transport === 'webview2' || bridge.transport === 'webkit') bridge.on('ipad.miss', () => { this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData'); });
     bridge.on('pdf.load', async (ev: { pdfPath: string; title?: string; syncMeta?: PdfSyncMetaPayload }) => {
       if (ev?.pdfPath) {
         if (ev.syncMeta !== undefined) this.syncMeta = ev.syncMeta;

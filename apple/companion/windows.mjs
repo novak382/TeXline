@@ -1,4 +1,4 @@
-// Private JSON-lines channel to the owning Win32 window. Never print diagnostics
+// Private JSON-lines channel to the owning desktop window. Never print diagnostics
 // or pairing data on a console. Closing the pipe ends the session.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,7 +14,7 @@ const local = ip => ip === '127.0.0.1' ||
   (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip) &&
     Object.values(os.networkInterfaces()).flat().some(net => net?.address === ip && !net.internal));
 
-async function start({ host, file, display, token: saved }) {
+async function start({ host, file, display, remember, token: saved }) {
   if (Number(process.versions.node.split('.')[0]) < 24) throw Error('node');
   if (!local(host)) throw Error('network');
   if (!path.isAbsolute(file) || !/\.(tex|pdf)$/i.test(file) || !fs.lstatSync(file).isFile()) throw Error('file');
@@ -30,7 +30,8 @@ async function start({ host, file, display, token: saved }) {
   } : undefined;
   if (saved !== undefined && !/^[A-Za-z0-9_-]{32}$/.test(saved)) throw Error('failed');
   server = createCompanionServer({
-    token: saved,
+    token: saved, remember,
+    distDir: process.platform === 'darwin' ? path.resolve(import.meta.dirname, '../dist') : undefined,
     root, host, port: 17921, initialFile: file, onDisplay,
     onConnections: count => send({ event: 'clients', count }),
     onReview: (name, inbox) => send({ event: 'review', name, inbox }),

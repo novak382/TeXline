@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.3/TeXline-2.0.1-3-macOS-Universal.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
+[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
 
 TeXline 是一款本地 LaTeX 编辑器，提供 Windows 版和 macOS 预览版。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -36,9 +36,17 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 
 停止输入约 750 毫秒后，TeXline 会安排保存本机草稿。连续输入时约每 3 秒保存一次，最后几秒的修改可能来不及写入。草稿正文存放在程序旁的 WebView2 用户目录（`.webview2-data`），没有单独加密。请勿分享这个目录。
 
+## iPad 联动
+
+在电脑打开已保存的 TeX 文稿或 PDF，Mac 按 **⌘⌥I**，Windows 按 **Ctrl+Alt+I**，选择「配对并记住」。用 TeXline Remote 扫码，核对电脑地址后点「连接」。再次共享同一文稿时可用相同快捷键重连。仅限可信局域网，配对后可通过明文连接读写并编译整个项目目录。
+
+iPad 选「阅读」可作为独立 PDF 屏，选「源码」可在电脑上查看编译结果。离线时可以直接打开 PDF 并用 Pencil 批注。快捷联动需要电脑安装 Node.js 24 或更高版本。上方旧版 Windows 便携包尚未包含此功能，请使用本仓库源码构建的联动版。
+
+[配对与使用说明](docs/IPAD_REMOTE.md) · [iPad 构建方法](apple/README.md#ipados)
+
 ## macOS 预览版
 
-[通用版 ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.3/TeXline-2.0.1-3-macOS-Universal.zip) · [发布说明与 SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.3) · [从源码构建](apple/README.md)
+[通用版 ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [发布说明与 SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.4) · [从源码构建](apple/README.md)
 
 支持 macOS 14 及以上版本，兼容 Apple 芯片和 Intel。应用使用临时签名，未经 Apple 公证，系统可能阻止首次打开。编译需要安装 [MacTeX](https://tug.org/mactex/)。在「文件 → 授权项目文件夹」中选择文稿所在目录，按 ⌘Return 编译。沙盒版不支持命令行助手、自定义命令和远程编译。
 

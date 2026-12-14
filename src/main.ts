@@ -3,7 +3,7 @@ import {
   CompileDoneEvent, Diagnostic, PreloadedDoc, ProjectEntry, SyncFolderInfo, SyncProjectPolicy, WindowBounds, WindowLayoutMode,
 } from './bridge/nativeBridge';
 import './styles/ipad.css';
-import { IS_IPADOS, joinPlatformPath } from './bridge/platform';
+import { IS_IPADOS, IS_MACOS, joinPlatformPath } from './bridge/platform';
 import { LatexEditorController, OutlineHeading, LabelAnchor, EditorBufferSnapshot } from './editor/latexEditor';
 import {
   parseAuxLabels, resolveLabelsByDestName, resolveLabelsAtSourceLine,
@@ -32,6 +32,8 @@ import type { CollabDrawerController, CollabTab } from './features/collaboration
 import type { AgentDrawerController, AgentBackendId } from './features/agent/agentDrawer';
 import type { TexlabClient } from './features/lsp/texlabClient';
 
+const supportsIpadSharing = bridge.transport === 'webview2' || (IS_MACOS && bridge.transport === 'webkit');
+const ipadShortcut = IS_MACOS ? '⌘⌥I' : 'Ctrl+Alt+I';
 const isBeamerText = (s: string) => /\\documentclass(?:\[[^\]]*\])?\{(?:ctex)?beamer\}/.test(s.slice(0, 4000));
 const formatEngineLabel = (eng: string, l: Lang): string =>
   ({ auto: tr(l, 'engineAuto'), xelatex: 'XeLaTeX', pdflatex: 'pdfLaTeX', lualatex: 'LuaLaTeX', latexmk: 'Latexmk' }[eng.toLowerCase()] || eng);
@@ -942,13 +944,14 @@ class TeXEditorApp {
     this.sidebarBtn.addEventListener('click', () => this.toggleSidebar());
     on('btn-find', 'click', () => this.padReading() ? this.embeddedPdf?.openFindBar() : void this.openFindBar(false));
     if (IS_IPADOS) this.bindPad();
-    if (bridge.transport === 'webview2') {
+    if (supportsIpadSharing) {
+      if (IS_MACOS) window.addEventListener('texline-ipad-connect', () => void this.openIpadRemote(true));
       bridge.on('ipad.review', ({ name }) => this.showToast((this.lang === 'en' ? 'Received ' : '已收到批注副本 ') + name));
       const connected = document.getElementById('status-ipad-btn')!;
       connected.onclick = () => void this.openIpadRemote();
       connected.title = this.lang === 'en' ? 'Manage iPad sharing' : '管理 iPad 联动';
-      bridge.on('ipad.state', ({ clients, error }) => {
-        connected.style.display = clients ? '' : 'none';
+      bridge.on('ipad.state', ({ clients, phase, error }) => {
+        connected.style.display = phase || clients ? '' : 'none';
         if (error && !document.getElementById('ipad-remote')) this.showToast(this.lang === 'en' ? 'iPad Remote stopped' : 'iPad 联动已停止');
       });
     }
@@ -1064,7 +1067,7 @@ class TeXEditorApp {
       'alt+m': () => void this.openCollabDrawer('comments', true), 'alt+b': () => void this.toggleBeamerMode(),
       'alt+r': () => void this.togglePointToCiteFromEditor(),
     };
-    if (bridge.transport === 'webview2') modKeys['alt+i'] = () => {
+    if (supportsIpadSharing) modKeys['alt+i'] = () => {
       if (!document.querySelector('body > .modal-backdrop.visible')) void this.openIpadRemote(true);
     };
     window.addEventListener('keydown', (ev) => {
@@ -3538,7 +3541,7 @@ class TeXEditorApp {
       mkSub(tr(l, 'menuView'), [
         [tr(l, 'menuLayoutDual'), '', () => void this.setWindowLayoutMode('dual', true), (this.settings.windowLayoutMode || 'dual') === 'dual'],
         [tr(l, 'menuLayoutSingle'), '', () => void this.setWindowLayoutMode('single', true), this.settings.windowLayoutMode === 'single'], null,
-        ...(bridge.transport === 'webview2' ? [[l === 'en' ? 'iPad Remote…' : 'iPad 联动…', 'Ctrl+Alt+I', () => void this.openIpadRemote()] as Spec] : []),
+        ...(supportsIpadSharing ? [[l === 'en' ? 'iPad Remote…' : 'iPad 联动…', ipadShortcut, () => void this.openIpadRemote()] as Spec] : []),
         [tr(l, 'menuFocusMode'), 'F11', () => this.setFocusMode(!this.focusMode), this.focusMode],
         [tr(l, 'menuBeamerMode'), 'Ctrl+Alt+B', () => void this.toggleBeamerMode(), Boolean(this.beamerCtrl?.isActive())],
         [tr(l, 'menuSidebar'), 'Ctrl+Shift+O', () => this.toggleSidebar(), this.isSidebarEffectivelyVisible()],
@@ -3621,7 +3624,7 @@ class TeXEditorApp {
       c('nexttab', tr(l, 'menuNextTab'), 'tab buffer next switch 标签 缓冲', () => this.cycleBuffer(1), 'Ctrl+Tab'),
       c('closetab', tr(l, 'menuCloseTab'), 'close tab buffer 关闭 标签', () => void this.closeBuffer(), 'Ctrl+W'),
       c('pdf', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuToggleSplitPdf') : tr(l, 'menuOpenPdf'), 'pdf preview split 预览 分栏', () => void this.handlePdfButtonClick(), 'Ctrl+Shift+P'),
-      ...(bridge.transport === 'webview2' ? [c('ipad-remote', l === 'en' ? 'iPad Remote' : 'iPad 联动', 'ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), 'Ctrl+Alt+I')] : []),
+      ...(supportsIpadSharing ? [c('ipad-remote', l === 'en' ? 'iPad Remote' : 'iPad 联动', 'ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), ipadShortcut)] : []),
       c('layout-toggle', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuSwitchDual') : tr(l, 'menuSwitchSingle'), 'window layout dual single split 双窗 单窗 分栏 布局', () => void this.setWindowLayoutMode(this.settings.windowLayoutMode === 'single' ? 'dual' : 'single', true)),
       ...(this.settings.windowLayoutMode === 'single' ? [] : [c('side', tr(l, 'menuSideBySide'), 'side by side tile 并排', () => { this.layoutActionSeq++; bridge.invoke('window.sideBySide').catch(() => {}); })]),
       c('synctex', tr(l, 'menuForwardSync'), 'sync forward pdf 跳转', () => void this.triggerForwardSync(), "Ctrl+'"),

@@ -37,6 +37,9 @@ public final class RpcDispatcher {
         #endif
         switch req.method {
         // MARK: - App & Settings (2)
+        case "ipad.control":
+            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("仅允许本机编辑器管理共享") }
+            return controller.ipadSharing.control(p)
         case "app.init":
             return controller.appInit(from: bridge)
         case "settings.save":
@@ -150,6 +153,9 @@ public final class RpcDispatcher {
         case "synctex.forward":
             return await tex.synctexForward(params: p)
         case "synctex.inverse":
+            if bridge === controller.pdfSlot?.bridge && controller.ipadSharing.inverse(p) {
+                return rpcOk(["routed": .bool(true)])
+            }
             return await tex.synctexInverse(params: p)
 
         // MARK: - AI Agent, Keychain & Bibliography (10)

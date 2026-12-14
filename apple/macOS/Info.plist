@@ -44,6 +44,8 @@
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>在你开启共享后连接 iPad，同步文稿、编译结果和批注</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

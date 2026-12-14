@@ -21,6 +21,15 @@ struct MacServices {
     }
 
     static func test() async throws {
+        let uri = "texline://pair?host=127.0.0.1&port=17921&token=fixture%2B1&tls=1"
+        let paired = CompanionProfile.parsePairingURI(uri)
+        try check(paired?.wsURL?.absoluteString == "wss://127.0.0.1:17921/ws" && paired?.token == "fixture+1", "Remote pair URI and TLS")
+        let pdfURI = paired?.pdfURL(path: "/测试 + 1/a+b.pdf")
+        try check(pdfURI?.absoluteString.contains("%2B") == true && pdfURI?.absoluteString.contains("fixture") == false, "Remote plus paths and token-free PDF URLs")
+        for bad in ["texline://pair?host=local&port=0&token=test","texline://pair?host=host%2Fdir&token=t", "texline://pair?host=host"] {
+            try check(CompanionProfile.parsePairingURI(bad) == nil, "reject invalid pairing")
+        }
+        try await RemoteTests.run()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("TeXline 测试 + 1-\(UUID())")
         try fm.copyItem(at: URL(fileURLWithPath: CommandLine.arguments[1]), to: root)

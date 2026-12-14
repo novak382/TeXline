@@ -18,9 +18,8 @@ def build(work, output, tests):
         shutil.copy2(ROOT / name, work)
     for name in ("src", "public"):
         shutil.copytree(ROOT / name, work / name)
-    shutil.copytree(APPLE / "web/src", work / "src", dirs_exist_ok=True)
     mac = work / "apple"
-    for name in ("macOS", "Shared", "tools", "sample"):
+    for name in ("macOS", "Shared", "tools", "sample", "companion", "iPadOS"):
         shutil.copytree(APPLE / name, mac / name)
     shutil.copy2(APPLE / "project.yml", mac)
     run(work, "npm", "ci", "--registry=https://registry.npmjs.org", "--replace-registry-host=always", "--no-audit")

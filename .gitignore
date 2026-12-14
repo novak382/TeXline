@@ -10,3 +10,7 @@ Thumbs.db
 apple/Resources/dist/
 apple/TeXlineApple.xcodeproj/
 apple/build/
+*.xcarchive/
+*.xcuserstate
+*.mobileprovision
+*.p12

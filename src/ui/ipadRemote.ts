@@ -1,3 +1,4 @@
+import { IS_MACOS } from '../bridge/platform';
 import { bridge } from '../bridge/nativeBridge';
 import { createModalShell, qs } from './dom';
 
@@ -20,11 +21,12 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
   const t = (zh: string, english: string) => en ? english : zh;
   const control = (op: string, params = {}) => bridge.invoke<State>('ipad.control', { op, ...params });
   const errors: Record<string, string> = {
-    node: t('请安装 Node.js 24 或将 node.exe 放入程序的 runtime 文件夹', 'Install Node.js 24 or place node.exe in the runtime folder'),
+    access: t('请授权文稿所在的项目文件夹', 'Allow access to the project folder'),
+    node: IS_MACOS ? t('请安装 Node.js 24 或更高版本', 'Install Node.js 24 or later') : t('请安装 Node.js 24 或将 node.exe 放入程序的 runtime 文件夹', 'Install Node.js 24 or place node.exe in the runtime folder'),
     missing: t('缺少联动组件，请检查 apple/companion 目录', 'Check the app’s apple/companion folder'),
     network: t('网络已变化，请在更多选项中选择地址', 'Choose an available address under More Options'),
     file: t('请选择已保存的 TeX 或 PDF 文件', 'Choose a saved TeX or PDF file'),
-    folder: t('请选择独立的项目文件夹，避开盘符根目录和目录联接', 'Use a project folder outside drive roots and junctions'),
+    folder: IS_MACOS ? t('请选择独立的项目文件夹，避开主目录和符号链接', 'Select a project folder outside symlinks and home roots') : t('请选择独立的项目文件夹，避开盘符根目录和目录联接', 'Use a project folder outside drive roots and junctions'),
     port: t('请先停止其他联动会话', 'Stop the other sharing session first'),
     expired: t('配对已失效，请重新扫码', 'Pair again to reconnect'),
     forget: t('未能删除已保存的配对', 'Could not remove pairing'),
@@ -164,7 +166,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
   }
   const unsubscribe = bridge.on('ipad.state', (s: State) => {
     version++;
-    if (s.phase) active(s); else if (s.error) void control('status').then(idleState => idle(idleState));
+    if (s.phase) active(s); else if (s.error) void control('status').then(idleState => idle({ ...idleState, error: s.error }));
   });
   get('qr').onclick = () => {
     if (get('code').hidden) void showCode();
@@ -182,7 +184,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
     const { uri } = await pair();
     if (!uri || !box.isConnected || seq !== generation) return;
     try { await navigator.clipboard.writeText(uri); note(t('配对链接已复制','Pairing link copied')); }
-    catch { link.value = uri; link.hidden = false; link.select(); note(t('按 Ctrl+C 复制链接','Press Ctrl+C to copy')); }
+    catch { link.value = uri; link.hidden = false; link.select(); note(IS_MACOS ? t('按 ⌘C 复制链接','Press ⌘C to copy') : t('按 Ctrl+C 复制链接','Press Ctrl+C to copy')); }
   };
   const status = await control('status');
   if (version || !box.isConnected) return;

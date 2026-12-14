@@ -127,14 +127,14 @@ def main() -> int:
     cpp_rpcs = extract_cpp_rpcs(CPP_MAIN.read_text(encoding="utf-8"))
     swift_rpcs = extract_swift_rpcs(SWIFT_DISPATCHER.read_text(encoding="utf-8"))
 
-    # Local process management belongs to the Win32 editor, never a remote peer.
-    windows_only = {"ipad.control"}
+    # Both local editors may manage a listener. Remote clients never may.
+    local_only = {"ipad.control"}
     server = (APPLE_DIR / "companion" / "server.mjs").read_text(encoding="utf-8")
-    if not windows_only <= cpp_rpcs or windows_only & swift_rpcs or "ipad.control" in server:
-        print("FAIL: unexpected Windows-only process control surface")
+    if not local_only <= cpp_rpcs or not local_only <= swift_rpcs or "ipad.control" in server:
+        print("FAIL: unexpected desktop process control surface")
         return 1
-    print("Windows-only RPCs:", sorted(windows_only))
-    shared = cpp_rpcs - windows_only
+    print("Local-only RPCs:", sorted(local_only))
+    shared = cpp_rpcs
     missing = sorted(shared - swift_rpcs)
     extra = sorted(swift_rpcs - cpp_rpcs)
 
@@ -146,14 +146,6 @@ def main() -> int:
     if missing:
         print(f"FAIL: Missing RPCs in macOS Swift ({len(missing)}): {missing}")
         return 1
-    # These methods were added after the public Windows 2.0.1 snapshot.
-    known = {"tex.readAuxLabels", "window.editorPointToCite", "window.pdfCiteResult"}
-    if not known.issubset(swift_rpcs):
-        print("FAIL: Missing macOS preview methods", sorted(known - swift_rpcs))
-        return 1
-    if extra:
-        print("Additional Mac methods:", extra)
-    extra = sorted(set(extra) - known)
     if extra:
         print(f"FAIL: Extra RPCs in macOS Swift ({len(extra)}): {extra}")
         return 1

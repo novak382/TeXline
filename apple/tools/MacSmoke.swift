@@ -99,6 +99,71 @@ struct MacSmoke {
             }
             throw RpcError.runtime("missing command " + command)
         }
+        // Run the actual packaged Node service over private pipes, on loopback
+        // only. The test target substitutes memory for the user's Keychain.
+        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/node") ||
+           FileManager.default.isExecutableFile(atPath: "/usr/local/bin/node") {
+            try invokeMenu("ipadRemote")
+            try await expect("Mac iPad command opens sharing panel") {
+                try await w.evaluateJavaScript("document.querySelector('#ipr-start')?.disabled === false") as? Bool == true
+            }
+            _ = try await w.evaluateJavaScript("document.querySelector('#ipr-start').click()")
+            try await expect("local companion shows QR after explicit start") {
+                if let code = host.ipadSharing.control(["op": .string("status")])["error"]?.stringValue {
+                    throw RpcError.runtime("companion error: " + code)
+                }
+                return try await w.evaluateJavaScript("document.querySelector('#ipr-code img')?.naturalWidth > 0") as? Bool == true
+            }
+            let query: [String: JSONValue] = ["op": .string("status"), "file": .string(sample.appendingPathComponent("main.tex").path), "host": .string("127.0.0.1")]
+            let uri = host.ipadSharing.control(["op": .string("pair")])["uri"]?.stringValue ?? ""
+            guard host.ipadSharing.control(query)["saved"] == .bool(false),
+                  let token = URLComponents(string: uri)?.queryItems?.first(where: { $0.name == "token" })?.value else {
+                throw RpcError.runtime("premature save or missing pairing")
+            }
+            var request = URLRequest(url: URL(string: "ws://127.0.0.1:17921/ws")!)
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            let peer = URLSession.shared.webSocketTask(with: request)
+            peer.resume()
+            try await peer.send(.string(#"{"id":1,"method":"app.init","params":{}}"#))
+            guard case let .string(reply) = try await peer.receive(), JSONValue.parse(string: reply)?["result"]?["role"] == .string("editor") else {
+                throw RpcError.runtime("bad handshake")
+            }
+            try await expect("paired session dismisses QR and remembers after authentication") {
+                guard host.ipadSharing.control(query)["saved"] == .bool(true) else { return false }
+                return try await w.evaluateJavaScript("!document.querySelector('#ipad-remote')") as? Bool == true
+            }
+            let params: [String: JSONValue] = ["filePath": .string(sample.appendingPathComponent("cycle.tex").path),
+                "engine": .string("pdflatex"), "includeSynctex": .bool(true), "writeBack": .bool(true)]
+            let requestBody = JSONValue.object(["id": .number(2), "method": .string("tex.compile"), "params": .object(params)])
+            try await peer.send(.string(requestBody.toJSONString()))
+            while case let .string(message) = try await peer.receive() {
+                guard let response = JSONValue.parse(string: message), response["id"] == .number(2) else { continue }
+                guard response["result"]?["ok"] == .bool(true) else { throw RpcError.runtime("remote typeset failed") }
+                break
+            }
+            try await expect("managed compile opens the native Mac PDF viewer") {
+                guard host.presentedPDF.hasSuffix("/cycle.pdf"), let pdf = host.pdfSlot, pdf.bridge.isReady else { return false }
+                return try await pdf.webView.evaluateJavaScript("document.querySelector('.pdf-page-wrap canvas')?.width > 0") as? Bool == true
+            }
+            _ = host.closePdfWindow()
+            _ = host.ipadSharing.control(["op": .string("stop")])
+            peer.cancel(with: .goingAway, reason: nil)
+            try await Task.sleep(for: .milliseconds(400))
+            try invokeMenu("ipadRemote")
+            try await expect("quick reconnect reuses only the accepted credential") {
+                host.ipadSharing.control(["op": .string("pair")])["uri"] == .string(uri)
+            }
+            _ = try await w.evaluateJavaScript("document.querySelector('#ipr-stop').click()")
+            try await expect("stop returns to idle") {
+                try await w.evaluateJavaScript("document.querySelector('#ipr-start')?.disabled === false") as? Bool == true
+            }
+            _ = try await w.evaluateJavaScript("document.querySelector('#ipr-forget').click()")
+            try await expect("forget clears local pairing") {
+                host.ipadSharing.control(query)["hasPair"] == .bool(false)
+            }
+            _ = try await w.evaluateJavaScript("document.querySelector('.ipad-remote-dialog [data-close]').click()")
+            try await Task.sleep(for: .milliseconds(300))
+        } else { record("SKIP Mac iPad command requires Node.js 24+") }
         try invokeMenu("engine")
         let menus = editor.bridge.menuPresenter
         try await expect("keyboard opens native engine menu with checked state") {

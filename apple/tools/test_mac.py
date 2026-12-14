@@ -25,7 +25,9 @@ def run(root, mode):
              "-module-cache-path", os.environ.get("SWIFT_MODULECACHE_PATH", str(root / "modules"))]
     if mode == "services":
         files = ["Shared/RpcProtocol.swift", "macOS/FileAndWatchService.swift", "macOS/TexEngineService.swift",
-                 "tools/MacServices.swift"]
+                 "tools/RemoteTests.swift", "iPadOS/RemoteRpcTransport.swift", "tools/MacServices.swift"]
+        (build / "iPadOS").mkdir()
+        shutil.copy2(APPLE / files[-2], build / files[-2])
         binary = root / "MacServices"
         subprocess.run(swift + files + ["-o", binary], cwd=build, check=True)
         subprocess.run([binary, SAMPLE], cwd=root, env=env, check=True, timeout=90)
@@ -34,6 +36,7 @@ def run(root, mode):
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     shutil.copytree(APPLE / "Resources/dist", contents / "Resources/dist")
+    shutil.copytree(APPLE / "companion", contents / "Resources/companion")
     shutil.copytree(SAMPLE, root / "TeXline 测试 + 1")
     main = root / "TeXline 测试 + 1/main.tex"
     main.write_text(main.read_text().replace(r"\end{document}",

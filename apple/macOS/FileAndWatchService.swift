@@ -290,7 +290,7 @@ public final class FileAndWatchService: @unchecked Sendable {
         if let dir = params["defaultDir"]?.stringValue, !dir.isEmpty {
             panel.directoryURL = URL(fileURLWithPath: dir)
         }
-        let exts = params.stringArray("extensions")
+        let exts = params.bool("ipad") ? ["tex", "pdf"] : params.stringArray("extensions")
         if !exts.isEmpty {
             panel.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0.trimmingCharacters(in: CharacterSet(charactersIn: "."))) }
         }
