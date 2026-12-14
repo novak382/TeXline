@@ -69,8 +69,13 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
         sim("install",device,root / "DD/Build/Products/Debug-iphonesimulator/TeXline Remote.app")
         docs = Path(sim("get_app_container",device,BUNDLE,"data"))/"Documents"
         status=docs/"result"
+        # "Code only" is a progress message. Only "Code" is the checkpoint.
+        def reached(label):
+            value = status.read_text() if status.exists() else ""
+            return value == label or value.startswith("FAIL")
+
         def checkpoint(label):
-            wait(lambda: status.exists() and status.read_text().startswith((label,"FAIL")),90)
+            wait(lambda: reached(label),90)
             assert status.read_text()==label, status.read_text()
             if args.screenshot:
                 time.sleep(1.1)
@@ -99,7 +104,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                 status=docs/"result"
                 def expect(label):
                     try:
-                        wait(lambda: status.exists() and status.read_text().startswith((label,"FAIL")),90)
+                        wait(lambda: reached(label),90)
                     except RuntimeError:
                         print("status:",status.read_text() if status.exists() else "no status")
                         if args.screenshot: sim("io",device,"screenshot",args.screenshot.resolve().with_name("failed.png"))

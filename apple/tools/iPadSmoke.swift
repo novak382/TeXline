@@ -168,6 +168,8 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("document.querySelector('[data-pad=read]').click()")
             try await wait("Read", "document.querySelector('#editor-pane').offsetWidth===0 && document.querySelector('#embedded-pdf-pane').offsetWidth>innerWidth*0.9")
             guard AppleAppearance.current == .system, PadPaper.current == .white else { throw RpcError.runtime("iPad defaults") }
+            // Let the code-to-reader transition finish before testing a separate appearance change.
+            try await Task.sleep(for: .milliseconds(1500))
             // Confirm the very same page and viewport survive a system appearance change.
             _ = try await web.evaluateJavaScript("""
                 (() => {
