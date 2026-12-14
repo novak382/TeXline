@@ -1,5 +1,12 @@
 # 最近版本与验证基线
 
+## 2026-12-15 · Apple 2.0.1 直发预览 10 与 iOS 候选 9
+
+- [直发构建说明](../apple/DIRECT.md) · 基于 89a00c7，保留沙盒 Release、共享前端、根目录个人研究许可和旧版下载
+- Mac 直发应用和独立运行时均为 arm64 + x86_64，临时签名，Hardened Runtime，无 JIT 例外。DMG 校验、图标位置、应用程序链接、复制件签名、ZIP 内容一致性通过。Gatekeeper 拒绝，无公证票据
+- 隔离 AppKit 双窗口验证 MacTeX、正反向定位、正文双击、灯箱、指向引用、专注、助手样例接受和拒绝、自定义编译及本机联动。沙盒和常规测试通过。SSH 仅检查路径和拒绝无效端口
+- 共享前端构建、98 个 RPC 名称、Apple 双归档、Companion 19 项、独立 iPad 和 iPhone 18.1 模拟器通过。iOS 归档未签名，未提交 TestFlight。真实扫码、实体笔、独立新用户及 Tailscale Serve 仍待测试
+
 ## 2026-12-15 · Windows 2.0.1 安装版
 
 - Windows 统一发布 TeXline-2.0.1-Setup-x64.exe，48,621,429 字节，SHA-256 为 21E68393D681042488798F39C1A51739831DDCF063B8BE682EAF4E2F67DF52D3。内含 Node.js 24.24.0、12 段离线引导与许可文件。历史 ZIP 仅作旧版本存档。

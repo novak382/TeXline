@@ -46,13 +46,15 @@ TeXline queues a local checkpoint after 750 ms of inactivity or about every thre
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-The Windows installer includes the Quick Connect runtime. On Mac build 9, install Node.js 24 or later. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
+The Windows installer and [Mac direct preview 10](apple/DIRECT.md) include the Quick Connect runtime. On Mac build 9, install Node.js 24 or later. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
 
 Use a dedicated project folder on a trusted LAN. The default connection is unencrypted. Pairing credentials allow reading, writing and compiling files in the shared folder. Keep the QR code and pairing link private.
 
 [Setup and screenshots](apple/README.md#mobile) · [Pairing guide in Chinese](docs/IPAD_REMOTE.md)
 
 ## macOS preview
+
+[Build 10 DMG and verification](apple/DIRECT.md) · Drag to Applications. Includes the iOS pairing runtime. This ad hoc preview has no Apple notarization and was rejected by Gatekeeper during testing.
 
 Build 9 includes six [Mac walkthroughs](apple/macOS/Onboarding) in English and Chinese. Press ⌘K and search for **Get Started**. This build also fixes saving suggested edits for review.
 
