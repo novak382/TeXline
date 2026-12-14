@@ -67,37 +67,45 @@
 
       <section class="doc-section" id="mac">
         <div data-lang-block="en">
-          <h2>macOS 14+ · Preview build 9</h2>
-          <p><a href="/downloads/TeXline-2.0.1-9-macOS-Universal.zip" download>Download the universal ZIP</a> (15.04 MB) for Apple silicon and Intel. Install MacTeX to compile locally. Press ⌘K and search for <strong>Get Started</strong> to see the six offline demos.</p>
-          <p>This <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9">preview</a> uses an ad hoc signature and has not been notarized. macOS may block the first launch. Verify the ZIP before opening it.</p>
+          <h2>macOS 14+ · Preview build 10</h2>
+          <p><a href="/downloads/TeXline-2.0.1-macOS-10-Preview.dmg" download>Download DMG · 104.00 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.10">GitHub release</a></p>
+          <p>For Apple silicon and Intel. This preview has an ad hoc signature and is not notarized. Gatekeeper blocked it in testing. If macOS can’t verify TeXline on first launch and you trust the download, go to System Settings → Privacy &amp; Security → Open Anyway. You can also <a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/DIRECT.md">build from source</a>.</p>
+          <p>Verify the DMG, open it and drag TeXline to Applications. Install MacTeX for local typesetting. This build supports local CLI assistants, custom commands and SSH compilation. Quick Connect includes its own Node.js runtime.</p>
         </div>
         <div data-lang-block="zh" hidden>
-          <h2>macOS 14+ · 预览版构建 9</h2>
-          <p><a href="/downloads/TeXline-2.0.1-9-macOS-Universal.zip" download>下载通用包</a>（15.04 MB），支持 Apple 芯片和 Intel，安装 MacTeX 后可在本地编译，按 ⌘K 搜索「入门指南」查看六组离线演示</p>
-          <p><a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9">此预览版</a>使用临时签名，尚未通过 Apple 公证，macOS 可能阻止首次启动，请先校验 ZIP</p>
+          <h2>macOS 14+ · 预览版构建 10</h2>
+          <p><a href="/downloads/TeXline-2.0.1-macOS-10-Preview.dmg" download>下载 DMG · 104.00 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.10">GitHub 版本说明</a></p>
+          <p>支持 Apple 芯片和 Intel。此预览版使用临时签名，未经 Apple 公证，测试时被 Gatekeeper 拦截。首次打开若提示无法验证 TeXline，确认来源可信后，前往「系统设置 → 隐私与安全性 → 仍要打开」。也可<a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/DIRECT.md">从源码构建</a></p>
+          <p>核对校验值后打开镜像，将 TeXline 拖到「应用程序」。本地排版需安装 MacTeX。此版本支持本地命令行 AI 助手、自定义命令和 SSH 远程编译，已内置快捷联动所需的 Node.js</p>
         </div>
-        <div class="code-block">shasum -a 256 TeXline-2.0.1-9-macOS-Universal.zip</div>
-        <p>SHA-256 <code>9EDE4620DC1592CA8BBC96D9BBCC03B21CA751C5859796FCF5DE5607E1FB9193</code></p>
+        <div class="code-block">shasum -a 256 TeXline-2.0.1-macOS-10-Preview.dmg</div>
+        <p>DMG · SHA-256<br><code>59CF57F2404129C183D875390250322A1A5768AB4091963F194800018044D581</code></p>
       </section>
 
       <section class="doc-section" id="mobile">
         <div data-lang-block="en">
-          <h2>iOS · TeXline Remote 8</h2>
+          <h2>iOS · TeXline Remote build 9</h2>
           <p>Beta · Not yet on the App Store</p>
-          <p><a href="https://github.com/novak382/TeXline/blob/ios-v2.0.1-build.8/apple/README.md#mobile">Build from source in Xcode</a> on a Mac. Select <code>TeXlineiPad</code>, a device running iPadOS 17 or later and your signing team.</p>
+          <p><a href="/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip" download>Download Xcode source · 33.66 MB</a> · <a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/README.md#mobile">Build guide</a></p>
+          <p>Requires iPadOS 17 or later. On a Mac with Xcode, XcodeGen, Python 3 and Node.js 24, extract the source ZIP. Run these commands in the <code>TeXline-Remote-9</code> folder.</p>
         </div>
         <div data-lang-block="zh" hidden>
-          <h2>iOS · TeXline Remote 构建 8</h2>
+          <h2>iOS · TeXline Remote 构建 9</h2>
           <p>测试版，尚未上架 App Store</p>
-          <p>在 Mac 上按<a href="https://github.com/novak382/TeXline/blob/ios-v2.0.1-build.8/apple/README.md#mobile">构建说明</a>操作，在 Xcode 中选择 <code>TeXlineiPad</code> 方案、运行 iPadOS 17 或更高版本的设备和自己的签名团队</p>
+          <p><a href="/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip" download>下载 Xcode 源码 · 33.66 MB</a> · <a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/README.md#mobile">构建说明</a></p>
+          <p>需要 iPadOS 17 或更高版本。请在 Mac 上安装 Xcode、XcodeGen、Python 3 和 Node.js 24，解压源码后进入 <code>TeXline-Remote-9</code> 文件夹，依次运行以下命令</p>
         </div>
+        <div class="code-block">npm ci<br>npm run build<br>python3 apple/tools/sync_dist_to_apple.py<br>(cd apple &amp;&amp; xcodegen generate)<br>open apple/TeXlineApple.xcodeproj</div>
+        <p data-lang-block="en">Select the <code>TeXlineiPad</code> scheme, your device and your signing team in Xcode, then choose Run.</p>
+        <p data-lang-block="zh" hidden>在 Xcode 中选择 <code>TeXlineiPad</code> 方案、目标设备和自己的签名团队，然后点「运行」</p>
+        <p>ZIP · SHA-256<br><code>C117B686BE5570DD550941698B1C85026F19CE3798415112A52EC3A3397A6768</code></p>
       </section>
 
       <section class="doc-section" id="pairing">
         <div data-lang-block="en">
           <h2>Pair TeXline Remote on iOS</h2>
           <ol>
-            <li>Connect both devices to the same trusted Wi-Fi. Windows is ready to pair. On Mac build 9, install Node.js 24 or later.</li>
+            <li>Connect both devices to the same trusted Wi-Fi. Quick Connect is included with the Windows installer and Mac build 10.</li>
             <li>Open a saved TeX file in a dedicated folder. Press <strong>Ctrl+Alt+I</strong> on Windows or <strong>⌘⌥I</strong> on Mac and choose <strong>Pair &amp; Remember</strong>.</li>
             <li>Scan the QR code in TeXline Remote and confirm the host address. Sharing allows reading, editing and compiling in this folder. The LAN connection is unencrypted. Keep the code private and stop sharing when done. If campus Wi-Fi isolates devices, use a private network that permits peer connections.</li>
           </ol>
@@ -106,7 +114,7 @@
         <div data-lang-block="zh" hidden>
           <h2>连接 iOS 设备</h2>
           <ol>
-            <li>两台设备连接同一可信 Wi-Fi。Windows 安装后可直接配对，Mac 构建 9 需另装 Node.js 24 或更高版本</li>
+            <li>两台设备连接同一可信 Wi-Fi。Windows 安装版与 Mac 构建 10 均可直接配对，无需另装 Node.js</li>
             <li>打开独立项目文件夹中已保存的主文稿，Windows 按 <strong>Ctrl+Alt+I</strong>，Mac 按 <strong>⌘⌥I</strong>，选择「配对并记住」</li>
             <li>用 TeXline Remote 扫码并核对主机地址，共享允许读写和编译项目文件，局域网连接未加密，请保管好二维码，用完停止共享。若校园网隔离设备，请改用允许设备互访的私人网络</li>
           </ol>
