@@ -13,7 +13,7 @@ APPLE = Path(__file__).resolve().parents[1]
 SAMPLE = APPLE / "sample"
 
 
-def run(root, mode):
+def run(root, mode, cache=None):
     build = root / "source"
     for sub in ("Shared", "macOS", "tools"):
         shutil.copytree(APPLE / sub, build / sub)
@@ -50,11 +50,19 @@ def run(root, mode):
     if mode == "sandbox":
         shutil.copytree(main.parent, contents / "Resources/Sample")
         swift += ["-D", "TEXLINE_STORE"]
+    if mode == "direct":
+        from direct_runtime import install
+        swift += ["-D", "TEXLINE_DIRECT"]
+        install(contents, cache)
     subprocess.run(swift + ["-D", "TEXLINE_SMOKE", *files, "tools/MacSmoke.swift", "-o", binary],
                    cwd=build, check=True)
     if mode == "sandbox":
         subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", build / "macOS/TeXlineStore.entitlements", app], check=True)
         subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+    if mode == "direct":
+        from direct_runtime import sign
+        sign(app, entitlements=build / "macOS/TeXlineMac.entitlements")
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     if mode == "bundle":
         print(app)
         return
@@ -67,10 +75,13 @@ def run(root, mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["services", "smoke", "sandbox", "bundle"], default="services", nargs="?")
+    parser.add_argument("mode", choices=["services", "smoke", "sandbox", "direct", "bundle"], default="services", nargs="?")
+    parser.add_argument("--runtime-cache", type=Path)
     args = parser.parse_args()
+    if args.mode == "direct" and not args.runtime_cache:
+        parser.error("direct requires --runtime-cache")
     if args.mode == "bundle":
         run(Path(tempfile.mkdtemp(prefix="texline-webkit-")), args.mode)
     else:
         with tempfile.TemporaryDirectory(prefix="texline-mac-") as directory:
-            run(Path(directory), args.mode)
+            run(Path(directory).resolve(), args.mode, args.runtime_cache)

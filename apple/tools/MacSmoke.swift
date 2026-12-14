@@ -106,6 +106,34 @@ struct MacSmoke {
             "expectedSha256": .string("__ABSENT__"), "content": .string(#"{"v":1,"suggestions":[]}"#)
         ]
         let service = host.agentService
+        #if TEXLINE_DIRECT
+        let tool = reviewDir.appendingPathComponent("codex")
+        let fixture = #"""
+        #!/bin/sh
+        [ "$1" = exec ] || exit 1
+        /usr/bin/grep -q "A small calculation" || exit 2
+        echo diagnostic >&2
+        printf '%s\n' '```texline-edits' '{"edits":[{"old":"A small calculation","replacement":"A compact calculation"},{"old":"is synthetic","replacement":"is modified"}]}' '```'
+        """#
+        try fixture.write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        _ = host.texService.setBinDir(params: ["binDir": .string(reviewDir.path)])
+        guard host.texService.resolveExecutable("codex") == tool.path else { throw RpcError.runtime("unisolated CLI") }
+        try #"\documentclass{article}\begin{document}Sample\end{document}"#.write(
+            to: reviewDir.appendingPathComponent("custom.tex"), atomically: true, encoding: .utf8)
+        let custom = await service.runCustomCommand(params: ["executable": .string("pdflatex"),
+            "args": .array([.string("-no-shell-escape"), .string("-interaction=batchmode"), .string("custom.tex")]),
+            "workDir": .string(reviewDir.path)])
+        guard custom["ok"] == .bool(true), custom["stdoutUtf8Valid"] == .bool(true),
+              FileManager.default.fileExists(atPath: reviewDir.appendingPathComponent("custom.pdf").path) else {
+            throw RpcError.runtime("custom build failed")
+        }
+        record("PASS custom command in isolated workDir")
+        let invalid = await host.texService.remoteTest(params: ["host": .string("localhost"), "port": .number(0)])
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/ssh"),
+              invalid["ok"] == .bool(false) else { throw RpcError.runtime("SSH path or validation") }
+        record("PASS SSH executable and invalid port rejection without a connection")
+        #endif
         let saved = service.collabWriteJson(params: ledger)
         let loaded = service.collabReadJson(params: ledger)
         guard saved["ok"] == .bool(true), saved["sha256"] != nil, saved["sha256"] == loaded["sha256"],
@@ -163,7 +191,8 @@ struct MacSmoke {
 
         // Run the actual packaged Node service over private pipes, on loopback
         // only. The test target substitutes memory for the user's Keychain.
-        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/node") ||
+        if FileManager.default.isExecutableFile(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TeXlineRuntime").path) ||
+           FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/node") ||
            FileManager.default.isExecutableFile(atPath: "/usr/local/bin/node") {
             try invokeMenu("ipadRemote")
             try await expect("Mac iPad command opens sharing panel") {
@@ -290,6 +319,9 @@ struct MacSmoke {
         try await expect("PDF.js canvas and text layer") {
             try await pdf.evaluateJavaScript("document.querySelector('.pdf-page-wrap canvas')?.width > 0 && document.querySelectorAll('.pdf-text-layer span').length > 0") as? Bool == true
         }
+        try await expect("local main PDF rendered before navigation") {
+            try await pdf.evaluateJavaScript("document.body.innerText.includes('small calculation')") as? Bool == true
+        }
         let modeMenu = NSApp.mainMenu?.items.compactMap(\.submenu)
             .first(where: { $0.title == "显示" })?.item(withTitle: "界面外观")?.submenu
         guard let modeMenu else { throw RpcError.runtime("appearance menu missing") }
@@ -336,6 +368,18 @@ struct MacSmoke {
             try await w.evaluateJavaScript("testEvents.includes('editor.inverseSync')") as? Bool == true
         }
         try await Task.sleep(for: .milliseconds(850))
+        _ = try await pdf.evaluateJavaScript("""
+            (()=>{const el=document.querySelector('.pdf-text-layer span'),r=el.getBoundingClientRect();
+            el.dispatchEvent(new MouseEvent('dblclick',{clientX:r.x+r.width/2,clientY:r.y+r.height/2,bubbles:true,cancelable:true}))})()
+            """)
+        try await expect("double click PDF body returns to editor") {
+            try await w.evaluateJavaScript("testEvents.filter(x=>x==='editor.inverseSync').length>=2") as? Bool == true
+        }
+        _ = try await pdf.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'r',metaKey:true,altKey:true}))")
+        try await expect("standalone PDF point to cite armed") {
+            try await pdf.evaluateJavaScript("!!document.querySelector('.is-cite .pdf-lt-action')") as? Bool == true
+        }
+        _ = try await pdf.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
         for slot in [editor,host.pdfSlot].compactMap({$0}) {
             _ = await host.debugCapturePng(from: slot.bridge, params: ["path": .string(root.appendingPathComponent(slot.role + ".png").path)])
         }
@@ -410,16 +454,62 @@ struct MacSmoke {
         try await expect("smart zoom returns to fit width") {
             try await pdf.evaluateJavaScript("beforeZoom === document.getElementById('pdf-zoom-label').textContent") as? Bool == true
         }
-        let focusKey = "window.__texlineCommand('focus')"
-        _ = try await w.evaluateJavaScript(focusKey)
+        try invokeMenu("focus")
         try await expect("focus hides native and web controls") {
             guard editor.window.standardWindowButton(.closeButton)?.isHidden == true else { return false }
             return try await w.evaluateJavaScript("document.getElementById('shell').classList.contains('focus-mode') && !document.querySelector('#chrome-top').getClientRects().length") as? Bool == true
         }
-        _ = try await w.evaluateJavaScript(focusKey)
+        try invokeMenu("focus")
         try await expect("restore native controls") {
             editor.window.standardWindowButton(.closeButton)?.isHidden == false
         }
+        #if TEXLINE_DIRECT
+        _ = try await w.evaluateJavaScript("document.querySelector('#status-agent-btn').click()")
+        try await expect("assistant drawer") {
+            try await w.evaluateJavaScript("!!document.querySelector('#ag-prompt-in')") as? Bool == true
+        }
+        _ = try await w.evaluateJavaScript("""
+            (()=>{let t=document.querySelector('#ag-prompt-in');t.value='Review this example';
+            t.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#ag-send').click()})()
+            """)
+        try await expect("local CLI fixture returned verified edits") {
+            try await w.evaluateJavaScript("!!document.querySelector('[data-apply-entry]')") as? Bool == true
+        }
+        _ = try await w.evaluateJavaScript("document.querySelector('[data-apply-entry]').click()")
+        try await expect("two pending AI suggestions") {
+            try await w.evaluateJavaScript("document.querySelectorAll('[data-cact=accept]').length===2") as? Bool == true
+        }
+        _ = try await w.evaluateJavaScript("document.querySelector('[data-cact=reject]').click()")
+        try await expect("reject AI suggestion preserves text") {
+            try await w.evaluateJavaScript("document.querySelectorAll('[data-cact=accept]').length===1 && document.querySelector('.cm-content').innerText.includes('small calculation') && document.querySelector('.cm-content').innerText.includes('is synthetic')") as? Bool == true
+        }
+        _ = try await w.evaluateJavaScript("document.querySelector('[data-cact=accept]').click()")
+        try await expect("accept AI suggestion applies exactly one edit") {
+            try await w.evaluateJavaScript("!document.querySelector('[data-cact=accept]') && /compact calculation/.test(document.querySelector('.cm-content').innerText)!==/is modified/.test(document.querySelector('.cm-content').innerText)") as? Bool == true
+        }
+        try invokeMenu("s")
+        try await Task.sleep(for: .milliseconds(500))
+        try invokeMenu("compile")
+        try await expect("updated main PDF after accepting revision") {
+            try await pdf.evaluateJavaScript("/compact calculation|is modified/.test(document.body.innerText)") as? Bool == true
+        }
+        try await Task.sleep(for: .milliseconds(800))
+        try invokeMenu("compile")
+        try await Task.sleep(for: .seconds(3))
+        try await expect("light table compares actual builds") {
+            try await pdf.evaluateJavaScript("(()=>{if(!document.querySelector('.pdf-lt-seg'))window.dispatchEvent(new KeyboardEvent('keydown',{key:'B',shiftKey:true}));return !!document.querySelector('.pdf-lt-seg')})()") as? Bool == true
+        }
+        _ = try await pdf.evaluateJavaScript("document.querySelector('.pdf-lt-exit').click()")
+        _ = try await pdf.evaluateJavaScript("""
+            (()=>{const el=[...document.querySelectorAll('.pdf-text-layer span')].find(s=>s.textContent.includes('(1)')) || [...document.querySelectorAll('.pdf-text-layer span')].find(s=>s.textContent.trim()==='j');
+            const r=el.getBoundingClientRect();
+            el.dispatchEvent(new MouseEvent('click',{metaKey:true,shiftKey:true,clientX:r.x+r.width/2,clientY:r.y+r.height/2,bubbles:true,cancelable:true}))})()
+            """)
+        try await expect("point to cite resolves equation in source") {
+            try await pdf.evaluateJavaScript("(()=>{document.querySelector('.pdf-cite-picker-item')?.click();return !!document.querySelector('.pdf-cite-toast-code')})()") as? Bool == true
+        }
+        try invokeMenu("s")
+        #endif
         host.emitToEditor(event: "app.openFile", data: .object(["path": .string(sample.appendingPathComponent("part.tex").path)]))
         try await expect("open second source tab") {
             try await w.evaluateJavaScript("document.getElementById('file-name').innerText.includes('part.tex')") as? Bool == true
