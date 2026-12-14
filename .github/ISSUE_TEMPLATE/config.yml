@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions / 使用交流与问答
+    url: https://github.com/novak382/TeXline/discussions
+    about: Ask usage questions, share LaTeX workflows, or discuss ideas / 提问、分享写作流与日常讨论
+  - name: Website & Checksums / 官网与校验
+    url: https://texline.dev/release.html
+    about: Latest downloads, SHA-256 hashes, and pairing instructions / 最新下载、哈希校验与配对说明

@@ -1,0 +1,28 @@
+name: Feature or workflow idea / 功能与体验建议
+description: Suggest an improvement for academic writing, PDF review, or cross-device workflow / 提出论文写作、PDF 审阅或跨端联动建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Writing or review pain point / 你在写论文时遇到的具体痛点
+      placeholder: Describe the concrete scenario in your LaTeX workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested behavior / 期望的交互方式
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Primary platform / 主要使用平台
+      options:
+        - Windows
+        - macOS
+        - iPad / iPhone
+        - All platforms / 全部平台
+    validations:
+      required: true

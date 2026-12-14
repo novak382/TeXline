@@ -1,0 +1,49 @@
+name: Bug report / 问题反馈
+description: Report a bug in TeXline (Windows, macOS, or iOS Remote) / 反馈 TeXline 桌面端或移动端问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please reproduce with a minimal public sample file. **Do not upload private manuscripts, API keys, pairing QR codes, pairing links, or personal file paths.**
+        请尽量用公开小样稿复现。**请勿上传私人论文原稿、API 密钥、配对二维码、配对链接或个人路径。**
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 平台
+      options:
+        - Windows 10 / 11 (x64)
+        - macOS 14+ (Apple silicon)
+        - macOS 14+ (Intel)
+        - iPadOS 17+ (TeXline Remote)
+        - iOS 17+ (TeXline Remote)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: TeXline version / 版本与构建号
+      placeholder: "e.g. Windows Setup 2.0.1 / macOS build 10 / iOS Remote build 9"
+    validations:
+      required: true
+  - type: input
+    id: tex_dist
+    attributes:
+      label: TeX distribution / TeX 发行版（如涉及编译）
+      placeholder: "e.g. TeX Live 2025 / MacTeX 2025 / MiKTeX"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. Open ...
+        2. Run / click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior / 预期与实际结果
+    validations:
+      required: true

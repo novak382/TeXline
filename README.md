@@ -1,10 +1,10 @@
 # TeXline
 
-[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS source · 33.66 MB](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup) · [简体中文](README.zh-CN.md)
+[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote (Xcode preview)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
 
-TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
+TeXline is a native, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
 
-[![Try reviewing an AI edit in TeXline](website/assets/texline-review.png)](https://texline.dev/?lang=en)
+[![Try reviewing an AI edit in TeXline](docs/media/texline-review-en.png)](https://texline.dev/?lang=en)
 
 ## Review a revision
 
@@ -16,78 +16,62 @@ The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, o
 
 ## From the PDF back to the source
 
-In the Windows edition, compile twice and focus the PDF. Press **Shift+B** to overlay the two builds. Red marks the previous version and blue marks the new one. Switch to Split to compare the layout on either side of a divider.
+Compile twice and focus the PDF, then press **Shift+B** to overlay the two builds — red marks the previous version and blue marks the new one. Switch to **Split** to compare pagination and layout on either side of a curtain.
 
-Double-click text in the PDF to return to the corresponding source through SyncTeX. To cite a labeled equation, leave the insertion point in the source and **Ctrl+Shift-click** the equation. TeXline inserts a reference such as `\eqref{eq:orbit}`. **Ctrl+Alt+R** also arms Point to Cite.
+Double-click text in the PDF to jump back to the matching source line via SyncTeX. To cite a labeled equation, leave the cursor in your source and **Ctrl+Shift-click** the equation in the PDF to insert `\eqref{...}` (or press **Ctrl+Alt+R** to arm Point to Cite).
 
 ## Writing and typesetting
 
 - Hover over `\eqref` to check the equation without leaving the proof.
-- Put the PDF on a second monitor, or keep it next to the source in one window. Press `F11` to hide the controls.
-- Paste a spreadsheet into a LaTeX table, arrange figures, or reorder Beamer slides.
-- Before submission, compare the draft with an earlier file or Git revision using `latexdiff`.
+- Keep source and PDF in separate windows across two monitors, or side by side in one window. Press `F11` (or `⇧⌘F` on Mac) for Focus mode.
+- Paste a spreadsheet into a LaTeX table, arrange multi-figure layouts, or reorder Beamer slides.
+- Compare a draft against an earlier file or Git revision using `latexdiff`.
 
 <details>
 <summary>See the source and PDF side by side</summary>
 
-![TeXline showing the LaTeX source and compiled PDF of a paper](website/assets/media/theme_light-classic_en.webp)
+![TeXline showing the LaTeX source and compiled PDF of a paper](docs/media/theme_light-classic_en.webp)
 
 </details>
 
-## Recover a draft
+## Write and annotate on iPad & iPhone
 
-If TeXline closes unexpectedly, start it again from the same folder and choose **Open copies**. Each draft opens in a separate unsaved tab. Check it against the original before saving.
-
-TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the Windows profile (`%LOCALAPPDATA%\TeXline\User Data`). Keep that folder private.
-
-## Pair TeXline Remote on iOS
-
-[Build TeXline Remote 9 in Xcode](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) for iPadOS and iOS 17 or later. On iPad, edit the source and compile on your computer, or use Apple Pencil to mark up the PDF and send back a separate copy. On iPhone, read and annotate local or paired PDFs.
+Pair your computer with [TeXline Remote (build 9)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) over a trusted local Wi-Fi network. On iPad, edit the `.tex` source and compile on your computer, or mark up the PDF with Apple Pencil and send back a separate `*-review-*.pdf` copy. On iPhone, read and annotate local or paired PDFs.
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-Both the Windows installer and [Mac preview build 10](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.10) bundle the Quick Connect runtime — no separate Node.js installation is needed. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad or iPhone.
+Both the Windows installer and macOS build 10 DMG bundle the Quick Connect runtime — no separate Node.js installation is required. Open a saved document, press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac, choose **Pair & Remember**, and scan the QR code.
 
-Use a dedicated project folder on a trusted LAN. The default connection is unencrypted. Pairing credentials allow reading, writing and compiling files in the shared folder. Keep the QR code and pairing link private.
+Use a dedicated project folder on a trusted LAN. The default connection is unencrypted, and pairing credentials allow reading, writing and compiling files in the shared folder. Keep QR codes and pairing links private.
 
-[iOS source release and SHA-256](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Setup and screenshots](apple/README.md#mobile) · [Pairing guide in Chinese](docs/IPAD_REMOTE.md)
+[iOS Remote release & SHA-256](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Pairing guide (Chinese)](docs/IPAD_REMOTE.md)
 
-## macOS preview
+## Download & verify
 
-Build 10 ships as a drag-to-Applications DMG with the Quick Connect runtime (`Node.js 24.24.0`), six bilingual [Mac walkthroughs](apple/macOS/Onboarding) (press **⌘K** and search for **Get Started**), local CLI assistants, custom commands and SSH compilation.
+### Windows (10 / 11 x64)
 
-[DMG preview · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.10) · [Build direct DMG](apple/DIRECT.md) · [Sandboxed build notes](apple/README.md)
-
-Requires macOS 14 or later on Apple silicon or Intel. Install [MacTeX](https://tug.org/mactex/) for local typesetting. The preview is ad hoc signed and has not been notarized by Apple; if macOS blocks first launch, open **System Settings → Privacy & Security → Open Anyway**, or build from source.
-
-## Run TeXline on Windows
-
-1. Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Runtime. To compile a document, install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/).
-2. Download the [Windows installer](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) (48.62 MB). The installer is unsigned. Compare its hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/SHA256SUMS) using the command below.
-3. Close TeXline, run the EXE and launch TeXline from the Start menu. Quick Connect and 12 offline demos are included. No administrator privileges are required.
-
-Run the installer again to update. Uninstalling through Windows Settings keeps your user profile. Earlier portable copies keep their own drafts and preferences. Save any unfinished work in the old copy first.
+1. Requires Microsoft Edge WebView2 Runtime, plus [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/) for local compilation.
+2. Download [TeXline-2.0.1-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) (`48.62 MB`) and verify its hash against [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/SHA256SUMS).
+3. Run the per-user installer (no administrator privileges needed) and launch TeXline from the Start menu. Quick Connect and 12 offline walkthroughs are included.
 
 ```powershell
 Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
 ```
 
-## Build for Windows from source
+### macOS (14+ · Apple silicon & Intel)
 
-The frontend uses TypeScript, CodeMirror 6, KaTeX and PDF.js. The C++20 host uses Win32 and WebView2. On Windows, install [NSIS 3](https://nsis.sourceforge.io/Download), Node.js, Python 3.9+ and WSL with an `Ubuntu-24.04` distribution. The build script expects MXE's `x86_64-w64-mingw32.static` toolchain under `/usr/lib/mxe/usr/bin`.
+1. Requires [MacTeX](https://tug.org/mactex/) for local typesetting.
+2. Download [TeXline-2.0.1-macOS-10-Preview.dmg](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) (`104.00 MB`) and verify its hash against [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/SHA256SUMS).
+3. Drag TeXline to **Applications**. Includes Quick Connect (`Node.js 24.24.0`), six bilingual walkthroughs (`⌘K`), local CLI assistants, custom commands and SSH compilation.
 
-```powershell
-npm ci
-npm run build
-python build_native.py
-curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip
-python tools/package_windows.py --node-zip release/node-win-x64.zip
-```
+> **First launch note**: Windows and macOS preview binaries are currently unsigned / ad hoc signed (not Apple notarized). On macOS, if Gatekeeper blocks the first launch, open **System Settings → Privacy & Security → Open Anyway**.
 
-Run `release/TeXline-v2.exe` to test the build. The last command writes the installer and its SHA-256 checksum to `release/packages/2.0.1/`. To keep earlier packages, pass a fresh output directory as an argument.
+## Recovery, support & repository scope
 
-[Report a bug](https://github.com/novak382/TeXline/issues) · [Build and verification notes](docs/BASELINE.md)
+- **Draft recovery**: After an unexpected exit, reopen TeXline and choose **Open copies** to inspect local checkpoints before saving.
+- **Public portal**: This repository hosts official TeXline releases, user guides, issue tracking and discussions. Application source development is maintained privately.
+- **Links**: [Support & privacy](docs/SUPPORT.md) · [Report a bug](https://github.com/novak382/TeXline/issues) · [Discussions](https://github.com/novak382/TeXline/discussions) · [Release checksums](https://texline.dev/release.html)
 
 ## License
 
-Individuals may inspect, build, run and modify TeXline locally for personal, non-commercial research, study and evaluation. Redistribution, app store submission and commercial use require separate permission. Your manuscripts and research results remain yours. See [LICENSE](LICENSE) for the terms and exceptions. Third-party components retain their own licenses.
+TeXline is provided under the [TeXline Personal Research License v1.0](LICENSE) for personal, non-commercial research, study and evaluation. Redistribution, app store submission and commercial use require separate written permission. Your manuscripts and research results remain yours.
