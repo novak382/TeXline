@@ -1578,6 +1578,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     g_app.exeDir = fs::path(modPath).parent_path().wstring();
     g_app.distDir = (fs::path(g_app.exeDir) / L"dist").wstring();
     g_app.userDataDir = (fs::path(g_app.exeDir) / L".webview2-data").wstring();
+    // Keep installed profiles outside the files owned by the uninstaller.
+    std::error_code markerError;
+    wchar_t localAppData[MAX_PATH]{};
+    if (fs::is_regular_file(fs::path(g_app.exeDir) / L".texline-installed", markerError) &&
+        SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localAppData))) {
+        g_app.userDataDir = (fs::path(localAppData) / L"TeXline" / L"User Data").wstring();
+    }
 
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {

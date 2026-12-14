@@ -1,10 +1,12 @@
-"""Package the Windows editor and the self-contained Quick Connect edition."""
+"""Build the single per-user Windows setup executable with NSIS 3."""
 
 import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZipFile
+import subprocess
+from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,46 +47,54 @@ def collect_files() -> dict[str, bytes]:
         for ext in (".mp4", "_poster.webp"):
             if not files.get(stem + ext):
                 raise ValueError(f"Missing onboarding asset {stem + ext}")
-    if files["dist/index.html"].count(b"<html ") != 1 or not any(
-        b"dataset.onboarding" in data for name, data in files.items() if name.endswith(".js")
-    ):
-        raise ValueError("Rebuild the frontend and native host before packaging")
+    files[".texline-installed"] = (VERSION + "\n").encode("ascii")
     return files
 
 
-def package(output: Path, node_zip: Path) -> None:
-    embedded = runtime(node_zip)
+def package(output: Path, node_zip: Path, makensis: str) -> None:
     files = collect_files()
+    files.update(runtime(node_zip))
+    output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    checksums = []
-    for full in (False, True):
-        suffix = "-Full" if full else ""
-        path = output / f"TeXline-{VERSION}-Portable-x64{suffix}.zip"
-        with ZipFile(path, "x", compression=ZIP_DEFLATED, compresslevel=9) as archive:
-            for name, data in files.items():
-                if not full:
-                    if name.startswith("dist/onboarding/demo_") and name.endswith(".mp4"):
-                        continue
-                    if name == "dist/index.html":
-                        data = data.replace(b"<html ", b'<html data-onboarding="posters" ', 1)
-                archive.writestr(name, data)
-            if full:
-                for name, data in embedded.items():
-                    archive.writestr(name, data)
-        with ZipFile(path) as archive:
-            if bad := archive.testzip():
-                raise ValueError(f"Failed CRC check for {bad}")
-            print(path.name, path.stat().st_size, "bytes compressed,",
-                  sum(entry.file_size for entry in archive.infolist()), "bytes extracted,",
-                  len(archive.namelist()), "files")
-        checksums.append(f"{sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
-    with (output / "SHA256SUMS").open("x", encoding="ascii", newline="\n") as sums:
-        sums.writelines(checksums)
+    target = output / f"TeXline-{VERSION}-Setup-x64.exe"
+    sums = output / "SHA256SUMS"
+    if target.exists() or sums.exists():
+        raise FileExistsError("Choose a new output directory")
+    with TemporaryDirectory(prefix="texline-setup-") as directory:
+        stage = Path(directory)
+        payload = stage / "app"
+        cleanup = []
+        folders = set()
+        for key, data in files.items():
+            rel = Path(key)
+            if rel.is_absolute() or rel.drive or ".." in rel.parts or any(c in key for c in '$*?":'):
+                raise ValueError(f"Invalid setup input: {key}")
+            dest = payload / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            cleanup.append(f'Delete "$INSTDIR\\{rel}"')
+            folders.update(str(parent) for parent in rel.parents if parent != Path("."))
+        for folder in sorted(folders, key=len, reverse=True):
+            cleanup.append(f'RMDir "$INSTDIR\\{folder}"')
+        instructions = stage / "remove.nsh"
+        instructions.write_text("\n".join(cleanup)+"\n", encoding="utf-8-sig")
+        kb = (sum(map(len, files.values())) + 1023) // 1024
+        subprocess.run([
+            makensis, "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSION={VERSION}",
+            f"/DOUTPUT={target}", f"/DPAYLOAD={payload}", f"/DSIZE_KB={kb}",
+            f"/DAPPICON={ROOT / 'native/src/texline.ico'}", f"/DREMOVE_FILES={instructions}",
+            str(ROOT / "tools/windows_setup.nsi"),
+        ], check=True)
+    digest = sha256(target.read_bytes()).hexdigest()
+    with sums.open("x", encoding="ascii", newline="\n") as out:
+        out.write(f"{digest}  {target.name}\n")
+    print(target.name, target.stat().st_size, "bytes", digest)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, nargs="?", default=BUILD / "packages" / VERSION)
     parser.add_argument("--node-zip", type=Path, required=True, help=f"Official {NODE}.zip")
+    parser.add_argument("--makensis", default="makensis.exe", help="Path to NSIS 3 makensis.exe")
     args = parser.parse_args()
-    package(args.output, args.node_zip)
+    package(args.output, args.node_zip, args.makensis)

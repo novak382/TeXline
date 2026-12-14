@@ -2,39 +2,29 @@
   "version": "2.0.1",
   "releaseDate": "2026-12-15",
   "platform": "Windows 10 / 11 x64",
-  "runtimeFootprint": "16.18 MB",
-  "exeSizeBytes": 5969966,
+  "runtimeFootprint": "126.16 MB",
+  "exeSizeBytes": 5970972,
   "exeSizeLabel": "5.97 MB",
   "githubRepo": "https://github.com/novak382/TeXline",
   "releasesUrl": "https://github.com/novak382/TeXline/releases",
   "issuesUrl": "https://github.com/novak382/TeXline/issues",
   "downloads": {
-    "portable": {
-      "labelEn": "Portable ZIP",
-      "labelZh": "便携版 ZIP",
-      "filename": "TeXline-2.0.1-Portable-x64.zip",
-      "url": "/downloads/TeXline-2.0.1-Portable-x64.zip",
-      "size": "7.91 MB",
-      "sha256": "7830FBB82718998CEC6A7FC4350905B6B8D1CB5B2AE0EA4808BFE5A93BD00837",
+    "windows": {
+      "labelEn": "Windows installer",
+      "labelZh": "Windows 安装程序",
+      "filename": "TeXline-2.0.1-Setup-x64.exe",
+      "url": "/downloads/TeXline-2.0.1-Setup-x64.exe",
+      "size": "48.62 MB",
+      "sha256": "21E68393D681042488798F39C1A51739831DDCF063B8BE682EAF4E2F67DF52D3",
       "quickConnect": true,
-      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64.zip",
-      "bundledNode": null
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe",
+      "bundledNode": "24.24.0",
+      "signed": false
     },
     "coreBinary": {
       "filename": "TeXline.exe (v2.0.1 native host)",
-      "size": "5,969,966 bytes",
-      "sha256": "09C87BF51F1B26FC96D1BB7D1D5D3CEF3107EA07528E4ABF165D891EC9249769"
-    },
-    "full": {
-      "labelEn": "Full ZIP with Node.js and offline videos",
-      "labelZh": "完整包（含联动运行时与离线视频）",
-      "filename": "TeXline-2.0.1-Portable-x64-Full.zip",
-      "url": "/downloads/TeXline-2.0.1-Portable-x64-Full.zip",
-      "size": "61.56 MB",
-      "sha256": "6ADB6E658C7A27806C0EAF72735A4C3BBADE96D8D6E37623240DE3E87DFB4619",
-      "quickConnect": true,
-      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64-Full.zip",
-      "bundledNode": "24.24.0"
+      "size": "5,970,972 bytes",
+      "sha256": "75714E11F528CEA51EF31C020297C6C6C86F0B3AD52C14878859EDB9EE336A9A"
     },
     "mac": {
       "labelEn": "macOS universal preview",
@@ -65,5 +55,5 @@
     "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.8",
     "pairingGuide": "https://github.com/novak382/TeXline/blob/main/docs/IPAD_REMOTE.md"
   },
-  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2"
+  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup"
 }

@@ -1,11 +1,11 @@
 # TeXline 与 iPhone、iPad 快速联动
 
-适用于 Windows 快捷联动第二版、[Mac 预览版构建 9](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) 和 [TeXline Remote 构建 8](../apple/README.md#mobile)。iPhone 和 iPad 共用一个 App。先将移动设备和电脑连到同一个可信 Wi-Fi。已发布的 Mac 构建 9 与旧 Windows 包仍称「iPad 联动」。
+适用于 Windows 安装版、[Mac 预览版构建 9](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) 和 [TeXline Remote 构建 8](../apple/README.md#mobile)。iPhone 和 iPad 共用一个 App。先将移动设备和电脑连到同一个可信 Wi-Fi。已发布的 Mac 构建 9 与旧 Windows 包仍称「iPad 联动」。
 
 | 电脑 | 快捷键 | 菜单 | 依赖 |
 | --- | --- | --- | --- |
 | Mac | ⌘⌥I | 显示 → iPad 联动 | Node.js 24 以上，安装在 /opt/homebrew/bin/node 或 /usr/local/bin/node |
-| Windows | Ctrl+Alt+I | 右上角「…」→ 查看 → iOS 联动 | 完整包内置运行时。便携包需另装 Node.js 24 或更高版本（x64） |
+| Windows | Ctrl+Alt+I | 右上角「…」→ 查看 → iOS 联动 | 安装程序已内置联动运行时，无需另装 Node.js |
 
 首次在 Mac 上使用时，按系统提示授权项目文件夹和本地网络。请只选单独的可信项目目录。已发布的旧 Windows 2.0.1 ZIP 和 Mac 构建 3 不含快捷联动。
 
@@ -44,4 +44,4 @@
 - 使用电脑菜单随时打开面板。「更多选项」可更换文件、改网卡、仅共享一次，或停止后忘记上次配对。支持直接选择已保存的 PDF。
 - 只保留最近一次成功记住的配对，按当前用户、文稿路径和主机地址限定。Windows 使用 DPAPI，Mac 使用钥匙串。换文件、换地址或另一台电脑时请重新扫码。若 iPad 仍在旧项目中，先保存草稿，切换到新的配对。未识别二维码时，在 iPad「远程主机」粘贴配对链接。
 - 整个文稿所在文件夹及子目录可读写，也允许 TeX 编译。明文传输只适用于可信网络和可信项目。二维码与链接含访问密钥，不要转发。已记住的密钥可以在下次开启共享时继续使用，如有泄露请停止并忘记配对。批注副本上限为 64 MiB。
-- 保留应用完整目录。Windows 使用 Node.js 24 x64，默认安装路径或程序旁的 `runtime\node.exe` 均可。编译与定位需要 PATH 中的 TeX 引擎和 SyncTeX。局域网使用 TCP 17921，不需要公网映射。
+- Windows 安装程序已包含独立的 Node.js 24 x64 运行时。编译与定位需要 PATH 中的 TeX 引擎和 SyncTeX。局域网使用 TCP 17921，不需要公网映射。

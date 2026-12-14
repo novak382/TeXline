@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 7.91 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iOS source](apple/README.md#mobile) · [Website](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2) · [简体中文](README.zh-CN.md)
+[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iOS source](apple/README.md#mobile) · [Website](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup) · [简体中文](README.zh-CN.md)
 
 TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
@@ -38,7 +38,7 @@ Double-click text in the PDF to return to the corresponding source through SyncT
 
 If TeXline closes unexpectedly, start it again from the same folder and choose **Open copies**. Each draft opens in a separate unsaved tab. Check it against the original before saving.
 
-TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the WebView2 profile beside the app (`.webview2-data`). Keep that folder private.
+TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the Windows profile (`%LOCALAPPDATA%\TeXline\User Data`). Keep that folder private.
 
 ## Pair TeXline Remote on iOS
 
@@ -46,7 +46,7 @@ TeXline queues a local checkpoint after 750 ms of inactivity or about every thre
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-Both Windows downloads and the Mac preview include Quick Connect. The full Windows ZIP includes its own runtime. For the portable ZIP or Mac build 9, install Node.js 24 or later. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
+The Windows installer includes the Quick Connect runtime. On Mac build 9, install Node.js 24 or later. Open a saved document and press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac. Choose **Pair & Remember** and scan the code with your iPad.
 
 Use a dedicated project folder on a trusted LAN. The default connection is unencrypted. Pairing credentials allow reading, writing and compiling files in the shared folder. Keep the QR code and pairing link private.
 
@@ -63,28 +63,28 @@ Requires macOS 14 or later on Apple silicon or Intel. The app is ad hoc signed a
 ## Run TeXline on Windows
 
 1. Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Runtime. To compile a document, install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/).
-2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP includes a private Node.js runtime for pairing and 12 offline videos. It weighs 61.56 MB.
-3. Extract the entire ZIP to a new folder and open `TeXline.exe`. Keep `dist/` and `WebView2Loader.dll` next to it.
+2. Download the [Windows installer](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) (48.62 MB). The installer is unsigned. Compare its hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/SHA256SUMS) using the command below.
+3. Close TeXline, run the EXE and launch TeXline from the Start menu. Quick Connect and 12 offline demos are included. No administrator privileges are required.
 
-The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/SHA256SUMS) before running it.
+Run the installer again to update. Uninstalling through Windows Settings keeps your user profile. Earlier portable copies keep their own drafts and preferences. Save any unfinished work in the old copy first.
 
 ```powershell
-Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
+Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
 ```
 
 ## Build for Windows from source
 
-The frontend uses TypeScript, CodeMirror 6, KaTeX and PDF.js. The C++20 host uses Win32 and WebView2. On Windows, install Node.js, Python 3.9+ and WSL with an `Ubuntu-24.04` distribution. The build script expects MXE's `x86_64-w64-mingw32.static` toolchain under `/usr/lib/mxe/usr/bin`.
+The frontend uses TypeScript, CodeMirror 6, KaTeX and PDF.js. The C++20 host uses Win32 and WebView2. On Windows, install [NSIS 3](https://nsis.sourceforge.io/Download), Node.js, Python 3.9+ and WSL with an `Ubuntu-24.04` distribution. The build script expects MXE's `x86_64-w64-mingw32.static` toolchain under `/usr/lib/mxe/usr/bin`.
 
 ```powershell
 npm ci
 npm run build
 python build_native.py
 curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip
-python tools/package_portable.py --node-zip release/node-win-x64.zip
+python tools/package_windows.py --node-zip release/node-win-x64.zip
 ```
 
-Run `release/TeXline-v2.exe` to test the build. The last command writes both ZIPs and their checksums to `release/packages/2.0.1/`. To keep earlier packages, pass a fresh output directory as an argument.
+Run `release/TeXline-v2.exe` to test the build. The last command writes the installer and its SHA-256 checksum to `release/packages/2.0.1/`. To keep earlier packages, pass a fresh output directory as an argument.
 
 [Report a bug](https://github.com/novak382/TeXline/issues) · [Build and verification notes](docs/BASELINE.md)
 

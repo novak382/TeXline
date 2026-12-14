@@ -22,7 +22,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
   const control = (op: string, params = {}) => bridge.invoke<State>('ipad.control', { op, ...params });
   const errors: Record<string, string> = {
     access: t('请授权文稿所在的项目文件夹', 'Allow access to the project folder'),
-    node: IS_MACOS ? t('请安装 Node.js 24 或更高版本', 'Install Node.js 24 or later') : t('请使用内置运行时的完整包，或安装 Node.js 24 及以上版本', 'Use the full ZIP or install Node.js 24 or later'),
+    node: IS_MACOS ? t('请安装 Node.js 24 或更高版本', 'Install Node.js 24 or later') : t('联动运行时不可用，请重新安装 TeXline', 'Reinstall TeXline to restore the pairing runtime'),
     missing: t('缺少联动组件，请检查 apple/companion 目录', 'Check the app’s apple/companion folder'),
     network: t('网络已变化，请在更多选项中选择地址', 'Choose an available address under More Options'),
     file: t('请选择已保存的 TeX 或 PDF 文件', 'Choose a saved TeX or PDF file'),

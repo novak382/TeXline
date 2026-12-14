@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 便携版 · 7.91 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iOS 源码](apple/README.md#mobile) · [官网演示](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2) · [English](README.md)
+[下载 Windows 安装程序 · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iOS 源码](apple/README.md#mobile) · [官网演示](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup) · [English](README.md)
 
 TeXline 是一款本地 LaTeX 编辑器，提供 Windows 版和 macOS 预览版。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -38,7 +38,7 @@ AI 助手按需开启。Windows 版可以接入 Codex CLI、Claude Code、Gemini
 
 意外退出后，从原目录重新启动 TeXline，选择**恢复为副本**。每份草稿都会在独立的未保存标签中打开。请与磁盘上的原稿对照后再保存。
 
-停止输入约 750 毫秒后，TeXline 会安排保存本机草稿。连续输入时约每 3 秒保存一次，最后几秒的修改可能来不及写入。草稿正文存放在程序旁的 WebView2 用户目录（`.webview2-data`），没有单独加密。请勿分享这个目录。
+停止输入约 750 毫秒后，TeXline 会安排保存本机草稿。连续输入时约每 3 秒保存一次，最后几秒的修改可能来不及写入。草稿正文存放在当前 Windows 用户的本机目录（`%LOCALAPPDATA%\TeXline\User Data`），没有单独加密。请勿分享这个目录。
 
 ## iOS 联动
 
@@ -46,7 +46,7 @@ AI 助手按需开启。Windows 版可以接入 Codex CLI、Claude Code、Gemini
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="iPad 手写批注" />
 
-两个 Windows 下载包和 Mac 预览版都支持快捷联动。Windows 完整包自带运行时，便携版和 Mac 构建 9 需另装 Node.js 24 或更高版本。打开已保存的文稿。Windows 按 **Ctrl+Alt+I**，Mac 按 **⌘⌥I**，选择「配对并记住」后用 iPad 扫码。
+Windows 安装程序已内置联动运行时。Mac 构建 9 需另装 Node.js 24 或更高版本。打开已保存的文稿。Windows 按 **Ctrl+Alt+I**，Mac 按 **⌘⌥I**，选择「配对并记住」后用 iPad 扫码。
 
 只在可信局域网共享独立项目目录。默认连接为明文，配对凭据允许读写和编译共享目录内的文件。请勿公开二维码或链接。
 
@@ -63,28 +63,28 @@ AI 助手按需开启。Windows 版可以接入 Codex CLI、Claude Code、Gemini
 ## Windows 第一次使用
 
 1. 系统需为 Windows 10 或 11 x64，并已安装 Microsoft Edge WebView2 Runtime。编译文档还需要本机有 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
-2. 下载[标准包](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64.zip)或[完整包](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/TeXline-2.0.1-Portable-x64-Full.zip)。两者的编辑功能和中英文图文引导相同。完整包另含联动运行时和 12 段离线演示视频，大小为 61.56 MB。
-3. 把整个 ZIP 解压到新文件夹，打开 `TeXline.exe`。请把同目录的 `dist/` 和 `WebView2Loader.dll` 一起保留。
+2. 下载 [Windows 安装程序](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe)（48.62 MB）。当前安装程序未签名，请用下方命令计算 SHA-256，与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/SHA256SUMS) 核对。
+3. 关闭 TeXline，双击 EXE 安装，随后从开始菜单打开。快捷联动与 12 段离线演示均已内置。无需管理员权限。
 
-当前 Windows 版本未签名。运行前可在 PowerShell 中计算下载包的哈希值，与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-quick-connect.2/SHA256SUMS) 对照。
+升级时再次运行安装程序。在 Windows 设置中卸载会保留本机用户数据。旧便携版的草稿与设置仍在原目录，请先在旧版保存未完成的文稿。
 
 ```powershell
-Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
+Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
 ```
 
 ## 从源码构建 Windows 版
 
-前端使用 TypeScript、CodeMirror 6、KaTeX 和 PDF.js，原生宿主使用 C++20、Win32 和 WebView2。在 Windows 下准备好 Node.js、Python 3.9 及以上版本和 WSL 的 `Ubuntu-24.04` 发行版。构建脚本从 `/usr/lib/mxe/usr/bin` 调用 MXE 的 `x86_64-w64-mingw32.static` 工具链。
+前端使用 TypeScript、CodeMirror 6、KaTeX 和 PDF.js，原生宿主使用 C++20、Win32 和 WebView2。在 Windows 下准备好 [NSIS 3](https://nsis.sourceforge.io/Download)、Node.js、Python 3.9 及以上版本和 WSL 的 `Ubuntu-24.04` 发行版。构建脚本从 `/usr/lib/mxe/usr/bin` 调用 MXE 的 `x86_64-w64-mingw32.static` 工具链。
 
 ```powershell
 npm ci
 npm run build
 python build_native.py
 curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip
-python tools/package_portable.py --node-zip release/node-win-x64.zip
+python tools/package_windows.py --node-zip release/node-win-x64.zip
 ```
 
-构建后可运行 `release/TeXline-v2.exe`。最后一条命令会把两个 ZIP 和校验文件写入 `release/packages/2.0.1/`。再次打包时可传入新的输出目录，保留原先的包。
+构建后可运行 `release/TeXline-v2.exe`。最后一条命令会把安装程序和校验文件写入 `release/packages/2.0.1/`。再次打包时可传入新的输出目录，保留原先的包。
 
 [反馈问题](https://github.com/novak382/TeXline/issues) · [构建和验证记录](docs/BASELINE.md)
 

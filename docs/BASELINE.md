@@ -1,5 +1,11 @@
 # 最近版本与验证基线
 
+## 2026-12-15 · Windows 2.0.1 安装版
+
+- Windows 统一发布 TeXline-2.0.1-Setup-x64.exe，48,621,429 字节，SHA-256 为 21E68393D681042488798F39C1A51739831DDCF063B8BE682EAF4E2F67DF52D3。内含 Node.js 24.24.0、12 段离线引导与许可文件。历史 ZIP 仅作旧版本存档。
+- 按当前用户安装到 %LOCALAPPDATA%\Programs\TeXline，注册开始菜单和系统卸载入口。安装版使用 %LOCALAPPDATA%\TeXline\User Data，旧便携副本仍读自己的 .webview2-data。卸载只删除清单内的程序文件，保留用户文稿、草稿与偏好。
+- 通过 npm run build、python build_native.py、tools/package_windows.py（NSIS 3.13）和 tools/test_windows_setup.py。两处不同长度的中文带空格路径均通过静默安装、352 个文件逐字节比对、运行时检查、覆盖修复、卸载与拒绝覆盖非程序目录。测试在独立隐藏桌面定向到临时目录，跳过当前用户的开始菜单与注册表写入。未在个人账户执行交互式安装，未做 Windows 代码签名。
+
 ## 2026-12-15 · Windows 2.0.1 Quick Connect 2
 
 - 双击 PDF 正文或页内空白触发 SyncTeX 反查。保留链接、抓手、放大镜、框选与指向引用各自的交互。Windows 状态栏在设备连接后显示 iOS 入口，协议名称与已保存的配对键保持兼容。共享前端和 Apple 菜单源码已更新名称。已发布的 Mac 9、Remote 8 仍沿用原菜单。

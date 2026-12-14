@@ -22,6 +22,9 @@ for name in ('dist', 'apple/companion'):
 runtime = tools.parent / 'release' / 'runtime'
 if runtime.is_dir():
     shutil.copytree(runtime, build / 'runtime')
+marker = tools.parent / 'release' / '.texline-installed'
+if marker.is_file():
+    shutil.copy2(marker, build / marker.name)
 project = out / '中文 + sample'
 project.mkdir()
 fixture = project / 'cycle.tex'

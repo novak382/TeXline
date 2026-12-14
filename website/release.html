@@ -48,20 +48,21 @@
       <header class="subpage-head"><h1>TeXline 2.0.1</h1></header>
       <section class="doc-section" id="downloads">
         <div data-lang-block="en">
-          <h2>Windows 10/11 x64 · Quick Connect</h2>
-          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" download>Portable ZIP · 7.91 MB</a> · <a href="/downloads/TeXline-2.0.1-Portable-x64-Full.zip" download>Full ZIP · 61.56 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2">GitHub Release</a></p>
-          <p>Both builds include iOS pairing. The full ZIP includes Node.js 24.24.0 for pairing and 12 offline demos. Verify the unsigned ZIP, extract all files to a new folder and open <code>TeXline.exe</code>. Keep <code>apple/companion</code> and <code>dist</code> alongside it. Requires WebView2 and a local TeX Live or MiKTeX installation for typesetting.</p>
+          <h2>Windows 10/11 x64</h2>
+          <p><a href="/downloads/TeXline-2.0.1-Setup-x64.exe" download>Download installer · 48.62 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup">GitHub Release</a></p>
+          <p>Verify the unsigned installer, close TeXline and run the EXE. Open TeXline from the Start menu. Quick Connect and 12 offline demos are included. No separate Node.js installation is needed. Requires WebView2 and a local TeX distribution for typesetting.</p>
+          <p>Uninstall through Windows Settings. Your local profile stays on this PC. An existing portable copy keeps its own drafts and settings.</p>
+          <p><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">Personal non-commercial research license</a></p>
         </div>
         <div data-lang-block="zh" hidden>
-          <h2>Windows 10/11 x64 · 快捷联动版</h2>
-          <p><a href="/downloads/TeXline-2.0.1-Portable-x64.zip" download>便携包 · 7.91 MB</a> · <a href="/downloads/TeXline-2.0.1-Portable-x64-Full.zip" download>完整包 · 61.56 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-quick-connect.2">GitHub Release</a></p>
-          <p>两个包均支持 iOS 联动，完整包内置 Node.js 24.24.0 联动运行时和 12 段离线演示。此版未签名，核验后请完整解压到新文件夹，保留 <code>apple/companion</code> 和 <code>dist</code>，运行 <code>TeXline.exe</code>。需 WebView2，本地编译需安装 TeX Live 或 MiKTeX</p>
+          <h2>Windows 10/11 x64</h2>
+          <p><a href="/downloads/TeXline-2.0.1-Setup-x64.exe" download>下载安装程序 · 48.62 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup">GitHub 版本说明</a></p>
+          <p>此安装程序尚未签名。校验后关闭 TeXline，双击 EXE 安装，从开始菜单打开。已内置快捷联动和 12 段离线演示，无需另装 Node.js。需要 WebView2，本地排版需 TeX Live 或 MiKTeX</p>
+          <p>在 Windows 设置中卸载，保留本机用户数据。旧便携版中的草稿与设置仍在原目录</p>
+          <p><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">个人非商业研究许可</a></p>
         </div>
-        <p data-lang-block="en"><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">Personal non-commercial research license</a></p>
-        <p data-lang-block="zh" hidden><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">个人非商业研究许可</a></p>
-        <div class="code-block">Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256</div>
-        <p>Portable ZIP · SHA-256<br><code>7830FBB82718998CEC6A7FC4350905B6B8D1CB5B2AE0EA4808BFE5A93BD00837</code></p>
-        <p>Full ZIP · SHA-256<br><code>6ADB6E658C7A27806C0EAF72735A4C3BBADE96D8D6E37623240DE3E87DFB4619</code></p>
+        <div class="code-block">Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256</div>
+        <p>Windows · SHA-256<br><code>21E68393D681042488798F39C1A51739831DDCF063B8BE682EAF4E2F67DF52D3</code></p>
       </section>
 
       <section class="doc-section" id="mac">
@@ -96,7 +97,7 @@
         <div data-lang-block="en">
           <h2>Pair TeXline Remote on iOS</h2>
           <ol>
-            <li>Connect both devices to the same trusted Wi-Fi. The full Windows ZIP is ready to pair. For the portable ZIP or Mac build 9, install Node.js 24 or later.</li>
+            <li>Connect both devices to the same trusted Wi-Fi. Windows is ready to pair. On Mac build 9, install Node.js 24 or later.</li>
             <li>Open a saved TeX file in a dedicated folder. Press <strong>Ctrl+Alt+I</strong> on Windows or <strong>⌘⌥I</strong> on Mac and choose <strong>Pair &amp; Remember</strong>.</li>
             <li>Scan the QR code in TeXline Remote and confirm the host address. Sharing allows reading, editing and compiling in this folder. The LAN connection is unencrypted. Keep the code private and stop sharing when done. If campus Wi-Fi isolates devices, use a private network that permits peer connections.</li>
           </ol>
@@ -105,7 +106,7 @@
         <div data-lang-block="zh" hidden>
           <h2>连接 iOS 设备</h2>
           <ol>
-            <li>两台设备连接同一可信 Wi-Fi。Windows 完整包可直接配对，便携版与 Mac 构建 9 需另装 Node.js 24 或更高版本</li>
+            <li>两台设备连接同一可信 Wi-Fi。Windows 安装后可直接配对，Mac 构建 9 需另装 Node.js 24 或更高版本</li>
             <li>打开独立项目文件夹中已保存的主文稿，Windows 按 <strong>Ctrl+Alt+I</strong>，Mac 按 <strong>⌘⌥I</strong>，选择「配对并记住」</li>
             <li>用 TeXline Remote 扫码并核对主机地址，共享允许读写和编译项目文件，局域网连接未加密，请保管好二维码，用完停止共享。若校园网隔离设备，请改用允许设备互访的私人网络</li>
           </ol>
@@ -117,7 +118,7 @@
           <h2>Windows 2.0.1 changes</h2>
           <ul>
             <li>Double-click PDF text to jump back to the source with SyncTeX. The iOS status entry appears once a device connects.</li>
-            <li>Unsaved drafts stay in the local <code>.webview2-data</code> folder. The newest edits may still be pending when the app stops. Keep this folder private.</li>
+            <li>Unsaved drafts stay in the local <code>%LOCALAPPDATA%\TeXline\User Data</code> folder. The newest edits may still be pending when the app stops. Keep this folder private.</li>
             <li>Switching tabs no longer drops queued saves. Save As stops if another tab has the destination open.</li>
             <li>Finishing an IME composition in suggestion mode no longer changes the next tab.</li>
             <li>Repeated scans of multi-file papers reuse the outline after checking the included files. Off-screen editor and PDF windows move back into view when the display layout changes.</li>
@@ -126,8 +127,8 @@
 
         <section class="doc-section">
           <h2>Build for Windows</h2>
-          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_portable.py --node-zip release/node-win-x64.zip</div>
-          <p>Requires Node.js 20+ for the TypeScript + Vite frontend and WSL Ubuntu with MXE <code>x86_64-w64-mingw32.static-g++</code> for the native Win32 C++20 host. Output lands in <code>release/</code>.</p>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_windows.py --node-zip release/node-win-x64.zip</div>
+          <p>Requires NSIS 3, Node.js 20+ for the TypeScript + Vite frontend and WSL Ubuntu with MXE <code>x86_64-w64-mingw32.static-g++</code> for the native Win32 C++20 host. Output lands in <code>release/</code>.</p>
         </section>
 
         <section class="doc-section">
@@ -140,7 +141,7 @@
           <h2>Windows 2.0.1 更新</h2>
           <ul>
             <li>双击 PDF 正文可通过 SyncTeX 跳回源码。iOS 状态栏入口在设备连接后显示</li>
-            <li>未保存的草稿保存在本机 <code>.webview2-data</code> 目录。意外退出前最后几秒的修改可能还没写入。请勿把这个目录分享给他人。</li>
+            <li>未保存的草稿保存在本机 <code>%LOCALAPPDATA%\TeXline\User Data</code> 目录。意外退出前最后几秒的修改可能还没写入。请勿把这个目录分享给他人。</li>
             <li>连续保存后立即切换标签，排队中的保存仍会写到原文件。另存为时，已在其他标签打开的文件受到保护。</li>
             <li>修复建议模式下中文输入结束后切换标签，输入内容可能改到另一份文档的问题。</li>
             <li>多文件论文再次扫描时，先检查章节和文献库是否变化。显示器布局改变后，移出屏幕的源码窗和 PDF 窗会回到可见区域。</li>
@@ -149,8 +150,8 @@
 
         <section class="doc-section">
           <h2>构建 Windows 版</h2>
-          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_portable.py --node-zip release/node-win-x64.zip</div>
-          <p>前端需 Node.js 20+，原生宿主需 WSL Ubuntu 与 MXE <code>x86_64-w64-mingw32.static-g++</code>，产物输出至 <code>release/</code> 目录。</p>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_windows.py --node-zip release/node-win-x64.zip</div>
+          <p>制作安装程序需 NSIS 3，前端需 Node.js 20+，原生宿主需 WSL Ubuntu 与 MXE <code>x86_64-w64-mingw32.static-g++</code>，产物输出至 <code>release/</code> 目录。</p>
         </section>
 
         <section class="doc-section">
