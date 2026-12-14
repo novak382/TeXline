@@ -1835,8 +1835,8 @@ class TeXEditorApp {
     if (!bridge.isNative || !filePath) return;
     const docDir = filePath.replace(/[\\/][^\\/]+$/, '');
     const [stC, stS] = await Promise.all([
-      bridge.invoke<{ exists: boolean }>('file.stat', { path: `${docDir}\\.texline-collab\\comments.json` }).catch(() => ({ exists: false })),
-      bridge.invoke<{ exists: boolean }>('file.stat', { path: `${docDir}\\.texline-collab\\suggestions.json` }).catch(() => ({ exists: false })),
+      bridge.invoke<{ exists: boolean }>('file.stat', { path: joinPlatformPath(docDir, '.texline-collab', 'comments.json') }).catch(() => ({ exists: false })),
+      bridge.invoke<{ exists: boolean }>('file.stat', { path: joinPlatformPath(docDir, '.texline-collab', 'suggestions.json') }).catch(() => ({ exists: false })),
     ]);
     if (gen !== this.docGeneration || this.collabDrawer) return;
     if (!stC?.exists && !stS?.exists) { this.updateReviewStatusBadge(0, 0); return; }

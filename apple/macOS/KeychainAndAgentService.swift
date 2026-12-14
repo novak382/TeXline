@@ -374,27 +374,49 @@ public final class KeychainAndAgentService: @unchecked Sendable {
         }
     }
 
-    public func collabReadJson(params: [String: JSONValue]) -> JSONValue {
-        let path = params.string("path")
-        guard !path.isEmpty, let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              let parsed = JSONValue.parse(data: data) else {
-            return .object(["ok": .bool(true), "exists": .bool(false), "data": .null])
+    // ReviewStore addresses UTF-8 ledgers relative to the document directory.
+    // Resolve every ancestor separately, including when the ledger is still absent.
+    private func reviewFile(_ params: [String: JSONValue]) -> URL? {
+        let directory = params.string("docDir"), name = params.string("relPath")
+        guard directory.hasPrefix("/"),
+              ["comments.json", "suggestions.json", "snapshots.json"].contains(name) ||
+              name.wholeMatch(of: /objects\/[0-9a-f]{2}\/[0-9a-f]{64}\.b64/) != nil else { return nil }
+        var url = URL(fileURLWithPath: directory, isDirectory: true).resolvingSymlinksInPath()
+        for component in [".texline-collab"] + name.components(separatedBy: "/") {
+            url.appendPathComponent(component)
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil { return nil }
         }
-        return .object(["ok": .bool(true), "exists": .bool(true), "data": parsed])
+        return url
+    }
+
+    public func collabReadJson(params: [String: JSONValue]) -> JSONValue {
+        guard let url = reviewFile(params) else { return .object(["ok": .bool(false)]) }
+        guard FileManager.default.fileExists(atPath: url.path) else { return rpcOk(["exists": .bool(false)]) }
+        guard let data = try? Data(contentsOf: url), let content = String(data: data, encoding: .utf8) else {
+            return .object(["ok": .bool(false), "exists": .bool(true)])
+        }
+        return rpcOk(["exists": .bool(true), "content": .string(content),
+                      "sha256": .string(FileAndWatchService.sha256Hex(data))])
     }
 
     public func collabWriteJson(params: [String: JSONValue]) -> JSONValue {
-        let path = params.string("path")
-        let value = params["data"] ?? params["value"] ?? .object([:])
-        guard !path.isEmpty else { return .object(["ok": .bool(false)]) }
-        do {
-            let url = URL(fileURLWithPath: path)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(value.toJSONString().utf8).write(to: url, options: .atomic)
-            return rpcOk()
-        } catch {
-            return .object(["ok": .bool(false), "error": .string(error.localizedDescription)])
+        guard let url = reviewFile(params), let content = params["content"]?.stringValue else {
+            return .object(["ok": .bool(false), "error": .string("Invalid review file")])
         }
+        var expected = params.string("expectedSha256")
+        if url.pathExtension == "json" {
+            guard !expected.isEmpty, JSONValue.parse(data: Data(content.utf8)) != nil else {
+                return .object(["ok": .bool(false), "error": .string("Invalid review data")])
+            }
+        } else {
+            guard let bytes = Data(base64Encoded: content),
+                  FileAndWatchService.sha256Hex(bytes) == url.deletingPathExtension().lastPathComponent else {
+                return .object(["ok": .bool(false), "error": .string("Invalid snapshot")])
+            }
+            if expected.isEmpty { expected = "__ABSENT__" }
+        }
+        return fileService.write(params: ["path": .string(url.path), "content": .string(content),
+                                          "expectedSha256": .string(expected)])
     }
 
     public func collabSnapshotLatexdiff(params: [String: JSONValue]) async -> JSONValue {

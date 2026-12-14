@@ -23,14 +23,15 @@ output = args.output.resolve()
 if output.exists():
     parser.error("Choose a new output directory")
 source = APPLE / "Resources/dist"
-def verify_dist(dest):
+def verify_dist(dest, mac=False):
     def manifest(folder):
         return {p.relative_to(folder) for p in folder.rglob("*") if p.is_file() and p.name != ".DS_Store"}
     paths = manifest(source)
     if Path("index.html") not in paths or paths != manifest(dest):
         raise RuntimeError(f"Missing or stale bundle assets in {dest}")
     for path in paths:
-        if not filecmp.cmp(source/path, dest/path, shallow=False):
+        expected = APPLE/"macOS/Onboarding"/path.name if mac and path.parent == Path("onboarding") else source/path
+        if not filecmp.cmp(expected, dest/path, shallow=False):
             raise RuntimeError(f"Stale {path}")
     return len(paths)
 
@@ -72,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix="texline-archive-") as tmp:
         arches = subprocess.check_output(["lipo","-archs",executable], text=True).strip()
         if "arm64" not in arches or (mac and "x86_64" not in arches):
             raise RuntimeError("Unexpected architectures: "+arches)
-        print("PASS",scheme,info["CFBundleShortVersionString"],info["CFBundleVersion"],arches,verify_dist(res/"dist"),"assets",flush=True)
+        print("PASS",scheme,info["CFBundleShortVersionString"],info["CFBundleVersion"],arches,verify_dist(res/"dist", mac),"assets",flush=True)
         if args.team:
             run("codesign","--verify","--strict","--deep",app)
             if mac:

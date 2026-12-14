@@ -24,7 +24,7 @@ def build(work, output, tests):
     shutil.copy2(APPLE / "project.yml", mac)
     run(work, "npm", "ci", "--registry=https://registry.npmjs.org", "--replace-registry-host=always", "--no-audit")
     run(work, "npm", "run", "build")
-    shutil.copytree(work / "dist", mac / "Resources/dist")
+    run(work, "python3", "apple/tools/sync_dist_to_apple.py")
     if tests:
         run(work, "node", "apple/tools/test_bridge.mjs")
         run(work, "python3", "apple/tools/test_agent.py")

@@ -99,6 +99,68 @@ struct MacSmoke {
             }
             throw RpcError.runtime("missing command " + command)
         }
+        let reviewDir = root.appendingPathComponent("Review")
+        try FileManager.default.createDirectory(at: reviewDir, withIntermediateDirectories: true)
+        let ledger: [String: JSONValue] = [
+            "docDir": .string(reviewDir.path), "relPath": .string("suggestions.json"),
+            "expectedSha256": .string("__ABSENT__"), "content": .string(#"{"v":1,"suggestions":[]}"#)
+        ]
+        let service = host.agentService
+        let saved = service.collabWriteJson(params: ledger)
+        let loaded = service.collabReadJson(params: ledger)
+        guard saved["ok"] == .bool(true), saved["sha256"] != nil, saved["sha256"] == loaded["sha256"],
+              loaded["content"] == ledger["content"],
+              service.collabWriteJson(params: ledger)["conflict"] == .bool(true) else {
+            throw RpcError.runtime("Review ledger round trip")
+        }
+        var revision = ledger
+        revision["expectedSha256"] = loaded["sha256"]
+        revision["content"] = .string(#"{"v":1,"suggestions":[{"id":"sample"}]}"#)
+        guard service.collabWriteJson(params: revision)["ok"] == .bool(true),
+              service.collabWriteJson(params: revision)["conflict"] == .bool(true) else {
+            throw RpcError.runtime("Review ledger revision")
+        }
+        revision["relPath"] = .string("../outside.json")
+        guard service.collabWriteJson(params: revision)["ok"] == .bool(false) else {
+            throw RpcError.runtime("Unexpected review path")
+        }
+        record("PASS review ledger read, create, update and conflict protection")
+        try invokeMenu("k")
+        try await expect("command palette") {
+            try await w.evaluateJavaScript("document.querySelector('#palette-backdrop.visible') !== null") as? Bool == true
+        }
+        _ = try await w.evaluateJavaScript("""
+            (()=>{const input=document.querySelector('#palette-input'); input.value='onboarding';
+            input.dispatchEvent(new Event('input')); input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));})()
+            """)
+        try await expect("Mac guide opens") {
+            try await w.evaluateJavaScript("document.querySelectorAll('.ob-tab-btn').length === 7") as? Bool == true
+        }
+        for language in ["en", "zh"] {
+            _ = try await w.evaluateJavaScript("document.querySelector('.ob-lang-btn[data-lang=\(language)]').click()")
+            for (i, topic) in ["workspace", "ai", "sync", "tables", "beamer", "focus"].enumerated() {
+                let stem = "demo_\(topic)_\(language)"
+                _ = try await w.evaluateJavaScript("""
+                    document.querySelectorAll('.ob-tab-btn')[\(i)].click();
+                    window.guidePoster = new Image();
+                    guidePoster.src = document.querySelector('.ob-media-layer.active video').poster;
+                    """)
+                try await expect("Mac video and poster " + stem) {
+                    try await w.evaluateJavaScript("""
+                        (()=>{const v=document.querySelector('.ob-media-layer.active video');
+                        return v.src.endsWith('/\(stem).mp4') && !v.error && !v.paused && v.currentTime > 0.1 &&
+                            v.videoWidth === 1728 && v.videoHeight === 972 && v.loop && v.muted &&
+                            guidePoster.src.endsWith('/\(stem)_poster.webp') && guidePoster.naturalWidth === 1728 &&
+                            ('\(topic)' !== 'focus' || document.querySelector('#ob-title').textContent.includes('⇧⌘F'));})()
+                        """) as? Bool == true
+                }
+            }
+        }
+        _ = try await w.evaluateJavaScript("document.querySelector('#ob-close').click()")
+        try await expect("Mac guide closes") {
+            try await w.evaluateJavaScript("document.querySelector('#onboarding-backdrop') === null") as? Bool == true
+        }
+
         // Run the actual packaged Node service over private pipes, on loopback
         // only. The test target substitutes memory for the user's Keychain.
         if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/node") ||

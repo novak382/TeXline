@@ -24,15 +24,17 @@ targets:
     sources:
       - path: Shared
       - path: macOS
+        excludes: [Onboarding]
       - path: companion
         type: folder
         buildPhase: resources
-      - path: Resources/dist
+      - path: Resources/macOS/dist
         type: folder
         buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: TeXline
+        CURRENT_PROJECT_VERSION: "9"
         PRODUCT_BUNDLE_IDENTIFIER: dev.texline.macos
         CODE_SIGN_ENTITLEMENTS: macOS/TeXlineMac.entitlements
         ENABLE_HARDENED_RUNTIME: YES

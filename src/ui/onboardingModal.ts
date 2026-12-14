@@ -1,3 +1,4 @@
+import { IS_MACOS } from '../bridge/platform';
 import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
 import { Lang } from './i18n';
 import { monoIcon } from './icons';
@@ -18,8 +19,8 @@ const STEPS: OnboardingStep[] = [
     id: 'workspace',
     tabZh: '写作与预览',
     tabEn: 'Workspace',
-    titleZh: '双窗独立，也能对称单窗',
-    titleEn: 'Dual windows, or twin pages',
+    titleZh: (IS_MACOS ? '并排查看源码和 PDF，随时收起大纲' : '双窗独立，也能对称单窗'),
+    titleEn: (IS_MACOS ? 'View source and PDF side by side, with or without the outline' : 'Dual windows, or twin pages'),
     tone: 'cool',
     mediaStem: 'demo_workspace',
   },
@@ -34,19 +35,19 @@ const STEPS: OnboardingStep[] = [
   },
   {
     id: 'sync',
-    tabZh: '云盘与协作',
-    tabEn: 'Sync & Diff',
-    titleZh: '同步盘零污染，一键发布 PDF',
-    titleEn: 'Clean cloud sync, one-key publish',
+    tabZh: (IS_MACOS ? '外部改稿' : '云盘与协作'),
+    tabEn: (IS_MACOS ? 'Changes' : 'Sync & Diff'),
+    titleZh: (IS_MACOS ? '逐条核对外部改动，选择保留或还原' : '同步盘零污染，一键发布 PDF'),
+    titleEn: (IS_MACOS ? 'Review external edits and keep or revert each change' : 'Clean cloud sync, one-key publish'),
     tone: 'sync',
     mediaStem: 'demo_sync',
   },
   {
     id: 'tables',
-    tabZh: '表格与多图',
-    tabEn: 'Tables & Figures',
-    titleZh: '表格与多图，所见即所得',
-    titleEn: 'Visual tables and figures',
+    tabZh: (IS_MACOS ? '表格' : '表格与多图'),
+    tabEn: (IS_MACOS ? 'Tables' : 'Tables & Figures'),
+    titleZh: (IS_MACOS ? '编辑单元格，将更改写回 LaTeX' : '表格与多图，所见即所得'),
+    titleEn: (IS_MACOS ? 'Edit cells and apply the changes to LaTeX' : 'Visual tables and figures'),
     tone: 'craft',
     mediaStem: 'demo_tables',
   },
@@ -63,8 +64,8 @@ const STEPS: OnboardingStep[] = [
     id: 'focus',
     tabZh: '专注与扩展',
     tabEn: 'Focus & More',
-    titleZh: 'F11 专注写作，扩展按需开启',
-    titleEn: 'F11 focus mode, extensions on demand',
+    titleZh: (IS_MACOS ? '按 ⇧⌘F 进入专注模式，扩展按需开启' : 'F11 专注写作，扩展按需开启'),
+    titleEn: (IS_MACOS ? 'Press ⇧⌘F to focus and choose extensions in Settings' : 'F11 focus mode, extensions on demand'),
     tone: 'warm',
     mediaStem: 'demo_focus',
   },
@@ -95,7 +96,7 @@ const ARROW_SVG = `<svg class="ob-arrow" viewBox="0 0 14 14" fill="none" stroke=
 function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolean, tools: string[], appearance?: AppleMode): string {
   const dualActive = layout !== 'single';
   const readyLine = tools.length
-    ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${en ? 'Ready on this PC' : '本机已就绪'}</span>${tools.map((t) => `<span class="ob-env-chip">${t}</span>`).join('')}</div>`
+    ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${en ? (IS_MACOS ? 'Ready on this Mac' : 'Ready on this PC') : '本机已就绪'}</span>${tools.map((t) => `<span class="ob-env-chip">${t}</span>`).join('')}</div>`
     : `<div class="ob-env-strip is-empty" id="ob-env-strip"></div>`;
 
   return `<div class="ob-setup-grid">

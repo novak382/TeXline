@@ -4,6 +4,14 @@
 
 Write LaTeX in one window and review the PDF in another. The Mac host uses Swift 6, AppKit and WebKit. The PDF viewer and CodeMirror editor run locally. The preview requires macOS 14 or newer on Apple silicon or Intel.
 
+## Mac guide in source build 9
+
+Press ⌘K and search for **Get Started** or **入门指南**. Six bilingual walkthroughs show the editor and PDF side by side, AI review, external changes, table editing, Beamer and focus mode. Press ⇧⌘F to switch focus mode on macOS.
+
+The [Mac clips and posters](macOS/Onboarding) were captured from AppKit and WKWebView with scripted input in isolated windows. The sample uses original TikZ curves typeset with XeLaTeX. The AI response is a labeled fixture. The review and acceptance steps run against a real sample document. Grant access to the project folder to save review data beside the document.
+
+After a web build, run `python3 apple/tools/sync_dist_to_apple.py` and regenerate the Xcode project. The Mac target bundles `Resources/macOS/dist`. The mobile target still uses `Resources/dist`. Run `python3 apple/tools/test_mac.py sandbox` to check playback, language changes, posters and review persistence.
+
 ## Appearance in build 6
 
 Choose System, Light or Dark on each device. The two Mac windows share one preference. On iPad the library, pairing guide and connected workspace share the iPad preference. Set paper color independently. Night mode affects PDF display only.
