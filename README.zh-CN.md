@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
+[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [iPhone 与 iPad 源码](apple/README.md#mobile) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
 
 TeXline 是一款本地 LaTeX 编辑器，提供 Windows 版和 macOS 预览版。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -36,17 +36,24 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 
 停止输入约 750 毫秒后，TeXline 会安排保存本机草稿。连续输入时约每 3 秒保存一次，最后几秒的修改可能来不及写入。草稿正文存放在程序旁的 WebView2 用户目录（`.webview2-data`），没有单独加密。请勿分享这个目录。
 
-## iPad 联动
+## 在 iPad 上圈改，在 iPhone 上查阅
 
-在电脑打开已保存的 TeX 文稿或 PDF，Mac 按 **⌘⌥I**，Windows 按 **Ctrl+Alt+I**，选择「配对并记住」。用 TeXline Remote 扫码，核对电脑地址后点「连接」。再次共享同一文稿时可用相同快捷键重连。仅限可信局域网，配对后可通过明文连接读写并编译整个项目目录。
+**TeXline Remote 2.0.1 构建 8** 是一个同时支持 iPhone 和 iPad 的项目。两端都能直接打开本机 PDF，离线阅读和批注。当前提供 [Xcode 构建说明](apple/README.md#mobile)，尚无 App Store 或 TestFlight 下载链接。
 
-iPad 选「阅读」可作为独立 PDF 屏，选「源码」可在电脑上查看编译结果。离线时可以直接打开 PDF 并用 Pencil 批注。快捷联动需要电脑安装 Node.js 24 或更高版本。上方旧版 Windows 便携包尚未包含此功能，请使用本仓库源码构建的联动版。
+- **iPad** 可以显示电脑编译的 PDF，用 Apple Pencil 批注后发回独立副本。接上键盘也能在 iPad 编辑源码，让电脑显示 PDF。
+- **iPhone** 可以取阅电脑最新生成的 PDF，搜索、使用目录和书签、选文高亮、写备注，并分享批注副本。旧稿的批注保留在旧稿上。
 
-[配对与使用说明](docs/IPAD_REMOTE.md) · [iPad 构建方法](apple/README.md#ipados)
+<p><img src="docs/media/remote/ipad-pencil.png" width="43%" alt="iPad 手写批注" /> &nbsp; <img src="docs/media/remote/iphone-search.png" width="32%" alt="iPhone 搜索论文" /></p>
+
+电脑端安装 Node.js 24 或更高版本，打开已保存的主文稿或 PDF，Mac 按 **⌘⌥I**，Windows 联动版按 **Ctrl+Alt+I**。在「iPad 联动」中选择「配对并记住」，用手机或平板扫码。**上方 Windows 2.0.1 便携包尚不含快捷联动**，需从当前源码构建。
+
+只在可信局域网共享独立项目目录。默认连接为明文，配对凭据允许读写和编译共享目录内的文件。请勿公开二维码或链接。
+
+[联动操作指南](docs/IPAD_REMOTE.md) · [更多截图和使用说明](apple/README.md#mobile)
 
 ## macOS 预览版
 
-[通用版 ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [发布说明与 SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.4) · [从源码构建](apple/README.md)
+[通用版 ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [发布说明与 SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.6) · [从源码构建](apple/README.md)
 
 支持 macOS 14 及以上版本，兼容 Apple 芯片和 Intel。应用使用临时签名，未经 Apple 公证，系统可能阻止首次打开。编译需要安装 [MacTeX](https://tug.org/mactex/)。在「文件 → 授权项目文件夹」中选择文稿所在目录，按 ⌘Return 编译。沙盒版不支持命令行助手、自定义命令和远程编译。
 

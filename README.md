@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
+[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [iPhone & iPad source](apple/README.md#mobile) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
 
 TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
@@ -36,17 +36,24 @@ If TeXline closes unexpectedly, start it again from the same folder and choose *
 
 TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the WebView2 profile beside the app (`.webview2-data`). Keep that folder private.
 
-## Pair with an iPad
+## Read and annotate on iPad or iPhone
 
-With a saved TeX project or PDF open, press **⌘⌥I** on Mac or **Ctrl+Alt+I** in a Windows build from this branch. Choose **Pair & Remember**. Scan the QR code in TeXline Remote, check the address and tap Connect. Use a dedicated project folder on a trusted LAN. The paired device can read, edit and compile files in that folder over an unencrypted connection.
+**TeXline Remote 2.0.1 (8)** is a single iOS and iPadOS app. Import a PDF and annotate it offline on either device. [Build it with Xcode](apple/README.md#mobile). There is no public App Store or TestFlight download yet.
 
-Choose **Reading** for a second PDF display or **Source** to edit on iPad and see the output on your computer. Local PDF reading and Pencil annotations work offline. Quick Connect needs Node.js 24 or later on the computer. The older Windows 2.0.1 download predates this feature.
+- **iPad** can show your compiled PDF, send back a separate copy with Pencil annotations, or let you edit LaTeX with a keyboard while the computer displays the PDF.
+- **iPhone** can fetch the latest PDF, search, navigate the outline, bookmark pages, highlight text and share a copy with notes. Earlier annotations stay with their original revision.
 
-[iPad setup and build instructions](apple/README.md#ipados) · [Pairing guide in Chinese](docs/IPAD_REMOTE.md)
+<p><img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" /> &nbsp; <img src="docs/media/remote/iphone-search.png" width="32%" alt="Searching a paper on iPhone" /></p>
+
+Install Node.js 24+ on the computer. Open a saved main file or PDF, press **⌘⌥I** on Mac or **Ctrl+Alt+I** on Windows and choose **Pair & Remember**. The desktop menu is called **iPad 联动** for both devices. **The Windows 2.0.1 ZIP predates Quick Connect.** Build the current source to use it on Windows.
+
+Use a dedicated project folder on a trusted LAN. The default connection is unencrypted. Pairing credentials allow reading, writing and compiling files in the shared folder. Keep the QR code and pairing link private.
+
+[Setup and screenshots](apple/README.md#mobile) · [Pairing guide in Chinese](docs/IPAD_REMOTE.md)
 
 ## macOS preview
 
-[Universal ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.4) · [Build for macOS](apple/README.md)
+[Universal ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.6) · [Build for macOS](apple/README.md)
 
 Requires macOS 14 or later on Apple silicon or Intel. The app is ad hoc signed and has not been notarized by Apple. macOS may block it on first launch. Install [MacTeX](https://tug.org/mactex/) to typeset, grant access to your project folder in the File menu, then press ⌘Return. The sandboxed build excludes CLI assistants, custom commands and remote compilation.
 

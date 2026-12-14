@@ -1,12 +1,12 @@
 # TeXline 2.0.1 · macOS (6) · iPhone and iPad (8)
 
-[Download the earlier macOS preview (4)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [Release and checksums](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.4) · [简体中文](#本地构建)
+[Download the macOS preview (6)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [Release and checksums](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.6) · [简体中文](#本地构建)
 
 Write LaTeX in one window and review the PDF in another. The Mac host uses Swift 6, AppKit and WebKit. The PDF viewer and CodeMirror editor run locally. The preview requires macOS 14 or newer on Apple silicon or Intel.
 
 ## Appearance in build 6
 
-Choose System, Light or Dark on each device. The two Mac windows share one preference. On iPad the library, pairing guide and connected workspace share the iPad preference. Set paper color independently. Night mode affects PDF display only. The download above is an earlier build.
+Choose System, Light or Dark on each device. The two Mac windows share one preference. On iPad the library, pairing guide and connected workspace share the iPad preference. Set paper color independently. Night mode affects PDF display only.
 
 ## Try the preview
 
@@ -47,7 +47,16 @@ PDF 默认显示原色。Mac 在「设置 → PDF」中选择纸色。iPad 本�
 安装 MacTeX 后，先复制一份 [sample](sample) 文件夹，打开其中的 main.tex。在「文件 → 授权项目文件夹」选择该副本，按 ⌘Return 编译。预览版禁用命令行助手、自定义命令和远程编译。使用第三方模型时，所选文本会发给对应服务。请勿在公开反馈中附上论文、密钥和个人路径。
 
 
+<a id="mobile"></a>
+
 ## iPhone 与 iPad
+
+**TeXline Remote 2.0.1 (8)** · [Swift source](iPadOS) · [Pairing instructions](../docs/IPAD_REMOTE.md) · [Privacy and support](SUPPORT.md)
+
+The iPhone and iPad share one target. Open a PDF offline or connect to a computer. On iPhone, use the page control for bookmarks, the outline and notes. Select text before highlighting it. On iPad, use Pencil to mark up the page or choose which device shows the source. The screenshots below use an example project in the simulator.
+
+<p><img src="../docs/media/remote/iphone-home.png" width="23%" alt="Open a PDF or connect" /> <img src="../docs/media/remote/iphone-pair.png" width="28%" alt="Pairing instructions" /> <img src="../docs/media/remote/iphone-reader.png" width="28%" alt="Highlight and note on iPhone" /></p>
+<p><img src="../docs/media/remote/ipad-source.png" width="44%" alt="Editing on iPad" /> <img src="../docs/media/remote/ipad-reading.png" width="44%" alt="Dark controls with white paper on iPad" /></p>
 
 构建 8 使用同一个 App、应用标识和 Xcode 方案。iPhone 使用原生 PDFKit，iPad 保留完整工作区和手写功能，分屏不会切换设备模式。两端均可在「… → PDF 显示」中独立设置纸色。
 
@@ -72,3 +81,19 @@ Select the TeXlineiPad scheme, your iPhone or iPad and a development team in Sig
 On the Mac, install Node.js 24 or newer at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. The macOS sandbox uses read-only exceptions for MacTeX, Node and Homebrew libraries. Open a saved document and press ⌘⌥I. Choose Pair & Remember, scan on iPhone or iPad and verify the address. Sharing permits read/write access and TeX compilation in the document folder. Use trusted projects on a trusted LAN. Closing the editor or choosing Stop Sharing closes the listener.
 
 在 Xcode 中选择 TeXlineiPad、自己的开发团队和设备，运行即可。iPad 支持本机 PDF 阅读和手写批注。电脑端先安装 Node.js 24 或更新版本，打开文稿后按 ⌘⌥I 启动共享。详见[三端联动说明](../docs/IPAD_REMOTE.md)。
+
+## Check the builds
+
+After building and syncing the web assets, run these commands from the repository root on a Mac. The archive command needs a new output path. It verifies the two device families, architectures and bundled assets. It does not upload anything. Keep signing profiles and archives private.
+
+```sh
+python3 apple/tools/check_apple.py
+python3 apple/tools/archive_store.py release/Apple-archives
+```
+
+For the simulator checks, install MacTeX and the iOS 18.1 simulator runtime. Run one check at a time. Both use temporary devices, test documents and a local Companion.
+
+```sh
+python3 apple/tools/test_phone.py
+python3 apple/tools/test_ipad.py
+```
