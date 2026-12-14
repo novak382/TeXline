@@ -1,8 +1,8 @@
 # TeXline
 
-[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
+[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.3/TeXline-2.0.1-3-macOS-Universal.zip) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
 
-TeXline is a LaTeX editor for Windows. Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
+TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
 [![Try reviewing an AI edit in TeXline](website/assets/texline-review.png)](https://texline.dev/?lang=en)
 
@@ -36,7 +36,13 @@ If TeXline closes unexpectedly, start it again from the same folder and choose *
 
 TeXline queues a local checkpoint after 750 ms of inactivity or about every three seconds during continuous typing. The last edits may be missing. Draft text is stored without separate encryption in the WebView2 profile beside the app (`.webview2-data`). Keep that folder private.
 
-## Run TeXline
+## macOS preview
+
+[Universal ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.3/TeXline-2.0.1-3-macOS-Universal.zip) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.3) · [Build for macOS](apple/README.md)
+
+Requires macOS 14 or later on Apple silicon or Intel. The app is ad hoc signed and has not been notarized by Apple. macOS may block it on first launch. Install [MacTeX](https://tug.org/mactex/) to typeset, grant access to your project folder in the File menu, then press ⌘Return. The sandboxed build excludes CLI assistants, custom commands and remote compilation.
+
+## Run TeXline on Windows
 
 1. Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Runtime. To compile a document, install [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/).
 2. Download the [standard ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) or the [full ZIP](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip). Both include the same editor and illustrated guide. The full ZIP adds 12 offline videos and weighs 26.38 MB.
@@ -48,7 +54,7 @@ The Windows build is unsigned. Compare the ZIP hash with [SHA256SUMS](https://gi
 Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
 ```
 
-## Build from source
+## Build for Windows from source
 
 The frontend uses TypeScript, CodeMirror 6, KaTeX and PDF.js. The C++20 host uses Win32 and WebView2. On Windows, install Node.js, Python 3.9+ and WSL with an `Ubuntu-24.04` distribution. The build script expects MXE's `x86_64-w64-mingw32.static` toolchain under `/usr/lib/mxe/usr/bin`.
 

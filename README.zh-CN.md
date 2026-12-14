@@ -1,8 +1,8 @@
 # TeXline
 
-[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
+[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.3/TeXline-2.0.1-3-macOS-Universal.zip) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
 
-TeXline 是一款 Windows 上的 LaTeX 编辑器。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
+TeXline 是一款本地 LaTeX 编辑器，提供 Windows 版和 macOS 预览版。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
 [![在 TeXline 中逐处审阅 AI 修改建议](docs/media/texline-review-zh.png)](https://texline.dev/?lang=zh)
 
@@ -36,7 +36,13 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 
 停止输入约 750 毫秒后，TeXline 会安排保存本机草稿。连续输入时约每 3 秒保存一次，最后几秒的修改可能来不及写入。草稿正文存放在程序旁的 WebView2 用户目录（`.webview2-data`），没有单独加密。请勿分享这个目录。
 
-## 第一次使用
+## macOS 预览版
+
+[通用版 ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.3/TeXline-2.0.1-3-macOS-Universal.zip) · [发布说明与 SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.3) · [从源码构建](apple/README.md)
+
+支持 macOS 14 及以上版本，兼容 Apple 芯片和 Intel。应用使用临时签名，未经 Apple 公证，系统可能阻止首次打开。编译需要安装 [MacTeX](https://tug.org/mactex/)。在「文件 → 授权项目文件夹」中选择文稿所在目录，按 ⌘Return 编译。沙盒版不支持命令行助手、自定义命令和远程编译。
+
+## Windows 第一次使用
 
 1. 系统需为 Windows 10 或 11 x64，并已安装 Microsoft Edge WebView2 Runtime。编译文档还需要本机有 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
 2. 下载[标准包](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip)或[完整包](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64-Full.zip)。两者的编辑功能和中英文图文引导相同。完整包另含 12 段离线演示视频，大小为 26.38 MB。
@@ -48,7 +54,7 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 Get-FileHash .\TeXline-2.0.1-Portable-x64.zip -Algorithm SHA256
 ```
 
-## 从源码构建
+## 从源码构建 Windows 版
 
 前端使用 TypeScript、CodeMirror 6、KaTeX 和 PDF.js，原生宿主使用 C++20、Win32 和 WebView2。在 Windows 下准备好 Node.js、Python 3.9 及以上版本和 WSL 的 `Ubuntu-24.04` 发行版。构建脚本从 `/usr/lib/mxe/usr/bin` 调用 MXE 的 `x86_64-w64-mingw32.static` 工具链。
 

@@ -1,0 +1,663 @@
+import AppKit
+import Foundation
+import Security
+
+/// Handles macOS Keychain credentials, streaming HTTP/CLI AI jobs, bibliography HTTP fetch,
+/// safe Git execution (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), `texlab` stdio LSP,
+/// collaboration file/JSON utilities, and custom commands.
+public final class KeychainAndAgentService: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeHttpTasks: [String: Task<Void, Never>] = [:]
+    private var activeCliProcs: [String: Process] = [:]
+    private let texService: TexEngineService
+    private let fileService: FileAndWatchService
+    private let lspClient: TexlabLspClient
+
+    public init(texService: TexEngineService, fileService: FileAndWatchService) {
+        self.texService = texService
+        self.fileService = fileService
+        self.lspClient = TexlabLspClient(texService: texService)
+    }
+
+    // MARK: - macOS Keychain Credentials (DPAPI parity)
+
+    private func keychainService(provider: String) -> String {
+        let safe = provider.replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
+        return "dev.texline.credential.\(safe)"
+    }
+
+    private func profileQuery(_ id: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService(provider: id),
+         kSecAttrAccount as String: "profile-v2"]
+    }
+
+    public func credSet(params: [String: JSONValue]) -> JSONValue {
+        let id = params.string("profileId")
+        let key = params.string("secret")
+        let origin = params.string("origin")
+        guard id != "ollama", !key.isEmpty, key.utf8.allSatisfy({ (33...126).contains($0) }),
+              let base = try? AgentHTTP.base(id, custom: origin),
+              AgentHTTP.roots[id] == nil || origin == base else {
+            return .object(["ok": .bool(false), "error": .string("请检查密钥和接口地址")])
+        }
+        var data = Data(JSONValue.object(["secret": .string(key), "base": .string(base)]).toJSONString().utf8)
+        defer { data.resetBytes(in: 0..<data.count) }
+        let query = profileQuery(id)
+        let attrs: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(query.merging(attrs) { _, new in new } as CFDictionary, nil) }
+        return .object(["ok": .bool(status == errSecSuccess)])
+    }
+
+    public func credDelete(params: [String: JSONValue]) -> JSONValue {
+        let id = params.string("profileId")
+        guard AgentHTTP.roots[id] != nil || id == "openai_compat" else { return .object(["ok": .bool(false)]) }
+        let status = SecItemDelete(profileQuery(id) as CFDictionary)
+        return .object(["ok": .bool(status == errSecSuccess || status == errSecItemNotFound)])
+    }
+
+    public func credStatus(params: [String: JSONValue]) -> JSONValue {
+        var statuses: [String: JSONValue] = [:]
+        for id in params.stringArray("profileIds") where AgentHTTP.roots[id] != nil || id == "openai_compat" {
+            statuses[id] = .bool(SecItemCopyMatching(profileQuery(id) as CFDictionary, nil) == errSecSuccess)
+        }
+        return rpcOk(["statuses": .object(statuses)])
+    }
+
+    public func dpapiSelfTest() -> JSONValue {
+        // The Windows probe must never write test credentials into a personal Keychain.
+        .object(["ok": .bool(false), "backend": .string("macos-keychain")])
+    }
+
+    private func readKeychainSecret(provider: String, domain: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService(provider: provider),
+            kSecAttrAccount as String: domain,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var out: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        guard status == errSecSuccess, var data = out as? Data else { return nil }
+        defer { data.resetBytes(in: 0..<data.count) }
+        return String(data: data, encoding: .utf8)
+    }
+
+    // MARK: - AI HTTP, Bib HTTP & CLI Agents
+
+    public func cancelAgent(params: [String: JSONValue]) -> JSONValue {
+        let jobId = params.string("jobId")
+        lock.lock()
+        let task = jobId.isEmpty ? nil : activeHttpTasks.removeValue(forKey: jobId)
+        let proc = jobId.isEmpty ? nil : activeCliProcs.removeValue(forKey: jobId)
+        let allTasks = jobId.isEmpty ? Array(activeHttpTasks.values) : []
+        let allProcs = jobId.isEmpty ? Array(activeCliProcs.values) : []
+        if jobId.isEmpty {
+            activeHttpTasks.removeAll()
+            activeCliProcs.removeAll()
+        }
+        lock.unlock()
+
+        task?.cancel()
+        if let proc, proc.isRunning { proc.terminate() }
+        for t in allTasks { t.cancel() }
+        for p in allProcs where p.isRunning { p.terminate() }
+        return rpcOk()
+    }
+
+    @MainActor
+    public func runHttp(params: [String: JSONValue], emit: @escaping @Sendable (String, JSONValue) -> Void) -> JSONValue {
+        let jobId = params.string("jobId"), id = params.string("profileId")
+        guard !jobId.isEmpty, AgentHTTP.roots[id] != nil || ["openai_compat", "ollama"].contains(id) else {
+            return .object(["ok": .bool(false), "error": .string("模型服务无效")])
+        }
+        do {
+            let credential = id == "ollama" ? nil : readKeychainSecret(provider: id, domain: "profile-v2").flatMap(JSONValue.parse(string:))
+            let stream = try AgentHTTP(params, credential: credential)
+            let alert = NSAlert()
+            alert.messageText = "发送文稿上下文至 " + (stream.request.url?.host ?? id) + "？"
+            alert.informativeText = "请求包含提示词、文件名、相关源码和诊断信息"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "发送")
+            guard alert.runModal() == .alertSecondButtonReturn else { throw RpcError.runtime("已取消发送") }
+            @Sendable func event(_ kind: String, text: String = "") {
+                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string(kind),
+                    kind == "error" ? "error" : "text": .string(text)]))
+            }
+            let task = Task { @MainActor [weak self] in
+                defer { self?.lock.withLock { self?.activeHttpTasks[jobId] = nil } }
+                event("started")
+                do {
+                    try await stream.stream { event("delta", text: $0) }
+                    event("done")
+                } catch {
+                    if Task.isCancelled { event("cancelled") }
+                    else { event("error", text: error.localizedDescription) }
+                }
+            }
+            lock.withLock { activeHttpTasks[jobId] = task }
+            return rpcOk(["jobId": .string(jobId)])
+        } catch { return .object(["ok": .bool(false), "error": .string(error.localizedDescription)]) }
+    }
+
+    public func bibHttp(params: [String: JSONValue]) async -> JSONValue {
+        let urlStr = params.string("url")
+        guard let url = URL(string: urlStr) else {
+            return .object(["ok": .bool(false), "error": .string("invalid url")])
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        if let headers = params.object("headers") {
+            for (k, v) in headers {
+                if let sv = v.stringValue { req.setValue(sv, forHTTPHeaderField: k) }
+            }
+        }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let body = String(data: data, encoding: .utf8) ?? ""
+            return .object([
+                "ok": .bool(status >= 200 && status < 300),
+                "status": .number(Double(status)),
+                "body": .string(body),
+            ])
+        } catch {
+            return .object(["ok": .bool(false), "error": .string(error.localizedDescription)])
+        }
+    }
+
+    public func discoverClis() -> JSONValue {
+        let ids = ["codex", "claude", "gemini"]
+        var list: [JSONValue] = []
+        for id in ids {
+            let exe = texService.resolveExecutable(id) ?? ""
+            let installed = !exe.isEmpty
+            let version = installed ? probeVersion(exe: exe) : ""
+            list.append(.object([
+                "id": .string(id),
+                "installed": .bool(installed),
+                "executable": .bool(installed),
+                "executablePath": .string(exe),
+                "version": .string(version),
+                "authState": .string(installed ? "unknown" : "missing"),
+                "detail": .string(installed ? exe : "not found in PATH"),
+            ]))
+        }
+        return rpcOk(["clis": .array(list)])
+    }
+
+    public func runCli(
+        params: [String: JSONValue],
+        emit: @escaping @Sendable (String, JSONValue) -> Void
+    ) -> JSONValue {
+        let jobId = params.string("jobId").isEmpty ? UUID().uuidString : params.string("jobId")
+        let cliId = params.string("cliId", default: params.string("cli"))
+        let args = params.stringArray("args")
+        guard !args.isEmpty else {
+            return .object(["ok": .bool(false), "error": .string("尚未配置此命令行工具的非交互调用参数")])
+        }
+        let stdinText = params.string("stdin")
+        let cwd = params.string("cwd", default: NSHomeDirectory())
+
+        guard ["codex", "claude", "gemini"].contains(cliId), let exe = texService.resolveExecutable(cliId) else {
+            return .object(["ok": .bool(false), "error": .string("\(cliId) CLI not found")])
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: exe)
+        proc.arguments = args
+        proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = texService.searchPaths().joined(separator: ":")
+        proc.environment = env
+
+        let outPipe = Pipe()
+        let inPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = outPipe
+        proc.standardInput = inPipe
+
+        emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("started")]))
+        outPipe.fileHandleForReading.readabilityHandler = { h in
+            let chunk = h.availableData
+            guard !chunk.isEmpty else { return }
+            if let text = String(data: chunk, encoding: .utf8) {
+                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("delta"), "text": .string(text)]))
+            }
+        }
+        proc.terminationHandler = { [weak self] p in
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            self?.lock.lock()
+            self?.activeCliProcs.removeValue(forKey: jobId)
+            self?.lock.unlock()
+            if p.terminationStatus == 0 {
+                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("done")]))
+            } else {
+                emit("agent.event", .object(["jobId": .string(jobId), "kind": .string("error"), "error": .string("exit code \(p.terminationStatus)")]))
+            }
+        }
+
+        do {
+            try proc.run()
+            lock.lock()
+            activeCliProcs[jobId] = proc
+            lock.unlock()
+            if !stdinText.isEmpty {
+                inPipe.fileHandleForWriting.write(Data(stdinText.utf8))
+            }
+            inPipe.fileHandleForWriting.closeFile()
+            return rpcOk(["jobId": .string(jobId)])
+        } catch {
+            return .object(["ok": .bool(false), "error": .string(error.localizedDescription)])
+        }
+    }
+
+    @MainActor
+    public func openCliLogin(params: [String: JSONValue]) -> JSONValue {
+        let cliId = params.string("cliId", default: params.string("cli"))
+        let cmd: String
+        switch cliId {
+        case "codex": cmd = "codex login"
+        case "claude": cmd = "claude login"
+        case "gemini": cmd = "gemini"
+        default: return .object(["ok": .bool(false), "error": .string("不支持此命令行工具")])
+        }
+        let script = "tell application \"Terminal\" to do script \"\(cmd)\""
+        if let appleScript = NSAppleScript(source: script) {
+            var err: NSDictionary?
+            appleScript.executeAndReturnError(&err)
+            return .object(["ok": .bool(err == nil)])
+        }
+        return .object(["ok": .bool(false)])
+    }
+
+    // MARK: - Safe Git Runner
+
+    public func gitRun(params: [String: JSONValue]) async -> JSONValue {
+        let cwd = params.string("workDir", default: params.string("cwd", default: NSHomeDirectory()))
+        let userArgs = params.stringArray("args")
+        guard let gitExe = texService.resolveExecutable("git") else {
+            return .object(["ok": .bool(false), "error": .string("git not found")])
+        }
+        // Invariant: disable repo hooks and fsmonitor on every git invocation.
+        let safeArgs = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] + userArgs
+        return await runSimpleProcess(exe: gitExe, args: safeArgs, cwd: cwd, stdinText: params.string("stdin"))
+    }
+
+    public func gitClone(params: [String: JSONValue]) async -> JSONValue {
+        let url = params.string("url")
+        let targetDir = params.string("targetDir").isEmpty ? params.string("dir") : params.string("targetDir")
+        guard !url.isEmpty, !targetDir.isEmpty else {
+            return .object(["ok": .bool(false), "error": .string("missing url or targetDir")])
+        }
+        return await gitRun(params: [
+            "cwd": .string(URL(fileURLWithPath: targetDir).deletingLastPathComponent().path),
+            "args": .array([.string("clone"), .string(url), .string(targetDir)]),
+        ])
+    }
+
+    // MARK: - LSP (texlab)
+
+    public func lspEnsureStarted(params: [String: JSONValue], emit: @escaping @Sendable (String, JSONValue) -> Void) -> JSONValue {
+        lspClient.ensureStarted(rootDir: params.string("rootDir"), emit: emit)
+    }
+
+    public func lspRequest(params: [String: JSONValue]) async -> JSONValue {
+        await lspClient.request(method: params.string("method"), payload: params["params"] ?? .object([:]))
+    }
+
+    public func lspNotify(params: [String: JSONValue]) -> JSONValue {
+        lspClient.notify(method: params.string("method"), payload: params["params"] ?? .object([:]))
+    }
+
+    public func lspStatus() -> JSONValue {
+        lspClient.status()
+    }
+
+    public func lspShutdown() -> JSONValue {
+        lspClient.shutdown()
+    }
+
+    // MARK: - Collaboration Utilities (6 RPCs)
+
+    public func collabListProjectFiles(params: [String: JSONValue]) -> JSONValue {
+        let rootDir = params.string("rootDir")
+        guard !rootDir.isEmpty else { return rpcOk(["files": .array([])]) }
+        let rootUrl = URL(fileURLWithPath: rootDir).standardizedFileURL
+        let prefix = rootUrl.path.hasSuffix("/") ? rootUrl.path : rootUrl.path + "/"
+        var files: [JSONValue] = []
+        if let enumerator = FileManager.default.enumerator(at: rootUrl, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            for case let url as URL in enumerator {
+                if files.count >= 400 { break }
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if isDir { continue }
+                let rel = url.path.hasPrefix(prefix) ? String(url.path.dropFirst(prefix.count)) : url.lastPathComponent
+                if rel.contains(".texline-cache/") || rel.contains(".git/") { continue }
+                if let data = try? Data(contentsOf: url), data.count <= 20 * 1024 * 1024 {
+                    files.append(.object([
+                        "relPath": .string(rel),
+                        "size": .number(Double(data.count)),
+                        "sha256": .string(FileAndWatchService.sha256Hex(data)),
+                    ]))
+                }
+            }
+        }
+        return rpcOk(["files": .array(files)])
+    }
+
+    public func collabReadFileBase64(params: [String: JSONValue]) -> JSONValue {
+        let path = params.string("path")
+        guard !path.isEmpty, let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            return .object(["ok": .bool(false), "error": .string("cannot read file")])
+        }
+        return rpcOk([
+            "base64": .string(data.base64EncodedString()),
+            "sha256": .string(FileAndWatchService.sha256Hex(data)),
+            "size": .number(Double(data.count)),
+        ])
+    }
+
+    public func collabWriteFileBase64(params: [String: JSONValue]) -> JSONValue {
+        let path = params.string("path")
+        let b64 = params.string("base64")
+        guard !path.isEmpty, let data = Data(base64Encoded: b64) else {
+            return .object(["ok": .bool(false), "error": .string("invalid path or base64")])
+        }
+        do {
+            let url = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            return rpcOk(["sha256": .string(FileAndWatchService.sha256Hex(data)), "size": .number(Double(data.count))])
+        } catch {
+            return .object(["ok": .bool(false), "error": .string(error.localizedDescription)])
+        }
+    }
+
+    public func collabReadJson(params: [String: JSONValue]) -> JSONValue {
+        let path = params.string("path")
+        guard !path.isEmpty, let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let parsed = JSONValue.parse(data: data) else {
+            return .object(["ok": .bool(true), "exists": .bool(false), "data": .null])
+        }
+        return .object(["ok": .bool(true), "exists": .bool(true), "data": parsed])
+    }
+
+    public func collabWriteJson(params: [String: JSONValue]) -> JSONValue {
+        let path = params.string("path")
+        let value = params["data"] ?? params["value"] ?? .object([:])
+        guard !path.isEmpty else { return .object(["ok": .bool(false)]) }
+        do {
+            let url = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(value.toJSONString().utf8).write(to: url, options: .atomic)
+            return rpcOk()
+        } catch {
+            return .object(["ok": .bool(false), "error": .string(error.localizedDescription)])
+        }
+    }
+
+    public func collabSnapshotLatexdiff(params: [String: JSONValue]) async -> JSONValue {
+        await texService.runLatexDiff(params: params)
+    }
+
+    // MARK: - Custom Tool Command
+
+    public func runCustomCommand(params: [String: JSONValue]) async -> JSONValue {
+        let exeRaw = params.string("executable")
+        let args = params.stringArray("args")
+        let cwd = params.string("cwd", default: NSHomeDirectory())
+        guard !exeRaw.isEmpty, let exe = texService.resolveExecutable(exeRaw) else {
+            return .object(["ok": .bool(false), "error": .string("executable not found: \(exeRaw)")])
+        }
+        return await runSimpleProcess(exe: exe, args: args, cwd: cwd, stdinText: params.string("stdin"))
+    }
+
+    // MARK: - Helpers
+
+    private func probeVersion(exe: String) -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = ["--version"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        do {
+            try p.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return (String(data: data, encoding: .utf8) ?? "").split(separator: "\n").first.map(String.init) ?? ""
+        } catch {
+            return ""
+        }
+    }
+
+    private func runSimpleProcess(exe: String, args: [String], cwd: String, stdinText: String = "") async -> JSONValue {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async { [self] in
+                // Separate files avoid blocking the child on a full stdout or stderr pipe.
+                let fm = FileManager.default
+                let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                do {
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                    defer { try? fm.removeItem(at: dir) }
+                    let input = dir.appendingPathComponent("stdin")
+                    let output = dir.appendingPathComponent("stdout")
+                    let errors = dir.appendingPathComponent("stderr")
+                    try Data(stdinText.utf8).write(to: input)
+                    try Data().write(to: output)
+                    try Data().write(to: errors)
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: exe)
+                    proc.arguments = args
+                    proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
+                    var env = ProcessInfo.processInfo.environment
+                    env["PATH"] = texService.searchPaths().joined(separator: ":")
+                    proc.environment = env
+                    proc.standardInput = try FileHandle(forReadingFrom: input)
+                    proc.standardOutput = try FileHandle(forWritingTo: output)
+                    proc.standardError = try FileHandle(forWritingTo: errors)
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let out = try Data(contentsOf: output)
+                    let err = try Data(contentsOf: errors)
+                    cont.resume(returning: .object([
+                        "ok": .bool(proc.terminationStatus == 0),
+                        "exitCode": .number(Double(proc.terminationStatus)),
+                        "stdout": .string(String(decoding: out, as: UTF8.self)),
+                        "stderr": .string(String(decoding: err, as: UTF8.self)),
+                    ]))
+                } catch {
+                    cont.resume(returning: .object(["ok": .bool(false), "error": .string(error.localizedDescription)]))
+                }
+            }
+        }
+    }
+}
+
+/// Framed JSON-RPC 2.0 stdio client for `texlab`.
+private final class TexlabLspClient: @unchecked Sendable {
+    private let lock = NSLock()
+    private let texService: TexEngineService
+    private var proc: Process?
+    private var inPipe: Pipe?
+    private var outPipe: Pipe?
+    private var nextId: Int = 1
+    private var pending: [Int: CheckedContinuation<JSONValue, Never>] = [:]
+    private var readBuffer = Data()
+    private var emitEvent: (@Sendable (String, JSONValue) -> Void)?
+
+    init(texService: TexEngineService) {
+        self.texService = texService
+    }
+
+    func ensureStarted(rootDir: String, emit: @escaping @Sendable (String, JSONValue) -> Void) -> JSONValue {
+        lock.lock()
+        self.emitEvent = emit
+        if let p = proc, p.isRunning {
+            lock.unlock()
+            return rpcOk(["running": .bool(true)])
+        }
+        lock.unlock()
+
+        guard let exe = texService.resolveExecutable("texlab") else {
+            return .object(["ok": .bool(false), "running": .bool(false), "error": .string("texlab not installed")])
+        }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        if !rootDir.isEmpty { p.currentDirectoryURL = URL(fileURLWithPath: rootDir) }
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = texService.searchPaths().joined(separator: ":")
+        p.environment = env
+
+        let inP = Pipe()
+        let outP = Pipe()
+        p.standardInput = inP
+        p.standardOutput = outP
+        p.standardError = FileHandle.nullDevice
+
+        outP.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            guard !chunk.isEmpty else { return }
+            self?.consumeStdout(chunk)
+        }
+        p.terminationHandler = { [weak self] _ in
+            self?.handleTerminated()
+        }
+
+        do {
+            try p.run()
+            lock.lock()
+            self.proc = p
+            self.inPipe = inP
+            self.outPipe = outP
+            lock.unlock()
+            return rpcOk(["running": .bool(true), "executable": .string(exe)])
+        } catch {
+            return .object(["ok": .bool(false), "running": .bool(false), "error": .string(error.localizedDescription)])
+        }
+    }
+
+    func request(method: String, payload: JSONValue) async -> JSONValue {
+        await withCheckedContinuation { cont in
+            lock.lock()
+            guard let p = proc, p.isRunning, let writer = inPipe?.fileHandleForWriting else {
+                lock.unlock()
+                cont.resume(returning: .object(["ok": .bool(false), "error": .string("lsp not running")]))
+                return
+            }
+            let id = nextId
+            nextId += 1
+            pending[id] = cont
+            lock.unlock()
+
+            let msg: JSONValue = .object([
+                "jsonrpc": .string("2.0"),
+                "id": .number(Double(id)),
+                "method": .string(method),
+                "params": payload,
+            ])
+            writeFramed(msg, to: writer)
+        }
+    }
+
+    func notify(method: String, payload: JSONValue) -> JSONValue {
+        lock.lock()
+        guard let p = proc, p.isRunning, let writer = inPipe?.fileHandleForWriting else {
+            lock.unlock()
+            return .object(["ok": .bool(false)])
+        }
+        lock.unlock()
+        let msg: JSONValue = .object([
+            "jsonrpc": .string("2.0"),
+            "method": .string(method),
+            "params": payload,
+        ])
+        writeFramed(msg, to: writer)
+        return rpcOk()
+    }
+
+    func status() -> JSONValue {
+        lock.lock()
+        let running = proc?.isRunning ?? false
+        lock.unlock()
+        let installed = texService.resolveExecutable("texlab") != nil
+        return rpcOk(["running": .bool(running), "installed": .bool(installed)])
+    }
+
+    func shutdown() -> JSONValue {
+        lock.lock()
+        let p = proc
+        proc = nil
+        inPipe = nil
+        outPipe?.fileHandleForReading.readabilityHandler = nil
+        outPipe = nil
+        let waiters = pending
+        pending.removeAll()
+        lock.unlock()
+        p?.terminate()
+        for (_, cont) in waiters {
+            cont.resume(returning: .object(["ok": .bool(false), "error": .string("lsp shutdown")]))
+        }
+        return rpcOk()
+    }
+
+    private func writeFramed(_ msg: JSONValue, to handle: FileHandle) {
+        let body = Data(msg.toJSONString().utf8)
+        let header = Data("Content-Length: \(body.count)\r\n\r\n".utf8)
+        handle.write(header)
+        handle.write(body)
+    }
+
+    private func consumeStdout(_ chunk: Data) {
+        lock.lock()
+        readBuffer.append(chunk)
+        let sep = Data("\r\n\r\n".utf8)
+        while let headerRange = readBuffer.range(of: sep) {
+            let headerData = readBuffer.subdata(in: 0..<headerRange.lowerBound)
+            let headerStr = String(data: headerData, encoding: .ascii) ?? ""
+            var contentLength = 0
+            for line in headerStr.split(separator: "\r\n") {
+                if line.lowercased().hasPrefix("content-length:") {
+                    contentLength = Int(line.dropFirst(15).trimmingCharacters(in: .whitespaces)) ?? 0
+                }
+            }
+            let bodyStart = headerRange.upperBound
+            let bodyEnd = bodyStart + contentLength
+            if readBuffer.count < bodyEnd { break }
+            let bodyData = readBuffer.subdata(in: bodyStart..<bodyEnd)
+            readBuffer.removeSubrange(0..<bodyEnd)
+            if let parsed = JSONValue.parse(data: bodyData) {
+                dispatchIncomingLocked(parsed)
+            }
+        }
+        lock.unlock()
+    }
+
+    private func dispatchIncomingLocked(_ msg: JSONValue) {
+        if let id = msg["id"]?.intValue, let cont = pending.removeValue(forKey: id) {
+            let result = msg["result"] ?? .null
+            let err = msg["error"]
+            let out: JSONValue = err != nil
+                ? .object(["ok": .bool(false), "error": err!])
+                : .object(["ok": .bool(true), "result": result])
+            cont.resume(returning: out)
+            return
+        }
+        if let method = msg["method"]?.stringValue, let emit = emitEvent {
+            emit("lsp.event", .object(["method": .string(method), "params": msg["params"] ?? .null]))
+        }
+    }
+
+    private func handleTerminated() {
+        lock.lock()
+        let waiters = pending
+        pending.removeAll()
+        proc = nil
+        lock.unlock()
+        for (_, cont) in waiters {
+            cont.resume(returning: .object(["ok": .bool(false), "error": .string("texlab exited")]))
+        }
+    }
+}
