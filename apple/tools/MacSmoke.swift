@@ -228,6 +228,39 @@ struct MacSmoke {
         try await expect("PDF.js canvas and text layer") {
             try await pdf.evaluateJavaScript("document.querySelector('.pdf-page-wrap canvas')?.width > 0 && document.querySelectorAll('.pdf-text-layer span').length > 0") as? Bool == true
         }
+        let modeMenu = NSApp.mainMenu?.items.compactMap(\.submenu)
+            .first(where: { $0.title == "显示" })?.item(withTitle: "界面外观")?.submenu
+        guard let modeMenu else { throw RpcError.runtime("appearance menu missing") }
+        func choose(_ name: String) throws {
+            guard let item = modeMenu.item(withTitle: name) else { throw RpcError.runtime(name) }
+            modeMenu.performActionForItem(at: modeMenu.index(of: item))
+            guard item.state == .on else { throw RpcError.runtime("selection " + name) }
+        }
+        func colors(_ label: String, _ dark: Bool, _ night: Bool) async throws {
+            try await expect(label) {
+                let match = "document.documentElement.classList.contains('theme-dark')===\(dark)"
+                guard try await w.evaluateJavaScript(match) as? Bool == true else { return false }
+                return try await pdf.evaluateJavaScript("""
+                    \(match) && document.querySelector('.pdf-shell').classList.contains('pdf-night-mode')===\(dark) &&
+                    getComputedStyle(document.querySelector('.pdf-page-wrap canvas')).filter.includes('invert')===\(night)
+                    """) as? Bool == true
+            }
+        }
+        try choose("跟随系统")
+        for slot in [editor, host.pdfSlot].compactMap({$0}) { slot.window.appearance = NSAppearance(named: .darkAqua) }
+        try await colors("system dark on both windows leaves page white", true, false)
+        _ = host.saveSettings(params: ["pdfPaperColor": .string("night")])
+        try await colors("explicit inversion in dark UI", true, true)
+        for slot in [editor, host.pdfSlot].compactMap({$0}) { slot.window.appearance = NSAppearance(named: .aqua) }
+        try await colors("system light keeps night PDF", false, true)
+        for slot in [editor, host.pdfSlot].compactMap({$0}) { slot.window.appearance = nil }
+        try choose("深色")
+        try await colors("manual dark menu applies live", true, true)
+        _ = host.saveSettings(params: ["pdfPaperColor": .string("white")])
+        try await colors("white paper stays white in manual dark", true, false)
+        try choose("浅色")
+        try await colors("manual light restores both windows", false, false)
+        try choose("跟随系统")
         _ = try await w.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:\"'\",metaKey:true,cancelable:true}))")
         try await expect("forward SyncTeX highlight") {
             try await pdf.evaluateJavaScript("!!document.querySelector('.pdf-synctex-highlight')") as? Bool == true

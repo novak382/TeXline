@@ -2,6 +2,13 @@ import './styles/theme.css';
 import { bridge, AppInitPayload } from './bridge/nativeBridge';
 
 async function bootstrap(): Promise<void> {
+  // Paint the native color before waiting for the host or loading an editor bundle.
+  const appearance = window.__TEXLINE_APPEARANCE__;
+  if (appearance) {
+    const dark = appearance === 'dark' || (appearance === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.classList.toggle('theme-dark', dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  }
   const mode = new URLSearchParams(window.location.search).get('mode') || 'editor';
   const display = mode === 'pdf' && bridge.transport === 'remote-ws';
   const init = bridge.isNative ? await bridge.invoke<AppInitPayload>('app.init', display ? { display } : {}) : null;

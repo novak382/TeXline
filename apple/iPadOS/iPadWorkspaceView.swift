@@ -112,6 +112,7 @@ public struct iPadWorkspaceView: View {
             Button { transport.chooseRole?("read") } label: { Label("iPad 显示 PDF", systemImage: "doc.richtext") }
             Button { transport.chooseRole?("source") } label: { Label("iPad 编辑源码", systemImage: "chevron.left.forwardslash.chevron.right") }
             Divider()
+            AppearancePicker().pickerStyle(.menu)
             Button { showPairingSheet = true } label: { Label("连接电脑", systemImage: "link") }
         } label: {
             Image(systemName: transport.connectionState == .connected ? "link" : "wifi.exclamationmark")
@@ -174,6 +175,7 @@ private final class PadWebView: WKWebView {
 }
 
 private struct TeXlineiPadWebView: UIViewRepresentable {
+    @AppStorage(PadPaper.key) private var paper = PadPaper.white
     let transport: RemoteRpcTransport
     let workspaceID: UUID
     @Binding var focused: Bool
@@ -192,7 +194,9 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
         coord.bridge = bridge
         coord.presentReview = { review = $0 }
         transport.onServerEvent = { [weak bridge] ev, data in
-            bridge?.emit(event: ev, data: data)
+            if ev == "settings.updated", let patch = data.objectValue {
+                bridge?.emit(event: ev, data: .object(PadAppearance.localSettings(patch)))
+            } else { bridge?.emit(event: ev, data: data) }
         }
         transport.requestWorkspaceClose = { [weak bridge] in
             bridge?.emit(event: "app.beforeClose", data: .object([:]))
@@ -246,7 +250,12 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
         return wv
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        let coord = context.coordinator
+        guard coord.isCurrent, paper != coord.lastPaper else { return }
+        coord.lastPaper = paper
+        coord.bridge?.emit(event: "settings.updated", data: .object(["pdfPaperColor": .string(paper.rawValue)]))
+    }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
@@ -260,6 +269,7 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
         let transport: RemoteRpcTransport
         let workspaceID: UUID
         weak var bridge: TeXlineWebViewBridge?
+        var lastPaper = PadPaper.current
         var latestPdf: (path: String, data: Data)?
         var presentReview: ((PaperReview) -> Void)?
         var isCurrent: Bool { transport.workspaceID == workspaceID }
@@ -313,6 +323,12 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
             guard isCurrent else { throw URLError(.cancelled) }
             // Single-window local handling on iPadOS; all TeX / file / SyncTeX RPCs proxy to the desktop Companion.
             switch req.method {
+            case "settings.save":
+                var patch = req.params.object("__patch") ?? req.params.object("patch")
+                    ?? req.params.object("settings") ?? req.params
+                PadAppearance.consume(&patch)
+                if patch.isEmpty { return rpcOk() }
+                return try await transport.call(method: req.method, params: ["__patch": .object(patch)])
             case "ipad.markup":
                 guard let path = req.params["path"]?.stringValue else { throw URLError(.badURL) }
                 let data: Data
@@ -359,9 +375,7 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
                 var result = try await transport.call(method: req.method, params: req.params)
                 if req.method == "app.init", var obj = result.objectValue {
                     // Keep all three modes in a single workspace on iPadOS.
-                    var settings = obj["settings"]?.objectValue ?? [:]
-                    settings["windowLayoutMode"] = .string("single")
-                    obj["settings"] = .object(settings)
+                    obj["settings"] = .object(PadAppearance.localSettings(obj["settings"]?.objectValue ?? [:]))
                     result = .object(obj)
                 }
                 return result

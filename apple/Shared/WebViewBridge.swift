@@ -147,6 +147,13 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
         self.generation = generation
         self.onRpc = onRpc
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged),
+                                               name: AppleAppearance.changed, object: nil)
+    }
+
+    @objc private func appearanceChanged() {
+        let mode = JSONValue.string(AppleAppearance.current.rawValue).toJSONString()
+        webView?.evaluateJavaScript("window.__TEXLINE_APPEARANCE__=\(mode);window.dispatchEvent(new Event('texline-appearance'))", completionHandler: nil)
     }
 
     public static func makeConfiguration(
@@ -164,6 +171,7 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
         let store = "false"
         #endif
         let bootJs = """
+        window.__TEXLINE_APPEARANCE__ = \(JSONValue.string(AppleAppearance.current.rawValue).toJSONString());
         window.__TEXLINE_STORE__ = \(store);
         window.__TEXLINE_PLATFORM__ = \(JSONValue.string(platform).toJSONString());
         window.__TEXLINE_NATIVE_GLASS__ = \(nativeGlass ? "true" : "false");
@@ -183,6 +191,10 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
               message.webView === webView, let page = message.frameInfo.request.url,
               page.scheme == "texline-app", page.host == "app", page.path == "/index.html",
               let obj = JSONValue(fromAny: message.body).objectValue else { return }
+        if let raw = obj["appleAppearance"]?.stringValue, let mode = AppleAppearance(rawValue: raw) {
+            mode.select()
+            return
+        }
         if let menu = obj["appleMenu"]?.objectValue, let webView {
             menuPresenter.present(menu, in: webView)
             return
@@ -205,6 +217,7 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
                 self.sendRaw(.object(["id": .number(Double(id)), "result": result]))
                 if method == "app.init" {
                     self.markReadyAndFlush()
+                    self.appearanceChanged()
                 }
             } catch {
                 self.sendRaw(.object(["id": .number(Double(id)), "error": .string(error.localizedDescription)]))

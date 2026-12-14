@@ -1,3 +1,4 @@
+import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
 import { Lang } from './i18n';
 import { monoIcon } from './icons';
 import type { WindowLayoutMode } from '../bridge/nativeBridge';
@@ -91,7 +92,7 @@ export interface OnboardingModalOptions {
 const CHECK_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5"/></svg>`;
 const ARROW_SVG = `<svg class="ob-arrow" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h8"/><path d="M7.6 3.5 11.1 7l-3.5 3.5"/></svg>`;
 
-function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolean, tools: string[]): string {
+function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolean, tools: string[], appearance?: AppleMode): string {
   const dualActive = layout !== 'single';
   const readyLine = tools.length
     ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${en ? 'Ready on this PC' : '本机已就绪'}</span>${tools.map((t) => `<span class="ob-env-chip">${t}</span>`).join('')}</div>`
@@ -126,7 +127,12 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
     </section>
     <section class="ob-setup-col">
       <div class="ob-setup-heading">${en ? 'Appearance' : '界面外观'}</div>
-      <div class="ob-choice-row">
+      ${appearance ? `<div class="ob-choice-row ob-apple-appearance">${(['system','light','dark'] as const).map(mode =>
+        `<button type="button" class="ob-choice-card${appearance === mode ? ' active' : ''}" data-ob-theme="${mode}" aria-pressed="${appearance === mode}">
+          <div class="ob-wire ob-wire-theme is-${mode}" aria-hidden="true"><div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i></div>
+          <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i></div></div>
+          <span class="ob-choice-name">${mode === 'system' ? (en ? 'System' : '跟随系统') : mode === 'dark' ? (en ? 'Dark' : '深色') : (en ? 'Light' : '浅色')}</span>
+        </button>`).join('')}</div>` : `<div class="ob-choice-row">
         <button type="button" class="ob-choice-card${!dark ? ' active' : ''}" data-ob-theme="light" aria-pressed="${!dark}">
           <span class="ob-choice-check">${CHECK_SVG}</span>
           <div class="ob-wire ob-wire-theme is-light" aria-hidden="true">
@@ -143,7 +149,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
           </div>
           <span class="ob-choice-name">${en ? 'Dark' : '冷调暗色'}</span>
         </button>
-      </div>
+      </div>`}
     </section>
   </div>${readyLine}`;
 }
@@ -153,6 +159,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   let lang: Lang = opts.lang;
   let layoutMode: WindowLayoutMode = opts.layoutMode === 'single' ? 'single' : 'dual';
   let darkTheme = Boolean(opts.darkTheme);
+  let appearance = nativeMode();
   let readyTools: string[] = [];
   let stepIdx = 0;
   let closed = false;
@@ -278,7 +285,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
 
   const renderSetupStage = () => {
     const en = lang === 'en';
-    setupStageEl.innerHTML = buildSetupStageHtml(en, layoutMode, darkTheme, readyTools);
+    setupStageEl.innerHTML = buildSetupStageHtml(en, layoutMode, darkTheme, readyTools, appearance);
     setupStageEl.querySelectorAll<HTMLButtonElement>('[data-ob-layout]').forEach((btn) => {
       btn.onclick = () => {
         const nextMode: WindowLayoutMode = btn.dataset.obLayout === 'single' ? 'single' : 'dual';
@@ -290,6 +297,12 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     });
     setupStageEl.querySelectorAll<HTMLButtonElement>('[data-ob-theme]').forEach((btn) => {
       btn.onclick = () => {
+        if (appearance) {
+          appearance = btn.dataset.obTheme as AppleMode;
+          selectNativeMode(appearance);
+          renderSetupStage();
+          return;
+        }
         const nextDark = btn.dataset.obTheme === 'dark';
         if (nextDark === darkTheme) return;
         darkTheme = nextDark;

@@ -39,12 +39,44 @@ export function resolveEffectivePalette(settings: Pick<AppSettings, 'enabledExte
   return { active: true, palette, isDark: isDarkPalette(palette) };
 }
 
+export type AppleMode = 'system' | 'light' | 'dark';
+export const nativeMode = () => window.__TEXLINE_APPEARANCE__;
+export function selectNativeMode(mode: AppleMode): void {
+  if (!nativeMode()) return;
+  window.webkit?.messageHandlers?.texline?.postMessage({ appleAppearance: mode });
+}
+
+type AppearanceSettings = Pick<AppSettings, 'enabledExtensions' | 'themePalette' | 'darkTheme' | 'customCss'>;
+const systemDark = typeof window !== 'undefined' && window.__TEXLINE_APPEARANCE__
+  ? window.matchMedia('(prefers-color-scheme: dark)') : undefined;
+let repaint: (() => void) | undefined;
+if (systemDark) {
+  window.addEventListener('texline-appearance', () => repaint?.());
+  systemDark.addEventListener('change', () => { if (nativeMode() === 'system') repaint?.(); });
+}
+
 export function applyAppearanceToDocument(
-  settings: Pick<AppSettings, 'enabledExtensions' | 'themePalette' | 'darkTheme' | 'customCss'>,
+  settings: AppearanceSettings,
   shellEl?: HTMLElement | null,
+  preview = false,
 ): void {
   const root = document.documentElement;
-  const { active, palette, isDark } = resolveEffectivePalette(settings);
+  const saved = resolveEffectivePalette(settings);
+  const active = saved.active;
+  let { palette, isDark } = saved;
+  if (systemDark) {
+    // One current document per WKWebView. Appearance changes must not rebuild the editor or PDF.
+    repaint = () => applyAppearanceToDocument(settings, shellEl, preview);
+    if (!preview) {
+      const mode = nativeMode();
+      isDark = mode === 'system' ? systemDark.matches : mode === 'dark';
+      if (isDark !== saved.isDark) palette = isDark ? 'dark-obsidian' : 'light-classic';
+    }
+    root.classList.add('apple-appearance');
+    root.style.colorScheme = isDark ? 'dark' : 'light';
+    shellEl?.querySelector('.emb-pdf-stage')?.classList.toggle('pdf-night-mode', isDark);
+    if (shellEl?.classList.contains('pdf-shell')) shellEl.classList.toggle('pdf-night-mode', isDark);
+  }
   const targets: HTMLElement[] = shellEl ? [root, shellEl] : [root];
 
   for (const t of targets) {

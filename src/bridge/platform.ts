@@ -8,6 +8,7 @@ export interface RemoteCompanionConfig {
 
 declare global {
   interface Window {
+    __TEXLINE_APPEARANCE__?: 'system' | 'light' | 'dark';
     __TEXLINE_STORE__?: boolean;
     __TEXLINE_PLATFORM__?: TeXlinePlatform;
     __TEXLINE_REMOTE__?: RemoteCompanionConfig;

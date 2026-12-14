@@ -558,7 +558,7 @@ export class EmbeddedPdfPaneController {
   public applySettings(s: AppSettings): void {
     const color = s.pdfPaperColor || 'white';
     this.viewer.setPaperColor(color);
-    this.stageEl.classList.toggle('pdf-night-mode', color === 'night');
+    this.stageEl.classList.toggle('pdf-night-mode', window.__TEXLINE_APPEARANCE__ ? document.documentElement.classList.contains('theme-dark') : color === 'night');
     if (s.pdfHoverPreviewEnabled === false) this.viewer.hideLinkPreview();
     if (s.pdfFitMode && s.pdfFitMode !== this.viewer.getFitMode()) void this.viewer.setFitMode(s.pdfFitMode);
   }
@@ -1240,7 +1240,7 @@ export class EmbeddedPdfPaneController {
       add(tr(l, k), '', () => {
         this.cb.onPatchSettings({ pdfPaperColor: id });
         this.viewer.setPaperColor(id);
-        this.stageEl.classList.toggle('pdf-night-mode', id === 'night');
+        this.stageEl.classList.toggle('pdf-night-mode', window.__TEXLINE_APPEARANCE__ ? document.documentElement.classList.contains('theme-dark') : id === 'night');
       }, this.settings.pdfPaperColor === id);
     }
     this.placePopover(this.viewPopover, anchor, true);

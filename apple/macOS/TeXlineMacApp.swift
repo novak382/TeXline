@@ -211,7 +211,18 @@ public final class TeXlineMacController: NSObject {
 
     public func start() {
         loadSettingsFromDisk()
+        // Preserve explicitly enabled palettes when upgrading a pre-system build.
+        if UserDefaults.standard.object(forKey: AppleAppearance.key) == nil,
+           settings["enabledExtensions"]?.objectValue?["appearanceThemes"] == .bool(true) {
+            let id = settings["themePalette"]?.stringValue
+            let dark = id.map { ["dark-obsidian", "nord-frost", "slate-ink", "forest-night"].contains($0) }
+                ?? settings.bool("darkTheme")
+            (dark ? AppleAppearance.dark : .light).select()
+        }
+        AppleAppearance.current.apply()
         installMainMenu()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshAppearanceMenu),
+                                               name: AppleAppearance.changed, object: nil)
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -748,6 +759,19 @@ public final class TeXlineMacController: NSObject {
         item.keyEquivalentModifierMask = flags
     }
 
+    private let appearanceMenu = NSMenu(title: "界面外观")
+
+    @objc private func refreshAppearanceMenu() {
+        for item in appearanceMenu.items {
+            item.state = item.representedObject as? String == AppleAppearance.current.rawValue ? .on : .off
+        }
+    }
+
+    @objc private func chooseAppearance(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        AppleAppearance(rawValue: id)?.select()
+    }
+
     private func installMainMenu() {
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
@@ -800,6 +824,14 @@ public final class TeXlineMacController: NSObject {
         mainMenu.addItem(editItem)
 
         let view = submenu("显示")
+        let appearanceItem = view.addItem(withTitle: "界面外观", action: nil, keyEquivalent: "")
+        appearanceItem.submenu = appearanceMenu
+        for mode in AppleAppearance.allCases {
+            let item = appearanceMenu.addItem(withTitle: mode.title, action: #selector(chooseAppearance(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+        }
+        refreshAppearanceMenu()
         addCommand(view, "iPad 联动…", "ipadRemote", "i", [.command, .option])
         addCommand(view, "命令面板…", "k", "k")
         addCommand(view, "编辑器菜单", "mainMenu", "/", [.command, .option])

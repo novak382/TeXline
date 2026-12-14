@@ -108,6 +108,9 @@ enum PadSmoke {
             guard try Data(contentsOf: url) == original else { throw RpcError.runtime("source changed") }
             review.wrappedValue = paper
             try await checkpoint("OfflineReader")
+            UserDefaults.standard.set("night", forKey: PadPaper.key)
+            try await checkpoint("OfflineNight")
+            UserDefaults.standard.set("white", forKey: PadPaper.key)
             close?()
             try await Task.sleep(for: .milliseconds(800))
             library.reload()
@@ -164,6 +167,47 @@ enum PadSmoke {
             }
             _ = try await web.evaluateJavaScript("document.querySelector('[data-pad=read]').click()")
             try await wait("Read", "document.querySelector('#editor-pane').offsetWidth===0 && document.querySelector('#embedded-pdf-pane').offsetWidth>innerWidth*0.9")
+            guard AppleAppearance.current == .system, PadPaper.current == .white else { throw RpcError.runtime("iPad defaults") }
+            // Confirm the very same page and viewport survive a system appearance change.
+            _ = try await web.evaluateJavaScript("""
+                (() => {
+                    const scroll = document.getElementById('emb-pdf-scroll');
+                    scroll.scrollTop = 80;
+                    const y = scroll.scrollTop, canvas = scroll.querySelector('canvas');
+                    window.samePaper = () => canvas === scroll.querySelector('canvas') && Math.abs(scroll.scrollTop - y) < 2;
+                })()
+                """)
+            func captureAppearance(_ label: String) async throws {
+                guard try await web.evaluateJavaScript("window.samePaper()") as? Bool == true else {
+                    throw RpcError.runtime("PDF viewport changed on " + label)
+                }
+                if FileManager.default.fileExists(atPath: folder.appending(path: "captureAppearance").path) {
+                    let image = try await web.takeSnapshot(configuration: nil)
+                    try image.pngData()?.write(to: folder.appending(path: label + ".png"))
+                }
+                try await checkpoint(label)
+            }
+            try await checkpoint("ChangeSystem")
+            try await wait("System dark", "matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.classList.contains('theme-dark') && getComputedStyle(document.querySelector('#emb-pdf-scroll canvas')).filter==='none'")
+            try await captureAppearance("SystemDark")
+            try await wait("System light", "!matchMedia('(prefers-color-scheme: dark)').matches && !document.documentElement.classList.contains('theme-dark')")
+            try await captureAppearance("SystemLight")
+            _ = try await web.evaluateJavaScript("document.getElementById('emb-pdf-scroll').scrollTop = 0")
+            AppleAppearance.dark.select()
+            try await wait("Dark workspace, original paper",
+                           "document.documentElement.classList.contains('theme-dark') && getComputedStyle(document.querySelector('#emb-pdf-scroll canvas')).filter==='none'")
+            try await checkpoint("DarkReader")
+            AppleAppearance.light.select()
+            var patch: [String: JSONValue] = ["pdfPaperColor": .string("night")]
+            PadAppearance.consume(&patch)
+            guard patch.isEmpty, PadAppearance.localSettings(["pdfPaperColor": .string("white")])["pdfPaperColor"] == .string("night")
+            else { throw RpcError.runtime("paper leaked across devices") }
+            try await wait("Light workspace, night paper",
+                           "!document.documentElement.classList.contains('theme-dark') && getComputedStyle(document.querySelector('#emb-pdf-scroll canvas')).filter.includes('invert') && !document.querySelector('#emb-pdf-stage').classList.contains('pdf-night-mode')")
+            try await checkpoint("NightReader")
+            AppleAppearance.system.select()
+            UserDefaults.standard.set("white", forKey: PadPaper.key)
+            try await wait("System workspace", "window.__TEXLINE_APPEARANCE__==='system' && matchMedia('(prefers-color-scheme: dark)').matches===document.documentElement.classList.contains('theme-dark') && getComputedStyle(document.querySelector('#emb-pdf-scroll canvas')).filter==='none'")
             try await checkpoint("Reader")
             try await wait("Desktop update", "document.querySelector('#emb-pdf-scroll').textContent.includes('Revised')")
             _ = try await web.evaluateJavaScript("""

@@ -1,7 +1,7 @@
 import { bridge, AppSettings, ThemePaletteId } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
 import type { Lang } from '../../ui/i18n';
-import { applyAppearanceToDocument, isDarkPalette, sanitizeCustomCss } from '../../ui/appearanceRuntime';
+import { applyAppearanceToDocument, selectNativeMode, isDarkPalette, sanitizeCustomCss } from '../../ui/appearanceRuntime';
 
 export interface ThemePaletteMeta {
   id: ThemePaletteId;
@@ -50,7 +50,7 @@ export function openAppearanceThemesModal(opts: {
       themePalette: selectedPalette,
       darkTheme: isDarkPalette(selectedPalette),
       customCss: draftCss,
-    }, opts.shellEl);
+    }, opts.shellEl, true);
   };
 
   const { body, footer, close } = createModalShell({
@@ -133,6 +133,7 @@ export function openAppearanceThemesModal(opts: {
     committed = true;
     const cleanCss = sanitizeCustomCss(draftCss);
     const nextExt = { ...(opts.settings.enabledExtensions || {}), appearanceThemes: true };
+    selectNativeMode(isDarkPalette(selectedPalette) ? 'dark' : 'light');
     opts.onSave({
       enabledExtensions: nextExt,
       themePalette: selectedPalette,

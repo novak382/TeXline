@@ -1,8 +1,12 @@
-# TeXline for macOS · 2.0.1 (4)
+# TeXline for macOS and iPadOS · 2.0.1 (6)
 
-[Download the Universal ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [Release and checksums](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.4) · [简体中文](#本地构建)
+[Download the earlier macOS preview (4)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [Release and checksums](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.4) · [简体中文](#本地构建)
 
 Write LaTeX in one window and review the PDF in another. The Mac host uses Swift 6, AppKit and WebKit. The PDF viewer and CodeMirror editor run locally. The preview requires macOS 14 or newer on Apple silicon or Intel.
+
+## Appearance in build 6
+
+Choose System, Light or Dark on each device. The two Mac windows share one preference. On iPad the library, pairing guide and connected workspace share the iPad preference. Set paper color independently. Night mode affects PDF display only. The download above is an earlier build.
 
 ## Try the preview
 
@@ -29,6 +33,12 @@ Omit `--test` for a build without the MacTeX integration tests. Tests use loopba
 - [macOS](macOS) contains the window controller, project permissions, file watches, safe saves, TeX and SyncTeX services, network client and Keychain integration.
 - [Shared](Shared) contains the WebKit bridge, RPC types, menus, privacy information and [third-party notices](Shared/ThirdPartyNotices.txt).
 - [tools](tools) includes the Mac service, sandbox, API and bridge tests. The RPC check compares both native dispatch tables. Only local editors can start or stop the Companion.
+
+## 界面与 PDF 颜色
+
+构建 6 默认跟随系统。Mac 在「显示 → 界面外观」中选择跟随系统、浅色或深色。升级时保留已启用的自选配色。iPad 在文稿首页点半明半暗的圆形图标，或从联动工作区菜单切换。两台设备分别记住自己的选择。
+
+PDF 默认显示原色。Mac 在「设置 → PDF」中选择纸色。iPad 本机阅读和批注时，点「… → PDF 显示」。iPad 联动和本机阅读共用纸色偏好。夜间反色只改变屏幕显示，原文件及分享、回传的批注副本不受影响。
 
 ## 本地构建
 

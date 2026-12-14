@@ -65,6 +65,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
     try:
         sim("boot",device)
         sim("bootstatus",device,"-b")
+        sim("ui",device,"appearance","light")
         sim("install",device,root / "DD/Build/Products/Debug-iphonesimulator/TeXline Remote.app")
         docs = Path(sim("get_app_container",device,BUNDLE,"data"))/"Documents"
         status=docs/"result"
@@ -79,7 +80,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
             subprocess.run(["pdflatex","-no-shell-escape","-interaction=batchmode","-output-directory="+str(root),str(sample/"cycle.tex")],cwd=root,check=True)
         shutil.copyfile(root/"cycle.pdf",docs/"Graph theory.pdf")
         sim("launch",device,BUNDLE)
-        for label in ["OfflineReader","Library"]: checkpoint(label)
+        for label in ["OfflineReader","OfflineNight","Library"]: checkpoint(label)
         wait(lambda:status.read_text() == "ColdDone")
         sim("terminate",device,BUNDLE)
         assert (docs/"Graph theory.pdf").read_bytes()==(root/"cycle.pdf").read_bytes()
@@ -92,6 +93,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                 screen = subprocess.Popen([root/"Screen"],cwd=root,env=env)
                 wait(lambda:(root/"displayReady").exists() or screen.poll()!=None)
                 assert (root/"displayReady").exists()
+                if args.screenshot: (docs/"captureAppearance").touch()
                 shutil.copy2(root/"fixture.json",docs)
                 sim("launch",device,BUNDLE)
                 status=docs/"result"
@@ -115,13 +117,20 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                 assert len(inbox)==1 and b"/Ink" in inbox[0].read_bytes()
                 if args.screenshot: shutil.copyfile(inbox[0], args.screenshot.resolve().with_name("synced.pdf"))
                 print("PASS restart, explicit delivery, no upload on pairing, receipt dedup, source-only compile")
-                for label in ["Reader", "Paper", "Ink"]:
+                for label in ["ChangeSystem", "SystemDark", "SystemLight", "DarkReader", "NightReader", "Reader", "Paper", "Ink"]:
                     expect(label)
-                    if args.screenshot:
+                    if label=="ChangeSystem":
+                        sim("ui",device,"appearance","dark")
+                    if args.screenshot and label in ("SystemDark","SystemLight"):
+                        shutil.copyfile(docs/(label+".png"),args.screenshot.resolve().with_name(label+".png"))
+                    elif args.screenshot and label!="ChangeSystem":
                         time.sleep(1)
                         sim("io",device,"screenshot",args.screenshot.resolve().with_name(label+".png"))
                         if label == "Ink": shutil.copyfile(docs/"review.pdf",args.screenshot.resolve().with_name("review.pdf"))
+                    if label=="SystemDark":
+                        sim("ui",device,"appearance","light")
                     if label=="Reader":
+                        print("PASS iPad native light/dark, live system changes, original and inverted paper")
                         (root/"revision.tex").write_text((sample/"cycle.tex").read_text().replace("Fourier modes","Revised modes"))
                         for _ in range(2):
                             subprocess.run(["pdflatex","-no-shell-escape","-interaction=batchmode","revision.tex"],cwd=root,check=True)

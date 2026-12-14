@@ -1896,7 +1896,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .shell.pdf-night-mode .pdf-lp-jump { background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.18); color: #e2e8f0; }
 .shell.pdf-night-mode .pdf-lp-jump:hover { background: rgba(96, 165, 250, 0.20); border-color: rgba(96, 165, 250, 0.38); color: #93c5fd; }
 .shell.pdf-night-mode .pdf-lp-body { background: #161a23; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10); }
-.shell.pdf-night-mode .pdf-lp-canvas { filter: invert(0.89) hue-rotate(180deg) contrast(0.96); }
+:where(:root:not(.apple-appearance)) .shell.pdf-night-mode .pdf-lp-canvas,
+.shell.pdf-paper-night .pdf-lp-canvas, .apple-appearance .emb-pdf-stage.tint-night .pdf-lp-canvas { filter: invert(0.89) hue-rotate(180deg) contrast(0.96); }
 .shell.pdf-night-mode .pdf-sel-btn { color: #e2e8f0; }
 .shell.pdf-night-mode .pdf-sel-btn:hover { background: rgba(255, 255, 255, 0.10); color: #93c5fd; }
 .shell.pdf-night-mode .pdf-sel-sep { background: rgba(255, 255, 255, 0.14); }
@@ -2029,6 +2030,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .ob-setup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; align-items: stretch; }
 .ob-setup-col { display: flex; flex-direction: column; gap: 11px; }
 .ob-setup-heading { font-size: 12px; font-weight: 600; letter-spacing: 0.01em; color: var(--ink-secondary); padding-left: 2px; }
+.ob-choice-row.ob-apple-appearance { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.ob-wire-theme.is-system { background: linear-gradient(120deg, white 50%, #151922 50%); }
 .ob-choice-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .ob-choice-card {
   position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 10px;
@@ -2956,24 +2959,24 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
 }
 
-.emb-pdf-stage.tint-night {
+.emb-pdf-stage.pdf-night-mode {
   --lg-dock-fill: linear-gradient(180deg, rgba(28, 34, 46, 0.88) 0%, rgba(19, 23, 32, 0.80) 100%);
   --lg-menu-fill: linear-gradient(180deg, rgba(26, 31, 41, 0.90) 0%, rgba(19, 23, 31, 0.84) 100%);
   --lg-crystal-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
   --ink-primary: #e6ebf2; --ink-secondary: #a1aec2; --ink-muted: #7e8ca0;
 }
-.emb-pdf-stage.tint-night .pdf-dock-btn:hover:not(:disabled),
-.emb-pdf-stage.tint-night .pdf-dock-zoom:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }
-.emb-pdf-stage.tint-night .pdf-dock-sep,
-.emb-pdf-stage.tint-night .pdf-sel-sep { background: rgba(255, 255, 255, 0.14); }
-.emb-pdf-stage.tint-night .pdf-page-input,
-.emb-pdf-stage.tint-night .pdf-find-input { color: #f8fafc; }
-.emb-pdf-stage.tint-night .pdf-find-input { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.16); }
-.emb-pdf-stage.tint-night .pdf-find-go { background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.18); color: #f1f5f9; }
-.emb-pdf-stage.tint-night .emb-ann-seg button.active { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
-.emb-pdf-stage.tint-night .popover .menu-item { color: #e2e8f0; }
-.emb-pdf-stage.tint-night .popover .menu-item:hover { background: rgba(255, 255, 255, 0.10); }
-.emb-pdf-stage.tint-night .popover .popover-sep { background: rgba(255, 255, 255, 0.12); }
+.emb-pdf-stage.pdf-night-mode .pdf-dock-btn:hover:not(:disabled),
+.emb-pdf-stage.pdf-night-mode .pdf-dock-zoom:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }
+.emb-pdf-stage.pdf-night-mode .pdf-dock-sep,
+.emb-pdf-stage.pdf-night-mode .pdf-sel-sep { background: rgba(255, 255, 255, 0.14); }
+.emb-pdf-stage.pdf-night-mode .pdf-page-input,
+.emb-pdf-stage.pdf-night-mode .pdf-find-input { color: #f8fafc; }
+.emb-pdf-stage.pdf-night-mode .pdf-find-input { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.16); }
+.emb-pdf-stage.pdf-night-mode .pdf-find-go { background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.18); color: #f1f5f9; }
+.emb-pdf-stage.pdf-night-mode .emb-ann-seg button.active { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
+.emb-pdf-stage.pdf-night-mode .popover .menu-item { color: #e2e8f0; }
+.emb-pdf-stage.pdf-night-mode .popover .menu-item:hover { background: rgba(255, 255, 255, 0.10); }
+.emb-pdf-stage.pdf-night-mode .popover .popover-sep { background: rgba(255, 255, 255, 0.12); }
 
 :root.theme-dark .emb-ann-seg button.active { background: rgba(255, 255, 255, 0.13); color: var(--ink-primary); }
 :root.theme-dark .pdf-dock-btn:hover:not(:disabled),
@@ -3281,59 +3284,59 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .shell.pdf-night-mode .pdf-lt-badge,
 .shell.pdf-night-mode .pdf-cite-toast,
 .shell.pdf-night-mode .pdf-cite-picker,
-.emb-pdf-stage.tint-night .pdf-cite-toast,
-.emb-pdf-stage.tint-night .pdf-cite-picker {
+.emb-pdf-stage.pdf-night-mode .pdf-cite-toast,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker {
   background: linear-gradient(180deg, rgba(28, 34, 48, 0.88) 0%, rgba(18, 22, 32, 0.80) 100%);
   box-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.62), 0 0 0 0.5px rgba(255, 255, 255, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   color: #e2e8f0;
 }
 .shell.pdf-night-mode .pdf-lt-seg,
-.emb-pdf-stage.tint-night .pdf-lt-seg { background: rgba(255, 255, 255, 0.08); }
+.emb-pdf-stage.pdf-night-mode .pdf-lt-seg { background: rgba(255, 255, 255, 0.08); }
 .shell.pdf-night-mode .pdf-lt-seg-btn,
-.emb-pdf-stage.tint-night .pdf-lt-seg-btn { color: #94a3b8; }
+.emb-pdf-stage.pdf-night-mode .pdf-lt-seg-btn { color: #94a3b8; }
 .shell.pdf-night-mode .pdf-lt-seg-btn.active,
-.emb-pdf-stage.tint-night .pdf-lt-seg-btn.active {
+.emb-pdf-stage.pdf-night-mode .pdf-lt-seg-btn.active {
   background: rgba(255, 255, 255, 0.16); color: #f8fafc;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 .shell.pdf-night-mode .pdf-lt-action:hover,
-.emb-pdf-stage.tint-night .pdf-lt-action:hover,
+.emb-pdf-stage.pdf-night-mode .pdf-lt-action:hover,
 .shell.pdf-night-mode .pdf-lt-exit:hover,
-.emb-pdf-stage.tint-night .pdf-lt-exit:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }
+.emb-pdf-stage.pdf-night-mode .pdf-lt-exit:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }
 .shell.pdf-night-mode .pdf-lt-badge.is-cite .pdf-lt-action,
-.emb-pdf-stage.tint-night .pdf-lt-badge.is-cite .pdf-lt-action,
+.emb-pdf-stage.pdf-night-mode .pdf-lt-badge.is-cite .pdf-lt-action,
 .shell.pdf-night-mode .pdf-lt-delta,
-.emb-pdf-stage.tint-night .pdf-lt-delta,
+.emb-pdf-stage.pdf-night-mode .pdf-lt-delta,
 .shell.pdf-night-mode .pdf-cite-toast-ico,
-.emb-pdf-stage.tint-night .pdf-cite-toast-ico,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-toast-ico,
 .shell.pdf-night-mode .pdf-cite-picker-ico,
-.emb-pdf-stage.tint-night .pdf-cite-picker-ico,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-ico,
 .shell.pdf-night-mode .pdf-cite-picker-num,
-.emb-pdf-stage.tint-night .pdf-cite-picker-num { color: #93c5fd; }
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-num { color: #93c5fd; }
 .shell.pdf-night-mode .pdf-lt-delta,
-.emb-pdf-stage.tint-night .pdf-lt-delta,
+.emb-pdf-stage.pdf-night-mode .pdf-lt-delta,
 .shell.pdf-night-mode .pdf-cite-toast-code,
-.emb-pdf-stage.tint-night .pdf-cite-toast-code,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-toast-code,
 .shell.pdf-night-mode .pdf-cite-picker-num,
-.emb-pdf-stage.tint-night .pdf-cite-picker-num { background: rgba(96, 165, 250, 0.16); }
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-num { background: rgba(96, 165, 250, 0.16); }
 .shell.pdf-night-mode .pdf-cite-toast-code,
-.emb-pdf-stage.tint-night .pdf-cite-toast-code,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-toast-code,
 .shell.pdf-night-mode .pdf-cite-picker-key,
-.emb-pdf-stage.tint-night .pdf-cite-picker-key { color: #f1f5f9; }
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-key { color: #f1f5f9; }
 .shell.pdf-night-mode .pdf-cite-toast-verb,
-.emb-pdf-stage.tint-night .pdf-cite-toast-verb,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-toast-verb,
 .shell.pdf-night-mode .pdf-cite-toast.is-muted,
-.emb-pdf-stage.tint-night .pdf-cite-toast.is-muted,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-toast.is-muted,
 .shell.pdf-night-mode .pdf-lt-meta,
-.emb-pdf-stage.tint-night .pdf-lt-meta,
+.emb-pdf-stage.pdf-night-mode .pdf-lt-meta,
 .shell.pdf-night-mode .pdf-cite-picker-head,
-.emb-pdf-stage.tint-night .pdf-cite-picker-head,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-head,
 .shell.pdf-night-mode .pdf-cite-picker-idx,
-.emb-pdf-stage.tint-night .pdf-cite-picker-idx { color: #94a3b8; }
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-idx { color: #94a3b8; }
 .shell.pdf-night-mode .pdf-cite-picker-item.is-selected,
 .shell.pdf-night-mode .pdf-cite-picker-item:hover,
-.emb-pdf-stage.tint-night .pdf-cite-picker-item.is-selected,
-.emb-pdf-stage.tint-night .pdf-cite-picker-item:hover { background: rgba(96, 165, 250, 0.18); }
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-item.is-selected,
+.emb-pdf-stage.pdf-night-mode .pdf-cite-picker-item:hover { background: rgba(96, 165, 250, 0.18); }
 
 /* Airy editorial CodeMirror newly-inserted citation underline shimmer */
 .cm-cite-flash {
@@ -3436,3 +3439,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 #ipr-links { justify-content: center; }
 #ipr-note, #ipr-cache { font-size: 12px; }
 #ipr-link { width: 100%; }
+
+/* Keep the workspace behind the paper and the PDF controls in the device appearance. */
+:root.apple-appearance .pdf-window-body { background: var(--bg-pdf-desk); }
+:root.apple-appearance .pdf-window-body .pdf-empty { color: var(--ink-secondary); }

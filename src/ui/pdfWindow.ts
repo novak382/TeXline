@@ -8,7 +8,7 @@ import {
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './icons';
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
 import { Lang, tr } from './i18n';
-import { applyAppearanceToDocument } from './appearanceRuntime';
+import { applyAppearanceToDocument, nativeMode } from './appearanceRuntime';
 
 const PDF_ICONS = {
   doc: monoIcon('doc', 'doc-icon'), back: monoIcon('back'), next: monoIcon('chevronRight'),
@@ -465,7 +465,8 @@ export class PdfWindowApp {
 
   private applyPaperColor(color: PdfPaperColor): void {
     this.viewer.setPaperColor(color);
-    this.shellEl.classList.toggle('pdf-night-mode', color === 'night');
+    // On Apple the native interface owns the dock and title bar. Paper only tints page content.
+    this.shellEl.classList.toggle(nativeMode() ? 'pdf-paper-night' : 'pdf-night-mode', color === 'night');
   }
   private setStale(stale: boolean): void {
     this.isStale = stale;

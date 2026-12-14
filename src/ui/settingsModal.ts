@@ -2,6 +2,7 @@ import { AppSettings, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperCol
 import { EXTENSION_CATALOG, ExtensionCategory, isExtensionItemEnabled, setExtensionItemEnabled, MINIMAL_RESET_PATCH } from '../features/extensions/extensionCatalog';
 import { monoIcon, renderShortcutKeycaps } from './icons';
 import { Lang, tr } from './i18n';
+import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
 import { escHtml } from './dom';
 
 export type SettingsTabId = 'general' | 'writing' | 'extensions' | 'pdf' | 'shortcuts' | 'compile' | 'advanced';
@@ -29,6 +30,7 @@ export class SettingsModalController {
   private activeTab: SettingsTabId = 'general';
   private extFilter: 'enabled' | 'all' | ExtensionCategory = 'all';
   private draft: AppSettings = { ...DEFAULT_SETTINGS };
+  private appearanceDraft?: AppleMode;
   private origDraft: AppSettings = { ...DEFAULT_SETTINGS };
 
   constructor(
@@ -50,6 +52,7 @@ export class SettingsModalController {
       const a = this.origDraft[k], b = this.draft[k];
       if (JSON.stringify(a) !== JSON.stringify(b)) (patch as any)[k] = b;
     }
+    if (this.appearanceDraft) selectNativeMode(this.appearanceDraft);
     this.onSave({ ...this.draft, enabledExtensions: { ...(this.draft.enabledExtensions || {}) } }, patch);
     this.close();
   }
@@ -76,6 +79,7 @@ export class SettingsModalController {
 
   open(current: AppSettings, initialTab: SettingsTabId = 'general'): void {
     this.draft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
+    this.appearanceDraft = undefined;
     this.origDraft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
     this.activeTab = initialTab;
     this.mountFrame(); this.renderRail(); this.renderPage();
@@ -87,7 +91,7 @@ export class SettingsModalController {
 
   private resetActiveTab(): void {
     for (const k of TAB_RESET_KEYS[this.activeTab] || []) (this.draft as any)[k] = (DEFAULT_SETTINGS as any)[k];
-    if (this.activeTab === 'general') { this.mountFrame(); this.renderRail(); }
+    if (this.activeTab === 'general') { if (nativeMode()) this.appearanceDraft = 'system'; this.mountFrame(); this.renderRail(); }
     this.renderPage();
   }
 
@@ -131,6 +135,13 @@ export class SettingsModalController {
 
     if (showTab('general')) {
       const base = section(tr(l, 'setSecUiBehavior'));
+      const appearance = nativeMode();
+      if (appearance) {
+        selectRow(base.card, '界面外观 跟随系统 浅色 深色 theme appearance system light dark',
+          l === 'en' ? 'Appearance' : '界面外观', 180, this.appearanceDraft ?? appearance,
+          [['system', l === 'en' ? 'System' : '跟随系统'], ['light', l === 'en' ? 'Light' : '浅色'], ['dark', l === 'en' ? 'Dark' : '深色']],
+          (v) => { this.appearanceDraft = v as AppleMode; });
+      }
       selectRow(base.card, '语言 Language 简体中文 English', tr(l, 'setLanguage'), 180, this.draft.language, [['zh', '简体中文'], ['en', 'English']], (v) => {
         this.draft.language = v as 'zh' | 'en'; this.mountFrame(); this.renderRail(); this.renderPage();
       });

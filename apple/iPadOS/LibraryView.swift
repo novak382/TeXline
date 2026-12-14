@@ -104,7 +104,7 @@ struct LibraryView: View {
             let wide = geo.size.width >= 720 && !typeSize.isAccessibilitySize
             ScrollView {
                 VStack(alignment: .leading, spacing: wide ? 32 : 22) {
-                    wordmark
+                    HStack { wordmark; Spacer(); AppearanceMenu() }
                     let layout = wide ? AnyLayout(HStackLayout(spacing: 22)) : AnyLayout(VStackLayout(spacing: 16))
                     layout {
                         startButton(true, wide: wide, small: geo.size.width < 430)
@@ -216,6 +216,7 @@ struct LibraryView: View {
             .navigationTitle("TeXline")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { AppearanceMenu() }
                 ToolbarItem(placement: .topBarLeading) {
                     Button { pairing = true } label: {
                         if transport.connectionState == .connected {

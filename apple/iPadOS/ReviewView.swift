@@ -109,6 +109,7 @@ private struct ReviewShare: UIViewControllerRepresentable, Identifiable {
 
 struct ReviewView: View {
     @ObservedObject var review: PaperReview
+    @AppStorage(PadPaper.key) private var paper = PadPaper.white
     @ObservedObject var transport: RemoteRpcTransport
     let library: LocalLibrary
     @SwiftUI.State private var reading: PDFDocument?
@@ -200,10 +201,12 @@ struct ReviewView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let reading {
-                    LocalReader(document: reading, page: review.index, onPage: { review.seek($0) }, onMarkup: annotate,
-                                onTap: { immersive.toggle() }).id(ObjectIdentifier(reading))
-                } else { PaperSurface(review: review).disabled(review.sending) }
+                Group {
+                    if let reading {
+                        LocalReader(document: reading, page: review.index, onPage: { review.seek($0) }, onMarkup: annotate,
+                                    onTap: { immersive.toggle() }).id(ObjectIdentifier(reading))
+                    } else { PaperSurface(review: review).disabled(review.sending) }
+                }.modifier(PaperDisplay())
                 if !review.notice.isEmpty {
                     Text(review.notice).font(.footnote).padding(.horizontal).textSelection(.enabled)
                 }
@@ -234,6 +237,11 @@ struct ReviewView: View {
                         Label("发送副本到电脑", systemImage: "desktopcomputer.and.arrow.down")
                     }.disabled(!review.hasInk || review.sending).keyboardShortcut(.return, modifiers: [.command])
                     Menu {
+                        Picker("PDF 显示", selection: $paper) {
+                            ForEach(PadPaper.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.pickerStyle(.menu)
+                        AppearancePicker().pickerStyle(.menu)
+                        Divider()
                         if review.local == nil {
                             Button {
                                 do { try library.keep(review, transport: transport); review.notice = "已存入本机文稿" }
