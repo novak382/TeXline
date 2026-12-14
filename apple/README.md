@@ -1,4 +1,4 @@
-# TeXline for macOS and iPadOS · 2.0.1 (6)
+# TeXline 2.0.1 · macOS (6) · iPhone and iPad (8)
 
 [Download the earlier macOS preview (4)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.4/TeXline-2.0.1-4-macOS-Universal.zip) · [Release and checksums](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.4) · [简体中文](#本地构建)
 
@@ -47,9 +47,17 @@ PDF 默认显示原色。Mac 在「设置 → PDF」中选择纸色。iPad 本�
 安装 MacTeX 后，先复制一份 [sample](sample) 文件夹，打开其中的 main.tex。在「文件 → 授权项目文件夹」选择该副本，按 ⌘Return 编译。预览版禁用命令行助手、自定义命令和远程编译。使用第三方模型时，所选文本会发给对应服务。请勿在公开反馈中附上论文、密钥和个人路径。
 
 
-## iPadOS
+## iPhone 与 iPad
 
-TeXline Remote runs on iPadOS 17 or later. The Mac ZIP contains the desktop app only. To install the iPad app, use a clean checkout and run these commands at the repository root.
+构建 8 使用同一个 App、应用标识和 Xcode 方案。iPhone 使用原生 PDFKit，iPad 保留完整工作区和手写功能，分屏不会切换设备模式。两端均可在「… → PDF 显示」中独立设置纸色。
+
+- iPhone 首页点「打开 PDF」，也可从「文件」打开 PDF。导入后保留本机副本，左滑可移除。
+- 长按选中文字，再点荧光笔高亮。点气泡为选文或当前页写备注。点左下角页码进入目录、书签和批注，点铅笔可编辑备注，左滑可删除。没有内嵌目录的 PDF 显示页码列表。搜索和选文高亮需要 PDF 自带文字层。
+- 在 Mac 或 Windows 打开主文稿，使用原来的「iPad 联动」二维码。手机扫码核对地址后点「查看最新 PDF」。主文稿同名的 PDF 更新时可手动打开新版。不同版本分别保存，旧稿和批注仍在本机。
+- 手机不请求切换电脑窗口，不编辑源码或发起编译。手机不会自动回传批注，可在「…」里共享带标准 PDF 批注的副本。配对使用现有桌面共享权限，请仅在可信局域网使用。
+- 在独立模拟器运行 `python3 apple/tools/test_phone.py --screenshots /tmp/texline-phone` 验证阅读、批注、离线恢复与局域网协议。相机扫码需另用真机验证。
+
+TeXline Remote runs on iOS and iPadOS 17 or later. The Mac ZIP contains the desktop app only. To install the mobile app, use a clean checkout and run these commands at the repository root.
 
 ```sh
 npm ci
@@ -59,8 +67,8 @@ python3 apple/tools/sync_dist_to_apple.py
 open apple/TeXlineApple.xcodeproj
 ```
 
-Select the TeXlineiPad scheme, your iPad and a development team in Signing & Capabilities. Use your own unique bundle identifier if needed. Run in Xcode. Generated projects and signing data stay local. To test with a temporary simulator, run `python3 apple/tools/test_ipad.py` with the iPadOS 18.1 runtime and MacTeX installed.
+Select the TeXlineiPad scheme, your iPhone or iPad and a development team in Signing & Capabilities. Use your own unique bundle identifier if needed. Run in Xcode. Generated projects and signing data stay local. To test with a temporary simulator, run `python3 apple/tools/test_ipad.py` with the iPadOS 18.1 runtime and MacTeX installed.
 
-On the Mac, install Node.js 24 or newer at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. The macOS sandbox uses read-only exceptions for MacTeX, Node and Homebrew libraries. Open a saved document and press ⌘⌥I. Choose Pair & Remember, scan on iPad and verify the address. Sharing permits read/write access and TeX compilation in the document folder. Use trusted projects on a trusted LAN. Closing the editor or choosing Stop Sharing closes the listener.
+On the Mac, install Node.js 24 or newer at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. The macOS sandbox uses read-only exceptions for MacTeX, Node and Homebrew libraries. Open a saved document and press ⌘⌥I. Choose Pair & Remember, scan on iPhone or iPad and verify the address. Sharing permits read/write access and TeX compilation in the document folder. Use trusted projects on a trusted LAN. Closing the editor or choosing Stop Sharing closes the listener.
 
 在 Xcode 中选择 TeXlineiPad、自己的开发团队和设备，运行即可。iPad 支持本机 PDF 阅读和手写批注。电脑端先安装 Node.js 24 或更新版本，打开文稿后按 ⌘⌥I 启动共享。详见[三端联动说明](../docs/IPAD_REMOTE.md)。

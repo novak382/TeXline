@@ -314,7 +314,7 @@ struct PairingSheetView: View {
                 }
                 Divider()
             }
-            Text("在电脑点「复制配对链接」，把链接复制到 iPad 后粘贴")
+            Text("在电脑点「复制配对链接」，把链接复制到此设备后粘贴")
                 .fixedSize(horizontal: false, vertical: true)
             PasteButton(payloadType: String.self) { strings in
                 guard let raw = strings.first, let parsed = CompanionProfile.parsePairingURI(raw) else {

@@ -9,8 +9,14 @@ public struct TeXlineiPadApp: App {
 
     public var body: some Scene {
         WindowGroup {
-            iPadWorkspaceView(transport: transport)
-                .preferredColorScheme(appearance.scheme)
+            Group {
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    PhoneLibrary(transport: transport)
+                } else {
+                    iPadWorkspaceView(transport: transport)
+                }
+            }
+            .preferredColorScheme(appearance.scheme)
         }
     }
 }

@@ -90,6 +90,10 @@ final class LocalLibrary: ObservableObject {
     }
 
     func importURL(_ url: URL) async throws -> PaperReview {
+        try open(await importPaper(url))
+    }
+
+    func importPaper(_ url: URL) async throws -> LocalPaper {
         guard url.isFileURL, !busy else { throw RpcError.runtime("请先完成当前导入") }
         busy = true
         defer { busy = false }
@@ -105,7 +109,7 @@ final class LocalLibrary: ObservableObject {
             guard let result else { throw RpcError.runtime("无法读取文件") }
             return try result.get()
         }.value
-        return try open(add(bytes, name: url.lastPathComponent))
+        return try add(bytes, name: url.lastPathComponent)
     }
 
     func add(_ data: Data, name: String, origin: DesktopTarget? = nil, path: String? = nil,

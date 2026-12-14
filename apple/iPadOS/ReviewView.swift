@@ -96,7 +96,7 @@ private struct PaperSurface: UIViewRepresentable {
     func updateUIView(_ view: PaperScroll, context: Context) { view.refresh() }
 }
 
-private struct ReviewShare: UIViewControllerRepresentable, Identifiable {
+struct ReviewShare: UIViewControllerRepresentable, Identifiable {
     let url: URL
     nonisolated var id: URL { url }
     func makeUIViewController(context: Context) -> UIActivityViewController {
