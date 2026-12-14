@@ -338,7 +338,7 @@ struct PairingSheetView: View {
                  computer == .mac ? "请使用 Mac 构建 4 或更新版本，在编辑器顶部的「显示」菜单中查找" :
                  "请使用支持联动的 Windows 版，在编辑器菜单的「查看」中查找")
             step(2, "只有「重新连接」", "在电脑上重新连接，再点「重新扫码」显示二维码")
-            step(3, "没有出现二维码", "如果显示「选择文件」，先选择文稿，若提示缺少 Node.js，请在电脑安装 24 或更新版本")
+            step(3, "没有出现二维码", "如果显示「选择文件」，先选择文稿，Mac 直发版和 Windows 安装版已内置运行时，旧版或沙盒版提示缺少 Node.js 时请安装 24 或更新版本")
             Button("改用配对链接") { show(.alternatives) }.frame(minHeight: 44)
         }
     }

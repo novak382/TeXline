@@ -130,9 +130,14 @@ final class IPadSharing {
         let fm = FileManager.default
         guard let script = Bundle.main.resourceURL?.appendingPathComponent("companion/windows.mjs"),
               fm.fileExists(atPath: script.path) else { return failure("missing") }
+        #if TEXLINE_DIRECT
+        let node = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TeXlineRuntime").path
+        guard fm.isExecutableFile(atPath: node) else { return failure("missing") }
+        #else
         guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: fm.isExecutableFile) else {
             return failure("node")
         }
+        #endif
         let proc = Process(), input = Pipe(), output = Pipe()
         proc.executableURL = URL(fileURLWithPath: node)
         proc.arguments = ["--jitless", script.path]

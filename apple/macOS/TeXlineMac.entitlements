@@ -5,11 +5,5 @@
   <!-- Non-sandboxed with Hardened Runtime so TeXline can invoke MacTeX, git, texlab, and user AI CLIs -->
   <key>com.apple.security.app-sandbox</key>
   <false/>
-  <key>com.apple.security.cs.allow-jit</key>
-  <true/>
-  <key>com.apple.security.network.client</key>
-  <true/>
-  <key>com.apple.security.network.server</key>
-  <true/>
 </dict>
 </plist>

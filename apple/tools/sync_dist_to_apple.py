@@ -33,6 +33,7 @@ def main() -> int:
     if DST_DIST.exists():
         shutil.rmtree(DST_DIST)
     DST_DIST.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "LICENSE", DST_DIST.parent / "LICENSE")
     shutil.copytree(SRC_DIST, DST_DIST)
 
     # Keep the shared distribution intact. Only the Mac target bundles this copy.

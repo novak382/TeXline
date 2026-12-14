@@ -56,7 +56,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>扫描电脑显示的 TeXline 配对二维码</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>连接桌面端 TeXline 以编译 LaTeX 和同步 PDF</string>
+	<string>连接电脑后获取 PDF，在平板上编辑和编译 LaTeX、发送批注副本</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

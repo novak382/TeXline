@@ -58,6 +58,10 @@ with tempfile.TemporaryDirectory(prefix="texline-archive-") as tmp:
         info = plistlib.loads((base/"Info.plist").read_bytes())
         if info["CFBundleIdentifier"] != identifier or not str(info.get("CFBundleVersion","")).isdigit() or (args.build and int(info["CFBundleVersion"]) != args.build):
             raise RuntimeError("Unexpected identifier or build")
+        if not filecmp.cmp(APPLE.parent/"LICENSE", res/"LICENSE", shallow=False):
+            raise RuntimeError("Missing or stale research license")
+        if mac and (base/"Helpers/TeXlineRuntime").exists():
+            raise RuntimeError("Direct runtime in Store build")
         if not (res/"Assets.car").is_file() or not (res/"ThirdPartyNotices.txt").is_file():
             raise RuntimeError("Missing icon catalog or third-party notices")
         if mac:

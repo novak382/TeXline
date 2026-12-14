@@ -15,3 +15,4 @@ apple/build/
 *.xcuserstate
 *.mobileprovision
 *.p12
+apple/Resources/LICENSE

@@ -30,7 +30,7 @@ export async function openIpadRemote(en: boolean, initial: string, privateCache:
     port: t('请先停止其他联动会话', 'Stop the other sharing session first'),
     expired: t('配对已失效，请重新扫码', 'Pair again to reconnect'),
     forget: t('未能删除已保存的配对', 'Could not remove pairing'),
-    failed: t('联动中断，请检查网络和 Node.js 24', 'Check the network and Node.js 24'),
+    failed: t('联动中断，请检查网络和联动运行时', 'Check the network and pairing runtime'),
   };
   let file = initial, saved = false, generation = 0, version = 0, connecting = false;
   const { box, close } = createModalShell({

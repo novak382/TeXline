@@ -7,6 +7,11 @@ options:
   xcodeVersion: "16.0"
   createIntermediateGroups: true
 
+configs:
+  Debug: debug
+  Release: release
+  DirectRelease: release
+
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -23,6 +28,8 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: Shared
+      - path: Resources/LICENSE
+        buildPhase: resources
       - path: macOS
         excludes: [Onboarding]
       - path: companion
@@ -34,7 +41,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: TeXline
-        CURRENT_PROJECT_VERSION: "9"
+        CURRENT_PROJECT_VERSION: "10"
         PRODUCT_BUNDLE_IDENTIFIER: dev.texline.macos
         CODE_SIGN_ENTITLEMENTS: macOS/TeXlineMac.entitlements
         ENABLE_HARDENED_RUNTIME: YES
@@ -44,6 +51,11 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 TeXline"
       configs:
+        DirectRelease:
+          CODE_SIGN_ENTITLEMENTS: macOS/TeXlineMac.entitlements
+          ENABLE_APP_SANDBOX: NO
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) TEXLINE_DIRECT"
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
         Release:
           CODE_SIGN_ENTITLEMENTS: macOS/TeXlineStore.entitlements
           ENABLE_APP_SANDBOX: YES
@@ -60,7 +72,7 @@ targets:
             CFBundleTypeRole: Editor
             LSHandlerRank: Alternate
             CFBundleTypeExtensions: [tex, bib, cls, sty]
-        NSLocalNetworkUsageDescription: "在你开启共享后连接 iPad，同步文稿、编译结果和批注"
+        NSLocalNetworkUsageDescription: "开启 iOS 联动后与已配对设备共享项目文件夹、编译结果和批注副本"
         LSMinimumSystemVersion: "14.0"
         NSPrincipalClass: NSApplication
         NSHighResolutionCapable: true
@@ -71,6 +83,8 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: Shared
+      - path: Resources/LICENSE
+        buildPhase: resources
       - path: iPadOS
       - path: Resources/dist
         type: folder
@@ -80,7 +94,7 @@ targets:
         PRODUCT_NAME: TeXline Remote
         PRODUCT_BUNDLE_IDENTIFIER: dev.texline.ipados
         TARGETED_DEVICE_FAMILY: "1,2"
-        CURRENT_PROJECT_VERSION: "8"
+        CURRENT_PROJECT_VERSION: "9"
         SUPPORTS_MACCATALYST: NO
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_KEY_CFBundleDisplayName: TeXline
@@ -105,7 +119,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         NSCameraUsageDescription: "扫描电脑显示的 TeXline 配对二维码"
-        NSLocalNetworkUsageDescription: "连接桌面端 TeXline 以编译 LaTeX 和同步 PDF"
+        NSLocalNetworkUsageDescription: "连接电脑后获取 PDF，在平板上编辑和编译 LaTeX、发送批注副本"
         UIRequiresFullScreen: false
         UISupportsDocumentBrowser: false
         LSSupportsOpeningDocumentsInPlace: true
@@ -120,6 +134,14 @@ targets:
               - texline
 
 schemes:
+  TeXlineMacDirect:
+    build:
+      targets:
+        TeXlineMac: all
+    run:
+      config: DirectRelease
+    archive:
+      config: DirectRelease
   TeXlineMac:
     build:
       targets:

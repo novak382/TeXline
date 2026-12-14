@@ -45,7 +45,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>在你开启共享后连接 iPad，同步文稿、编译结果和批注</string>
+	<string>开启 iOS 联动后与已配对设备共享项目文件夹、编译结果和批注副本</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
