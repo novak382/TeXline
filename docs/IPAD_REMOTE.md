@@ -1,6 +1,6 @@
 # TeXline 与 iPhone、iPad 快速联动
 
-适用于 Windows 联动版、[Mac 预览版构建 6](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.6) 和 [TeXline Remote 构建 8](../apple/README.md#mobile)。iPhone 和 iPad 共用一个 App，电脑端的入口都叫「iPad 联动」。Mac 和 Windows 无需互连。先将设备连到同一个可信 Wi-Fi。
+适用于 Windows 联动版、[Mac 预览版构建 9](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) 和 [TeXline Remote 构建 8](../apple/README.md#mobile)。iPhone 和 iPad 共用一个 App，电脑端的入口都叫「iPad 联动」。Mac 和 Windows 无需互连。先将设备连到同一个可信 Wi-Fi。
 
 | 电脑 | 快捷键 | 菜单 | 依赖 |
 | --- | --- | --- | --- |

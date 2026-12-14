@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [iPhone 与 iPad 源码](apple/README.md#mobile) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
+[下载 Windows 便携版 · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [下载 macOS 预览版](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iPhone 与 iPad 源码](apple/README.md#mobile) · [在线试用改稿审阅](https://texline.dev/?lang=zh) · [版本说明](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [English](README.md)
 
 TeXline 是一款本地 LaTeX 编辑器，提供 Windows 版和 macOS 预览版。论文保存在本机的 `.tex` 文件里。让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -53,7 +53,9 @@ AI 助手按需开启。可以接入 Codex CLI、Claude Code、Gemini CLI、Olla
 
 ## macOS 预览版
 
-[通用版 ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [发布说明与 SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.6) · [从源码构建](apple/README.md)
+构建 9 新增六组中英文 [Mac 实录](apple/macOS/Onboarding)，按 ⌘K 搜索「入门指南」即可观看。本次也修复了建议修订无法保存的问题。
+
+[通用版 ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [发布说明与 SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) · [从源码构建](apple/README.md)
 
 支持 macOS 14 及以上版本，兼容 Apple 芯片和 Intel。应用使用临时签名，未经 Apple 公证，系统可能阻止首次打开。编译需要安装 [MacTeX](https://tug.org/mactex/)。在「文件 → 授权项目文件夹」中选择文稿所在目录，按 ⌘Return 编译。沙盒版不支持命令行助手、自定义命令和远程编译。
 

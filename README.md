@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [iPhone & iPad source](apple/README.md#mobile) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
+[Download for Windows · 7.76 MB](https://github.com/novak382/TeXline/releases/download/v2.0.1/TeXline-2.0.1-Portable-x64.zip) · [Download for macOS (preview)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [iPhone & iPad source](apple/README.md#mobile) · [Try the demo](https://texline.dev/?lang=en) · [Release notes](https://github.com/novak382/TeXline/releases/tag/v2.0.1) · [简体中文](README.zh-CN.md)
 
 TeXline is a LaTeX editor for Windows and macOS (preview). Write in a local `.tex` file, review AI suggestions in the source, and keep the typeset PDF beside it.
 
@@ -53,7 +53,9 @@ Use a dedicated project folder on a trusted LAN. The default connection is unenc
 
 ## macOS preview
 
-[Universal ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.6) · [Build for macOS](apple/README.md)
+Build 9 includes six [Mac walkthroughs](apple/macOS/Onboarding) in English and Chinese. Press ⌘K and search for **Get Started**. This build also fixes saving suggested edits for review.
+
+[Universal ZIP](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [Release notes and SHA-256](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) · [Build for macOS](apple/README.md)
 
 Requires macOS 14 or later on Apple silicon or Intel. The app is ad hoc signed and has not been notarized by Apple. macOS may block it on first launch. Install [MacTeX](https://tug.org/mactex/) to typeset, grant access to your project folder in the File menu, then press ⌘Return. The sandboxed build excludes CLI assistants, custom commands and remote compilation.
 

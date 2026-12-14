@@ -1,10 +1,10 @@
-# TeXline 2.0.1 · macOS (6) · iPhone and iPad (8)
+# TeXline 2.0.1 · macOS (9) · iPhone and iPad (8)
 
-[Download the macOS preview (6)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.6/TeXline-2.0.1-6-macOS-Universal.zip) · [Release and checksums](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.6) · [简体中文](#本地构建)
+[Download the macOS preview (9)](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.9/TeXline-2.0.1-9-macOS-Universal.zip) · [Release and checksums](https://github.com/novak382/TeXline/releases/tag/macos-v2.0.1-build.9) · [简体中文](#本地构建)
 
 Write LaTeX in one window and review the PDF in another. The Mac host uses Swift 6, AppKit and WebKit. The PDF viewer and CodeMirror editor run locally. The preview requires macOS 14 or newer on Apple silicon or Intel.
 
-## Mac guide in source build 9
+## Mac guide in build 9
 
 Press ⌘K and search for **Get Started** or **入门指南**. Six bilingual walkthroughs show the editor and PDF side by side, AI review, external changes, table editing, Beamer and focus mode. Press ⇧⌘F to switch focus mode on macOS.
 
@@ -12,7 +12,7 @@ The [Mac clips and posters](macOS/Onboarding) were captured from AppKit and WKWe
 
 After a web build, run `python3 apple/tools/sync_dist_to_apple.py` and regenerate the Xcode project. The Mac target bundles `Resources/macOS/dist`. The mobile target still uses `Resources/dist`. Run `python3 apple/tools/test_mac.py sandbox` to check playback, language changes, posters and review persistence.
 
-## Appearance in build 6
+## Appearance
 
 Choose System, Light or Dark on each device. The two Mac windows share one preference. On iPad the library, pairing guide and connected workspace share the iPad preference. Set paper color independently. Night mode affects PDF display only.
 
@@ -42,9 +42,13 @@ Omit `--test` for a build without the MacTeX integration tests. Tests use loopba
 - [Shared](Shared) contains the WebKit bridge, RPC types, menus, privacy information and [third-party notices](Shared/ThirdPartyNotices.txt).
 - [tools](tools) includes the Mac service, sandbox, API and bridge tests. The RPC check compares both native dispatch tables. Only local editors can start or stop the Companion.
 
+## Mac 入门指南
+
+按 ⌘K 搜索「入门指南」，可观看六组中英文 Mac 实录。AI 回复为预设示例，修订的保存、审阅与接受均在示例文稿上实际执行。使用时请先在「文件」菜单授权项目文件夹。按 ⇧⌘F 切换专注模式。
+
 ## 界面与 PDF 颜色
 
-构建 6 默认跟随系统。Mac 在「显示 → 界面外观」中选择跟随系统、浅色或深色。升级时保留已启用的自选配色。iPad 在文稿首页点半明半暗的圆形图标，或从联动工作区菜单切换。两台设备分别记住自己的选择。
+界面默认跟随系统。Mac 在「显示 → 界面外观」中选择跟随系统、浅色或深色。升级时保留已启用的自选配色。iPad 在文稿首页点半明半暗的圆形图标，或从联动工作区菜单切换。两台设备分别记住自己的选择。
 
 PDF 默认显示原色。Mac 在「设置 → PDF」中选择纸色。iPad 本机阅读和批注时，点「… → PDF 显示」。iPad 联动和本机阅读共用纸色偏好。夜间反色只改变屏幕显示，原文件及分享、回传的批注副本不受影响。
 
