@@ -28,6 +28,8 @@ const findBarPath = path.join(ROOT, 'src', 'ui', 'findBar.ts');
 const welcomeViewPath = path.join(ROOT, 'src', 'ui', 'welcomeView.ts');
 const embeddedPdfPanePath = path.join(ROOT, 'src', 'ui', 'embeddedPdfPane.ts');
 const pdfWindowPath = path.join(ROOT, 'src', 'ui', 'pdfWindow.ts');
+const domTsPath = path.join(ROOT, 'src', 'ui', 'dom.ts');
+const iconsTsPath = path.join(ROOT, 'src', 'ui', 'icons.ts');
 
 const themeCss = fs.readFileSync(themeCssPath, 'utf8');
 const ipadCss = fs.readFileSync(ipadCssPath, 'utf8');
@@ -36,6 +38,8 @@ const findBarSrc = fs.readFileSync(findBarPath, 'utf8');
 const welcomeViewSrc = fs.readFileSync(welcomeViewPath, 'utf8');
 const embeddedPdfPaneSrc = fs.readFileSync(embeddedPdfPanePath, 'utf8');
 const pdfWindowSrc = fs.readFileSync(pdfWindowPath, 'utf8');
+const domTsSrc = fs.readFileSync(domTsPath, 'utf8');
+const iconsTsSrc = fs.readFileSync(iconsTsPath, 'utf8');
 
 let passed = 0;
 function test(name, fn) {
@@ -134,6 +138,8 @@ test('Zero Chinese periods (。) and zero .kbd-cap plastic keycaps in owned file
     ['welcomeView.ts', welcomeViewSrc],
     ['embeddedPdfPane.ts', embeddedPdfPaneSrc],
     ['pdfWindow.ts', pdfWindowSrc],
+    ['dom.ts', domTsSrc],
+    ['icons.ts', iconsTsSrc],
   ]) {
     assert.equal(src.includes('。'), false, `${label} must not contain Chinese period`);
     assert.equal(src.includes('.kbd-cap'), false, `${label} must not regress .kbd-cap`);
@@ -158,9 +164,9 @@ test('Core TeXline palette, Focus mode paper, uniform monospace, and submenu inv
 });
 
 // 2. Pruned backdrop-filter audit
-test('Pruned redundant backdrop-filter layers (<= 20 declarations, zero blur on flat static chrome)', () => {
+test('Pruned redundant backdrop-filter layers (<= 17 declarations, zero blur on flat static chrome)', () => {
   const matches = themeCss.match(/(?:-webkit-)?backdrop-filter\s*:/g) || [];
-  assert.ok(matches.length <= 20, `Expected <= 20 backdrop-filter declarations (down from 44), found ${matches.length}`);
+  assert.ok(matches.length <= 17, `Expected <= 17 backdrop-filter declarations (down from 44), found ${matches.length}`);
   assert.ok(matches.length >= 12, `Expected floating glass surfaces to keep backdrop-filter, found only ${matches.length}`);
 
   // Static header bar & narrow sidebar & split curtain handle must NOT carry backdrop-filter
@@ -329,6 +335,25 @@ test('All 6 appearance themes have coordinated contrast rules across v2.1 compon
     ':root.theme-dark.palette-forest-night .pdf-zoom-hud',
     ':root.palette-paper-sepia .pdf-zoom-hud',
     '.pdf-window-body.tint-night .pdf-zoom-hud',
+    // Wave 4 6-theme micro-UI contrast polish (Hover Peek, Point-to-Cite, Review Nav, Preflight, Table Chips)
+    ':root.theme-dark .tl-peek-aux-badge',
+    ':root.theme-dark.palette-nord-frost .tl-peek-aux-badge',
+    ':root.theme-dark.palette-slate-ink .tl-peek-aux-badge',
+    ':root.theme-dark.palette-forest-night .tl-peek-aux-badge',
+    ':root.palette-paper-sepia .tl-peek-aux-badge',
+    ':root.theme-dark.palette-nord-frost .pdf-cite-picker-snippet',
+    ':root.theme-dark.palette-slate-ink .pdf-cite-picker-snippet',
+    ':root.theme-dark.palette-forest-night .pdf-cite-picker-snippet',
+    ':root.palette-paper-sepia .pdf-cite-picker-snippet',
+    ':root.palette-paper-sepia .sd-card.tl-review-hunk-active',
+    ':root.theme-dark .tb-align-btn',
+    ':root.theme-dark .tb-align-btn.is-siunitx',
+    ':root.palette-paper-sepia .tb-align-btn.is-siunitx',
+    ':root.theme-dark.palette-nord-frost .pf-readiness-badge.is-ready',
+    ':root.theme-dark.palette-slate-ink .pf-readiness-badge.is-ready',
+    ':root.theme-dark.palette-forest-night .pf-readiness-badge.is-ready',
+    ':root.palette-paper-sepia .pf-readiness-badge.is-ready',
+    ':root.palette-paper-sepia .pf-readiness-badge.is-warn',
   ]) {
     assert.ok(themeCss.includes(themeSel), `Missing 6-theme contrast rule: ${themeSel}`);
   }
@@ -366,6 +391,10 @@ test('Every new v2.1 animation/transition has both .reduce-motion and @media (pr
   assert.ok(themeCss.includes(':root.reduce-motion .pdf-zoom-hud'), 'Missing :root.reduce-motion .pdf-zoom-hud guard');
   assert.ok(themeCss.includes(':root.reduce-motion #editor-host .cm-line.cm-focus-para-active'), 'Missing :root.reduce-motion spotlight guard');
   assert.ok(themeCss.includes(':root.reduce-motion .beamer-frame-row.is-reordered'), 'Missing :root.reduce-motion .beamer-frame-row.is-reordered guard');
+  // Dedicated reduced-motion parity in ipad.css (closes lint_redlines_v21 reduced-motion-ipad WARN)
+  assert.ok(ipadCss.includes('@media (prefers-reduced-motion: reduce)'), 'ipad.css must define @media (prefers-reduced-motion: reduce)');
+  assert.ok(ipadCss.includes('.reduce-motion'), 'ipad.css must define .reduce-motion rules');
+  assert.ok(ipadCss.includes('.platform-ipados .pdf-zoom-hud'), 'ipad.css reduced-motion must preserve .pdf-zoom-hud centering');
 });
 
 test('Wave 3 safe CSS containment, Find Bar / Welcome / iPad polish, and cross-track contracts (#49/#50/#51/#53)', () => {
@@ -519,9 +548,20 @@ function createFakeDom() {
 
   let docQueryCount = 0;
   let rafCalls = 0;
+  let cancelRafCalls = 0;
   const rafQueue = [];
   const mutationObservers = [];
   const resizeObservers = [];
+  const docListeners = new Map();
+  const winListeners = new Map();
+
+  const addListener = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const removeListener = (map, type, fn) => {
+    map.get(type)?.delete(fn);
+  };
 
   const documentElement = new FakeElement('html', []);
   const body = new FakeElement('body', []);
@@ -551,7 +591,8 @@ function createFakeDom() {
       docQueryCount++;
       return body.querySelectorAll(sel);
     },
-    addEventListener() {},
+    addEventListener(type, fn) { addListener(docListeners, type, fn); },
+    removeEventListener(type, fn) { removeListener(docListeners, type, fn); },
   };
 
   const fakeWin = {
@@ -561,21 +602,23 @@ function createFakeDom() {
       rafQueue.push(cb);
       return rafQueue.length;
     },
-    addEventListener() {},
+    cancelAnimationFrame() { cancelRafCalls++; },
+    addEventListener(type, fn) { addListener(winListeners, type, fn); },
+    removeEventListener(type, fn) { removeListener(winListeners, type, fn); },
   };
 
   class FakeMutationObserver {
-    constructor(cb) { this.cb = cb; this.observed = []; mutationObservers.push(this); }
+    constructor(cb) { this.cb = cb; this.observed = []; this.disconnectCount = 0; mutationObservers.push(this); }
     observe(target, opts) { this.observed.push({ target, opts }); }
-    disconnect() {}
+    disconnect() { this.disconnectCount++; this.observed.length = 0; }
     trigger(records) { this.cb(records); }
   }
 
   class FakeResizeObserver {
-    constructor(cb) { this.cb = cb; this.targets = new Set(); resizeObservers.push(this); }
+    constructor(cb) { this.cb = cb; this.targets = new Set(); this.disconnectCount = 0; resizeObservers.push(this); }
     observe(t) { this.targets.add(t); }
     unobserve(t) { this.targets.delete(t); }
-    disconnect() { this.targets.clear(); }
+    disconnect() { this.disconnectCount++; this.targets.clear(); }
   }
 
   globalThis.window = fakeWin;
@@ -590,10 +633,16 @@ function createFakeDom() {
     body,
     mutationObservers,
     resizeObservers,
+    docListeners,
+    winListeners,
+    dispatchWinEvent(type) {
+      for (const fn of Array.from(winListeners.get(type) || [])) fn({ type });
+    },
     getDocQueryCount: () => docQueryCount,
     resetDocQueryCount: () => { docQueryCount = 0; },
     getRafCalls: () => rafCalls,
     resetRafCalls: () => { rafCalls = 0; },
+    getCancelRafCalls: () => cancelRafCalls,
     flushRafs() {
       while (rafQueue.length) rafQueue.shift()();
     },
@@ -713,6 +762,41 @@ test('syncLiquidGlassElement and bounded MAX_FILTER_CACHE prevent SVG <filter> n
   }
   assert.equal(liveEls[0].style.getPropertyValue('--lg-lens-url'), '', 'Displaced oldest live element must remove --lg-lens-url for clean CSS blur fallback');
   for (const el of liveEls) el.remove();
+});
+
+test('destroyLiquidGlassRuntime disconnects all observers on pagehide and supports safe re-init', () => {
+  assert.equal(typeof lg.destroyLiquidGlassRuntime, 'function', 'destroyLiquidGlassRuntime must be exported');
+  const ro0 = dom.resizeObservers[0];
+  const moBody0 = dom.mutationObservers[0];
+  const moRoot0 = dom.mutationObservers[1];
+  assert.ok(ro0 && moBody0 && moRoot0, 'Expected initial ResizeObserver + 2 MutationObservers');
+  assert.equal(dom.winListeners.get('pagehide')?.size, 1, 'Expected pagehide teardown listener');
+  assert.equal(dom.winListeners.get('beforeunload')?.size, 1, 'Expected beforeunload teardown listener');
+
+  // Dispatching pagehide must disconnect all 3 observers and detach all listeners
+  dom.dispatchWinEvent('pagehide');
+  assert.equal(ro0.disconnectCount, 1, 'ResizeObserver must disconnect on pagehide');
+  assert.equal(moBody0.disconnectCount, 1, 'body MutationObserver must disconnect on pagehide');
+  assert.equal(moRoot0.disconnectCount, 1, 'root MutationObserver must disconnect on pagehide');
+  assert.equal(dom.winListeners.get('pointermove')?.size || 0, 0, 'pointermove listener must be removed on teardown');
+  assert.equal(dom.winListeners.get('pagehide')?.size || 0, 0, 'pagehide listener must be removed on teardown');
+  assert.equal(dom.docListeners.get('animationend')?.size || 0, 0, 'animationend listener must be removed on teardown');
+
+  // Calling destroyLiquidGlassRuntime a second time must be a safe no-op
+  lg.destroyLiquidGlassRuntime();
+  assert.equal(ro0.disconnectCount, 1, 'Repeated destroyLiquidGlassRuntime must be idempotent');
+
+  // Re-init after teardown must cleanly mount fresh observers and re-observe connected surfaces
+  const pop = new dom.FakeElement('div', ['popover'], { width: 210, height: 88 });
+  dom.body.appendChild(pop);
+  lg.initLiquidGlassMotion();
+  dom.flushRafs();
+  assert.equal(dom.resizeObservers.length, 2, 'Re-init must mount a fresh ResizeObserver');
+  assert.equal(dom.mutationObservers.length, 4, 'Re-init must mount fresh body + root MutationObservers');
+  assert.equal(dom.resizeObservers[1].targets.has(pop), true, 'Fresh ResizeObserver must re-observe connected floating surface');
+  assert.match(pop.style.getPropertyValue('--lg-lens-url'), /^url\(#tl-lg-lens-\d+\)$/);
+  pop.remove();
+  lg.destroyLiquidGlassRuntime();
 });
 
 const webkitDom = createFakeDom();
