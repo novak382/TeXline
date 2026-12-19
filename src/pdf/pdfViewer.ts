@@ -55,6 +55,46 @@ export function buildPredictivePageOrder(
   return order;
 }
 
+export interface PdfContentBounds {
+  leftPt: number;
+  rightPt: number;
+  baseWidthPt: number;
+}
+
+export interface FitContentLayout {
+  scale: number;
+  centerRatio: number;
+}
+
+export function computeFitContentLayout(
+  availW: number,
+  baseW: number,
+  minFit: number,
+  maxFit = 2.8,
+  bounds: PdfContentBounds | null = null,
+): FitContentLayout {
+  const safeBase = Math.max(1, Number.isFinite(baseW) ? baseW : 595);
+  const safeAvail = Math.max(120, Number.isFinite(availW) ? availW : 600);
+  const fitWidthScale = Math.max(minFit, Math.min(maxFit, safeAvail / safeBase));
+  if (!bounds || !Number.isFinite(bounds.leftPt) || !Number.isFinite(bounds.rightPt) || !Number.isFinite(bounds.baseWidthPt) || bounds.baseWidthPt <= 0) {
+    return { scale: fitWidthScale, centerRatio: 0.5 };
+  }
+  const norm = safeBase / bounds.baseWidthPt;
+  const leftPt = Math.max(0, Math.min(safeBase, bounds.leftPt * norm));
+  const rightPt = Math.max(leftPt, Math.min(safeBase, bounds.rightPt * norm));
+  const rawW = rightPt - leftPt;
+  // Ignore degenerate/sparse pages so we never zoom wildly onto a page number, and fall back to fitWidth on tight-margin pages.
+  if (rawW < safeBase * 0.22 || rawW >= safeBase * 0.94) {
+    return { scale: fitWidthScale, centerRatio: 0.5 };
+  }
+  const padPt = Math.min(20, Math.max(10, safeBase * 0.025));
+  const targetW = Math.min(safeBase, rawW + padPt * 2);
+  const contentScale = Math.max(fitWidthScale, Math.min(maxFit, safeAvail / targetW));
+  const rawCenter = ((leftPt + rightPt) * 0.5) / safeBase;
+  const centerRatio = Math.max(0.15, Math.min(0.85, rawCenter));
+  return { scale: contentScale, centerRatio };
+}
+
 export function clampPdfZoomScale(scale: number): number {
   if (!Number.isFinite(scale)) return 1.0;
   return Math.max(PDF_MIN_ZOOM_SCALE, Math.min(PDF_MAX_ZOOM_SCALE, scale));
@@ -216,6 +256,8 @@ export class PdfViewerController {
   private renderToken = 0;
   private loadToken = 0;
   private pageUseSeq = 0;
+  private contentBounds: PdfContentBounds | null = null;
+  private contentBoundsDoc: pdfjsLib.PDFDocumentProxy | null = null;
   private zoomStageEl: HTMLDivElement | null = null;
   private zoomHudEl: HTMLDivElement | null = null;
   private zoomHudTimer: number | null = null;
@@ -717,7 +759,18 @@ export class PdfViewerController {
     }
     return { totalPages: this.pages.length, hydratedPages, maxHydratedCap: PdfViewerController.MAX_HYDRATED_PAGES, activeCanvases };
   }
-  async setFitMode(mode: PdfFitMode): Promise<void> { if (this.zoomGesture) this.cancelPendingZoomGesture(true, true); if (mode === 'actual' && this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = mode; if (mode === 'actual') this.manualScale = 1.0; if (this.doc) await this.renderAllPages(true, false); }
+  async setFitMode(mode: PdfFitMode): Promise<void> {
+    if (this.zoomGesture) this.cancelPendingZoomGesture(true, true);
+    if (mode === 'actual' && this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; }
+    this.fitMode = mode;
+    if (mode === 'actual') this.manualScale = 1.0;
+    if (this.doc) {
+      if (mode === 'fitContent' && this.contentBoundsDoc !== this.doc) {
+        await this.ensureContentBoundsMeasured(this.doc, this.loadToken);
+      }
+      await this.renderAllPages(true, false);
+    }
+  }
   async setZoom(scale: number, anchor?: ZoomAnchorPoint): Promise<void> { if (this.zoomGesture) this.cancelPendingZoomGesture(true, true); if (this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = 'actual'; this.manualScale = clampPdfZoomScale(scale); if (this.doc) await this.renderAllPages(true, false, false, anchor); }
   zoomIn(): void { void this.setZoom(this.activeScale * 1.15); }
   zoomOut(): void { void this.setZoom(this.activeScale / 1.15); }
@@ -886,6 +939,7 @@ export class PdfViewerController {
     this.findCache = { query: '', pages: [], idx: -1 };
     this.activeFindQuery = ''; this.activeFindPage = 0;
     this.currentPath = ''; this.logicalDocId = ''; this.pageCache.clear();
+    this.contentBounds = null; this.contentBoundsDoc = null;
     this.doc?.destroy(); this.doc = null; this.pages = [];
     this.zoomStageEl = null;
     this.scrollEl.innerHTML = '';
@@ -931,6 +985,10 @@ export class PdfViewerController {
       const nextDoc = await loadingTask.promise;
       if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
       this.cancelPendingZoomGesture(true, true);
+      if (this.fitMode === 'fitContent') {
+        await this.ensureContentBoundsMeasured(nextDoc, loadId);
+        if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
+      }
       // Keep the live document (including links and scroll) intact until staging succeeds.
       const staged = isReload && prevPagesCount !== nextDoc.numPages
         ? await this.stageReflow(nextDoc, loadId) : null;
@@ -947,7 +1005,12 @@ export class PdfViewerController {
         this.onionDiffActive = false;
         this.splitCompareActive = false;
       }
-      const prevDoc = this.doc; this.cancelLoupe(); this.linkPopover.hideNow(); this.pageCache.clear(); this.doc = nextDoc;
+      const prevDoc = this.doc; this.cancelLoupe(); this.linkPopover.hideNow(); this.pageCache.clear();
+      if (this.contentBoundsDoc !== nextDoc) {
+        this.contentBounds = null;
+        this.contentBoundsDoc = null;
+      }
+      this.doc = nextDoc;
       try {
         if (staged) staged(wantOptical);
         else await this.renderAllPages(isReload, isReload, wantOptical);
@@ -1011,6 +1074,7 @@ export class PdfViewerController {
         this.zoomStageEl = stage;
         this.scrollEl.replaceChildren(stage);
         this.scrollEl.scrollTop = this.getPageOffsetTop(pages[anchor - 1].wrap) + delta * scale;
+        this.alignHorizontalForFitContent();
         this.callbacks.onPagesRebuilt?.();
         for (const [n, item] of prepared) {
           const meta = pages[n - 1];
@@ -1044,6 +1108,93 @@ export class PdfViewerController {
     return page;
   }
 
+  private async ensureContentBoundsMeasured(doc: pdfjsLib.PDFDocumentProxy, expectedLoadToken: number): Promise<void> {
+    if (this.destroyed || this.contentBoundsDoc === doc || expectedLoadToken !== this.loadToken) return;
+    if (typeof document === 'undefined') return;
+    const total = doc.numPages;
+    if (total <= 0) return;
+    const samplePages = Array.from(new Set([
+      Math.max(1, Math.min(total, this.getCurrentPageNumber() || 1)),
+      1,
+      Math.min(total, 2),
+      Math.min(total, Math.max(1, Math.ceil(total * 0.5))),
+    ])).slice(0, 3);
+    let unionLeft = Infinity;
+    let unionRight = -Infinity;
+    let baseWidthPt = 0;
+    const sampleW = 220;
+    for (const pNum of samplePages) {
+      if (this.destroyed || expectedLoadToken !== this.loadToken) return;
+      try {
+        const page = await this.getCachedPage(doc, pNum);
+        if (this.destroyed || expectedLoadToken !== this.loadToken) return;
+        const vp1 = page.getViewport({ scale: 1.0 });
+        if (!baseWidthPt) baseWidthPt = vp1.width;
+        const s = sampleW / Math.max(1, vp1.width);
+        const w = Math.max(16, Math.round(vp1.width * s));
+        const h = Math.max(16, Math.round(vp1.height * s));
+        const off = document.createElement('canvas');
+        off.width = w; off.height = h;
+        const ctx = off.getContext('2d', { alpha: false, willReadFrequently: true });
+        if (!ctx) continue;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: s }), canvas: off } as any).promise;
+        if (this.destroyed || expectedLoadToken !== this.loadToken) return;
+        const data = ctx.getImageData(0, 0, w, h).data;
+        const y0 = Math.floor(h * 0.02);
+        const y1 = Math.max(y0 + 1, Math.ceil(h * 0.98));
+        let minX = w;
+        let maxX = -1;
+        for (let y = y0; y < y1; y++) {
+          const rowOff = y * w * 4;
+          for (let x = 0; x < minX; x++) {
+            const i = rowOff + x * 4;
+            if (data[i] < 246 || data[i + 1] < 246 || data[i + 2] < 246) { minX = x; break; }
+          }
+          for (let x = w - 1; x > maxX; x--) {
+            const i = rowOff + x * 4;
+            if (data[i] < 246 || data[i + 1] < 246 || data[i + 2] < 246) { maxX = x; break; }
+          }
+          if (minX === 0 && maxX === w - 1) break;
+        }
+        if (maxX >= minX) {
+          const lPt = Math.max(0, (minX / w) * vp1.width);
+          const rPt = Math.min(vp1.width, ((maxX + 1) / w) * vp1.width);
+          if (rPt - lPt >= vp1.width * 0.22) {
+            const scaleToBase = baseWidthPt / Math.max(1, vp1.width);
+            unionLeft = Math.min(unionLeft, lPt * scaleToBase);
+            unionRight = Math.max(unionRight, rPt * scaleToBase);
+          }
+        }
+      } catch { /* ignore individual page scan failure */ }
+    }
+    if (this.destroyed || expectedLoadToken !== this.loadToken) return;
+    this.contentBoundsDoc = doc;
+    this.contentBounds = (baseWidthPt > 0 && unionRight > unionLeft)
+      ? { leftPt: unionLeft, rightPt: unionRight, baseWidthPt }
+      : null;
+  }
+
+  private alignHorizontalForFitContent(): void {
+    if (this.fitMode !== 'fitContent' || !this.pages.length) return;
+    const maxScrollLeft = Math.max(0, this.scrollEl.scrollWidth - this.scrollEl.clientWidth);
+    if (maxScrollLeft <= 0) {
+      this.scrollEl.scrollLeft = 0;
+      return;
+    }
+    const cur = this.getCurrentPageNumber() || 1;
+    const meta = this.pages[cur - 1] || this.pages[0];
+    if (!meta) return;
+    const scrollRect = this.scrollEl.getBoundingClientRect();
+    const wrapRect = meta.wrap.getBoundingClientRect();
+    const pageLeft = (wrapRect.left - scrollRect.left) + this.scrollEl.scrollLeft;
+    const pageW = wrapRect.width || parseFloat(meta.wrap.style.width) || 0;
+    const layout = computeFitContentLayout(this.scrollEl.clientWidth, meta.widthPt, 0.25, 2.8, this.contentBounds);
+    const targetLeft = Math.round(pageLeft + pageW * layout.centerRatio - this.scrollEl.clientWidth * 0.5);
+    this.scrollEl.scrollLeft = Math.max(0, Math.min(maxScrollLeft, targetLeft));
+  }
+
   private computeScale(baseW: number, baseH: number): number {
     const isEmb = this.scrollEl.classList.contains('emb-pdf-scroll');
     const padX = isEmb ? 12 : 48;
@@ -1051,10 +1202,14 @@ export class PdfViewerController {
     const availW = Math.max(120, this.scrollEl.clientWidth - padX), availH = Math.max(120, this.scrollEl.clientHeight - (isEmb ? 4 : 40));
     let nextScale: number;
     if (this.fitMode === 'fitWidth') nextScale = Math.max(minFit, Math.min(2.8, availW / baseW));
-    else if (this.fitMode === 'fitContent') nextScale = Math.max(minFit, Math.min(2.8, (availW / baseW) * 1.16));
+    else if (this.fitMode === 'fitContent') {
+      const contentAvailW = Math.max(120, this.scrollEl.clientWidth - (isEmb ? 8 : 32));
+      nextScale = computeFitContentLayout(contentAvailW, baseW, minFit, 2.8, this.contentBounds).scale;
+    }
     else if (this.fitMode === 'fitPage') nextScale = Math.max(minFit, Math.min(2.8, Math.min(availW / baseW, availH / baseH)));
     else nextScale = this.manualScale;
-    this.scrollEl.classList.toggle('pdf-fit-width', this.fitMode === 'fitWidth' || baseW * nextScale <= this.scrollEl.clientWidth - 4);
+    this.scrollEl.classList.toggle('pdf-fit-content', this.fitMode === 'fitContent');
+    this.scrollEl.classList.toggle('pdf-fit-width', this.fitMode === 'fitWidth' || this.fitMode === 'fitPage' || baseW * nextScale <= this.scrollEl.clientWidth - 4);
     return nextScale;
   }
 
@@ -1380,6 +1535,9 @@ export class PdfViewerController {
         }
       } else if (preserveScroll) {
         this.scrollEl.scrollTop = Math.max(0, Math.min(Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight), prevTop));
+        this.alignHorizontalForFitContent();
+      } else {
+        this.alignHorizontalForFitContent();
       }
       const { keepSet } = this.getWindowPageOrder(1);
       for (const meta of this.pages) {
@@ -1421,7 +1579,10 @@ export class PdfViewerController {
       }
       await this.ensureVisibleWindowHydrated(token);
       if (this.pendingOpticalToken === token) this.pendingOpticalToken = -1;
-      if (token === this.renderToken && !this.destroyed) { if (preserveScroll) this.setScrollTop(prevTop); else this.reportCurrentPage(); }
+      if (token === this.renderToken && !this.destroyed) {
+        this.alignHorizontalForFitContent();
+        if (preserveScroll) this.setScrollTop(prevTop); else this.reportCurrentPage();
+      }
       return;
     }
 
@@ -1438,6 +1599,7 @@ export class PdfViewerController {
     this.scrollEl.innerHTML = ''; this.scrollEl.appendChild(stage); this.zoomStageEl = stage; this.pages = nextPages;
     this.callbacks.onPagesRebuilt?.();
     if (preserveScroll) this.scrollEl.scrollTop = Math.max(0, Math.min(Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight), prevTop));
+    this.alignHorizontalForFitContent();
     this.reportCurrentPage();
     if (token !== this.renderToken || this.destroyed) return;
     await this.ensureVisibleWindowHydrated(token);

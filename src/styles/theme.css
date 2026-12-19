@@ -228,16 +228,17 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
 #btn-scope > svg { flex: none; }
 #btn-problems { width: auto; padding-inline: 9px; }
 .chrome-top > .tb-btn.icon-only { width: 28px; height: 28px; padding: 0; border-radius: 7px; }
-#btn-compile-main.compile-pill-btn { position: relative; padding: 0; color: var(--ink-primary); overflow: hidden; }
-#btn-compile-main.compile-pill-btn:hover { border-color: rgba(15, 23, 42, 0.28); }
-#btn-compile-main.compile-pill-btn:active { background: #e2e8f0; border-color: rgba(15, 23, 42, 0.32); }
-#btn-compile-main.compile-pill-btn.is-compiling { color: var(--accent-danger); }
-#btn-compile-main.compile-pill-btn.is-compiling::after {
-  content: ''; position: absolute; left: 0; bottom: 0; width: 55%; height: 1.8px;
-  background: linear-gradient(90deg, transparent, #2563eb 50%, transparent);
-  animation: compileProgress 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite; pointer-events: none;
+#btn-compile-main.compile-pill-btn {
+  position: relative; width: 28px; height: 28px; padding: 0; border-radius: 7px;
+  background: transparent; color: var(--ink-primary); box-shadow: none; overflow: visible;
 }
-:root.reduce-motion #btn-compile-main.compile-pill-btn.is-compiling::after { animation: none !important; width: 100%; opacity: 0.55; }
+#btn-compile-main.compile-pill-btn:hover { background: var(--bg-hover); color: var(--ink-primary); }
+#btn-compile-main.compile-pill-btn:active { background: var(--bg-active); }
+#btn-compile-main.compile-pill-btn.is-compiling { background: transparent; color: var(--ink-primary); }
+#btn-compile-main.compile-pill-btn.is-compiling:hover { background: rgba(220, 38, 38, 0.085); color: var(--accent-danger); }
+#btn-compile-main.compile-pill-btn.is-compiling:active { background: rgba(220, 38, 38, 0.14); color: var(--accent-danger); }
+#btn-pdf-window .dual-pane-fill { opacity: 0; transition: opacity 0.14s ease; }
+.shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window .dual-pane-fill { opacity: 0.22; }
 #btn-pdf-window.pdf-icon-btn { position: relative; }
 #btn-pdf-window[data-available="true"] { color: var(--ink-primary); }
 #btn-pdf-window.pdf-icon-btn.is-stale::after {
@@ -262,8 +263,9 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 .pdf-stale-pill.visible { display: inline-flex; }
 .pdf-stale-pill:hover { background: rgba(37, 99, 235, 0.15); border-color: rgba(37, 99, 235, 0.38); }
-.pdf-recompile-btn.is-compiling { background: rgba(220, 38, 38, 0.08); color: var(--accent-danger); }
-.pdf-recompile-btn.is-compiling svg { color: var(--accent-danger); }
+.pdf-recompile-btn.is-compiling { background: transparent; color: var(--ink-primary); }
+.pdf-recompile-btn.is-compiling:hover { background: rgba(220, 38, 38, 0.085); color: var(--accent-danger); }
+.pdf-recompile-btn.is-compiling svg { color: inherit; }
 @keyframes compileProgress {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(220%); }
@@ -276,8 +278,18 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .compile-main:hover { background: rgba(13, 15, 18, 0.035); }
 .compile-main:active { background: rgba(13, 15, 18, 0.07); }
 .compile-main svg, .compile-main svg.compile-glyph, .tb-btn svg.compile-glyph {
-  width: 10.5px; height: 10.5px; fill: currentColor; stroke: none; flex-shrink: 0;
+  width: 11px; height: 11px; fill: currentColor; stroke: none; flex-shrink: 0;
 }
+.tb-btn svg.compile-glyph.compile-stop-glyph {
+  width: 16px; height: 16px; fill: none; overflow: visible;
+}
+.compile-stop-track { opacity: 0.18; }
+.compile-stop-arc {
+  transform-box: fill-box; transform-origin: center;
+  animation: spin 0.92s linear infinite;
+}
+:root.reduce-motion .compile-stop-arc { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { .compile-stop-arc { animation: none !important; } }
 .tb-btn svg.compile-glyph-cloud { width: 14px; height: 14px; }
 .win-controls { display: flex; align-items: center; gap: 2px; height: 100%; padding-right: 6px; }
 .win-btn {
@@ -804,6 +816,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   align-items: center; gap: 28px; position: relative;
 }
 .pdf-scroll.pdf-fit-width { overflow-x: hidden; }
+.pdf-scroll.pdf-fit-content::-webkit-scrollbar:horizontal { height: 0; }
 .pdf-scroll::-webkit-scrollbar:horizontal { height: 5px; background: transparent; }
 .pdf-scroll::-webkit-scrollbar-thumb:horizontal { background: rgba(15, 23, 42, 0.16); border-radius: 999px; }
 :root.theme-dark .pdf-scroll::-webkit-scrollbar-thumb:horizontal { background: rgba(255, 255, 255, 0.18); }
@@ -1856,13 +1869,11 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .pf-issue-scroll { background: transparent; }
 .hunk-card { background: rgba(255, 255, 255, 0.86); border-radius: 11px; border-color: rgba(15, 23, 42, 0.07); }
 #btn-compile-main.compile-pill-btn {
-  width: 28px; height: 28px; border-radius: 8px;
-  background: rgba(15, 23, 42, 0.055); border: 0;
-  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.09);
+  width: 28px; height: 28px; border-radius: 7px;
+  background: transparent; border: 0; box-shadow: none;
 }
 #btn-compile-main.compile-pill-btn:hover {
-  background: rgba(15, 23, 42, 0.095);
-  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.14);
+  background: var(--bg-hover); box-shadow: none;
 }
 .toast {
   border-radius: 15px; padding: 7px 14px;
@@ -2080,6 +2091,100 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .ob-media-layer.exit-prev { opacity: 0; transform: translate3d(18px, 0, 0) scale(0.994); z-index: 1; }
 .ob-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; user-select: none; }
 
+/* Pure Vector SVG Onboarding Scenes */
+.ob-svg-scene {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+  --ob-v-surface: #ffffff;
+  --ob-v-chrome: #f7f8fa;
+  --ob-v-stroke: rgba(15, 23, 42, 0.09);
+  --ob-v-hairline: rgba(15, 23, 42, 0.075);
+  --ob-v-ink: #0d0f12;
+  --ob-v-ink2: #4b5563;
+  --ob-v-muted: #8a94a6;
+  --ob-v-accent: #2563eb;
+  --ob-v-sync-bg: rgba(37, 99, 235, 0.09);
+  --ob-v-del-bg: rgba(185, 28, 28, 0.09);
+  --ob-v-del-ink: #991b1b;
+  --ob-v-add-bg: rgba(21, 128, 61, 0.09);
+  --ob-v-add-ink: #166534;
+}
+:root.theme-dark .ob-svg-scene {
+  --ob-v-surface: #171b24;
+  --ob-v-chrome: #12161f;
+  --ob-v-stroke: rgba(255, 255, 255, 0.10);
+  --ob-v-hairline: rgba(255, 255, 255, 0.08);
+  --ob-v-ink: #edf2f7;
+  --ob-v-ink2: #b4bfd1;
+  --ob-v-muted: #7b879c;
+  --ob-v-accent: #60a5fa;
+  --ob-v-sync-bg: rgba(96, 165, 250, 0.15);
+  --ob-v-del-bg: rgba(248, 113, 113, 0.14);
+  --ob-v-del-ink: #fca5a5;
+  --ob-v-add-bg: rgba(74, 222, 128, 0.14);
+  --ob-v-add-ink: #86efac;
+}
+:root.theme-dark .ob-stage[data-tone="cool"],
+:root.theme-dark .ob-stage[data-tone="ai"],
+:root.theme-dark .ob-stage[data-tone="sync"],
+:root.theme-dark .ob-stage[data-tone="craft"] {
+  background: radial-gradient(circle at 50% 0%, #151b28 0%, #0d111a 100%);
+}
+.ob-svg-win { filter: drop-shadow(0 12px 24px rgba(15, 23, 42, 0.09)); }
+:root.theme-dark .ob-svg-win { filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.45)); }
+.ob-v-surface { fill: var(--ob-v-surface); }
+.ob-v-chrome { fill: var(--ob-v-chrome); }
+.ob-v-stroke { stroke: var(--ob-v-stroke); stroke-width: 1; }
+.ob-v-hairline { stroke: var(--ob-v-hairline); stroke-width: 1; }
+.ob-v-dot { fill: var(--ob-v-stroke); }
+.ob-v-ink { fill: var(--ob-v-ink); }
+.ob-v-ink2 { fill: var(--ob-v-ink2); }
+.ob-v-muted { fill: var(--ob-v-muted); }
+.ob-v-accent { fill: var(--ob-v-accent); }
+.ob-v-accent-fill { fill: var(--ob-v-accent); }
+.ob-v-accent-stroke { stroke: var(--ob-v-accent); }
+.ob-v-sync-band { fill: var(--ob-v-sync-bg); }
+.ob-v-paper { fill: #ffffff; }
+.ob-v-paper-stroke { stroke: rgba(15, 23, 42, 0.09); stroke-width: 1; }
+.ob-v-paper-ink { fill: #0d0f12; }
+.ob-v-paper-ink2 { fill: #334155; }
+.ob-v-paper-muted { fill: #64748b; }
+.ob-v-del-bg { fill: var(--ob-v-del-bg); }
+.ob-v-del-ink { fill: var(--ob-v-del-ink); }
+.ob-v-add-bg { fill: var(--ob-v-add-bg); }
+.ob-v-add-ink { fill: var(--ob-v-add-ink); }
+.ob-v-add-stroke { stroke: var(--ob-v-add-ink); }
+
+@keyframes obCaret { 0%, 48% { opacity: 1; } 52%, 100% { opacity: 0.15; } }
+@keyframes obSyncSrc { 0%, 100% { opacity: 0.95; } 50% { opacity: 0.40; } }
+@keyframes obSyncPdf { 0%, 100% { opacity: 0.40; } 50% { opacity: 1; } }
+@keyframes obDashFlow { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
+@keyframes obDashFlowRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 22; } }
+@keyframes obPulseSoft { 0%, 100% { opacity: 1; } 50% { opacity: 0.84; } }
+@keyframes obAiAccept { 0%, 60%, 100% { opacity: 1; } 75% { opacity: 0.78; } }
+@keyframes obAiDel { 0%, 55%, 100% { opacity: 1; } 75%, 88% { opacity: 0.28; } }
+@keyframes obTableCell { 0%, 42%, 100% { transform: translateX(0px); } 50%, 92% { transform: translateX(282px); } }
+@keyframes obBeamerReveal { 0%, 18% { opacity: 0.22; transform: translateY(6px); } 36%, 92% { opacity: 1; transform: translateY(0); } 100% { opacity: 0.22; transform: translateY(6px); } }
+@keyframes obFocusBreath { 0%, 100% { opacity: 0.30; } 50% { opacity: 0.44; } }
+
+.ob-anim-caret { animation: obCaret 1.2s ease-in-out infinite; }
+.ob-anim-sync-src { animation: obSyncSrc 3.8s ease-in-out infinite; }
+.ob-anim-sync-pdf { animation: obSyncPdf 3.8s ease-in-out infinite; }
+.ob-anim-dash { animation: obDashFlow 1.8s linear infinite; }
+.ob-anim-dash-rev { animation: obDashFlowRev 1.8s linear infinite; }
+.ob-anim-pulse-soft { animation: obPulseSoft 2.8s ease-in-out infinite; }
+.ob-anim-ai-accept { animation: obAiAccept 4.2s ease-in-out infinite; }
+.ob-anim-ai-del { animation: obAiDel 4.2s ease-in-out infinite; }
+.ob-anim-table-cell { animation: obTableCell 4.6s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ob-anim-table-token { animation: obPulseSoft 2.3s ease-in-out infinite; }
+.ob-anim-beamer-s2 { animation: obBeamerReveal 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ob-anim-focus-dim { animation: obFocusBreath 4.4s ease-in-out infinite; }
+
 /* Step 7 interactive quick-start studio */
 .ob-setup-stage {
   position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; justify-content: center;
@@ -2252,7 +2357,11 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 :root.reduce-motion .ob-lang-thumb,
 :root.reduce-motion .ob-media-layer,
 :root.reduce-motion .ob-setup-stage,
-:root.reduce-motion .ob-copy.ob-copy-anim { transition: none !important; animation: none !important; }
+:root.reduce-motion .ob-copy.ob-copy-anim,
+:root.reduce-motion .ob-svg-scene * { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .ob-svg-scene * { transition: none !important; animation: none !important; }
+}
 .status-btn.has-pending { color: var(--accent-cool); font-weight: 500; }
 .cm-review-gutter { width: 0; min-width: 0; padding: 0; overflow: hidden; background: transparent; }
 .cm-review-gutter:has(.cm-rev-tick) { width: 6px; min-width: 6px; overflow: visible; }
@@ -3053,15 +3162,13 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 }
 :root.theme-dark #btn-compile-main.compile-pill-btn {
-  background: rgba(255, 255, 255, 0.085);
-  color: #eef2f8;
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  background: transparent; color: #eef2f8; box-shadow: none;
 }
 :root.theme-dark #btn-compile-main.compile-pill-btn:hover {
-  background: rgba(255, 255, 255, 0.13);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.085); box-shadow: none;
 }
-:root.theme-dark #btn-compile-main.compile-pill-btn:active { background: rgba(255, 255, 255, 0.16); }
+:root.theme-dark #btn-compile-main.compile-pill-btn:active { background: rgba(255, 255, 255, 0.13); }
+:root.theme-dark #btn-compile-main.compile-pill-btn.is-compiling:hover { background: rgba(248, 113, 113, 0.13); color: #f87171; }
 :root.theme-dark .tb-btn.active, :root.theme-dark #btn-sidebar.active { background: rgba(255, 255, 255, 0.11); color: var(--ink-primary); }
 :root.theme-dark .buffer-tab:hover { background: rgba(255, 255, 255, 0.055); }
 :root.theme-dark .buffer-tab.active {
@@ -3351,8 +3458,10 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   padding-right: 16px;
 }
 .shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window {
-  background: rgba(37, 99, 235, 0.09); color: var(--accent-cool); border-radius: 8px;
-  box-shadow: inset 0 0 0 0.5px rgba(37, 99, 235, 0.16);
+  background: rgba(15, 23, 42, 0.068); color: var(--ink-primary); border-radius: 7px; box-shadow: none;
+}
+.shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window:hover {
+  background: rgba(15, 23, 42, 0.10); color: var(--ink-primary);
 }
 .shell.single-window-mode.single-pdf-open .side-drawer {
   top: 44px; right: 10px; bottom: 30px; width: clamp(360px, 44vw, 460px); border-radius: 14px;
@@ -3485,8 +3594,10 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   background: rgba(255, 255, 255, 0.09);
 }
 :root.theme-dark .shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window {
-  background: rgba(96, 165, 250, 0.14); color: #93c5fd; border-radius: 8px;
-  box-shadow: inset 0 0 0 0.5px rgba(147, 197, 253, 0.18);
+  background: rgba(255, 255, 255, 0.10); color: var(--ink-primary); border-radius: 7px; box-shadow: none;
+}
+:root.theme-dark .shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window:hover {
+  background: rgba(255, 255, 255, 0.14); color: var(--ink-primary);
 }
 :root.theme-dark .split-resizer::after { background: rgba(255, 255, 255, 0.24); }
 :root.theme-dark .emb-empty-sheet-card {

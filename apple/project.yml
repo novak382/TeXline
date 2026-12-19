@@ -31,11 +31,10 @@ targets:
       - path: Resources/LICENSE
         buildPhase: resources
       - path: macOS
-        excludes: [Onboarding]
       - path: companion
         type: folder
         buildPhase: resources
-      - path: Resources/macOS/dist
+      - path: Resources/dist
         type: folder
         buildPhase: resources
     settings:

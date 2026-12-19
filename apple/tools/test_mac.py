@@ -35,7 +35,7 @@ def run(root, mode, cache=None):
     app = root / "TeXlineSmoke.app"
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
-    shutil.copytree(APPLE / "Resources/macOS/dist", contents / "Resources/dist")
+    shutil.copytree(APPLE / "Resources/dist", contents / "Resources/dist")
     shutil.copytree(APPLE / "companion", contents / "Resources/companion")
     shutil.copytree(SAMPLE, root / "TeXline 测试 + 1")
     main = root / "TeXline 测试 + 1/main.tex"

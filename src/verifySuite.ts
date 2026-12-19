@@ -2475,10 +2475,11 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     guide.setStep(i); await sleep(340);
     const t = (document.getElementById('ob-title')?.textContent || '') + (document.getElementById('ob-body')?.textContent || '');
     if (t.includes('\u3002')) obAllZhNoPeriod = false;
-    const activeMedia = document.querySelector<HTMLVideoElement | HTMLImageElement>('.ob-media-layer.active .ob-img');
-    const mediaReady = activeMedia instanceof HTMLVideoElement
-      ? Boolean(activeMedia.getAttribute('src') && activeMedia.poster && !activeMedia.error)
-      : Boolean(activeMedia && activeMedia.complete && activeMedia.naturalWidth > 0);
+    const activeSvg = document.querySelector<SVGSVGElement>('.ob-media-layer.active svg.ob-svg-scene');
+    const svgRect = activeSvg?.getBoundingClientRect();
+    const svgText = activeSvg?.textContent || '';
+    if (svgText.includes('\u3002')) obAllZhNoPeriod = false;
+    const mediaReady = Boolean(activeSvg && activeSvg.getAttribute('viewBox') && svgRect && svgRect.width > 120 && svgRect.height > 80);
     if (!mediaReady) obAllMediaLoaded = false;
     if (i === 0) await capture('v2_onboarding_zh.png', 'editor', 160);
     else if (i === 1) await capture('v2_onboarding_ai.png', 'editor', 160);

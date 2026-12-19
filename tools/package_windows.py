@@ -40,13 +40,6 @@ def collect_files() -> dict[str, bytes]:
     for path in sorted((BUILD / "dist").rglob("*")):
         if path.is_file():
             files[path.relative_to(BUILD).as_posix()] = path.read_bytes()
-    guide = {f"dist/onboarding/demo_{step}_{lang}"
-             for step in ("workspace", "ai", "sync", "tables", "beamer", "focus")
-             for lang in ("en", "zh")}
-    for stem in guide:
-        for ext in (".mp4", "_poster.webp"):
-            if not files.get(stem + ext):
-                raise ValueError(f"Missing onboarding asset {stem + ext}")
     files[".texline-installed"] = (VERSION + "\n").encode("ascii")
     return files
 

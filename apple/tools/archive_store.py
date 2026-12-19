@@ -30,8 +30,7 @@ def verify_dist(dest, mac=False):
     if Path("index.html") not in paths or paths != manifest(dest):
         raise RuntimeError(f"Missing or stale bundle assets in {dest}")
     for path in paths:
-        expected = APPLE/"macOS/Onboarding"/path.name if mac and path.parent == Path("onboarding") else source/path
-        if not filecmp.cmp(expected, dest/path, shallow=False):
+        if not filecmp.cmp(source / path, dest / path, shallow=False):
             raise RuntimeError(f"Stale {path}")
     return len(paths)
 

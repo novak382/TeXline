@@ -3,6 +3,7 @@ import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntim
 import { escHtml } from './dom';
 import { type Lang, type MessageKey, tr } from './i18n';
 import { monoIcon } from './icons';
+import { type OnboardingSceneId, renderOnboardingSceneSvg } from './onboardingScenes';
 import type { WindowLayoutMode } from '../bridge/nativeBridge';
 
 let activeOnboardingClose: (() => void) | null = null;
@@ -12,7 +13,7 @@ interface OnboardingStep {
   tabKey: MessageKey;
   titleKey?: MessageKey;
   tone: 'cool' | 'ai' | 'sync' | 'craft' | 'cosmos' | 'warm' | 'setup';
-  mediaStem?: string;
+  sceneId?: OnboardingSceneId;
 }
 
 const STEPS: OnboardingStep[] = [
@@ -21,42 +22,42 @@ const STEPS: OnboardingStep[] = [
     tabKey: 'onboarding.tabWorkspace',
     titleKey: IS_MACOS ? 'onboarding.titleWorkspaceMac' : 'onboarding.titleWorkspaceWin',
     tone: 'cool',
-    mediaStem: 'demo_workspace',
+    sceneId: 'workspace',
   },
   {
     id: 'ai',
     tabKey: 'onboarding.tabAi',
     titleKey: 'onboarding.titleAi',
     tone: 'ai',
-    mediaStem: 'demo_ai',
+    sceneId: 'ai',
   },
   {
     id: 'sync',
     tabKey: IS_MACOS ? 'onboarding.tabSyncMac' : 'onboarding.tabSyncWin',
     titleKey: IS_MACOS ? 'onboarding.titleSyncMac' : 'onboarding.titleSyncWin',
     tone: 'sync',
-    mediaStem: 'demo_sync',
+    sceneId: 'sync',
   },
   {
     id: 'tables',
     tabKey: IS_MACOS ? 'onboarding.tabTablesMac' : 'onboarding.tabTablesWin',
     titleKey: IS_MACOS ? 'onboarding.titleTablesMac' : 'onboarding.titleTablesWin',
     tone: 'craft',
-    mediaStem: 'demo_tables',
+    sceneId: 'tables',
   },
   {
     id: 'beamer',
     tabKey: 'onboarding.tabBeamer',
     titleKey: 'onboarding.titleBeamer',
     tone: 'cosmos',
-    mediaStem: 'demo_beamer',
+    sceneId: 'beamer',
   },
   {
     id: 'focus',
     tabKey: 'onboarding.tabFocus',
     titleKey: IS_MACOS ? 'onboarding.titleFocusMac' : 'onboarding.titleFocusWin',
     tone: 'warm',
-    mediaStem: 'demo_focus',
+    sceneId: 'focus',
   },
   {
     id: 'setup',
@@ -114,7 +115,7 @@ function buildSetupStageHtml(lang: Lang, layout: WindowLayoutMode, dark: boolean
     </section>
     <section class="ob-setup-col">
       <div class="ob-setup-heading">${tr(lang, 'onboarding.appearance')}</div>
-      ${appearance ? `<div class="ob-choice-row ob-apple-appearance">${(['system','light','dark'] as const).map(mode =>
+      ${appearance ? `<div class="ob-choice-row ob-apple-appearance">${(['system', 'light', 'dark'] as const).map((mode) =>
         `<button type="button" class="ob-choice-card${appearance === mode ? ' active' : ''}" data-ob-theme="${mode}" aria-pressed="${appearance === mode}">
           <div class="ob-wire ob-wire-theme is-${mode}" aria-hidden="true"><div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i></div>
           <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i></div></div>
@@ -153,9 +154,13 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   let closed = false;
   let copyTimer = 0;
 
+  const prefersReducedMotion = () =>
+    document.documentElement.classList.contains('reduce-motion') ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
   const backdrop = document.createElement('div');
   backdrop.id = 'onboarding-backdrop';
-  backdrop.className = 'modal-backdrop visible ob-entering';
+  backdrop.className = prefersReducedMotion() ? 'modal-backdrop visible' : 'modal-backdrop visible ob-entering';
   backdrop.innerHTML = `<div class="workbench-box onboarding-box" role="dialog" aria-modal="true" aria-label="TeXline">
     <header class="ob-head">
       <div class="ob-tabs-track" id="ob-tabs-track">
@@ -172,8 +177,8 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       </div>
     </header>
     <div class="ob-stage" id="ob-stage" data-tone="cool">
-      <div class="ob-media-layer active" id="ob-layer-a"><video class="ob-img active" id="ob-img-a" autoplay loop muted playsinline preload="auto"></video></div>
-      <div class="ob-media-layer" id="ob-layer-b"><video class="ob-img" id="ob-img-b" autoplay loop muted playsinline preload="auto"></video></div>
+      <div class="ob-media-layer active" id="ob-layer-a"></div>
+      <div class="ob-media-layer" id="ob-layer-b"></div>
       <div class="ob-setup-stage" id="ob-setup-stage" aria-hidden="true"></div>
     </div>
     <div class="ob-copy is-compact" id="ob-copy"><h2 class="ob-title" id="ob-title"></h2></div>
@@ -208,48 +213,14 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
 
   let activeLayer = $('#ob-layer-a');
   let standbyLayer = $('#ob-layer-b');
-  let activeVid = $<HTMLVideoElement>('#ob-img-a');
-  let standbyVid = $<HTMLVideoElement>('#ob-img-b');
+  let renderedKey = '';
 
-  const preloadMediaForLang = (l: Lang) => {
-    for (const s of STEPS) {
-      if (!s.mediaStem) continue;
-      const pre = new Image();
-      pre.decoding = 'async';
-      pre.src = `./onboarding/${s.mediaStem}_${l}_poster.webp`;
+  const mountScene = (layer: HTMLElement, sceneId: OnboardingSceneId, l: Lang) => {
+    const sig = `${sceneId}:${l}`;
+    if (layer.dataset.sceneSig !== sig) {
+      layer.dataset.sceneSig = sig;
+      layer.innerHTML = renderOnboardingSceneSvg(sceneId, l);
     }
-  };
-
-  const loadVideo = (vid: HTMLVideoElement, stem: string, l: Lang) => {
-    const src = `./onboarding/${stem}_${l}.mp4`;
-    const poster = `./onboarding/${stem}_${l}_poster.webp`;
-    vid.muted = true;
-    vid.loop = true;
-    vid.playsInline = true;
-    vid.poster = poster;
-    // The standard portable ZIP includes full-size local posters only.
-    if (document.documentElement.dataset.onboarding === 'posters') {
-      vid.dataset.src = poster;
-      return;
-    }
-    if (vid.dataset.src !== src) {
-      vid.dataset.src = src;
-      vid.src = src;
-      vid.load();
-    } else {
-      try { vid.currentTime = 0; } catch { /* ignore */ }
-    }
-    const prefersReducedMotion = document.documentElement.classList.contains('reduce-motion')
-      || Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-    if (!prefersReducedMotion) {
-      void vid.play().catch(() => {});
-    } else {
-      vid.pause();
-    }
-  };
-
-  const pauseVideo = (vid: HTMLVideoElement) => {
-    try { vid.pause(); } catch { /* ignore */ }
   };
 
   const positionThumbs = (instant = false) => {
@@ -334,8 +305,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
 
   const render = (instant = true, dir: 1 | -1 | 0 = 0) => {
     const step = STEPS[stepIdx];
-    const en = lang === 'en';
-    const isSetup = !step.mediaStem;
+    const isSetup = !step.sceneId;
     const isLast = stepIdx === STEPS.length - 1;
 
     stageEl.dataset.tone = step.tone;
@@ -344,12 +314,8 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
 
     if (isSetup) {
       renderSetupStage();
-      pauseVideo(activeVid);
-      pauseVideo(standbyVid);
       activeLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
       standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
-      activeVid.classList.remove('active');
-      standbyVid.classList.remove('active');
       setupStageEl.setAttribute('aria-hidden', 'false');
       setupStageEl.classList.remove('dir-next', 'dir-prev');
       if (!instant && dir !== 0) {
@@ -360,34 +326,30 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     } else {
       setupStageEl.classList.remove('visible', 'dir-next', 'dir-prev');
       setupStageEl.setAttribute('aria-hidden', 'true');
-      const stem = step.mediaStem!;
+      const sceneId = step.sceneId!;
+      const nextSig = `${sceneId}:${lang}`;
 
-      if (instant || !activeVid.dataset.src) {
-        pauseVideo(standbyVid);
+      if (instant || !renderedKey) {
         activeLayer.classList.remove('enter-next', 'enter-prev', 'exit-next', 'exit-prev');
         standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
-        loadVideo(activeVid, stem, lang);
+        mountScene(activeLayer, sceneId, lang);
         activeLayer.classList.add('active');
-        activeVid.classList.add('active');
-        standbyVid.classList.remove('active');
+        renderedKey = nextSig;
       } else {
         const enterCls = dir < 0 ? 'enter-prev' : 'enter-next';
         const exitCls = dir < 0 ? 'exit-prev' : 'exit-next';
         standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
-        loadVideo(standbyVid, stem, lang);
+        mountScene(standbyLayer, sceneId, lang);
         standbyLayer.classList.add(enterCls);
         void standbyLayer.offsetWidth;
         standbyLayer.classList.remove(enterCls);
         standbyLayer.classList.add('active');
-        standbyVid.classList.add('active');
 
-        pauseVideo(activeVid);
         activeLayer.classList.remove('active', 'enter-next', 'enter-prev');
         activeLayer.classList.add(exitCls);
-        activeVid.classList.remove('active');
 
         [activeLayer, standbyLayer] = [standbyLayer, activeLayer];
-        [activeVid, standbyVid] = [standbyVid, activeVid];
+        renderedKey = nextSig;
       }
     }
 
@@ -423,8 +385,6 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     if (closed) return;
     closed = true;
     if (activeOnboardingClose === cancelActive) activeOnboardingClose = null;
-    pauseVideo(activeVid);
-    pauseVideo(standbyVid);
     window.clearTimeout(copyTimer);
     window.removeEventListener('keydown', onKey, true);
     ro?.disconnect();
@@ -462,14 +422,12 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
         lang = nl;
         opts.onChangeLang(nl);
         buildTabsAndDots();
-        preloadMediaForLang(nl);
         render(true, 0);
       }
     };
   });
 
   buildTabsAndDots();
-  preloadMediaForLang(lang);
   render(true, 0);
 
   if (opts.detectReadyTools) {
