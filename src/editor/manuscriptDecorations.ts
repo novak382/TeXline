@@ -53,9 +53,14 @@ class PreambleFoldWidget extends WidgetType {
 
     const left = document.createElement('span');
     left.className = 'cm-preamble-fold-meta';
-    left.innerHTML = `<span class="cm-preamble-chev">▸</span><span>${this.lang === 'en'
+    const chev = document.createElement('span');
+    chev.className = 'cm-preamble-chev';
+    chev.textContent = '▸';
+    const metaLabel = document.createElement('span');
+    metaLabel.textContent = this.lang === 'en'
       ? `Preamble · ${this.info.docClass || 'LaTeX'} · ${this.info.lineCount} lines`
-      : `导言 · ${this.info.docClass || 'LaTeX'} · ${this.info.lineCount} 行`}</span>`;
+      : `导言 · ${this.info.docClass || 'LaTeX'} · ${this.info.lineCount} 行`;
+    left.append(chev, metaLabel);
 
     const mkMagic = (action: 'program' | 'root', title: string, text: string) => {
       const b = document.createElement('button');

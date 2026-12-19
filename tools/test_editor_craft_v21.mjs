@@ -1308,6 +1308,67 @@ test('delimiterCycle: cycles bare/big/Big/bigg/Bigg/left-right smoothly, syncs \
   assert.equal(vInvis.state.doc.toString(), '$\\Bigl( \\left. \\frac{df}{dx} \\right|_{0} \\Bigr)$');
 });
 
+test('qa-regression: \\verb|100%| preserves trailing \\label/\\ref/\\begin/\\end, verbatim isolates mathCraft, and preamble widget avoids innerHTML XSS', () => {
+  // 1. % inside \verb|100%| must NOT truncate \label, \eqref, \begin/\end, or spotlight!
+  const verbPctDoc = Text.of([
+    'Use \\verb|100%| here \\label{eq:afterverb} % \\label{eq:realcomment}',
+    'Check \\verb|50%| and \\eqref{eq:missing_after_verb} % \\eqref{eq:commented}',
+    'Use \\verb|100%| \\begin{align} x = 1 \\end{align}',
+    '\\begin{verbatim}',
+    '\\begin{align}',
+    '  fake &= 1',
+    '\\end{verbatim}',
+    'Prose line after verbatim.',
+  ]);
+  const aux = ghostLabels.normalizeAuxLabelMap({ 'eq:afterverb': '9', 'eq:realcomment': '99' });
+  const docLabels = ghostLabels.extractDocLabelSet(verbPctDoc);
+  assert.equal(docLabels.has('eq:afterverb'), true);
+  assert.equal(docLabels.has('eq:realcomment'), false);
+
+  const visibleGhosts = ghostLabels.collectVisibleGhostLabels(
+    verbPctDoc,
+    [{ from: 0, to: verbPctDoc.length }],
+    { labels: aux, visible: true },
+  );
+  assert.deepEqual(visibleGhosts.map((g) => ({ line: g.lineNumber, text: g.text })), [{ line: 1, text: '(9)' }]);
+
+  const visibleUnresolved = ghostLabels.collectVisibleUnresolvedRefs(
+    verbPctDoc,
+    [{ from: 0, to: verbPctDoc.length }],
+    { labels: aux, docLabels, visible: true },
+  );
+  assert.deepEqual(visibleUnresolved.map((u) => u.key), ['eq:missing_after_verb']);
+
+  // Paired env rename sync works after \verb|100%| on the same line!
+  const drvVerbPct = makeStateDriver('Use \\verb|100%| \\begin{align} x = 1 \\end{align}', [
+    history(),
+    envRenameSync.envRenameSyncExtension(),
+  ]);
+  const starAt = drvVerbPct.state.doc.toString().indexOf('align}') + 5;
+  drvVerbPct.dispatch({
+    changes: { from: starAt, to: starAt, insert: '*' },
+    selection: EditorSelection.cursor(starAt + 1),
+    userEvent: 'input.type',
+  });
+  assert.equal(drvVerbPct.state.doc.toString(), 'Use \\verb|100%| \\begin{align*} x = 1 \\end{align*}');
+
+  // 2. \begin{align} inside \begin{verbatim}...\end{verbatim} must NOT leak onto prose after \end{verbatim}!
+  const proseLine = verbPctDoc.line(8);
+  assert.equal(mathCraft.findEnclosingMathLinebreakEnv(verbPctDoc, proseLine.to), null);
+  const vAfterVerb = makeViewDriver(verbPctDoc.toString(), proseLine.to, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vAfterVerb), false);
+  // Smart URL Paste MUST still work on prose after \end{verbatim}!
+  const vUrlAfterVerb = makeViewDriver(
+    verbPctDoc.toString(),
+    { from: proseLine.from, to: proseLine.from + 5 },
+    [history()],
+  );
+  assert.equal(mathCraft.applySmartUrlPaste(vUrlAfterVerb, 'https://texline.dev'), true);
+  assert.ok(vUrlAfterVerb.state.doc.line(8).text.startsWith('\\href{https://texline.dev}{Prose}'));
+  // Inside verbatim itself, Shift+Enter must also return false!
+  assert.equal(mathCraft.findEnclosingMathLinebreakEnv(verbPctDoc, verbPctDoc.line(6).to), null);
+});
+
 // ---------------------------------------------------------------------------
 // 10. TeXline Hard Invariants Audit
 // ---------------------------------------------------------------------------
@@ -1331,6 +1392,9 @@ test('invariants: zero Chinese periods (。) and uniform monospace defaults pres
 
   const completionSrc = fs.readFileSync(path.join(ROOT, 'src/features/completion/completionEngine.ts'), 'utf8');
   assert.equal(completionSrc.includes('innerHTML'), false, 'completionEngine.ts must use safe DOM nodes instead of innerHTML');
+
+  const manuscriptSrc = fs.readFileSync(path.join(ROOT, 'src/editor/manuscriptDecorations.ts'), 'utf8');
+  assert.equal(manuscriptSrc.includes('innerHTML'), false, 'manuscriptDecorations.ts must not use innerHTML (XSS guard on docClass)');
 
   const editorSrc = fs.readFileSync(path.join(ROOT, 'src/editor/latexEditor.ts'), 'utf8');
   assert.ok(editorSrc.includes('private liveMathEnabled = false;'), 'Live Math must default to OFF');

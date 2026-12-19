@@ -1,5 +1,5 @@
 import { Annotation, EditorState, Extension, Text, Transaction } from '@codemirror/state';
-import { findLatexCommentStart, isUnescapedControlSeq, maskLatexInlineVerb } from './ghostLabels';
+import { isUnescapedControlSeq, maskLatexInlineVerb, stripLatexCommentsAndVerb } from './ghostLabels';
 
 export { maskLatexInlineVerb };
 
@@ -44,11 +44,7 @@ const ALLOWED_USER_EVENTS = new Set<string>([
 export function scanLineEnvTags(lineText: string, lineFrom: number, lineNumber: number): EnvTagSpan[] {
   if (lineText.indexOf('\\begin{') === -1 && lineText.indexOf('\\end{') === -1) return [];
 
-  const commentAt = findLatexCommentStart(lineText);
-  let code = commentAt < lineText.length ? lineText.slice(0, commentAt) : lineText;
-  if (code.indexOf('\\begin{') === -1 && code.indexOf('\\end{') === -1) return [];
-
-  code = maskLatexInlineVerb(code);
+  const code = stripLatexCommentsAndVerb(lineText);
   if (code.indexOf('\\begin{') === -1 && code.indexOf('\\end{') === -1) return [];
 
   const tags: EnvTagSpan[] = [];

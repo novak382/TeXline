@@ -54,6 +54,7 @@ export interface MathShiftEnterEdit {
 const RIGHT_DELIM_RE = /^\\right(?:\)|\]|\\\}|\\\||\\rangle|\\rceil|\\rfloor|\||\.)/;
 const BIGR_DELIM_RE = /^\\(?:big|Big|bigg|Bigg)r(?:\)|\]|\\\}|\\\||\\rangle|\\rceil|\\rfloor|\|)/;
 const BEGIN_ONLY_LINE_RE = /^\s*\\begin\{[A-Za-z0-9_@*.-]+\}(?:\[[^\]]*\])?(?:\{[^}]*\})*(?:\\label\{[^}]*\})?\s*$/;
+const LITERAL_ENV_RE = /^(?:[vV]erbatim|lstlisting|minted|comment)\*?$/;
 const ROW_BREAK_END_RE = /\\\\(?:\*)?(?:\[[^\]]*\])?$/;
 const TRAILING_ROW_BREAK_RE = /^\s*\\\\(?:\*)?(?:\[[^\]]*\])?\s*$/;
 const DEFAULT_ENV_SCAN_LINES = 160;
@@ -192,12 +193,21 @@ export function findEnclosingMathLinebreakEnv(
   const curLine = doc.lineAt(clampedPos).number;
   const winStart = Math.max(1, curLine - maxScanLines);
   const stack: EnclosingMathEnv[] = [];
+  let literalEnv: string | null = null;
 
   for (let ln = winStart; ln <= curLine; ln++) {
     const line = doc.line(ln);
     if (line.text.indexOf('\\begin{') === -1 && line.text.indexOf('\\end{') === -1) continue;
     for (const tag of scanLineEnvTags(line.text, line.from, ln)) {
       if (tag.tagTo > clampedPos) break;
+      if (literalEnv !== null) {
+        if (tag.kind === 'end' && tag.name === literalEnv) literalEnv = null;
+        continue;
+      }
+      if (tag.kind === 'begin' && LITERAL_ENV_RE.test(tag.name)) {
+        literalEnv = tag.name;
+        continue;
+      }
       if (tag.name === 'document') {
         stack.length = 0;
         continue;
@@ -215,6 +225,7 @@ export function findEnclosingMathLinebreakEnv(
     }
   }
 
+  if (literalEnv !== null) return null;
   const top = stack[stack.length - 1];
   if (!top || !MATH_LINEBREAK_ENVS.has(top.name)) return null;
   return top;
