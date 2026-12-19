@@ -33,7 +33,7 @@ import {
   normalizeAuxLabelMap, setAuxLabelsEffect, setDocLabelsEffect, setGhostLabelsVisibleEffect,
 } from './ghostLabels';
 import { envRenameSyncExtension, maskLatexInlineVerb } from './envRenameSync';
-import { smartMathShiftEnter, smartTabJumpOut } from './mathCraft';
+import { applySmartUrlPaste, smartMathShiftEnter, smartTabJumpOut } from './mathCraft';
 import type { Diagnostic } from '../bridge/nativeBridge';
 import type { Lang } from '../ui/i18n';
 
@@ -668,6 +668,16 @@ export class LatexEditorController {
         if ((ev.ctrlKey || ev.metaKey) && ev.button === 0 && !ev.altKey && !ev.shiftKey && this.callbacks.onGotoDefinition) {
           const pos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
           if (pos != null) { ev.preventDefault(); this.callbacks.onGotoDefinition(pos); return true; }
+        }
+        return false;
+      },
+      paste: (ev, view) => {
+        if (view.composing || this.isSuggestingMode()) return false;
+        const text = ev.clipboardData?.getData('text/plain');
+        if (!text) return false;
+        if (applySmartUrlPaste(view, text)) {
+          ev.preventDefault();
+          return true;
         }
         return false;
       },

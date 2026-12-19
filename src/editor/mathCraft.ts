@@ -3,6 +3,7 @@ import { EditorView } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { findLatexCommentStart, isUnescapedControlSeq, maskLatexInlineVerb } from './ghostLabels';
 import { scanLineEnvTags } from './envRenameSync';
+import { findMathAtCursorInDoc } from './mathPreview';
 
 export const ALIGN_HINT_ENVS: ReadonlySet<string> = new Set([
   'align',
@@ -327,6 +328,129 @@ export function smartMathShiftEnter(
     selection: EditorSelection.cursor(edit.cursorPos),
     scrollIntoView: true,
     annotations: [Transaction.userEvent.of('input.mathNewline'), isolateHistory.of('full')],
+  });
+  return true;
+}
+
+const HTTP_URL_RE = /^https?:\/\/[^\s<>"'`{}]+$/i;
+const FORBIDDEN_HREF_CMD_CTX_RE = /\\(?:href|url|cite[a-zA-Z]*|ref|eqref|cref|Cref|autoref|pageref|label|begin|end|input|include|includegraphics)\*?(?:\[[^\]]*\])*\{[^{}]*$/;
+
+export interface SmartUrlPasteEdit {
+  from: number;
+  to: number;
+  insert: string;
+  cursorPos: number;
+}
+
+function hasBalancedBraces(text: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      if (depth === 0) return false;
+      depth--;
+    }
+  }
+  return depth === 0;
+}
+
+/**
+ * Validates a pasted clipboard string as an `http://` or `https://` URL and
+ * escapes TeX-active `%` and `#` characters for safe use inside `\href{...}{...}`.
+ * Returns `null` if the clipboard text is not a clean single HTTP(S) URL.
+ */
+export function parseHttpUrlForHref(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.length > 2048 || !HTTP_URL_RE.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+  // Escape unescaped `%` and `#` so `\href{url}{text}` always compiles cleanly in hyperref.
+  return trimmed.replace(/(?<!\\)([%#])/g, '\\$1');
+}
+
+/**
+ * Computes a `\href{url}{selection}` wrap edit when pasting an `http(s)://` URL
+ * over a plain-text single-line selection outside math, `%` comments, existing URLs,
+ * and command argument braces. Returns `null` when normal paste should run instead.
+ */
+export function computeSmartUrlPaste(
+  doc: Text,
+  from: number,
+  to: number,
+  rawClipboard: string,
+): SmartUrlPasteEdit | null {
+  if (to <= from || from < 0 || to > doc.length) return null;
+  const escapedUrl = parseHttpUrlForHref(rawClipboard);
+  if (!escapedUrl) return null;
+
+  const startLine = doc.lineAt(from);
+  const endLine = doc.lineAt(to);
+  if (startLine.number !== endLine.number) return null;
+
+  const relFrom = from - startLine.from;
+  const relTo = to - startLine.from;
+  const commentAt = findLatexCommentStart(startLine.text);
+  if (relFrom >= commentAt || relTo > commentAt) return null;
+
+  const selected = doc.sliceString(from, to);
+  const core = selected.trim();
+  if (!core || core.includes('$') || core.includes('\n') || core.includes('\r')) return null;
+  // Replacing an existing URL with a new URL should overwrite it rather than nesting \href.
+  if (HTTP_URL_RE.test(core)) return null;
+  if (!hasBalancedBraces(core)) return null;
+
+  // Do not wrap inside command arguments like \url{...}, \href{...}, \cite{...}, \label{...}.
+  const beforeOnLine = startLine.text.slice(0, relFrom);
+  if (FORBIDDEN_HREF_CMD_CTX_RE.test(beforeOnLine)) return null;
+
+  // Outside inline/display math and alignment/matrix math environments.
+  if (findMathAtCursorInDoc(doc, from) || findMathAtCursorInDoc(doc, to)) return null;
+  if (findEnclosingMathLinebreakEnv(doc, from)) return null;
+
+  const leadLen = selected.indexOf(core);
+  const lead = selected.slice(0, leadLen);
+  const trail = selected.slice(leadLen + core.length);
+  const insert = `${lead}\\href{${escapedUrl}}{${core}}${trail}`;
+  return {
+    from,
+    to,
+    insert,
+    cursorPos: from + insert.length - trail.length,
+  };
+}
+
+/**
+ * Applies Smart URL Paste (`\href{url}{selection}`) as a single undoable transaction.
+ * Returns `false` when normal paste should proceed.
+ */
+export function applySmartUrlPaste(
+  view: Pick<EditorView, 'state' | 'dispatch' | 'composing'>,
+  rawClipboard: string,
+): boolean {
+  if (view.composing) return false;
+  const { state } = view;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
+  if (sel.empty) return false;
+
+  const edit = computeSmartUrlPaste(state.doc, sel.from, sel.to, rawClipboard);
+  if (!edit) return false;
+
+  view.dispatch({
+    changes: { from: edit.from, to: edit.to, insert: edit.insert },
+    selection: EditorSelection.cursor(edit.cursorPos),
+    scrollIntoView: true,
+    annotations: [Transaction.userEvent.of('input.paste.href'), isolateHistory.of('full')],
   });
   return true;
 }
