@@ -9,6 +9,7 @@ Mechanically verifies:
 from __future__ import annotations
 
 import pathlib
+import plistlib
 import re
 import sys
 
@@ -172,7 +173,69 @@ def main() -> int:
             print(" ", h)
         return 1
 
-    print(f"PASS: {len(shared)}/{len(shared)} shared RPC names match (payloads and behavior not checked), {len(swift_files)} Swift files balanced, 0 Chinese periods")
+    # App Store & Direct Release metadata hardening checks
+    plist_errors: list[str] = []
+    for rel_plist in ("macOS/Info.plist", "iPadOS/Info.plist"):
+        p = APPLE_DIR / rel_plist
+        raw = p.read_text(encoding="utf-8")
+        if "。" in raw:
+            plist_errors.append(f"{rel_plist}: contains forbidden Chinese period '。'")
+        info = plistlib.loads(p.read_bytes())
+        if info.get("ITSAppUsesNonExemptEncryption") is not False:
+            plist_errors.append(f"{rel_plist}: ITSAppUsesNonExemptEncryption must be explicit <false/>")
+        if info.get("CFBundleShortVersionString") != "$(MARKETING_VERSION)":
+            plist_errors.append(f"{rel_plist}: CFBundleShortVersionString must reference $(MARKETING_VERSION)")
+        if info.get("CFBundleVersion") != "$(CURRENT_PROJECT_VERSION)":
+            plist_errors.append(f"{rel_plist}: CFBundleVersion must reference $(CURRENT_PROJECT_VERSION)")
+
+    proj_yml = (APPLE_DIR / "project.yml").read_text(encoding="utf-8")
+    if "。" in proj_yml:
+        plist_errors.append("project.yml: contains forbidden Chinese period '。'")
+    if len(re.findall(r"ITSAppUsesNonExemptEncryption:\s*false\b", proj_yml)) < 2:
+        plist_errors.append("project.yml: both TeXlineMac and TeXlineiPad info.properties must set ITSAppUsesNonExemptEncryption: false")
+
+    if plist_errors:
+        print("FAIL: App Store metadata checks:")
+        for e in plist_errors:
+            print(" ", e)
+        return 1
+
+    # Native macOS menu wiring & shortcut audit
+    mac_app = (APPLE_DIR / "macOS" / "TeXlineMacApp.swift").read_text(encoding="utf-8")
+    interactions = (APPLE_DIR / "Shared" / "AppleInteractions.swift").read_text(encoding="utf-8")
+    menu_cmds = re.findall(r'addCommand\([^,]+,\s*"[^"]+",\s*"([^"]+)"', mac_app)
+    wired_cases = set(re.findall(r"case\s+'([^']+)':", interactions)) | {"close", "switchPane"}
+    dead_cmds = [c for c in menu_cmds if len(c) > 1 and c not in wired_cases]
+    if dead_cmds:
+        print(f"FAIL: Unwired macOS menu commands in TeXlineMacApp.swift: {dead_cmds}")
+        return 1
+    for required_cmd in ("quickFix", "compare", "cite", "focus", "sync"):
+        if required_cmd not in menu_cmds:
+            print(f"FAIL: Missing required v2.1 macOS menu command: {required_cmd}")
+            return 1
+
+    # iPadOS & iPhone polish checks (math accessory triggers + reduced-motion)
+    for trigger in (r"\\eqref{", r"\\begin{align*}", r"\\mathbb{"):
+        if trigger not in interactions:
+            print(f"FAIL: Missing iPad math accessory trigger in AppleInteractions.swift: {trigger}")
+            return 1
+    for rel_view in ("iPadOS/iPadWorkspaceView.swift", "iPadOS/PhoneReader.swift", "iPadOS/LibraryView.swift", "iPadOS/ReviewView.swift"):
+        view_src = (APPLE_DIR / rel_view).read_text(encoding="utf-8")
+        if "accessibilityReduceMotion" not in view_src:
+            print(f"FAIL: Missing accessibilityReduceMotion support in {rel_view}")
+            return 1
+
+    # Compile phase streaming parity across macOS & Companion
+    tex_swift = (APPLE_DIR / "macOS" / "TexEngineService.swift").read_text(encoding="utf-8")
+    if '"compile.phase"' not in tex_swift or "'compile.phase'" not in server or "'tex.auxUpdated'" not in server:
+        print("FAIL: Missing v2.1 compile.phase or tex.auxUpdated event streaming parity")
+        return 1
+
+    print(
+        f"PASS: {len(shared)}/{len(shared)} shared RPC names match (payloads and behavior not checked), "
+        f"{len(swift_files)} Swift files balanced, 0 Chinese periods, "
+        f"App Store export compliance & {len(menu_cmds)} macOS menu commands verified"
+    )
     return 0
 
 

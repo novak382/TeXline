@@ -15,8 +15,8 @@ export interface ExtensionItemMeta {
 
 export const EXTENSION_CATALOG: ExtensionItemMeta[] = [
   // Writing
-  { id: 'appearanceThemes', category: 'writing', nameZh: '外观主题与自定义 CSS（暗色 / 色板）', nameEn: 'Appearance Themes & Custom CSS', keywords: 'theme dark palette css nord sepia slate forest 暗色 暗黑 色板 主题 外观 自定义', extensionKey: 'appearanceThemes', hasConfig: true },
-  { id: 'snippetPacks', category: 'writing', nameZh: '可导入 / 按项目启用代码片段包', nameEn: 'Importable & Per-Project Snippet Packs', keywords: 'snippet pack import project json vscode 片段 代码 片段包 导入 按项目', extensionKey: 'snippetPacks', hasConfig: true },
+  { id: 'appearanceThemes', category: 'writing', nameZh: '外观主题与自定义 CSS', nameEn: 'Appearance Themes & Custom CSS', keywords: 'theme dark palette css nord sepia slate forest 暗色 暗黑 色板 主题 外观 自定义', extensionKey: 'appearanceThemes', hasConfig: true },
+  { id: 'snippetPacks', category: 'writing', nameZh: '代码片段包', nameEn: 'Snippet Packs', keywords: 'snippet pack import project json vscode tikz math 片段 代码 片段包 导入 按项目', extensionKey: 'snippetPacks', hasConfig: true },
   { id: 'mathPreview', category: 'writing', nameZh: '光标行下公式预览', nameEn: 'In-Flow Math Preview', keywords: 'math katex preview 公式 预览 实时', settingKey: 'mathPreviewEnabled' },
   { id: 'contextChips', category: 'writing', nameZh: '光标上下文浮钮', nameEn: 'Ambient Context Chips', keywords: 'chip float tikz table 浮钮 快捷 上下文', settingKey: 'contextChipsEnabled' },
   { id: 'wordCount', category: 'writing', nameZh: '字数与篇幅统计', nameEn: 'Word & Character Count', keywords: 'word count stats 字数 词数 篇幅 统计', extensionKey: 'wordCount' },
@@ -26,7 +26,7 @@ export const EXTENSION_CATALOG: ExtensionItemMeta[] = [
   // Project
   { id: 'projectProfiles', category: 'project', nameZh: '项目配置档 (.texline.json)', nameEn: 'Project Profiles (.texline.json)', keywords: 'profile root recipe .texline.json 项目 配置 配方 多根', extensionKey: 'projectProfiles', hasConfig: true },
   { id: 'labelRefactor', category: 'project', nameZh: '跨文件标签语义重命名', nameEn: 'Cross-File Label Rename', keywords: 'label ref cref rename refactor f2 标签 重命名 重构', extensionKey: 'labelRefactor' },
-  { id: 'submissionBundle', category: 'project', nameZh: '投稿干净打包与依赖检查', nameEn: 'Submission Clean Bundler', keywords: 'arxiv journal submission bundle package 投稿 打包 依赖', extensionKey: 'submissionBundle', hasConfig: true },
+  { id: 'submissionBundle', category: 'project', nameZh: '投稿打包与依赖检查', nameEn: 'Submission Clean Bundler', keywords: 'arxiv journal submission bundle package 投稿 打包 依赖', extensionKey: 'submissionBundle', hasConfig: true },
   { id: 'texlab', category: 'project', nameZh: 'TeXLab 语言服务器 (LSP)', nameEn: 'TeXLab Language Server (LSP)', keywords: 'texlab lsp language server 语言 服务 补全', settingKey: 'texlabEnabled' },
 
   // PDF
@@ -34,7 +34,7 @@ export const EXTENSION_CATALOG: ExtensionItemMeta[] = [
 
   // Tools
   { id: 'customCommands', category: 'tools', nameZh: '自定义外部命令与文本滤镜', nameEn: 'Custom Commands & Filters', keywords: 'custom command cli script python filter 自定义 命令 脚本 滤镜', extensionKey: 'customCommands', hasConfig: true },
-  { id: 'remoteCompile', category: 'tools', nameZh: 'SSH 远程编译（云主机 / 实验室服务器）', nameEn: 'Remote SSH Compilation', keywords: 'ssh remote cloud server compile 远程 云端 服务器 编译', extensionKey: 'remoteCompile', hasConfig: true },
+  { id: 'remoteCompile', category: 'tools', nameZh: 'SSH 远程编译', nameEn: 'Remote SSH Compilation', keywords: 'ssh remote cloud server compile 远程 云端 云主机 实验室 服务器 编译', extensionKey: 'remoteCompile', hasConfig: true },
   { id: 'patchImport', category: 'tools', nameZh: '外部补丁 (.patch) 导入审阅', nameEn: 'Unified Diff / Patch Import', keywords: 'patch diff unified review track changes 补丁 导入 审阅', extensionKey: 'patchImport', hasConfig: true },
   { id: 'statusReview', category: 'tools', nameZh: '状态栏显示审阅入口', nameEn: 'Show Review in Status Bar', keywords: 'review statusbar 审阅 状态栏', settingKey: 'showStatusReview' },
   { id: 'statusAi', category: 'tools', nameZh: '状态栏显示 AI 入口', nameEn: 'Show AI in Status Bar', keywords: 'ai agent statusbar 助手 状态栏', settingKey: 'showStatusAi' },

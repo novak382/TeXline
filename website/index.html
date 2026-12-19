@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>TeXline — A LaTeX editor for the AI era</title>
-  <meta name="description" content="Write LaTeX on Windows and Mac. Review AI edits in the source and mark up the PDF on iOS.">
+  <meta name="description" content="Write LaTeX on Windows and Mac. Review AI edits in the source, mark up on iPad, and read on iPhone.">
   <meta property="og:title" content="TeXline — A LaTeX editor for the AI era">
-  <meta property="og:description" content="Write LaTeX on Windows and Mac. Review AI edits in the source and mark up the PDF on iOS.">
+  <meta property="og:description" content="Write LaTeX on Windows and Mac. Review AI edits in the source, mark up on iPad, and read on iPhone.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://texline.dev/assets/texline-review.png">
   <meta property="og:image:width" content="1280">
@@ -27,8 +27,8 @@
 
   <div id="nav-origin" aria-hidden="true"></div>
   <header class="site-header">
-    <nav class="nav-pill" aria-label="Main navigation">
-      <a class="brand" href="#top" aria-label="TeXline home">
+    <nav class="nav-pill" aria-label="Main navigation" data-label-zh="主导航">
+      <a class="brand" href="#top" aria-label="TeXline home" data-label-zh="TeXline 首页">
         <img class="brand-mark" src="assets/icon.svg" alt="" width="24" height="24">
         <span>TeXline</span>
       </a>
@@ -41,7 +41,7 @@
       </div>
 
       <div class="nav-controls">
-        <div class="seg-track" id="lang-seg" role="group" aria-label="Language">
+        <div class="seg-track" id="lang-seg" role="group" aria-label="Language" data-label-zh="语言">
           <button type="button" class="seg-btn active" data-lang="en" aria-pressed="true">EN</button>
           <button type="button" class="seg-btn" data-lang="zh" id="lang-zh-btn" aria-pressed="false">ZH</button>
         </div>
@@ -59,7 +59,7 @@
   <main id="main">
     <section class="intro" id="top" aria-labelledby="intro-title">
       <h1 id="intro-title"><span data-zh="AI 时代的">LaTeX for</span> <em data-zh="LaTeX 编辑器">the AI era.</em></h1>
-      <div class="systems"><a href="#download">Windows</a><span>·</span><a href="#download">macOS</a><span>·</span><a href="#devices">iOS</a></div>
+      <div class="systems"><a href="#download">Windows</a><span>·</span><a href="#download">macOS</a><span>·</span><a href="#devices">iPad</a><span>·</span><a href="#devices">iPhone</a></div>
       <div class="desk" id="story">
         <div class="bar">
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M7 3v14"/></svg>
@@ -77,10 +77,10 @@
               <div class="row"><b>\section*</b>{Harmonic orbits}</div>
               <div class="row blank"></div>
               <div class="row variable"><b>\def</b><i>\cycles</i>{<strong class="freq">5</strong>}<span class="caret"></span></div>
-              <div class="row equation"><b>\[</b></div>
+              <div class="row equation"><i>\begin</i>{equation}<b>\label</b>{eq:orbit}<span class="ghost-num" aria-hidden="true">(1)</span></div>
               <div class="row equation">  x = <b>\cos</b> t,<b>\quad</b></div>
               <div class="row equation">  y = <b>\sin</b>(<i>\cycles</i> t + <b>\phi</b>)</div>
-              <div class="row equation"><b>\]</b></div>
+              <div class="row equation"><i>\end</i>{equation}</div>
               <div class="row blank"></div>
               <div class="row snippet"><i>\begin</i>{tikzpicture}[x=2cm]</div>
               <div class="row snippet">  <b>\foreach</b> <i>\p</i> in {-24,-23,...,24}</div>
@@ -98,7 +98,7 @@
           <div class="paper" id="proof">
             <div class="leaf">
               <div class="typeset">Harmonic orbits</div>
-              <div class="math"><i>x</i> = cos <i>t</i>,　 <i>y</i> = sin (<span class="freq">5</span><i>t</i> + <i>φ</i>)</div>
+              <div class="math"><i>x</i> = cos <i>t</i>,&emsp;<i>y</i> = sin (<span class="freq">5</span><i>t</i> + <i>φ</i>)<span class="eq-num" aria-hidden="true">(1)</span></div>
               <div class="plot" aria-label="Family of Lissajous curves" data-label-zh="利萨如曲线族" role="img">
                 <canvas class="orbit" width="1440" height="720"></canvas>
               </div>
@@ -109,7 +109,7 @@
       </div>
     </section>
     <section class="focus" aria-labelledby="focus-title">
-      <div class="appearance">
+      <div class="appearance" data-reveal>
         <div class="picker">
           <h2 id="focus-title"><span data-zh="专注写作">Focus mode.</span> <em data-zh="六套主题">Six themes.</em></h2>
           <div class="tones" role="group" aria-label="Editor theme" data-label-zh="编辑器主题"></div>
@@ -119,9 +119,10 @@
       </div>
     </section>
     <section class="remote" id="devices" aria-labelledby="remote-title">
-      <div class="duet">
+      <div class="duet" data-reveal>
         <div class="copy">
           <h2 id="remote-title"><span data-zh="电脑上写，">Write on desktop.</span><em data-zh="iOS 上批注">Mark up on iOS.</em></h2>
+          <p class="device-roles" data-zh="Windows 与 Mac 编译，iPad 手写批注，iPhone 随身阅读与高亮">Compile on Windows and Mac. Mark up on iPad. Read and highlight on iPhone.</p>
           <a class="pair" href="release.html#pairing" data-zh="连接指南 ›">How to pair ›</a>
         </div>
         <div class="exchange">
@@ -138,7 +139,7 @@
             <div class="sheet">
               <div class="leaf">
                 <div class="typeset">Harmonic orbits</div>
-                <div class="math"><i>x</i> = cos <i>t</i>,　 <i>y</i> = sin (<span class="freq">5</span><i>t</i> + <i>φ</i>)</div>
+                <div class="math"><i>x</i> = cos <i>t</i>,&emsp;<i>y</i> = sin (<span class="freq">5</span><i>t</i> + <i>φ</i>)</div>
                 <canvas class="orbit" width="1440" height="720" aria-hidden="true"></canvas>
                 <div class="figure">Fig. 1<span class="dash"></span>Frequency ratio 1 ∶ <span class="freq">5</span></div>
               </div>
@@ -150,12 +151,28 @@
             </div>
             <div class="pens" aria-hidden="true"><span></span><span></span><span></span></div>
           </div>
+          <div class="phone" aria-hidden="true">
+            <div class="phone-island"></div>
+            <div class="phone-bar"><span>Orbit.pdf</span></div>
+            <div class="phone-sheet">
+              <div class="leaf">
+                <div class="typeset">Harmonic orbits</div>
+                <div class="math"><i>x</i> = cos <i>t</i>, <mark><i>y</i> = sin (5<i>t</i> + <i>φ</i>)</mark></div>
+                <canvas class="orbit" width="720" height="360"></canvas>
+                <div class="figure">Fig. 1<span class="dash"></span>Ratio 1 ∶ 5</div>
+              </div>
+              <div class="phone-dock">
+                <span class="phone-page">1 / 4</span>
+                <svg viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.6 4 13.5z"/></svg>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
     <section id="features" aria-label="Workspace" data-label-zh="工作区">
       <div class="strip">
-        <figure class="pdf-feature">
+        <figure class="pdf-feature" data-reveal>
           <h2 data-zh="编译前后，叠影对比">Compare two builds</h2>
           <div class="example paper-diff">
             <div class="formula"><i>y</i> = sin (<del>3</del><ins>5</ins><i>t</i> + <i>φ</i>)</div>
@@ -163,33 +180,75 @@
           </div>
           <figcaption data-zh="在 PDF 中按 Shift+B 查看叠影，也可切换卷帘对比">Press Shift+B in the PDF for an overlay, or use Split to compare.</figcaption>
         </figure>
-        <figure class="pdf-feature">
-          <h2 data-zh="点选公式，插入引用">Point to Cite</h2>
+        <figure class="pdf-feature" data-reveal>
+          <h2 data-zh="点选公式，插入引用">Point to cite</h2>
           <div class="example paper-cite">
             <div class="formula"><i>y</i> = sin (5<i>t</i> + <i>φ</i>) <span class="equation-tag">(1)</span></div>
             <code>\eqref{eq:orbit}</code>
           </div>
           <figcaption data-zh="在 Windows 按住 Ctrl+Shift 点选 PDF 中已标记的公式">On Windows, Ctrl+Shift-click a labeled equation in the PDF.</figcaption>
         </figure>
-        <figure>
-          <h2 data-zh="表格与插图">Tables & figures</h2>
-          <div class="capture tables"><img width="1920" height="1080" alt="" data-shot="tables" loading="lazy" decoding="async"></div>
+        <figure data-reveal>
+          <h2 data-zh="表格与插图">Tables &amp; figures</h2>
+          <div class="capture tables shot-stage">
+            <img width="1920" height="1080" src="assets/media/demo_tables_en_poster.webp" alt="" data-shot="tables" loading="lazy" decoding="async">
+            <video class="shot-video" data-video="tables" preload="none" muted loop playsinline width="1920" height="1080" poster="assets/media/demo_tables_en_poster.webp" aria-hidden="true"></video>
+            <button type="button" class="shot-toggle" data-toggle="tables" aria-label="Play preview" data-label-zh="播放预览" aria-pressed="false">
+              <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2L12.6 8 5 12.8z"/></svg>
+              <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.7"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.7"/></svg>
+            </button>
+          </div>
         </figure>
-        <figure>
+        <figure data-reveal>
           <h2 data-zh="Beamer 讲稿">Beamer</h2>
-          <div class="capture beamer"><img width="1920" height="1080" alt="" data-shot="beamer" loading="lazy" decoding="async"></div>
+          <div class="capture beamer shot-stage">
+            <img width="1920" height="1080" src="assets/media/demo_beamer_en_poster.webp" alt="" data-shot="beamer" loading="lazy" decoding="async">
+            <video class="shot-video" data-video="beamer" preload="none" muted loop playsinline width="1920" height="1080" poster="assets/media/demo_beamer_en_poster.webp" aria-hidden="true"></video>
+            <button type="button" class="shot-toggle" data-toggle="beamer" aria-label="Play preview" data-label-zh="播放预览" aria-pressed="false">
+              <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2L12.6 8 5 12.8z"/></svg>
+              <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.7"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.7"/></svg>
+            </button>
+          </div>
         </figure>
-        <figure>
+        <figure data-reveal>
           <h2 data-zh="云盘协作">Cloud folders</h2>
-          <img width="1920" height="1080" alt="" data-shot="sync" loading="lazy" decoding="async">
+          <div class="shot-stage">
+            <img width="1920" height="1080" src="assets/media/demo_sync_en_poster.webp" alt="" data-shot="sync" loading="lazy" decoding="async">
+            <video class="shot-video" data-video="sync" preload="none" muted loop playsinline width="1920" height="1080" poster="assets/media/demo_sync_en_poster.webp" aria-hidden="true"></video>
+            <button type="button" class="shot-toggle" data-toggle="sync" aria-label="Play preview" data-label-zh="播放预览" aria-pressed="false">
+              <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2L12.6 8 5 12.8z"/></svg>
+              <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.7"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.7"/></svg>
+            </button>
+          </div>
         </figure>
-        <figure>
+        <figure data-reveal>
           <h2 data-zh="窗口布局">Window layouts</h2>
-          <img width="1920" height="1080" alt="" data-shot="workspace" loading="lazy" decoding="async">
+          <div class="shot-stage">
+            <img width="1920" height="1080" src="assets/media/demo_workspace_en_poster.webp" alt="" data-shot="workspace" loading="lazy" decoding="async">
+            <video class="shot-video" data-video="workspace" preload="none" muted loop playsinline width="1920" height="1080" poster="assets/media/demo_workspace_en_poster.webp" aria-hidden="true"></video>
+            <button type="button" class="shot-toggle" data-toggle="workspace" aria-label="Play preview" data-label-zh="播放预览" aria-pressed="false">
+              <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2L12.6 8 5 12.8z"/></svg>
+              <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.7"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.7"/></svg>
+            </button>
+          </div>
         </figure>
       </div>
+      <div class="v21-notes" data-reveal>
+        <div>
+          <h3 data-zh="光标锚定缩放">Cursor-anchored zoom</h3>
+          <p data-zh="GPU 缩放锁定指针下的公式位置，松手后原地重绘">Smooth GPU zoom locked to the formula under your pointer</p>
+        </div>
+        <div>
+          <h3 data-zh="行尾实时编号">Live ghost numbers</h3>
+          <p data-zh="读取 .aux 在 \label 行尾轻显编译编号，专注模式自动隐藏">Compiled equation and theorem numbers from .aux beside each \label</p>
+        </div>
+        <div>
+          <h3 data-zh="单行报错速修">One-line error quick-fix</h3>
+          <p data-zh="常见 LaTeX 报错单行提示，AI 修复经行内修订确认">Plain-language fixes for common LaTeX errors, routed to inline review</p>
+        </div>
+      </div>
     </section>
-    <section id="download" class="get">
+    <section id="download" class="get" data-reveal>
       <h2 data-zh="下载 TeXline">Get TeXline</h2>
       <div class="options">
         <div><h3>Windows</h3><a data-dl="windows" href="/downloads/TeXline-2.0.1-Setup-x64.exe" download data-zh="安装程序 · 48.62 MB">Installer · 48.62 MB</a></div>
@@ -202,9 +261,9 @@
           </small>
         </div>
         <div>
-          <h3>iOS</h3>
+          <h3>iPad &amp; iPhone</h3>
           <a data-dl="remote" href="/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip" download data-zh="Xcode 源码 · 33.66 MB">Xcode source · 33.66 MB</a>
-          <small data-zh="测试版，尚未上架 App Store">Beta · Not yet on the App Store</small>
+          <small data-zh="iOS / iPadOS 17+ 测试版 · 尚未上架 App Store">iOS &amp; iPadOS 17+ · Beta</small>
         </div>
       </div>
     </section>

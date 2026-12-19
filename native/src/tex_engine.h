@@ -3,12 +3,20 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 namespace texline {
 
 struct TexToolchain { std::wstring binDir, pdflatex, xelatex, lualatex, latexmk, synctex, bibtex, biber; };
 struct Diagnostic { std::string file; int line = 0; std::string severity, message; };
+struct CompilePhaseEvent {
+    std::string phase;    // Canonical UI phase: "pass1" | "bib" | "pass2" | "sync"
+    std::string rawPhase; // Legacy compile.state phase: "tex1" | "bibtex" | "biber" | "tex2" | ... | "sync"
+    std::string tool;     // Active tool: "xelatex" | "pdflatex" | "lualatex" | "latexmk" | "bibtex" | "biber" | "synctex"
+    std::string engine;   // Resolved compile engine
+    int pass = 1;         // 1-based TeX pass counter
+};
 struct CompileResult {
     bool ok = false, cancelled = false, wroteBack = false;
     int exitCode = -1, passes = 1;
@@ -20,7 +28,10 @@ struct CompileResult {
 TexToolchain discoverTexToolchain();
 void detectRootAndEngine(const std::wstring& activeFile, const std::string& requestedEngine, std::wstring& outRootFile, std::string& outEngine);
 std::vector<Diagnostic> parseTexDiagnostics(const std::string& log, const std::string& defaultFile);
+bool detectLatexmkPhaseFromLine(std::string_view line, int& ioTexPass, CompilePhaseEvent& outEv);
+bool isRedirectingReparsePointAttrW(const std::wstring& path, DWORD fileAttrs);
 bool isRedirectingReparsePointW(const std::wstring& path);
+bool readFileBytesFastW(const std::wstring& path, std::string& out, size_t maxBytes, bool rejectReparse = false);
 std::wstring resolveBuildCacheDirW(const std::wstring& workDir, const std::wstring& userDataDir, bool isolateLocalCache);
 std::wstring resolveSyncHistoryDirW(const std::wstring& workDir, const std::wstring& userDataDir);
 bool copyFileAtomicWithRetry(const std::wstring& srcPath, const std::wstring& dstPath, std::string* outError = nullptr);
@@ -34,13 +45,14 @@ public:
     bool startCompile(const TexToolchain& tc, const std::wstring& activeFile, const std::string& requestedEngine, bool writeBackToDocDir,
                       const std::wstring& userDataDir, bool isolateLocalCache, bool includeSynctex,
                       std::function<void(const std::string& chunk)> onLogChunk, std::function<void(const CompileResult& result)> onDone,
-                      std::function<void(const std::string& phase)> onPhase = nullptr,
+                      std::function<void(const CompilePhaseEvent& phase)> onPhase = nullptr,
                       std::function<bool(const std::wstring& workDir)> checkSyncDir = nullptr);
     void stopCompile();
     bool isRunning() const { return m_running.load(); }
 private:
     bool runStep(const std::wstring& cmdLine, const std::wstring& workDir, const std::vector<wchar_t>* envBlock,
-                 std::string& outLog, DWORD& outExitCode, const std::function<void(const std::string&)>& onLogChunk);
+                 std::string& outLog, DWORD& outExitCode, const std::function<void(const std::string&)>& onLogChunk,
+                 const std::function<void(std::string_view)>& onLogLine = nullptr);
     std::mutex m_mutex;
     std::atomic<bool> m_running{false}, m_cancelRequested{false};
     HANDLE m_activeJob = nullptr;

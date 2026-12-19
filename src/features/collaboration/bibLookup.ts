@@ -157,10 +157,17 @@ function decodeSafe(val: string): string {
   }
 }
 
+function safeFromCodePoint(cp: number, fallback: string): string {
+  if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return fallback;
+  }
+  return String.fromCodePoint(cp);
+}
+
 function decodeXmlEntities(s: string): string {
   return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => safeFromCodePoint(parseInt(hex, 16), m))
+    .replace(/&#(\d+);/g, (m, dec) => safeFromCodePoint(parseInt(dec, 10), m))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -273,7 +280,32 @@ export function parseArxivAtomXml(xml: string, fallbackId = ''): ArxivEntryMeta 
 }
 
 function escapeBibFieldValue(val: string): string {
-  return val.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  const flat = val.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  const tokens: string[] = [];
+  const openStack: number[] = [];
+  for (let i = 0; i < flat.length; i++) {
+    const ch = flat[i];
+    if (ch === '\\' && i + 1 < flat.length) {
+      tokens.push(ch + flat[i + 1]);
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      openStack.push(tokens.length);
+      tokens.push('{');
+    } else if (ch === '}') {
+      if (openStack.length > 0) {
+        openStack.pop();
+        tokens.push('}');
+      } else {
+        tokens.push('\\}');
+      }
+    } else {
+      tokens.push(ch);
+    }
+  }
+  for (const idx of openStack) tokens[idx] = '\\{';
+  return tokens.join('');
 }
 
 export function formatArxivBibtex(meta: ArxivEntryMeta): { key: string; bibtex: string } {
@@ -311,7 +343,7 @@ export function arxivAtomXmlToBibtex(
 }
 
 function readBibField(rawBib: string, fieldName: string): string {
-  const re = new RegExp(`\\b${fieldName}\\s*=\\s*(?:\\{((?:[^{}]|\\{[^{}]*\\})*)\\}|"([^"]*)"|([A-Za-z0-9_]+))`, 'i');
+  const re = new RegExp(`\\b${fieldName}\\s*=\\s*(?:\\{((?:\\\\.|[^{}]|\\{(?:\\\\.|[^{}])*\\})*)\\}|"((?:\\\\.|[^"])*)"|([A-Za-z0-9_]+))`, 'i');
   const m = re.exec(rawBib);
   return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/\s+/g, ' ').trim();
 }
@@ -327,13 +359,25 @@ export function normalizeFetchedBibtex(rawBib: string): {
   const head = /^@([a-zA-Z]+)\s*\{\s*([^,\s]+)\s*,/.exec(trimmed);
   if (!head) return null;
   let depth = 0;
+  let inQuotes = false;
   let end = -1;
   const startBrace = trimmed.indexOf('{');
   for (let i = startBrace; i < trimmed.length; i++) {
-    if (trimmed[i] === '{') depth++;
-    else if (trimmed[i] === '}') {
-      depth--;
-      if (depth === 0) { end = i + 1; break; }
+    const ch = trimmed[i];
+    if (ch === '\\' && i + 1 < trimmed.length) {
+      i++;
+      continue;
+    }
+    if (ch === '"' && depth === 1) {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) { end = i + 1; break; }
+      }
     }
   }
   if (end < 0) return null;

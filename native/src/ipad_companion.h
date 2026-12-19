@@ -294,6 +294,9 @@ public:
                 if (g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.highlightSync", msg);
                 else { g_app.pendingForwardSync = msg; g_app.hasPendingForwardSync = true; }
                 continue;
+            } else if ((event == "compile.state" || event == "compile.phase") && !presented.empty() && presented == g_app.activePdfPath) {
+                if (g_app.pdfWin.ready) emitEvent(g_app.pdfWin, event, msg);
+                continue;
             } else continue;
             savePairing();
             emitEvent(g_app.editorWin, "ipad.state", state);

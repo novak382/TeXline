@@ -29,11 +29,12 @@ import {
 } from './reviewExtension';
 import {
   AuxLabelMapInput, GhostLabelEntry, GhostLabelKind, NormalizedGhostLabel,
-  findLatexCommentStart, ghostLabelStateField, ghostLabelsExtension, isUnescapedControlSeq,
+  ghostLabelStateField, ghostLabelsExtension, isUnescapedControlSeq,
   normalizeAuxLabelMap, setAuxLabelsEffect, setDocLabelsEffect, setGhostLabelsVisibleEffect,
+  stripLatexCommentsAndVerb,
 } from './ghostLabels';
-import { envRenameSyncExtension, maskLatexInlineVerb } from './envRenameSync';
-import { smartMathShiftEnter, smartTabJumpOut } from './mathCraft';
+import { envRenameSyncExtension } from './envRenameSync';
+import { applySmartUrlPaste, smartMathShiftEnter, smartTabJumpOut } from './mathCraft';
 import type { Diagnostic } from '../bridge/nativeBridge';
 import type { Lang } from '../ui/i18n';
 
@@ -76,6 +77,7 @@ const STRUCT_BLOCK_ENVS = new Set([
   'remark', 'example', 'assumption', 'conjecture', 'claim', 'abstract',
 ]);
 const SPOTLIGHT_TOKEN_RE = /\\(begin|end)\{([A-Za-z0-9_@*.-]+)\}|\\\[|\\\]|\$\$/g;
+const LITERAL_SPOTLIGHT_ENV_RE = /^(?:[vV]erbatim|lstlisting|minted|comment)\*?$/;
 const HEADING_BOUNDARY_RE = /^\s*\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{/;
 const DOC_BOUNDARY_RE = /^\s*\\(?:begin|end)\{document\}/;
 const SPOTLIGHT_SCAN_WINDOW = 160;
@@ -165,20 +167,23 @@ export function computeActiveParagraphBlock(doc: Text, curLine: number): LineBlo
   const envStack: { name: string; startLine: number; isMath: boolean; isStruct: boolean }[] = [];
   let bracketMathStart: number | null = null;
   let dollarMathStart: number | null = null;
+  let literalEnv: string | null = null;
 
   for (let ln = winStart; ln <= winEnd; ln++) {
     const raw = doc.line(ln).text;
     if (raw.indexOf('\\') === -1 && raw.indexOf('$$') === -1) continue;
-    const commentAt = findLatexCommentStart(raw);
-    let code = commentAt < raw.length ? raw.slice(0, commentAt) : raw;
+    const code = stripLatexCommentsAndVerb(raw);
     if (code.indexOf('\\') === -1 && code.indexOf('$$') === -1) continue;
-    code = maskLatexInlineVerb(code);
 
     SPOTLIGHT_TOKEN_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = SPOTLIGHT_TOKEN_RE.exec(code)) !== null) {
       if (!isUnescapedControlSeq(code, m.index)) continue;
       const tok = m[0];
+      if (literalEnv !== null) {
+        if (m[1] === 'end' && m[2] === literalEnv) literalEnv = null;
+        continue;
+      }
       if (tok === '\\[') {
         if (bracketMathStart === null) bracketMathStart = ln;
       } else if (tok === '\\]') {
@@ -195,6 +200,10 @@ export function computeActiveParagraphBlock(doc: Text, curLine: number): LineBlo
       } else {
         const kind = m[1];
         const envName = m[2];
+        if (kind === 'begin' && LITERAL_SPOTLIGHT_ENV_RE.test(envName)) {
+          literalEnv = envName;
+          continue;
+        }
         if (envName === 'document') {
           envStack.length = 0;
           bracketMathStart = null;
@@ -501,8 +510,7 @@ export function extractOutlineAndLabelsFromDoc(doc: Text): { headings: OutlineHe
       headings.push({ title, level, line: ln, endLine: totalLines, cmd: m[1], starred: Boolean(m[2]) });
     }
     if (line.includes('\\label{')) {
-      const commentAt = findLatexCommentStart(line);
-      const code = maskLatexInlineVerb(commentAt < line.length ? line.slice(0, commentAt) : line);
+      const code = stripLatexCommentsAndVerb(line);
       LABEL_LINE_RE.lastIndex = 0;
       let lm: RegExpExecArray | null;
       while ((lm = LABEL_LINE_RE.exec(code)) !== null) {
@@ -668,6 +676,16 @@ export class LatexEditorController {
         if ((ev.ctrlKey || ev.metaKey) && ev.button === 0 && !ev.altKey && !ev.shiftKey && this.callbacks.onGotoDefinition) {
           const pos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
           if (pos != null) { ev.preventDefault(); this.callbacks.onGotoDefinition(pos); return true; }
+        }
+        return false;
+      },
+      paste: (ev, view) => {
+        if (view.composing || this.isSuggestingMode()) return false;
+        const text = ev.clipboardData?.getData('text/plain');
+        if (!text) return false;
+        if (applySmartUrlPaste(view, text)) {
+          ev.preventDefault();
+          return true;
         }
         return false;
       },

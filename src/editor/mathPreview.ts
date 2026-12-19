@@ -145,6 +145,22 @@ export function getDynamicKatexMacroCount(): number { return Object.keys(dynamic
 export function getDynamicKatexMacrosVersion(): number { return dynamicMacrosVersion; }
 export function getMergedKatexMacros(): Record<string, string> { return { ...DEFAULT_KATEX_MACROS, ...dynamicKatexMacros }; }
 
+export function renderKatexToStringSync(tex: string, displayMode: boolean): string | null {
+  if (!katexMod) return null;
+  try {
+    return katexMod.renderToString(tex, {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+      trust: false,
+      maxExpand: 1000,
+      macros: getMergedKatexMacros(),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function renderMathToElement(el: HTMLElement, block: ActiveMathBlock): boolean {
   const opts = {
     displayMode: block.displayMode,

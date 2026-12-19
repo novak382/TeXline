@@ -84,11 +84,64 @@ const THEOREM_PREFIX_LABELS: Record<string, string> = {
 const ALREADY_PREFIXED_RE = /^(?:Thm|Lem|Prop|Cor|Def|Rem|Ex|Fig|Tab|Assump|Conj|Claim|Axiom|Fact|Obs|Cond|Hyp|Sec|Eq)\b/i;
 
 /**
- * Returns the index of the first unescaped `%` comment marker on a single LaTeX line,
- * or `line.length` if no comment starts on this line.
- * Handles `\%` (escaped literal percent) and `\\%` (line break followed by comment).
+ * Single left-to-right pass over a LaTeX line that masks inline `\verb<sep>...<sep>`
+ * (and `\verb*<sep>...<sep>`) with spaces of identical length AND truncates at the first
+ * unescaped `%` comment outside `\verb`. Preserves exact 1-to-1 character offsets so
+ * `%` inside `\verb|100%|` never prematurely truncates `\label`, `\ref`, `\begin`, or `\end`.
+ */
+export function stripLatexCommentsAndVerb(line: string): string {
+  const hasPct = line.indexOf('%') !== -1;
+  const hasVerb = line.indexOf('\\verb') !== -1;
+  if (!hasPct && !hasVerb) return line;
+
+  let out = '';
+  let last = 0;
+  let i = 0;
+  const len = line.length;
+
+  while (i < len) {
+    const ch = line.charCodeAt(i);
+    if (ch === 37 /* % */ && isUnescapedControlSeq(line, i)) {
+      return last === 0 ? line.slice(0, i) : out + line.slice(last, i);
+    }
+    if (
+      hasVerb &&
+      ch === 92 /* \ */ &&
+      i + 5 < len &&
+      line.startsWith('\\verb', i) &&
+      isUnescapedControlSeq(line, i)
+    ) {
+      let j = i + 5;
+      const nextCode = line.charCodeAt(j);
+      // Reject longer control sequences like \verbatim
+      if (!((nextCode >= 65 && nextCode <= 90) || (nextCode >= 97 && nextCode <= 122) || nextCode === 64)) {
+        if (nextCode === 42 /* * */) j++;
+        if (j < len) {
+          const delim = line[j];
+          if (delim !== '\n' && delim !== '\r') {
+            const closeIdx = line.indexOf(delim, j + 1);
+            const endIdx = closeIdx >= 0 ? closeIdx + 1 : len;
+            out += line.slice(last, i) + ' '.repeat(endIdx - i);
+            last = i = endIdx;
+            continue;
+          }
+        }
+      }
+    }
+    i++;
+  }
+
+  return last === 0 ? line : out + line.slice(last);
+}
+
+/**
+ * Returns the index of the first unescaped `%` comment marker outside `\verb|...|`
+ * on a single LaTeX line, or `line.length` if no comment starts on this line.
+ * Handles `\%` (escaped literal percent), `\\%` (line break + comment), and `\verb|%|`.
  */
 export function findLatexCommentStart(line: string): number {
+  if (line.indexOf('%') === -1) return line.length;
+  if (line.indexOf('\\verb') !== -1) return stripLatexCommentsAndVerb(line).length;
   let backslashes = 0;
   for (let i = 0; i < line.length; i++) {
     const ch = line.charCodeAt(i);
@@ -239,10 +292,7 @@ export const setGhostLabelsVisibleEffect = StateEffect.define<boolean>();
 
 function extractLineLabelsInto(lineText: string, into: Set<string>): boolean {
   if (lineText.indexOf('\\label') === -1) return false;
-  const commentAt = findLatexCommentStart(lineText);
-  let code = commentAt < lineText.length ? lineText.slice(0, commentAt) : lineText;
-  if (code.indexOf('\\label') === -1) return false;
-  code = maskLatexInlineVerb(code);
+  const code = stripLatexCommentsAndVerb(lineText);
   if (code.indexOf('\\label') === -1) return false;
 
   LABEL_DECL_RE.lastIndex = 0;
@@ -408,10 +458,7 @@ export function collectVisibleGhostLabels(
       const line = doc.line(ln);
       if (line.text.indexOf('\\label') === -1) continue;
 
-      const commentAt = findLatexCommentStart(line.text);
-      let code = commentAt < line.text.length ? line.text.slice(0, commentAt) : line.text;
-      if (code.indexOf('\\label') === -1) continue;
-      code = maskLatexInlineVerb(code);
+      const code = stripLatexCommentsAndVerb(line.text);
       if (code.indexOf('\\label') === -1) continue;
 
       LABEL_DECL_RE.lastIndex = 0;
@@ -471,10 +518,7 @@ export function collectVisibleUnresolvedRefs(
       const line = doc.line(ln);
       if (line.text.indexOf('ref') === -1) continue;
 
-      const commentAt = findLatexCommentStart(line.text);
-      let code = commentAt < line.text.length ? line.text.slice(0, commentAt) : line.text;
-      if (code.indexOf('ref') === -1) continue;
-      code = maskLatexInlineVerb(code);
+      const code = stripLatexCommentsAndVerb(line.text);
       if (code.indexOf('ref') === -1) continue;
 
       REF_CALL_RE.lastIndex = 0;

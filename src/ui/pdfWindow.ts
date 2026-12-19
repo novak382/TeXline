@@ -21,7 +21,7 @@ const PDF_ICONS = {
   close: `<svg viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>`,
 };
 
-interface PdfSavedReadingState { pdfPage?: number; pdfScrollTop?: number; pdfFitMode?: PdfFitMode; pdfScale?: number; }
+interface PdfSavedReadingState { pdfPage?: number; pdfScrollTop?: number; pdfFitMode?: PdfFitMode; pdfScale?: number; pdfPaperColor?: PdfPaperColor; }
 
 export class PdfWindowApp {
   private settings: AppSettings = { ...DEFAULT_SETTINGS };
@@ -496,10 +496,15 @@ export class PdfWindowApp {
         pdfPath: snapPdfPath,
         totalPages: this.viewer.getNumPages(), pdfPage: this.viewer.getCurrentPageNumber(), pdfScrollTop: Math.round(this.viewer.getScrollTop()),
         pdfFitMode: this.viewer.getFitMode(), pdfScale: Math.round(this.viewer.getActiveScale() * 1000) / 1000,
+        pdfPaperColor: this.settings.pdfPaperColor || 'white',
       }).catch(() => {});
     }, 450);
   }
   private async applySavedReadingState(st: PdfSavedReadingState): Promise<void> {
+    if (st.pdfPaperColor && (st.pdfPaperColor === 'white' || st.pdfPaperColor === 'warm' || st.pdfPaperColor === 'cool' || st.pdfPaperColor === 'sage' || st.pdfPaperColor === 'night')) {
+      this.settings.pdfPaperColor = st.pdfPaperColor;
+      this.applyPaperColor(st.pdfPaperColor);
+    }
     if (st.pdfFitMode && st.pdfFitMode !== 'actual') await this.viewer.setFitMode(st.pdfFitMode);
     else if (st.pdfScale && st.pdfScale >= 0.4 && st.pdfScale <= 3.5) await this.viewer.setZoom(st.pdfScale);
     if (typeof st.pdfScrollTop === 'number' && st.pdfScrollTop > 0) this.viewer.setScrollTop(st.pdfScrollTop);
@@ -528,7 +533,7 @@ export class PdfWindowApp {
       </header>
       <div class="pdf-find-bar" id="pdf-find-bar">
         <input class="pdf-find-input" id="pdf-find-input" placeholder="在 PDF 中查找…" />
-        <span class="pdf-find-status" id="pdf-find-status"></span>
+        <span class="pdf-find-status" id="pdf-find-status" aria-live="polite"></span>
         <button class="pdf-find-go" id="pdf-find-go">查找</button>
         <button class="pdf-dock-btn" id="pdf-find-close">${PDF_ICONS.close}</button>
       </div>
@@ -935,10 +940,17 @@ export class PdfWindowApp {
     });
 
     const runFind = async (dir: 1 | -1 = 1) => {
-      const q = this.findInputEl.value; if (!q.trim()) { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; return; }
+      const q = this.findInputEl.value;
+      if (!q.trim()) {
+        this.viewer.clearFindHighlights();
+        this.findStatusEl.textContent = '';
+        this.findStatusEl.classList.remove('is-empty');
+        return;
+      }
       const r = await this.viewer.findText(q, dir);
+      this.findStatusEl.classList.toggle('is-empty', r.matches === 0);
       this.findStatusEl.textContent = r.matches > 0
-        ? (this.lang === 'en' ? `${r.currentIdx}/${r.matches} · p.${r.currentPage}` : `${r.currentIdx}/${r.matches} · 第 ${r.currentPage} 页`)
+        ? (this.lang === 'en' ? `${r.currentIdx} / ${r.matches} · p.${r.currentPage}` : `${r.currentIdx} / ${r.matches} · 第 ${r.currentPage} 页`)
         : tr(this.lang, 'findNoMatch');
     };
     on('pdf-find-go', 'click', () => void runFind(1));
@@ -1119,7 +1131,7 @@ export class PdfWindowApp {
   private toggleFindBar(show: boolean): void {
     this.findBarEl.classList.toggle('visible', show);
     if (show) { this.findInputEl.focus(); this.findInputEl.select(); }
-    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; }
+    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; this.findStatusEl.classList.remove('is-empty'); }
   }
   private closePopovers(): void { [this.viewPopover, this.morePopover].forEach((p) => p.classList.remove('visible')); this.activePopover = null; }
   private placePopover(pop: HTMLElement, anchor: HTMLElement, alignRight = false): void {
@@ -1159,7 +1171,7 @@ export class PdfWindowApp {
     sep();
     const lbl = document.createElement('div'); lbl.className = 'popover-section-label'; lbl.textContent = tr(l, 'setSecPdfPaper'); this.viewPopover.appendChild(lbl);
     for (const [id, k] of [['white', 'setPdfWhite'], ['warm', 'setPdfWarm'], ['cool', 'setPdfCool'], ['sage', 'setPdfSage'], ['night', 'setPdfNight']] as [PdfPaperColor, Parameters<typeof tr>[1]][]) {
-      add(tr(l, k), '', () => { this.settings.pdfPaperColor = id; this.applyPaperColor(id); bridge.invoke('settings.save', { __patch: { pdfPaperColor: id } }).catch(() => {}); }, this.settings.pdfPaperColor === id);
+      add(tr(l, k), '', () => { this.settings.pdfPaperColor = id; this.applyPaperColor(id); bridge.invoke('settings.save', { __patch: { pdfPaperColor: id } }).catch(() => {}); this.scheduleReportReadingState(); }, this.settings.pdfPaperColor === id);
     }
     this.placePopover(this.viewPopover, anchor, false);
   }

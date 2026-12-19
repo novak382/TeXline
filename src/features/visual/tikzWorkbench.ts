@@ -274,7 +274,7 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
     } else if (pa) {
       const sec = document.createElement('div'); sec.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:10px';
       sec.innerHTML = `
-        <div class="settings-group-title">${L('已选图形', 'Path')} (${pa.kind})</div>
+        <div class="settings-group-title">${L('已选图形', 'Path')} (${escHtml(pa.kind)})</div>
         <div class="settings-field-row">
           <span class="settings-field-label" style="width:58px;flex-basis:58px">${L('线型', 'Stroke')}</span>
           <select class="settings-select" id="pa-dash">
@@ -284,9 +284,9 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
             <option value="custom" ${pa.dash === 'custom' ? 'selected' : ''}>${L('自定义虚线', 'Custom dash')}</option>
           </select>
         </div>
-        ${pa.dash === 'custom' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('样式', 'Pattern')}</span><input class="settings-search" id="pa-cdash" value="${pa.customDash || 'on 4pt off 2pt'}" /></div>` : ''}
+        ${pa.dash === 'custom' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('样式', 'Pattern')}</span><input class="settings-search" id="pa-cdash" value="${escHtml(pa.customDash || 'on 4pt off 2pt')}" /></div>` : ''}
         ${pa.kind === 'circle' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('半径', 'Radius')}</span><input type="number" step="0.1" class="settings-num" id="pa-r" value="${pa.r ?? 1}" /></div>` : ''}
-        ${pa.kind === 'func' || pa.kind === 'param' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('表达式', 'Expr')}</span><input class="settings-search" id="pa-expr" value="${pa.expr || ''}" /></div>` : ''}
+        ${pa.kind === 'func' || pa.kind === 'param' ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${L('表达式', 'Expr')}</span><input class="settings-search" id="pa-expr" value="${escHtml(pa.expr || '')}" /></div>` : ''}
         <button class="btn-subtle" id="pa-del" style="color:var(--accent-danger)">${L('删除图形', 'Delete Path')}</button>`;
       qs<HTMLSelectElement>(sec, '#pa-dash').onchange = (e) => { pa.dash = (e.target as HTMLSelectElement).value as TikzDashStyle; renderCanvas(); renderInspector(); };
       sec.querySelector<HTMLInputElement>('#pa-cdash')?.addEventListener('input', (e) => { pa.customDash = (e.target as HTMLInputElement).value; renderCanvas(); });

@@ -24,29 +24,40 @@ export function getBuiltinSnippetPacks(lang?: Lang): SnippetPack[] {
   return [
     {
       id: 'builtin-math-core',
-      name: en ? 'Math Theorems & Equations' : '数学定理与公式包',
-      description: en ? 'Theorems, lemmas, proofs, aligned equations, matrices, and norms' : '定理/引理/证明、多行联立、矩阵与范数缩写',
+      name: en ? 'Math Theorems & Equations' : '数学定理与公式',
+      description: en ? 'Theorems, propositions, proofs, aligned equations, matrices, and probability' : '定理/命题/引理/证明、联立方程、矩阵与概率期望',
       enabledGlobal: true,
       snippets: [
         { prefix: 'thm', body: '\\begin{theorem}[${1:Title}]\\label{thm:${2:key}}\n  $3\n\\end{theorem}\n$0', description: en ? 'Theorem' : '定理环境' },
         { prefix: 'lem', body: '\\begin{lemma}\\label{lem:${1:key}}\n  $2\n\\end{lemma}\n$0', description: en ? 'Lemma' : '引理环境' },
+        { prefix: 'prop', body: '\\begin{proposition}\\label{prop:${1:key}}\n  $2\n\\end{proposition}\n$0', description: en ? 'Proposition' : '命题环境' },
+        { prefix: 'cor', body: '\\begin{corollary}\\label{cor:${1:key}}\n  $2\n\\end{corollary}\n$0', description: en ? 'Corollary' : '推论环境' },
+        { prefix: 'defn', body: '\\begin{definition}[${1:Term}]\\label{def:${2:key}}\n  $3\n\\end{definition}\n$0', description: en ? 'Definition' : '定义环境' },
+        { prefix: 'rem', body: '\\begin{remark}\\label{rem:${1:key}}\n  $2\n\\end{remark}\n$0', description: en ? 'Remark' : '注记环境' },
         { prefix: 'pf', body: '\\begin{proof}\n  $1\n\\end{proof}\n$0', description: en ? 'Proof' : '证明环境' },
-        { prefix: 'ali', body: '\\begin{align}\\label{eq:${1:key}}\n  $2 &= $3\n\\end{align}\n$0', description: en ? 'Aligned equations' : '联立方程' },
+        { prefix: 'eq', body: '\\begin{equation}\\label{eq:${1:key}}\n  $2\n\\end{equation}\n$0', description: en ? 'Numbered equation' : '编号公式' },
+        { prefix: 'ali', body: '\\begin{align}\\label{eq:${1:key}}\n  $2 &= $3\n\\end{align}\n$0', description: en ? 'Aligned equations' : '编号联立方程' },
+        { prefix: 'alis', body: '\\begin{align*}\n  $1 &= $2 \\\\\n  &= $3\n\\end{align*}\n$0', description: en ? 'Unnumbered align*' : '无编号多行公式' },
         { prefix: 'pmat', body: '\\begin{pmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{pmatrix}$0', description: en ? 'Parenthesized matrix' : '圆括号矩阵' },
+        { prefix: 'bmat', body: '\\begin{bmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{bmatrix}$0', description: en ? 'Bracketed matrix' : '方括号矩阵' },
         { prefix: 'cases', body: '\\begin{cases}\n  ${1:x}, & \\text{if } ${2:x > 0}, \\\\\n  ${3:0}, & \\text{otherwise}.\n\\end{cases}$0', description: en ? 'Piecewise cases' : '分段函数' },
         { prefix: 'norm', body: '\\left\\| ${1:${TM_SELECTED_TEXT}} \\right\\|_{${2:2}}$0', description: en ? 'Norm' : '范数' },
         { prefix: 'ip', body: '\\langle ${1:u}, ${2:v} \\rangle$0', description: en ? 'Inner product' : '内积' },
+        { prefix: 'expv', body: '\\mathbb{E}\\left[ ${1:X} \\right]$0', description: en ? 'Expectation' : '数学期望' },
+        { prefix: 'prob', body: '\\mathbb{P}\\left( ${1:A} \\right)$0', description: en ? 'Probability' : '概率记号' },
       ],
     },
     {
       id: 'builtin-physics-q',
-      name: en ? 'Physics & Quantum Notation' : '物理与量子记号包',
-      description: en ? 'Dirac bra-ket, partial/total derivatives, and evaluation bars' : '狄拉克记号、偏导、全导与求值竖线',
+      name: en ? 'Physics & Quantum Notation' : '物理与量子记号',
+      description: en ? 'Dirac bra-ket, commutators, partial/total derivatives, and evaluation bars' : '狄拉克记号、对易子、偏导、全导与求值竖线',
       enabledGlobal: true,
       snippets: [
         { prefix: 'bra', body: '\\langle ${1:\\psi} |$0', description: en ? 'Bra vector' : '左矢 bra' },
         { prefix: 'ket', body: '| ${1:\\psi} \\rangle$0', description: en ? 'Ket vector' : '右矢 ket' },
         { prefix: 'braket', body: '\\langle ${1:\\phi} | ${2:\\psi} \\rangle$0', description: en ? 'Bra-ket inner product' : '内积 braket' },
+        { prefix: 'ketbra', body: '| ${1:\\psi} \\rangle\\langle ${2:\\phi} |$0', description: en ? 'Outer product ket-bra' : '外积 ket-bra' },
+        { prefix: 'comm', body: '\\left[ ${1:A}, ${2:B} \\right]$0', description: en ? 'Commutator' : '对易子' },
         { prefix: 'pdv', body: '\\frac{\\partial ${1:f}}{\\partial ${2:x}}$0', description: en ? 'Partial derivative' : '一阶偏导' },
         { prefix: 'dv', body: '\\frac{\\mathrm{d}${1:y}}{\\mathrm{d}${2:x}}$0', description: en ? 'Total derivative' : '全导数' },
         { prefix: 'eval', body: '\\left. ${1:${TM_SELECTED_TEXT}} \\right|_{${2:0}}^{${3:1}}$0', description: en ? 'Evaluation bar' : '上下限求值' },
@@ -54,13 +65,28 @@ export function getBuiltinSnippetPacks(lang?: Lang): SnippetPack[] {
     },
     {
       id: 'builtin-paper-fig',
-      name: en ? 'Figures & Booktabs Tables' : '论文插图与表格包',
-      description: en ? 'Single figure, two-column subfigures, and booktabs table' : '插图、双子图与三线表骨架',
+      name: en ? 'Figures & Booktabs Tables' : '插图与三线表',
+      description: en ? 'Single figure, two-column subfigures, and booktabs tables' : '单图、双子图与单双栏三线表',
       enabledGlobal: true,
       snippets: [
         { prefix: 'fig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=${1:0.78}\\linewidth]{${2:figures/fig1}}\n  \\caption{${3:Caption}}\n  \\label{fig:${4:key}}\n\\end{figure}\n$0', description: en ? 'Figure' : '单图环境' },
         { prefix: 'subfig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${1:figures/a}}\n    \\caption{${2:Sub A}}\n  \\end{subfigure}\\hfill\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${3:figures/b}}\n    \\caption{${4:Sub B}}\n  \\end{subfigure}\n  \\caption{${5:Main caption}}\n  \\label{fig:${6:key}}\n\\end{figure}\n$0', description: en ? 'Two subfigures' : '双子图环境' },
         { prefix: 'tbl', body: '\\begin{table}[htbp]\n  \\centering\n  \\caption{${1:Table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcc}}\n    \\toprule\n    ${4:Method} & ${5:Metric 1} & ${6:Metric 2} \\\\\n    \\midrule\n    $7 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n$0', description: en ? 'Booktabs table' : 'booktabs 三线表' },
+        { prefix: 'tblw', body: '\\begin{table*}[t]\n  \\centering\n  \\caption{${1:Wide table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcccc}}\n    \\toprule\n    ${4:Method} & ${5:M1} & ${6:M2} & ${7:M3} & ${8:M4} \\\\\n    \\midrule\n    $9 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table*}\n$0', description: en ? 'Two-column spanning table*' : '跨栏三线表' },
+      ],
+    },
+    {
+      id: 'builtin-tikz-plots',
+      name: en ? 'TikZ & PGFPlots' : 'TikZ 与绘图',
+      description: en ? 'TikZ diagrams, commutative diagrams, PGFPlots axes, nodes, and arrows' : 'TikZ 图形、交换图、PGFPlots 坐标系与节点连线',
+      enabledGlobal: true,
+      snippets: [
+        { prefix: 'tikz', body: '\\begin{tikzpicture}[>=stealth, thick]\n  $1\n\\end{tikzpicture}\n$0', description: en ? 'TikZ picture' : 'TikZ 画布' },
+        { prefix: 'tikzcd', body: '\\begin{tikzcd}\n  ${1:A} \\arrow[r, "${2:f}"] \\arrow[d, "${3:g}"\'] & ${4:B} \\arrow[d, "${5:h}"] \\\\\n  ${6:C} \\arrow[r, "${7:k}"\'] & ${8:D}\n\\end{tikzcd}\n$0', description: en ? 'Commutative diagram (tikz-cd)' : 'tikz-cd 交换图' },
+        { prefix: 'taxis', body: '\\begin{tikzpicture}\n  \\begin{axis}[\n    width=${1:0.82}\\linewidth,\n    height=${2:5.6cm},\n    xlabel={${3:x}},\n    ylabel={${4:y}},\n    grid=major,\n  ]\n    \\addplot+[thick] coordinates {${5:(0,0) (1,1)}};\n  \\end{axis}\n\\end{tikzpicture}\n$0', description: en ? 'PGFPlots axis chart' : 'PGFPlots 坐标图' },
+        { prefix: 'tnode', body: '\\node[${1:draw, rounded corners}] (${2:n1}) at (${3:0,0}) {${4:Label}};$0', description: en ? 'TikZ node' : 'TikZ 节点' },
+        { prefix: 'tdraw', body: '\\draw[${1:->, thick}] (${2:a}) -- node[${3:above}] {${4:label}} (${5:b});$0', description: en ? 'TikZ labeled arrow' : 'TikZ 带标注箭头' },
+        { prefix: 'tscope', body: '\\begin{scope}[shift={(${1:0,0})}]\n  $2\n\\end{scope}\n$0', description: en ? 'TikZ shifted scope' : 'TikZ 局部作用域' },
       ],
     },
   ];
@@ -291,11 +317,11 @@ export function openSnippetPacksModal(opts: {
   let loaded = false;
 
   const { body, footer, close } = createModalShell({
-    title: en ? 'Snippet Packs (Global & Per-Project)' : '代码片段包（导入与按项目启用）',
+    title: en ? 'Snippet Packs' : '代码片段包',
     width: 620,
     bodyHtml: `
       ${opts.completionMode === 'off' ? `<div id="sp-comp-warn" class="ext-cmd-row" style="margin-bottom:10px;background:var(--bg-subtle)">
-        <span style="font-size:12px;color:var(--ink-secondary)">${en ? 'Completion is currently off' : '当前智能补全已关闭，片段暂不会触发'}</span>
+        <span style="font-size:12px;color:var(--ink-secondary)">${en ? 'Completion is off' : '智能补全已关闭'}</span>
         <button type="button" class="btn-subtle" id="sp-enable-comp" style="height:24px;padding:0 10px;font-size:11.6px">${en ? 'Enable Manual (Alt+/)' : '切为手动补全 (Alt+/)'}</button>
       </div>` : ''}
       <div id="sp-local-banner" style="display:none;margin-bottom:8px"></div>
@@ -351,7 +377,7 @@ export function openSnippetPacksModal(opts: {
       localBanner.innerHTML = `<div class="ext-cmd-row" style="background:var(--bg-subtle)"><div class="ext-row-meta"><span class="ext-row-title">.texline-snippets.json · ${escHtml(localPacks.map((p) => p.name).join(' / '))}</span><span class="ext-row-sub">${en ? `${totalLocal} project-shared snippet(s) active` : `已自动加载当前项目共享片段（${totalLocal} 条）`}</span></div></div>`;
     }
     if (!store.packs.length) {
-      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:10px 2px">${en ? 'No snippet packs imported yet' : '尚未导入代码片段包，可在下方添加内置包或导入 .json / VS Code 片段文件'}</div>`;
+      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:10px 2px">${en ? 'No snippet packs imported' : '暂无代码片段包'}</div>`;
       return;
     }
     listEl.innerHTML = store.packs.map((p, idx) => {
@@ -448,7 +474,7 @@ export function openSnippetPacksModal(opts: {
     saveBtn.disabled = true;
     const ok = await saveSnippetPackStore(store, loadedSha);
     if (!ok) {
-      errEl.textContent = en ? 'Failed saving snippet packs (concurrent change or size limit)' : '保存代码片段包失败（文件发生并发改动或超出上限）';
+      errEl.textContent = en ? 'Failed saving snippet packs' : '保存失败，文件已变动或超出上限';
       saveBtn.disabled = false;
       return;
     }

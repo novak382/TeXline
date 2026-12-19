@@ -738,7 +738,7 @@ public final class TeXlineMacController: NSObject {
             destination?.webView.evaluateJavaScript("window.__texlineCommand?.('switchPane')", completionHandler: nil)
             return
         }
-        let viewer = ["viewMenu", "moreMenu", "prevPage", "nextPage", "fit", "zoomIn", "zoomOut", "actual", "back", "inverse", "cite"]
+        let viewer = ["viewMenu", "moreMenu", "prevPage", "nextPage", "fit", "zoomIn", "zoomOut", "actual", "back", "inverse", "cite", "compare"]
         let target: TeXlineWindowSlot?
         if viewer.contains(name) {
             target = pdfSlot ?? editorSlot
@@ -845,6 +845,7 @@ public final class TeXlineMacController: NSObject {
         let tex = submenu("排版")
         addCommand(tex, "编译或停止", "compile", "\r")
         addCommand(tex, "选择编译引擎…", "engine", "t", [.command, .option])
+        addCommand(tex, "快速修复错误", "quickFix", "e", [.command, .shift])
         tex.addItem(.separator())
         addCommand(tex, "定位到 PDF 或返回源码", "sync", "'")
         addCommand(tex, "定位到预览中心对应的源码", "inverse", "'", [.command, .option])
@@ -853,6 +854,7 @@ public final class TeXlineMacController: NSObject {
         let pdf = submenu("PDF")
         addCommand(pdf, "打开或隐藏预览", "preview", "p", [.command, .shift])
         addCommand(pdf, "在源码与预览间切换", "switchPane", "\r", [.command, .option])
+        addCommand(pdf, "灯箱对比", "compare", "b", [.command, .shift])
         addCommand(pdf, "查看菜单", "viewMenu", "v", [.command, .option])
         addCommand(pdf, "更多操作", "moreMenu", ".", [.command, .option])
         pdf.addItem(.separator())

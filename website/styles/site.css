@@ -138,7 +138,6 @@
 /* === BASE === */
 *, *::before, *::after { box-sizing: border-box; }
 html {
-  scroll-behavior: smooth;
   background: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-ui);
@@ -147,6 +146,9 @@ html {
   letter-spacing: -0.01em;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
 }
 body { margin: 0; background: var(--bg-canvas); color: var(--ink-primary); overflow-x: clip; }
 img, svg { display: block; max-width: 100%; }
@@ -401,9 +403,12 @@ body.in-focus-sanctuary:not(.focus-nav-peek) .site-header:not(:focus-within) .na
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
-  [data-reveal], .hero-stagger { opacity: 1; transform: none; filter: none; }
+  [data-reveal], .hero-stagger { opacity: 1 !important; transform: none !important; filter: none !important; }
 }
 
 

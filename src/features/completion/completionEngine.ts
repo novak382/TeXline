@@ -3,6 +3,9 @@ import { EditorView, Decoration, DecorationSet } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { bridge } from '../../bridge/nativeBridge';
 import { isEnUi, L } from '../../ui/i18n';
+import {
+  ExtractedMacroSignature, buildMacroSnippet, extractMacroSignatures,
+} from '../../editor/macroExtractor';
 
 export type CompletionMode = 'off' | 'manual' | 'auto';
 export interface UserSnippet { prefix: string; body: string; description?: string; }
@@ -118,6 +121,164 @@ export function parseSnippetBody(body: string, selectedText: string): { text: st
 
 type ExtProvider = (line0: number, char0: number) => Promise<{ label: string; detail: string; insertText: string; kind: CompletionItem['kind'] }[]>;
 
+export interface CompletionUsageTracker {
+  counts: ReadonlyMap<string, number>;
+  recent: ReadonlyMap<string, number>;
+  seq: number;
+}
+
+const MAX_USAGE_ENTRIES = 512;
+const MAX_RECENT_ENTRIES = 256;
+
+function computeUsageBonus(tracker: CompletionUsageTracker | undefined, kind: CompletionItem['kind'], key: string): number {
+  if (!tracker) return 0;
+  const scoped = `${kind}:${key}`;
+  const count = tracker.counts.get(scoped) ?? tracker.counts.get(key) ?? 0;
+  const freqBonus = Math.min(12, count * 2);
+  const recSeq = tracker.recent.get(scoped);
+  if (recSeq === undefined || tracker.seq <= 0) return freqBonus;
+  const age = Math.max(0, tracker.seq - recSeq);
+  const recencyBonus = Math.max(4, 30 - Math.min(26, age * 1.5));
+  return freqBonus + recencyBonus;
+}
+
+export function rankLabelCandidates(
+  labels: readonly string[],
+  query: string,
+  refCommand = 'ref',
+  tracker?: CompletionUsageTracker,
+  limit = 24,
+): CompletionItem[] {
+  const q = query.toLowerCase();
+  const isEqRef = refCommand.toLowerCase() === 'eqref';
+  const scored: CompletionItem[] = [];
+
+  for (let i = 0; i < labels.length; i++) {
+    const key = labels[i];
+    const keyLow = key.toLowerCase();
+    if (q && !keyLow.includes(q)) continue;
+    let score = keyLow === q ? -100 : keyLow.startsWith(q) ? -40 : 0;
+    if (isEqRef && /^(?:eq|eqn)[:._-]/i.test(key)) score -= 15;
+    score -= computeUsageBonus(tracker, 'label', key);
+    score += key.length * 0.02;
+    scored.push({
+      label: key,
+      detail: L('标签', 'Label'),
+      insertText: key,
+      isSnippet: false,
+      kind: 'label',
+      sortKey: score,
+    });
+  }
+
+  scored.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
+  return scored.slice(0, limit);
+}
+
+export function rankCiteCandidates(
+  cites: readonly { key: string; title: string }[],
+  query: string,
+  tracker?: CompletionUsageTracker,
+  limit = 24,
+): CompletionItem[] {
+  const q = query.toLowerCase();
+  const scored: CompletionItem[] = [];
+
+  for (let i = 0; i < cites.length; i++) {
+    const c = cites[i];
+    const keyLow = c.key.toLowerCase();
+    const titleLow = c.title.toLowerCase();
+    const keyMatch = !q || keyLow.includes(q);
+    const titleMatch = !keyMatch && titleLow.includes(q);
+    if (!keyMatch && !titleMatch) continue;
+
+    let score = keyLow === q ? -100 : keyLow.startsWith(q) ? -40 : keyMatch ? -10 : 5;
+    score -= computeUsageBonus(tracker, 'cite', c.key);
+    score += c.key.length * 0.02;
+    scored.push({
+      label: c.key,
+      detail: c.title || L('文献', 'Citation'),
+      insertText: c.key,
+      isSnippet: false,
+      kind: 'cite',
+      sortKey: score,
+    });
+  }
+
+  scored.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
+  return scored.slice(0, limit);
+}
+
+export function rankCommandCandidates(
+  query: string,
+  projectMacros: readonly ExtractedMacroSignature[],
+  snippets: readonly UserSnippet[],
+  tracker?: CompletionUsageTracker,
+  limit = 18,
+): CompletionItem[] {
+  const qLow = query.toLowerCase();
+  const en = isEnUi();
+  const cands: CompletionItem[] = [];
+  const seenMacroCmds = new Set<string>();
+
+  for (const s of snippets) {
+    if (!s.prefix.startsWith('\\') || !s.prefix.toLowerCase().startsWith(qLow)) continue;
+    const exact = s.prefix === query;
+    const score = (exact ? -130 : -16) - computeUsageBonus(tracker, 'snippet', s.prefix) + s.prefix.length * 0.02;
+    cands.push({
+      label: s.prefix,
+      detail: s.description || L('片段', 'Snippet'),
+      insertText: s.body,
+      isSnippet: true,
+      kind: 'snippet',
+      sortKey: score,
+    });
+  }
+
+  for (const pm of projectMacros) {
+    if (!pm.cmd.toLowerCase().startsWith(qLow)) continue;
+    seenMacroCmds.add(pm.cmd);
+    const built = buildMacroSnippet(pm);
+    const exact = pm.cmd === query;
+    const arityBoost = pm.args > 0 ? -2 : 0;
+    const score = (exact ? -120 : -12) + arityBoost - computeUsageBonus(tracker, 'macro', pm.cmd) + pm.cmd.length * 0.02;
+    const detail = pm.body
+      ? pm.body
+      : pm.kind === 'operator'
+        ? L('数学算子', 'Math operator')
+        : L('项目宏', 'Macro');
+    cands.push({
+      label: built.label,
+      detail,
+      insertText: built.insertText,
+      isSnippet: built.isSnippet,
+      kind: 'macro',
+      sortKey: score,
+    });
+  }
+
+  for (const b of BUILTIN_COMMANDS) {
+    if (seenMacroCmds.has(b.cmd) || !b.cmd.toLowerCase().startsWith(qLow)) continue;
+    const exact = b.cmd === query;
+    const score =
+      (exact ? -100 : 10) -
+      computeUsageBonus(tracker, 'command', b.cmd) +
+      (b.snippet ? -1 : 0) +
+      b.cmd.length * 0.05;
+    cands.push({
+      label: b.snippet ? `${b.cmd}…` : b.cmd,
+      detail: en ? b.detailEn : b.detailZh,
+      insertText: b.snippet || b.cmd,
+      isSnippet: Boolean(b.snippet),
+      kind: 'command',
+      sortKey: score,
+    });
+  }
+
+  cands.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
+  return cands.slice(0, limit);
+}
+
 export class CompletionController {
   private mode: CompletionMode = 'off';
   private popupEl: HTMLDivElement | null = null;
@@ -131,7 +292,9 @@ export class CompletionController {
   private userSnippets: UserSnippet[] = [];
   private packSnippets: UserSnippet[] = [];
   private usageCounts = new Map<string, number>();
-  private projectMacros: { cmd: string; args: number }[] = [];
+  private recentUsed = new Map<string, number>();
+  private recentSeq = 0;
+  private projectMacros: ExtractedMacroSignature[] = [];
   private projectEnvs: string[] = [];
   private projectLabels: string[] = [];
   private projectCites: { key: string; title: string }[] = [];
@@ -205,15 +368,60 @@ export class CompletionController {
     else if (!this.snippetsLoaded) { this.loadSnippets().catch(() => {}); }
   }
 
+  recordRecentUsage(kind: CompletionItem['kind'], key: string): void {
+    const cleanKey = key.trim();
+    if (!cleanKey) return;
+    const scoped = `${kind}:${cleanKey}`;
+    const nextCount = (this.usageCounts.get(scoped) || 0) + 1;
+    if (this.usageCounts.has(scoped)) this.usageCounts.delete(scoped);
+    this.usageCounts.set(scoped, nextCount);
+    while (this.usageCounts.size > MAX_USAGE_ENTRIES) {
+      const oldest = this.usageCounts.keys().next().value;
+      if (oldest === undefined) break;
+      this.usageCounts.delete(oldest);
+    }
+    if (this.recentUsed.has(scoped)) this.recentUsed.delete(scoped);
+    this.recentUsed.set(scoped, ++this.recentSeq);
+    while (this.recentUsed.size > MAX_RECENT_ENTRIES) {
+      const oldest = this.recentUsed.keys().next().value;
+      if (oldest === undefined) break;
+      this.recentUsed.delete(oldest);
+    }
+  }
+
+  private getUsageTracker(): CompletionUsageTracker {
+    return { counts: this.usageCounts, recent: this.recentUsed, seq: this.recentSeq };
+  }
+
   scanDocumentSymbols(docText: string, bibTexts: string[] = []): void {
-    const macroMap = new Map<string, number>();
-    for (const m of docText.matchAll(/\\(?:re)?newcommand\*?\{(\\[a-zA-Z@]+)\}(?:\[(\d+)\])?/g)) macroMap.set(m[1], m[2] ? parseInt(m[2], 10) : 0);
-    for (const m of docText.matchAll(/\\DeclareMathOperator\*?\{(\\[a-zA-Z@]+)\}/g)) if (!macroMap.has(m[1])) macroMap.set(m[1], 0);
-    this.projectMacros = Array.from(macroMap, ([cmd, args]) => ({ cmd, args }));
+    this.projectMacros = extractMacroSignatures(docText);
     const envSet = new Set<string>(BUILTIN_ENVS);
-    for (const m of docText.matchAll(/\\(?:newenvironment|newtheorem)\*?\{([a-zA-Z0-9_*]+)\}/g)) envSet.add(m[1]);
+    if (docText.includes('\\newenvironment') || docText.includes('\\newtheorem')) {
+      for (const m of docText.matchAll(/\\(?:newenvironment|newtheorem)\*?\{([a-zA-Z0-9_*]+)\}/g)) envSet.add(m[1]);
+    }
     this.projectEnvs = Array.from(envSet);
-    this.projectLabels = Array.from(new Set(Array.from(docText.matchAll(/\\label\{([^}]+)\}/g), (m) => m[1])));
+
+    const labelSet = new Set<string>();
+    if (docText.includes('\\label{')) {
+      const labelRe = /\\label\{([^}]+)\}/g;
+      let lm: RegExpExecArray | null;
+      while ((lm = labelRe.exec(docText)) !== null) {
+        const lineStart = docText.lastIndexOf('\n', lm.index - 1) + 1;
+        let commented = false;
+        for (let i = lineStart; i < lm.index; i++) {
+          if (docText.charCodeAt(i) === 37 /* % */) {
+            let bs = 0; for (let j = i - 1; j >= lineStart && docText.charCodeAt(j) === 92; j--) bs++;
+            if ((bs & 1) === 0) { commented = true; break; }
+          }
+        }
+        if (!commented) {
+          const key = lm[1].trim();
+          if (key) labelSet.add(key);
+        }
+      }
+    }
+    this.projectLabels = Array.from(labelSet);
+
     const cites: { key: string; title: string }[] = [], seen = new Set<string>();
     for (const bt of bibTexts) {
       for (const m of bt.matchAll(/@[a-zA-Z]+\s*\{\s*([^,\s]+)\s*,([\s\S]*?)(?=\n@|$)/g)) {
@@ -222,7 +430,9 @@ export class CompletionController {
         cites.push({ key, title: tm ? tm[1].replace(/[{}]/g, '').trim() : '' });
       }
     }
-    for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) if (!seen.has(m[1])) { seen.add(m[1]); cites.push({ key: m[1], title: 'bibitem' }); }
+    if (docText.includes('\\bibitem')) {
+      for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) if (!seen.has(m[1])) { seen.add(m[1]); cites.push({ key: m[1], title: 'bibitem' }); }
+    }
     this.projectCites = cites;
   }
 
@@ -274,40 +484,43 @@ export class CompletionController {
     }
     const pos = sel.head, line = state.doc.lineAt(pos), before = line.text.slice(0, pos - line.from);
 
-    const refM = /\\(?:eq|page|auto|[cC])?ref\{([^{}\s]*)$/.exec(before);
+    const refM = /\\((?:eq|page|auto|[cC])?ref)\*?\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
     if (refM) {
-      const q = refM[1].toLowerCase();
-      this.presentCandidates(pos - refM[1].length, pos, this.projectLabels.filter((l) => l.toLowerCase().includes(q)).slice(0, 24)
-        .map((l): CompletionItem => ({ label: l, detail: L('标签', 'Label'), insertText: l, isSnippet: false, kind: 'label', sortKey: l.toLowerCase().startsWith(q) ? 0 : 1 })));
+      const ranked = rankLabelCandidates(this.projectLabels, refM[2], refM[1], this.getUsageTracker(), 24);
+      this.presentCandidates(pos - refM[2].length, pos, ranked);
       return;
     }
     const citeM = /\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
     if (citeM) {
-      const q = citeM[1].toLowerCase();
-      this.presentCandidates(pos - citeM[1].length, pos, this.projectCites.filter((c) => c.key.toLowerCase().includes(q) || c.title.toLowerCase().includes(q)).slice(0, 24)
-        .map((c): CompletionItem => ({ label: c.key, detail: c.title || L('文献', 'Citation'), insertText: c.key, isSnippet: false, kind: 'cite', sortKey: c.key.toLowerCase().startsWith(q) ? 0 : 1 })));
+      const ranked = rankCiteCandidates(this.projectCites, citeM[1], this.getUsageTracker(), 24);
+      this.presentCandidates(pos - citeM[1].length, pos, ranked);
       return;
     }
     const envM = /\\(?:begin|end)\{([a-zA-Z0-9_*]*)$/.exec(before);
     if (envM) {
       const q = envM[1].toLowerCase(), isBegin = before.slice(0, before.length - envM[1].length).endsWith('\\begin{');
       const closeBrace = state.doc.sliceString(pos, pos + 1) === '}';
-      this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, this.projectEnvs.filter((e) => e.toLowerCase().startsWith(q)).slice(0, 20)
-        .map((e): CompletionItem => ({ label: e, detail: L('环境', 'Environment'), insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`, isSnippet: true, kind: 'env', sortKey: e === q ? 0 : 1 })));
+      const tracker = this.getUsageTracker();
+      const envCands = this.projectEnvs
+        .filter((e) => e.toLowerCase().startsWith(q))
+        .map((e): CompletionItem => ({
+          label: e,
+          detail: L('环境', 'Environment'),
+          insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`,
+          isSnippet: true,
+          kind: 'env',
+          sortKey: (e === q ? -100 : 0) - computeUsageBonus(tracker, 'env', e) + e.length * 0.02,
+        }))
+        .sort((a, b) => a.sortKey - b.sortKey)
+        .slice(0, 20);
+      this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, envCands);
       return;
     }
     const cmdM = /(\\[a-zA-Z@*]*)$/.exec(before);
     if (cmdM && (manual || cmdM[1].length >= 2)) {
-      const q = cmdM[1], qLow = q.toLowerCase(), cands: CompletionItem[] = [];
-      const en = isEnUi();
-      for (const s of this.getEffectiveSnippets()) if (s.prefix.startsWith('\\') && s.prefix.toLowerCase().startsWith(qLow))
-        cands.push({ label: s.prefix, detail: s.description || L('片段', 'Snippet'), insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? -10 : 0 });
-      for (const pm of this.projectMacros) if (pm.cmd.toLowerCase().startsWith(qLow))
-        cands.push({ label: pm.args > 0 ? `${pm.cmd}{…}` : pm.cmd, detail: L('项目宏', 'Macro'), insertText: pm.args > 0 ? pm.cmd + Array.from({ length: pm.args }, (_, i) => `{\${${i + 1}}}`).join('') + '$0' : pm.cmd, isSnippet: pm.args > 0, kind: 'macro', sortKey: pm.cmd === q ? -5 : pm.args > 0 ? 1 : 2 });
-      for (const b of BUILTIN_COMMANDS) if (b.cmd.toLowerCase().startsWith(qLow))
-        cands.push({ label: b.snippet ? `${b.cmd}…` : b.cmd, detail: en ? b.detailEn : b.detailZh, insertText: b.snippet || b.cmd, isSnippet: Boolean(b.snippet), kind: 'command', sortKey: (b.cmd === q ? -20 : 10) - Math.min(8, this.usageCounts.get(b.cmd) || 0) + (b.snippet ? -1 : 0) + b.cmd.length * 0.05 });
-      cands.sort((a, b) => a.sortKey - b.sortKey);
-      this.presentCandidates(pos - q.length, pos, cands.slice(0, 18));
+      const q = cmdM[1], qLow = q.toLowerCase();
+      const cands = rankCommandCandidates(q, this.projectMacros, this.getEffectiveSnippets(), this.getUsageTracker(), 18);
+      this.presentCandidates(pos - q.length, pos, cands);
       this.mergeExternalCandidates(pos - q.length, pos, qLow, line.number - 1, pos - line.from);
       return;
     }
@@ -354,11 +567,17 @@ export class CompletionController {
 
   private renderPopup(): void {
     const pop = this.ensurePopup();
-    pop.innerHTML = '';
+    pop.textContent = '';
     this.items.forEach((it, idx) => {
       const btn = document.createElement('button');
       btn.className = `completion-row${idx === this.selectedIdx ? ' selected' : ''}`;
-      btn.innerHTML = `<span class="completion-label">${it.label.replace(/</g, '&lt;')}</span><span class="completion-detail">${it.detail.replace(/</g, '&lt;')}</span>`;
+      const lbl = document.createElement('span');
+      lbl.className = 'completion-label';
+      lbl.textContent = it.label;
+      const det = document.createElement('span');
+      det.className = 'completion-detail';
+      det.textContent = it.detail;
+      btn.append(lbl, det);
       btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); this.selectedIdx = idx; this.acceptSelected(); });
       pop.appendChild(btn);
     });
@@ -366,8 +585,10 @@ export class CompletionController {
 
   public acceptSelected(): void {
     const item = this.items[this.selectedIdx]; this.closePopup(); if (!item) return;
-    const k = item.label.replace(/…$/, '');
-    this.usageCounts.set(k, (this.usageCounts.get(k) || 0) + 1);
+    const baseKey = item.kind === 'macro' || item.kind === 'command'
+      ? (item.label.match(/^\\[a-zA-Z@*]+/)?.[0] || item.label.replace(/…$/, ''))
+      : item.label;
+    this.recordRecentUsage(item.kind, baseKey);
     const selText = item.usesSelection ? this.view.state.sliceDoc(this.replaceFrom, this.replaceTo) : '';
     if (!item.isSnippet) {
       this.view.dispatch({ changes: { from: this.replaceFrom, to: this.replaceTo, insert: item.insertText }, selection: EditorSelection.cursor(this.replaceFrom + item.insertText.length), annotations: [Transaction.userEvent.of('input.complete'), isolateHistory.of('full')] });

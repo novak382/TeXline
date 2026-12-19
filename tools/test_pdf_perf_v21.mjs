@@ -123,6 +123,10 @@ class FakeElement {
   setAttribute(k, v) { this.attributes.set(k, String(v)); }
   getAttribute(k) { return this.attributes.get(k) ?? null; }
 
+  append(...nodes) {
+    for (const n of nodes) this.appendChild(n);
+  }
+
   appendChild(child) {
     if (child && child._isFragment) {
       for (const c of [...child.children]) this.appendChild(c);
@@ -349,6 +353,13 @@ function createFakeEnvironment() {
     removeEventListener(type, fn) {
       winListeners.get(type)?.delete(fn);
     },
+    winListeners,
+    dispatchEvent(ev) {
+      const set = winListeners.get(ev.type);
+      if (!set) return true;
+      for (const fn of [...set]) fn(ev);
+      return !ev.defaultPrevented;
+    },
     _flushRaf() {
       const entries = [...rafQueue.entries()];
       rafQueue.clear();
@@ -469,10 +480,18 @@ async function testOpticalWorkerAndStage() {
   });
   assert.equal(badReq.response.type, 'onionError');
 
-  // Backward-compatible analyzeRgbaDiff check
+  // Backward-compatible analyzeRgbaDiff check + NaN option guards (#68)
   const diffReport = analyzeRgbaDiff(oldData, newData, w, h, { minChangedPixelsPerRow: 2 });
   assert.equal(diffReport.hasChanges, true);
   assert.ok(diffReport.changedBands.length >= 1);
+
+  const identicalNanDiff = analyzeRgbaDiff(oldData, oldData, w, h, { lumaThreshold: Number.NaN, minChangedPixelsPerRow: Number.NaN, mergeGapRows: Number.NaN });
+  assert.equal(identicalNanDiff.hasChanges, false, 'Identical images with NaN lumaThreshold must report hasChanges=false');
+  assert.equal(identicalNanDiff.changedRatio, 0);
+
+  const onionDefault = buildOnionDiffRgba(oldData, newData, w, h, { nightMode: false });
+  const onionNan = buildOnionDiffRgba(oldData, newData, w, h, { nightMode: false, lumaThreshold: Number.NaN });
+  assert.deepEqual(onionNan, onionDefault, 'NaN lumaThreshold in paintOnion must safely fall back to default 24');
 
   // 1b. Async Web Worker flow: transferable buffers, immediate mount, stale-generation drop, destroy terminate
   const { win, doc } = createFakeEnvironment();
@@ -574,6 +593,12 @@ async function testOpticalWorkerAndStage() {
   const syncOverlay = wrap1.querySelector('.pdf-onion-overlay');
   assert.ok(syncOverlay, 'Sync fallback must mount onion overlay immediately');
   assert.deepEqual(syncOverlay._pixels, buildOnionDiffRgba(oldData, newData, w, h, { nightMode: false }));
+  // setSplitRatio(NaN) must not poison splitRatio (#68)
+  syncStage.setSplitRatio(0.62);
+  assert.equal(syncStage.getSplitRatio(), 0.62);
+  syncStage.setSplitRatio(Number.NaN);
+  syncStage.setSplitRatio(Number.POSITIVE_INFINITY);
+  assert.equal(syncStage.getSplitRatio(), 0.62, 'Non-finite setSplitRatio must be ignored');
   syncStage.destroy();
 
   // 1d. Automatic synchronous fallback on asynchronous Worker error (e.g., WKWebView scheme/CSP failure)
@@ -1144,9 +1169,11 @@ async function testPdfViewerLifecycle() {
   win._flushTimers(); // commits Stage 2 -> arms 480ms HUD fade timer
   assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), true);
   assert.deepEqual(win._pendingTimers(), [{ ms: viewerMod.PDF_ZOOM_HUD_FADE_MS }]);
-  viewer.clear('Empty');
+  viewer.clear('<img src=x onerror=alert(1)>');
   assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), false, 'clear() must hide HUD immediately');
   assert.equal(win._pendingTimerCount(), 0, 'clear() must cancel pending HUD fade timer');
+  assert.equal(scrollEl.querySelector('img'), null, 'clear(emptyMessage) must escape HTML via textContent (no raw img injection)');
+  assert.equal(scrollEl.querySelector('.pdf-empty')?.children[0]?.textContent, '<img src=x onerror=alert(1)>');
 
   // Re-load once to test destroy() cleanup with active HUD + zoom + scroll rAF
   await viewer.loadPdf('/tmp/paper_c.pdf');
@@ -1169,27 +1196,301 @@ async function testPdfViewerLifecycle() {
 }
 
 // ---------------------------------------------------------------------------
+// Test 5: Wave 3 Smart Multi-Cite Merging & Candidate Snippet Preview
+// ---------------------------------------------------------------------------
+async function testWave3PointToCite() {
+  const citeMod = await loadTsModule('src/pdf/pointToCite.ts');
+  const uiMod = await loadTsModule('src/pdf/pointToCiteUi.ts');
+  const {
+    buildCiteInsertion,
+    applyCiteInsertionToText,
+    resolveLabelsAtSourceLine,
+    parseAuxLabels,
+    sanitizePreviewSnippet,
+  } = citeMod;
+
+  const applyAt = (docWithPipe, key, kind = 'other', hasCleveref = false) => {
+    const pos = docWithPipe.indexOf('|');
+    assert.ok(pos >= 0, 'Test helper expects | cursor marker');
+    const text = docWithPipe.slice(0, pos) + docWithPipe.slice(pos + 1);
+    const ins = buildCiteInsertion({
+      key,
+      kind,
+      hasCleveref,
+      textBeforeCursor: text.slice(0, pos),
+      textAfterCursor: text.slice(pos),
+    });
+    const next = applyCiteInsertionToText(text, pos, ins);
+    return {
+      ins,
+      result: next.text.slice(0, next.cursorPos) + '|' + next.text.slice(next.cursorPos),
+    };
+  };
+
+  // Multi-cite adjacent & interior merging
+  {
+    const r1 = applyAt('See \\cite{a}|', 'b');
+    assert.equal(r1.result, 'See \\cite{a, b}|');
+    assert.equal(r1.ins.merged, true);
+    assert.equal(r1.ins.duplicate, false);
+
+    const r2 = applyAt(r1.result, 'c');
+    assert.equal(r2.result, 'See \\cite{a, b, c}|');
+
+    const dup = applyAt(r2.result, 'b');
+    assert.equal(dup.ins.duplicate, true);
+    assert.equal(dup.result, 'See \\cite{a, b, c}|');
+  }
+
+  // natbib \citep with optional bracket argument
+  assert.equal(applyAt('By \\citep[Thm.~1]{smith2024}|', 'jones2025').result, 'By \\citep[Thm.~1]{smith2024, jones2025}|');
+
+  // Preserve compact comma style if already used inside \cite
+  assert.equal(applyAt('\\cite{a,b}|', 'c').result, '\\cite{a,b,c}|');
+
+  // Interior cursor positions inside \cite{...}
+  assert.equal(applyAt('\\cite{a|}', 'b').result, '\\cite{a, b|}');
+  assert.equal(applyAt('\\cite{|a}', 'b').result, '\\cite{b, |a}');
+  assert.equal(applyAt('\\cite{smi|th2024}', 'jones2025').result, '\\cite{smith2024, jones2025|}');
+  assert.equal(applyAt('\\cite{a|, b}', 'b').ins.duplicate, true);
+  assert.equal(applyAt('\\cite{|}', 'a').result, '\\cite{a|}');
+
+  // cleveref \cref merges with compact `,` (no spaces) and blocks duplicates
+  {
+    const c1 = applyAt('By \\cref{thm:1}|', 'thm:2', 'theorem', true);
+    assert.equal(c1.result, 'By \\cref{thm:1,thm:2}|');
+    assert.equal(c1.ins.merged, true);
+    assert.equal(applyAt('By \\cref{thm:1|}', 'thm:2', 'theorem', true).result, 'By \\cref{thm:1,thm:2|}');
+    assert.equal(applyAt(c1.result, 'thm:1', 'theorem', true).ins.duplicate, true);
+  }
+
+  // amsmath \eqref stays properly paired `\eqref{a}, \eqref{b}` (never `\eqref{a, b}`)
+  {
+    const e1 = applyAt('From \\eqref{eq:1}|', 'eq:2', 'equation');
+    assert.equal(e1.result, 'From \\eqref{eq:1}, \\eqref{eq:2}|');
+    assert.equal(e1.ins.merged, true);
+    assert.equal(applyAt(e1.result, 'eq:1', 'equation').ins.duplicate, true);
+    assert.equal(applyAt('From \\eqref{eq:1|}', 'eq:2', 'equation').result, 'From \\eqref{eq:1}, \\eqref{eq:2}|');
+    assert.equal(applyAt('From \\eqref{eq:1}, \\eqref{eq:2|}', 'eq:1', 'equation').ins.duplicate, true);
+    assert.equal(applyAt('From \\eqref{|}', 'eq:1', 'equation').result, 'From \\eqref{eq:1|}');
+    assert.equal(applyAt('From \\eqref{eq:1}|', 'thm:1', 'theorem', true).result, 'From \\eqref{eq:1}, \\cref{thm:1}|');
+  }
+
+  // Escaped double backslash before cite is NOT a LaTeX command
+  {
+    const esc = applyAt('\\\\cite{a}|', 'eq:1', 'equation');
+    assert.equal(esc.ins.merged, false);
+    assert.equal(esc.result, '\\\\cite{a}\\eqref{eq:1}|');
+  }
+
+  // Candidate preview snippet extraction on multi-row align, theorem, figure, section
+  const sampleTex = [
+    '\\section{Spectral Estimates}\\label{sec:spec}',
+    '\\begin{theorem}[Spectral Gap]\\label{thm:gap}',
+    'Every regular graph satisfies $\\lambda_2 \\le 2\\sqrt{d-1}$.',
+    '\\end{theorem}',
+    '\\begin{align}',
+    '\\det(I - uA + u^2(D-I)) &= (1 - u^2)^{m-n} \\label{eq:ihara} \\\\',
+    '\\mathrm{Tr}(A^k) &= \\sum_{i=1}^n \\lambda_i^k \\label{eq:trace}',
+    '\\end{align}',
+    '\\begin{figure}[htbp]',
+    '\\caption{Phase portrait of eigenvalues}',
+    '\\label{fig:phase}',
+    '\\end{figure}',
+  ].join('\n');
+
+  const auxMap = parseAuxLabels([
+    '\\newlabel{sec:spec}{{1}{1}{Spectral Estimates}{section.1}{}}',
+    '\\newlabel{thm:gap}{{1}{1}{Spectral Gap}{theorem.1}{}}',
+    '\\newlabel{eq:ihara}{{1}{1}{}{equation.1}{}}',
+    '\\newlabel{eq:trace}{{2}{1}{}{equation.2}{}}',
+    '\\newlabel{fig:phase}{{1}{1}{Phase portrait of eigenvalues}{figure.1}{}}',
+  ]);
+
+  // Clicking on \begin{align} line (line 5) yields both equation candidates with distinct snippets!
+  const alignCands = resolveLabelsAtSourceLine({ sourceText: sampleTex, filePath: 'main.tex', lineNumber: 5, auxMap });
+  assert.equal(alignCands.length, 2);
+  assert.ok(alignCands[0].previewText?.includes('\\det(I - uA'), `Expected eq:ihara snippet, got: ${alignCands[0].previewText}`);
+  assert.ok(alignCands[1].previewText?.includes('\\mathrm{Tr}(A^k)'), `Expected eq:trace snippet, got: ${alignCands[1].previewText}`);
+
+  const thmCands = resolveLabelsAtSourceLine({ sourceText: sampleTex, filePath: 'main.tex', lineNumber: 3, auxMap });
+  assert.equal(thmCands[0].previewText, 'Spectral Gap');
+
+  const figCands = resolveLabelsAtSourceLine({ sourceText: sampleTex, filePath: 'main.tex', lineNumber: 10, auxMap });
+  assert.equal(figCands[0].previewText, 'Phase portrait of eigenvalues');
+
+  const secCands = resolveLabelsAtSourceLine({ sourceText: sampleTex, filePath: 'main.tex', lineNumber: 1, auxMap });
+  assert.equal(secCands[0].previewText, 'Spectral Estimates');
+
+  assert.ok(sanitizePreviewSnippet('a'.repeat(80), 20).endsWith('…'));
+
+  // Candidate picker DOM renders .has-snippet + .pdf-cite-picker-snippet safely via textContent
+  const { win, doc } = createFakeEnvironment();
+  globalThis.window = win;
+  globalThis.document = doc;
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  let picked = null;
+  uiMod.showCiteCandidatePicker(host, 200, 200, alignCands, 'zh', (c) => { picked = c; });
+  const items = host.querySelectorAll('.pdf-cite-picker-item');
+  assert.equal(items.length, 2);
+  assert.equal(items[0].classList.contains('has-snippet'), true);
+  const snip0 = items[0].querySelector('.pdf-cite-picker-snippet');
+  assert.ok(snip0, 'Picker item must render .pdf-cite-picker-snippet');
+  assert.equal(snip0.dataset.kind, 'equation');
+  assert.equal(snip0.textContent, alignCands[0].previewText);
+  // Press '2' to pick second candidate cleanly
+  win.dispatchEvent({ type: 'keydown', key: '2', preventDefault() {}, stopPropagation() {} });
+  assert.equal(picked?.key, 'eq:trace');
+  assert.equal(host.querySelector('.pdf-cite-picker'), null, 'Picker must close after selection');
+}
+
+// ---------------------------------------------------------------------------
+// Test 6: Wave 3 PDF Link Hover Preview (140ms intent, Esc dismiss, Pin to sidebar)
+// ---------------------------------------------------------------------------
+async function testWave3LinkPreview() {
+  const lpMod = await loadTsModule('src/pdf/pdfLinkPreview.ts');
+  assert.equal(lpMod.PDF_LINK_HOVER_INTENT_MS, 140);
+
+  const { win, doc } = createFakeEnvironment();
+  globalThis.window = win;
+  globalThis.document = doc;
+
+  const host = doc.createElement('div');
+  host.classList.add('emb-pdf-stage');
+  doc.body.appendChild(host);
+
+  const anchor = doc.createElement('a');
+  anchor._rect = { left: 160, top: 240, right: 200, bottom: 256, width: 40, height: 16 };
+  host.appendChild(anchor);
+
+  const fakeDoc = {
+    numPages: 3,
+    async getDestination(name) {
+      return name === 'equation.1' ? [0, { name: 'XYZ' }, 72, 600, null] : null;
+    },
+    async getPageIndex() { return 0; },
+  };
+  const fakePage = {
+    getViewport({ scale }) { return { width: 300 * scale, height: 400 * scale }; },
+    render({ canvas }) {
+      // Paint dark ink band near anchor y so content-aware crop succeeds
+      const w = canvas.width, h = canvas.height;
+      const px = new Uint8ClampedArray(w * h * 4).fill(255);
+      for (let y = 10; y < Math.min(h - 4, 48); y++) {
+        for (let x = 20; x < Math.min(w - 20, 220); x++) {
+          const i = (y * w + x) * 4;
+          px[i] = 20; px[i + 1] = 20; px[i + 2] = 20; px[i + 3] = 255;
+        }
+      }
+      canvas._pixels = px;
+      return { promise: Promise.resolve(), cancel() {} };
+    },
+  };
+
+  let pinnedReq = null;
+  let jumpedDest = null;
+  const pop = new lpMod.PdfLinkHoverPopover(host, {
+    getLang: () => 'zh',
+    getDoc: () => fakeDoc,
+    getPage: async () => fakePage,
+    getScale: () => 1.0,
+    onJumpDest: (d) => { jumpedDest = d; },
+    onPinDest: (req) => { pinnedReq = req; },
+  });
+
+  // 140ms hover-intent delay + cancel on early leave
+  pop.scheduleShow(anchor, 'equation.1');
+  assert.deepEqual(win._pendingTimers(), [{ ms: 140 }], 'Hover preview must use 140ms intent delay');
+  pop.scheduleHide();
+  // Hover timer cleared; hide timer armed (150ms), popover still hidden
+  assert.equal(pop.isVisible(), false);
+
+  // Trigger show and verify Esc dismisses immediately and swallows Esc
+  const shown = await pop.showForDest(anchor, 'equation.1');
+  assert.equal(shown, true);
+  assert.equal(pop.isVisible(), true);
+  const pinBtn = host.querySelector('.pdf-lp-pin');
+  assert.ok(pinBtn && !pinBtn.hidden, 'Pin button must be visible when onPinDest is wired');
+  assert.equal(pinBtn.textContent, '固定');
+
+  let escPrevented = false, escStopped = false;
+  win.dispatchEvent({
+    type: 'keydown', key: 'Escape',
+    preventDefault() { escPrevented = true; },
+    stopPropagation() { escStopped = true; },
+  });
+  assert.equal(pop.isVisible(), false, 'Esc must dismiss visible link preview immediately');
+  assert.equal(escPrevented, true);
+  assert.equal(escStopped, true);
+
+  // Show again and click Pin to sidebar
+  await pop.showForDest(anchor, 'equation.1');
+  assert.equal(pop.isVisible(), true);
+  pinBtn.onclick();
+  assert.equal(pop.isVisible(), false, 'Pinning must close hover preview');
+  assert.ok(pinnedReq, 'Clicking Pin must invoke onPinDest');
+  assert.equal(pinnedReq.dest.pageNum, 1);
+  assert.equal(pinnedReq.dest.kind, 'equation');
+  assert.ok(pinnedReq.previewWidth > 0 && pinnedReq.previewHeight > 0);
+  assert.equal(jumpedDest, null);
+
+  // Popover without onPinDest must keep .pdf-lp-pin hidden
+  const hostNoPin = doc.createElement('div');
+  doc.body.appendChild(hostNoPin);
+  const popNoPin = new lpMod.PdfLinkHoverPopover(hostNoPin, {
+    getLang: () => 'en',
+    getDoc: () => fakeDoc,
+    getPage: async () => fakePage,
+    getScale: () => 1.0,
+    onJumpDest: () => {},
+  });
+  await popNoPin.showForDest(anchor, 'equation.1');
+  assert.equal(hostNoPin.querySelector('.pdf-lp-pin').hidden, true, 'Pin button must hide when onPinDest is omitted');
+
+  // destroy() removes keydown listeners cleanly
+  const listenersBefore = win.winListeners.get('keydown')?.size || 0;
+  pop.destroy();
+  popNoPin.destroy();
+  const listenersAfter = win.winListeners.get('keydown')?.size || 0;
+  assert.equal(listenersAfter, Math.max(0, listenersBefore - 2), 'destroy() must remove window keydown listeners');
+}
+
+// ---------------------------------------------------------------------------
 // Test 4: Static Hard Invariants Check
 // ---------------------------------------------------------------------------
 function testHardInvariants() {
   const viewerSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pdfViewer.ts'), 'utf8');
   const stageSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pdfOpticalStage.ts'), 'utf8');
   const workerSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/opticalDiffWorker.ts'), 'utf8');
+  const citeSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pointToCite.ts'), 'utf8');
+  const citeUiSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pointToCiteUi.ts'), 'utf8');
+  const linkSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pdfLinkPreview.ts'), 'utf8');
 
   assert.ok(viewerSrc.includes('useSystemFonts: false'), 'Must preserve useSystemFonts: false');
   assert.ok(viewerSrc.includes('MAX_HYDRATED_PAGES = getMaxHydratedPdfPages()'), 'Must preserve MAX_HYDRATED_PAGES');
   assert.ok(viewerSrc.includes("new Worker(new URL('./opticalDiffWorker.ts', import.meta.url), { type: 'module' })") ||
             stageSrc.includes("new Worker(new URL('./opticalDiffWorker.ts', import.meta.url), { type: 'module' })"),
             'Must instantiate module Web Worker via import.meta.url');
-  assert.ok(!viewerSrc.includes('。') && !stageSrc.includes('。') && !workerSrc.includes('。'),
-            'Zero Chinese periods allowed in owned source files');
+  for (const [name, src] of [
+    ['pdfViewer.ts', viewerSrc],
+    ['pdfOpticalStage.ts', stageSrc],
+    ['opticalDiffWorker.ts', workerSrc],
+    ['pointToCite.ts', citeSrc],
+    ['pointToCiteUi.ts', citeUiSrc],
+    ['pdfLinkPreview.ts', linkSrc],
+  ]) {
+    assert.ok(!src.includes('。'), `Zero Chinese periods allowed in ${name}`);
+  }
 }
 
 async function main() {
   await testOpticalWorkerAndStage();
   await testPdfViewerLifecycle();
+  await testWave3PointToCite();
+  await testWave3LinkPreview();
   testHardInvariants();
-  console.log('PASS test_pdf_perf_v21: worker onion parity + transferables + stale-drop + sync fallback + 2-stage cursor-anchored zoom + zoom HUD (480ms) + predictive pre-hydration + 6.5M pixel cap + rAF scroll coalescing + destroy cleanup');
+  console.log('PASS test_pdf_perf_v21: worker onion parity + 2-stage zoom + HUD(480ms) + predictive hydration + 6.5M cap + multi-cite merge + picker snippets + link preview (140ms/Esc/pin)');
 }
 
 main().catch((err) => {

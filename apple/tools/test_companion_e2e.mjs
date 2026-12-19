@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { createCompanionServer } from '../companion/server.mjs';
+import { createCompanionServer, mapCompilePhase, parseLatexmkPhaseLine } from '../companion/server.mjs';
 
 let passed = 0;
 function check(name, fn) {
@@ -90,6 +90,29 @@ async function main() {
   console.log(info.port ? `Running Companion E2E against ${baseHttp}` : 'Companion protocol test using in-memory streams');
 
   try {
+    await check('v2.1 compile.phase mapping and latexmk inline phase parser match cross-platform schema', async () => {
+      assert.deepEqual(mapCompilePhase('tex1', 'xelatex', 1), {
+        compiling: true, phase: 'pass1', rawPhase: 'tex1', pass: 1, tool: 'xelatex', engine: 'xelatex',
+      });
+      assert.deepEqual(mapCompilePhase('bibtex', 'pdflatex', 1), {
+        compiling: true, phase: 'bib', rawPhase: 'bibtex', pass: 1, tool: 'bibtex', engine: 'pdflatex',
+      });
+      assert.deepEqual(mapCompilePhase('biber', 'xelatex', 1), {
+        compiling: true, phase: 'bib', rawPhase: 'biber', pass: 1, tool: 'biber', engine: 'xelatex',
+      });
+      assert.deepEqual(mapCompilePhase('tex2', 'pdflatex', 2), {
+        compiling: true, phase: 'pass2', rawPhase: 'tex2', pass: 2, tool: 'pdflatex', engine: 'pdflatex',
+      });
+      assert.deepEqual(mapCompilePhase('sync', 'pdflatex', 3), {
+        compiling: true, phase: 'sync', rawPhase: 'sync', pass: 3, tool: 'synctex', engine: 'pdflatex',
+      });
+      assert.deepEqual(parseLatexmkPhaseLine("Run number 2 of rule 'pdflatex'"), { rawPhase: 'tex2', pass: 2, bibTool: '' });
+      assert.deepEqual(parseLatexmkPhaseLine("Run number 3 of rule 'xelatex'"), { rawPhase: 'tex3', pass: 3, bibTool: '' });
+      assert.deepEqual(parseLatexmkPhaseLine("Running 'biber paper'"), { rawPhase: 'biber', pass: 1, bibTool: 'biber' });
+      assert.deepEqual(parseLatexmkPhaseLine("Running 'bibtex paper'"), { rawPhase: 'bibtex', pass: 1, bibTool: 'bibtex' });
+      assert.equal(parseLatexmkPhaseLine('Output written on paper.pdf (1 page).'), null);
+    });
+
     await check('Health endpoint returns 200 OK', async () => {
       const r = await fetch(`${baseHttp}/api/health`);
       assert.equal(r.status, 200);
@@ -282,8 +305,15 @@ async function main() {
           assert.ok(res.pdfPath && fs.existsSync(res.pdfPath));
           assert.equal(res.started, true);
           assert.ok(res.passes >= 1);
-          assert.ok(client.events.some(e => e.event === 'compile.state' && e.data.compiling === true));
+          assert.ok(client.events.some(e => e.event === 'compile.state' && e.data.compiling === true && e.data.stage === 'pass1'));
           assert.equal(client.events.filter(e => e.event === 'compile.state').at(-1).data.compiling, false);
+          const phases = client.events.filter(e => e.event === 'compile.phase').map(e => e.data.phase);
+          assert.ok(phases.includes('pass1'), `missing pass1 compile.phase: ${JSON.stringify(phases)}`);
+          assert.ok(phases.includes('sync'), `missing sync compile.phase: ${JSON.stringify(phases)}`);
+          assert.ok(client.events.some(e => e.event === 'tex.auxUpdated' && Array.isArray(e.data.auxTexts) && e.data.auxTexts.join('\n').includes('\\newlabel{eq:ihara}')), 'missing tex.auxUpdated event after compile');
+          const lastIdleIdx = client.events.findLastIndex(e => e.event === 'compile.state' && e.data.compiling === false);
+          const lastDoneIdx = client.events.findLastIndex(e => e.event === 'compile.done');
+          assert.ok(lastIdleIdx >= 0 && lastDoneIdx > lastIdleIdx, 'compile.state(false) should precede compile.done');
           assert.equal((await client.call('file.read', { path: texPath })).existingPdf, res.pdfPath);
           assert.ok(client.events.some((e) => e.event === 'compile.done'));
           compiledPdf = res.pdfPath;
@@ -302,10 +332,13 @@ async function main() {
             assert.ok(repeated.ok);
             for(let i=0;i<40 && !screen.events.some(e=>e.event==='pdf.externalChanged');i++) await new Promise(r=>setTimeout(r,80));
             assert.ok(screen.events.some(e=>e.event==='pdf.externalChanged'));
+            assert.ok(screen.events.some(e=>e.event==='compile.phase' && e.data.phase==='pass1'));
+            assert.ok(screen.events.some(e=>e.event==='compile.state' && e.data.compiling===false));
+            assert.ok(!screen.events.some(e=>e.event==='tex.auxUpdated'));
             assert.ok(screen.events.filter(e=>e.event==='pdf.load' && e.data.pdfPath===compiledPdf).length>=2);
             assert.ok(client.events.some(e=>e.event==='editor.inverseSync' && e.data.line===6));
             assert.ok(!screen.events.some(e=>e.event==='compile.log'));
-            console.log('PASS separate screen, repeat compile refresh, filesystem events, forward and inverse routing');
+            console.log('PASS separate screen, repeat compile refresh, compile.phase, filesystem events, forward and inverse routing');
           } finally { screen.close(); }
         });
 
@@ -315,6 +348,21 @@ async function main() {
           const joined = aux.auxTexts.join('\n');
           assert.ok(joined.includes('\\newlabel{sec:gap}'), 'missing sec:gap in aux');
           assert.ok(joined.includes('\\newlabel{eq:ihara}'), 'missing eq:ihara in aux');
+        });
+
+        await check('External .aux update forwards tex.auxUpdated over companion watch stream without polling', async () => {
+          await client.call('file.watch', { path: texPath });
+          const start = client.events.length;
+          const directAux = path.join(tmpRoot, 'paper.aux');
+          fs.writeFileSync(directAux, '\\relax\n\\newlabel{eq:external}{{9}{1}}\n', 'utf8');
+          const gotAux = () => client.events.slice(start).some(
+            e => e.event === 'tex.auxUpdated' && Array.isArray(e.data.auxTexts) && e.data.auxTexts.join('\n').includes('\\newlabel{eq:external}')
+          );
+          for (let i = 0; i < 40 && !gotAux(); i++) await new Promise(r => setTimeout(r, 50));
+          assert.ok(gotAux(), 'missing tex.auxUpdated event on external .aux change');
+          assert.ok(!client.events.slice(start).some(e => e.event === 'file.externalChanged'), 'aux write should not emit file.externalChanged for .tex');
+          fs.rmSync(directAux, { force: true });
+          await client.call('file.watch', { path: '' });
         });
 
         if (texTools.synctex) {
@@ -419,6 +467,7 @@ async function main() {
             '\\documentclass{article}', '\\begin{document}', 'Example~\\cite{sample}.',
             '\\bibliographystyle{plain}', '\\bibliography{refs}', '\\end{document}', '',
           ].join('\n'));
+          const bibEventStart = client.events.length;
           const res = await client.call('tex.compile', { filePath, engine: 'pdflatex', writeBack: false });
           assert.ok(res.ok, res.log);
           if (!res.bibTool) {
@@ -428,6 +477,8 @@ async function main() {
           }
           assert.equal(res.bibTool, 'bibtex');
           assert.equal(res.passes, 3);
+          const bibPhases = client.events.slice(bibEventStart).filter(e => e.event === 'compile.phase').map(e => e.data.phase);
+          assert.deepEqual(bibPhases, ['pass1', 'bib', 'pass2', 'pass2', 'sync']);
           assert.ok(!res.diagnostics.some(d => /undefined/i.test(d.message)));
           assert.match(fs.readFileSync(path.join(res.cacheDir, 'refs.bbl'), 'utf8'), /\\bibitem\{sample\}/);
           assert.ok(!fs.existsSync(path.join(tmpRoot, 'refs.aux')));

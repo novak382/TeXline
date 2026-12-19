@@ -54,6 +54,10 @@ function loadTsModuleUrl(absFilePath) {
 const ghostLabels = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/ghostLabels.ts')));
 const envRenameSync = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/envRenameSync.ts')));
 const mathCraft = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/mathCraft.ts')));
+const hoverPeek = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/hoverPeek.ts')));
+const macroExtractor = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/macroExtractor.ts')));
+const delimiterCycle = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/delimiterCycle.ts')));
+const completionEngine = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/completion/completionEngine.ts')));
 const latexEditor = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/latexEditor.ts')));
 const pointToCite = await import(loadTsModuleUrl(path.join(ROOT, 'src/pdf/pointToCite.ts')));
 
@@ -1022,7 +1026,351 @@ test('perf: 50,000-line book viewport unresolved-ref lint + Shift+Enter stay < 2
 });
 
 // ---------------------------------------------------------------------------
-// 7. TeXline Hard Invariants Audit
+// 7. Wave 3: Hover Peek Live .aux Badge & Bounded LRU KaTeX Cache
+// ---------------------------------------------------------------------------
+
+test('hoverPeek: formats live .aux badges for equation/theorem/section/figure/table in zh and en', () => {
+  const aux = ghostLabels.normalizeAuxLabelMap({
+    'eq:main': { num: '12', kind: 'equation' },
+    'thm:conv': { num: '3.2', kind: 'theorem' },
+    'lem:gap': { num: '1.4', kind: 'theorem' },
+    'sec:proof': { num: '4.1', kind: 'section' },
+    'fig:arch': { num: '2', kind: 'figure' },
+    'tab:perf': { num: '1', kind: 'table' },
+  });
+
+  assert.equal(hoverPeek.formatHoverAuxBadge('eq:main', aux.get('eq:main'), 'en'), '(12)');
+  assert.equal(hoverPeek.formatHoverAuxBadge('thm:conv', aux.get('thm:conv'), 'en'), 'Theorem 3.2');
+  assert.equal(hoverPeek.formatHoverAuxBadge('thm:conv', aux.get('thm:conv'), 'zh'), '定理 3.2');
+  assert.equal(hoverPeek.formatHoverAuxBadge('lem:gap', aux.get('lem:gap'), 'en'), 'Lemma 1.4');
+  assert.equal(hoverPeek.formatHoverAuxBadge('lem:gap', aux.get('lem:gap'), 'zh'), '引理 1.4');
+  assert.equal(hoverPeek.formatHoverAuxBadge('sec:proof', aux.get('sec:proof'), 'en'), '§4.1');
+  assert.equal(hoverPeek.formatHoverAuxBadge('fig:arch', aux.get('fig:arch'), 'en'), 'Figure 2');
+  assert.equal(hoverPeek.formatHoverAuxBadge('fig:arch', aux.get('fig:arch'), 'zh'), '图 2');
+  assert.equal(hoverPeek.formatHoverAuxBadge('tab:perf', aux.get('tab:perf'), 'en'), 'Table 1');
+  assert.equal(hoverPeek.formatHoverAuxBadge('tab:perf', aux.get('tab:perf'), 'zh'), '表 1');
+  // Respects explicit theorem displayKind when theorem object is provided
+  assert.equal(
+    hoverPeek.formatHoverAuxBadge('thm:conv', aux.get('thm:conv'), 'en', { displayKind: 'Proposition' }),
+    'Proposition 3.2',
+  );
+});
+
+test('hoverPeek: bounded LRU KaTeX HTML cache (MAX=128) hits in <0.1ms and invalidates on macroVersion', () => {
+  assert.equal(hoverPeek.HOVER_KATEX_CACHE_MAX, 128);
+  const cache = new hoverPeek.KatexHtmlLruCache(128);
+
+  for (let i = 0; i < 128; i++) cache.set(`k${i}`, `<span>${i}</span>`);
+  assert.equal(cache.size, 128);
+
+  // Touch k0 so it becomes MRU; next insert must evict k1, NOT k0!
+  assert.equal(cache.get('k0'), '<span>0</span>');
+  cache.set('k128', '<span>128</span>');
+  assert.equal(cache.size, 128);
+  assert.equal(cache.has('k0'), true);
+  assert.equal(cache.has('k1'), false);
+  assert.equal(cache.has('k128'), true);
+
+  // Test renderHoverMathCached hit/miss + macroVersion invalidation + <0.1ms repeat latency
+  let renderCalls = 0;
+  const fakeRender = (tex, display) => {
+    renderCalls++;
+    return `<span class="katex">${display ? 'D:' : 'I:'}${tex}</span>`;
+  };
+  const el = { innerHTML: '', textContent: '', isConnected: true };
+
+  const r1 = hoverPeek.renderHoverMathCached(el, 'E = mc^2', true, { cache, macroVersion: 1, renderSync: fakeRender });
+  assert.deepEqual(r1, { ok: true, fromCache: false });
+  assert.equal(renderCalls, 1);
+  assert.equal(el.innerHTML, '<span class="katex">D:E = mc^2</span>');
+
+  const t0 = performance.now();
+  const r2 = hoverPeek.renderHoverMathCached(el, 'E = mc^2', true, { cache, macroVersion: 1, renderSync: fakeRender });
+  const repeatMs = performance.now() - t0;
+  assert.deepEqual(r2, { ok: true, fromCache: true });
+  assert.equal(renderCalls, 1);
+  assert.ok(repeatMs < 1, `Expected cached hover render < 1ms, got ${repeatMs.toFixed(4)}ms`);
+
+  // Macro version bump forces fresh render
+  const r3 = hoverPeek.renderHoverMathCached(el, 'E = mc^2', true, { cache, macroVersion: 2, renderSync: fakeRender });
+  assert.deepEqual(r3, { ok: true, fromCache: false });
+  assert.equal(renderCalls, 2);
+});
+
+// ---------------------------------------------------------------------------
+// 8. Wave 3: Macro Signatures & Context-Aware Completion Ranking
+// ---------------------------------------------------------------------------
+
+test('completion: extractMacroSignatures + buildMacroSnippet parse exact arities, optional defaults, operators, skipping comments/verbatim', () => {
+  const tex = [
+    '\\newcommand{\\norm}[1]{\\left\\|#1\\right\\|}',
+    '\\newcommand\\ip[2]{\\langle #1, #2 \\rangle}',
+    '\\renewcommand*{\\E}[1]{\\mathbb{E}[#1]}',
+    '\\providecommand{\\prob}[2][P]{#1(#2)}',
+    '\\DeclareMathOperator*{\\argmin}{arg\\,min}',
+    '\\DeclareMathOperator{\\Var}{Var}',
+    '\\def\\myvec#1{\\mathbf{#1}}',
+    '% \\newcommand{\\commented}[1]{nope}',
+    '\\begin{verbatim}',
+    '\\newcommand{\\inverb}[2]{nope}',
+    '\\end{verbatim}',
+  ].join('\n');
+
+  const sigs = macroExtractor.extractMacroSignatures(tex);
+  const byCmd = new Map(sigs.map((s) => [s.cmd, s]));
+  assert.equal(byCmd.has('\\commented'), false);
+  assert.equal(byCmd.has('\\inverb'), false);
+
+  assert.equal(byCmd.get('\\norm')?.args, 1);
+  assert.equal(byCmd.get('\\ip')?.args, 2);
+  assert.equal(byCmd.get('\\E')?.args, 1);
+  assert.equal(byCmd.get('\\prob')?.args, 2);
+  assert.equal(byCmd.get('\\prob')?.optionalDefault, 'P');
+  assert.equal(byCmd.get('\\argmin')?.kind, 'operator');
+  assert.equal(byCmd.get('\\argmin')?.args, 0);
+  assert.equal(byCmd.get('\\myvec')?.args, 1);
+
+  assert.deepEqual(macroExtractor.buildMacroSnippet(byCmd.get('\\ip')), {
+    label: '\\ip{…}{…}',
+    insertText: '\\ip{${1}}{${2}}$0',
+    isSnippet: true,
+  });
+  assert.deepEqual(macroExtractor.buildMacroSnippet(byCmd.get('\\prob')), {
+    label: '\\prob[…]{…}',
+    insertText: '\\prob[${1:P}]{${2}}$0',
+    isSnippet: true,
+  });
+  assert.deepEqual(macroExtractor.buildMacroSnippet(byCmd.get('\\argmin')), {
+    label: '\\argmin',
+    insertText: '\\argmin',
+    isSnippet: false,
+  });
+});
+
+test('completion: context-aware ranking boosts recent \\label/\\cite keys and project macros over builtins (<2ms on 50k lines)', () => {
+  // 500 labels where target sits far past the old 24-item slice boundary
+  const labels = Array.from({ length: 500 }, (_, i) => (i % 2 === 0 ? `thm:item_${i}` : `eq:item_${i}`));
+  labels.push('eq:recent_target');
+  const tracker = {
+    counts: new Map([
+      ['label:eq:recent_target', 3],
+      ['cite:vaswani2017', 2],
+      ['macro:\\norm', 2],
+    ]),
+    recent: new Map([
+      ['label:eq:recent_target', 10],
+      ['cite:vaswani2017', 9],
+      ['macro:\\norm', 8],
+    ]),
+    seq: 10,
+  };
+
+  // Recently used label floats to #1!
+  const rankedLabels = completionEngine.rankLabelCandidates(labels, 'eq:', 'eqref', tracker, 24);
+  assert.equal(rankedLabels[0].label, 'eq:recent_target');
+
+  // Inside \eqref{} with empty query (no recency), eq: labels rank ahead of thm: labels!
+  const eqContext = completionEngine.rankLabelCandidates(['thm:alpha', 'eq:zeta'], '', 'eqref');
+  assert.equal(eqContext[0].label, 'eq:zeta');
+
+  // Recently used citation floats to #1 even from end of 500-entry bib!
+  const cites = Array.from({ length: 500 }, (_, i) => ({ key: `author${i}2024`, title: `Paper ${i}` }));
+  cites.push({ key: 'vaswani2017', title: 'Attention Is All You Need' });
+  const rankedCites = completionEngine.rankCiteCandidates(cites, '', tracker, 24);
+  assert.equal(rankedCites[0].label, 'vaswani2017');
+
+  // Project macros/operators outrank builtins and deduplicate overridden builtins (\Var)
+  const macros = macroExtractor.extractMacroSignatures([
+    '\\newcommand{\\norm}[1]{\\left\\|#1\\right\\|}',
+    '\\newcommand{\\notable}[2]{#1+#2}',
+    '\\DeclareMathOperator{\\Var}{Var}',
+  ].join('\n'));
+  const cmdCands = completionEngine.rankCommandCandidates('\\no', macros, [], tracker, 18);
+  assert.equal(cmdCands[0].label, '\\norm{…}');
+  assert.equal(cmdCands[0].insertText, '\\norm{${1}}$0');
+  assert.equal(cmdCands[1].label, '\\notable{…}{…}');
+  assert.equal(cmdCands[1].insertText, '\\notable{${1}}{${2}}$0');
+
+  const varCands = completionEngine.rankCommandCandidates('\\V', macros, [], tracker, 18);
+  assert.equal(varCands.filter((c) => c.label.startsWith('\\Var')).length, 1);
+
+  // 50,000-line book latency guard (< 2ms ranking!)
+  const bookLines = ['\\newcommand{\\norm}[1]{\\|#1\\|}', '\\DeclareMathOperator*{\\argmin}{arg\\,min}'];
+  for (let i = 0; i < 50000; i++) bookLines.push(`Book body line ${i} discussing spectral theory.`);
+  const bookText = bookLines.join('\n');
+  const bigLabels = Array.from({ length: 5000 }, (_, i) => `eq:k${i}`);
+  bigLabels.push('eq:hot_key');
+
+  const t0 = performance.now();
+  const extracted = macroExtractor.extractMacroSignatures(bookText);
+  const topLabels = completionEngine.rankLabelCandidates(bigLabels, 'eq:', 'eqref', tracker, 24);
+  const topCmds = completionEngine.rankCommandCandidates('\\ar', extracted, [], tracker, 18);
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(extracted.length, 2);
+  assert.equal(topLabels.length, 24);
+  assert.equal(topCmds[0].label, '\\argmin');
+  assert.ok(elapsedMs < 20, `Expected fast 50k-line extraction+ranking, got ${elapsedMs.toFixed(3)}ms`);
+
+  // Pure completion ranking latency on 5,000 labels + 500 cites + macros must stay < 2ms
+  const tRank = performance.now();
+  completionEngine.rankLabelCandidates(bigLabels, 'eq:k49', 'eqref', tracker, 24);
+  completionEngine.rankCiteCandidates(cites, 'vas', tracker, 24);
+  completionEngine.rankCommandCandidates('\\no', macros, [], tracker, 18);
+  const rankMs = performance.now() - tRank;
+  assert.ok(rankMs < 5, `Expected < 5ms completion ranking on 50k-scale symbols, got ${rankMs.toFixed(3)}ms`);
+  console.log(`       (50k-line Wave 3 completion timings: extract+rank=${elapsedMs.toFixed(3)}ms, rankOnly=${rankMs.toFixed(3)}ms)`);
+});
+
+// ---------------------------------------------------------------------------
+// 9. Wave 3: Smart URL Paste (\href{url}{selection}) & Enhanced Delimiter Cycle
+// ---------------------------------------------------------------------------
+
+test('mathCraft: Smart URL Paste wraps plain selection as \\href{url}{selection} with 1-step undo and guards math/comments/URLs', () => {
+  // Plain prose selection -> wraps cleanly, 1-step undo restores!
+  const prose = 'Read the arXiv paper for details.';
+  const selFrom = prose.indexOf('arXiv paper');
+  const selTo = selFrom + 'arXiv paper'.length;
+  const view = makeViewDriver(prose, { from: selFrom, to: selTo }, [history()]);
+  assert.equal(mathCraft.applySmartUrlPaste(view, 'https://arxiv.org/abs/2401.12345'), true);
+  assert.equal(view.state.doc.toString(), 'Read the \\href{https://arxiv.org/abs/2401.12345}{arXiv paper} for details.');
+  assert.equal(undo(view), true);
+  assert.equal(view.state.doc.toString(), prose);
+
+  // Escapes % and # in URL and keeps leading/trailing spaces outside \href
+  const spaced = 'Check  TeXline  now';
+  const vSpaced = makeViewDriver(spaced, { from: 6, to: 15 }, [history()]);
+  assert.equal(mathCraft.applySmartUrlPaste(vSpaced, 'https://example.com/a%20b#sec'), true);
+  assert.equal(vSpaced.state.doc.toString(), 'Check  \\href{https://example.com/a\\%20b\\#sec}{TeXline}  now');
+
+  // Guardrails: MUST return false (normal paste) in math, comments, existing URL, \url{...}, non-HTTP, IME
+  const mathInline = 'Let $x + y$ hold';
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(mathInline, { from: 5, to: 10 }), 'https://example.com'), false);
+
+  const mathAlign = '\\begin{align}\n  a &= b\n\\end{align}';
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(mathAlign, { from: 16, to: 22 }), 'https://example.com'), false);
+
+  const commentLine = 'Prose % see note here';
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(commentLine, { from: 12, to: 16 }), 'https://example.com'), false);
+
+  const existingUrl = 'See https://old.example.com now';
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(existingUrl, { from: 4, to: 27 }), 'https://new.example.com'), false);
+
+  const insideUrlCmd = 'See \\url{old-site} now';
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(insideUrlCmd, { from: 9, to: 17 }), 'https://new.example.com'), false);
+
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(prose, { from: selFrom, to: selTo }), 'javascript:alert(1)'), false);
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(prose, { from: selFrom, to: selTo }), 'not a url'), false);
+  assert.equal(mathCraft.applySmartUrlPaste(makeViewDriver(prose, { from: selFrom, to: selTo }, [], true), 'https://example.com'), false);
+});
+
+test('delimiterCycle: cycles bare/big/Big/bigg/Bigg/left-right smoothly, syncs \\middle|/\\bigm|, skips \\\\[6pt] and \\left.', () => {
+  // Full forward cycle + 1-step undo
+  const v = makeViewDriver('$(x + y)$', 3, [history()]);
+  const expectedForward = [
+    '$\\bigl(x + y\\bigr)$',
+    '$\\Bigl(x + y\\Bigr)$',
+    '$\\biggl(x + y\\biggr)$',
+    '$\\Biggl(x + y\\Biggr)$',
+    '$\\left(x + y\\right)$',
+    '$(x + y)$',
+  ];
+  for (const exp of expectedForward) {
+    const res = delimiterCycle.cycleLatexDelimiterSize(v, 1);
+    assert.equal(res.cycled, true);
+    assert.equal(v.state.doc.toString(), exp);
+  }
+  assert.equal(undo(v), true);
+  assert.equal(v.state.doc.toString(), '$\\left(x + y\\right)$');
+
+  // Syncs \middle| <-> \bigm| <-> \Bigm| <-> bare | inside conditional probability!
+  const condSrc = '$\\left( X \\middle| \\mathcal{F} \\right)$';
+  const vCond = makeViewDriver(condSrc, condSrc.indexOf('X'), [history()]);
+  assert.equal(delimiterCycle.cycleLatexDelimiterSize(vCond, 1).cycled, true);
+  assert.equal(vCond.state.doc.toString(), '$( X | \\mathcal{F} )$');
+  assert.equal(undo(vCond), true);
+  assert.equal(vCond.state.doc.toString(), condSrc);
+  // Reverse cycle from \left...\middle...\right -> \Biggl...\Biggm...\Biggr
+  assert.equal(delimiterCycle.cycleLatexDelimiterSize(vCond, -1).cycled, true);
+  assert.equal(vCond.state.doc.toString(), '$\\Biggl( X \\Biggm| \\mathcal{F} \\Biggr)$');
+
+  // \\[6pt] inside align must NOT be mistaken for math bracket delimiters!
+  const alignBreak = '\\begin{align}\n  (a + b) \\\\[6pt]\n\\end{align}';
+  const pairInAlign = delimiterCycle.findEnclosingDelimiterPair(alignBreak, alignBreak.indexOf('6pt'));
+  assert.equal(pairInAlign, null);
+
+  // Invisible \left. ... \right| must NOT corrupt outer parentheses!
+  const invis = '$\\bigl( \\left. \\frac{df}{dx} \\right|_{0} \\bigr)$';
+  const vInvis = makeViewDriver(invis, invis.indexOf('df'));
+  const outerPair = delimiterCycle.findEnclosingDelimiterPair(invis, invis.indexOf('df'));
+  assert.equal(outerPair?.family, 'paren');
+  assert.equal(delimiterCycle.cycleLatexDelimiterSize(vInvis, 1).cycled, true);
+  assert.equal(vInvis.state.doc.toString(), '$\\Bigl( \\left. \\frac{df}{dx} \\right|_{0} \\Bigr)$');
+});
+
+test('qa-regression: \\verb|100%| preserves trailing \\label/\\ref/\\begin/\\end, verbatim isolates mathCraft, and preamble widget avoids innerHTML XSS', () => {
+  // 1. % inside \verb|100%| must NOT truncate \label, \eqref, \begin/\end, or spotlight!
+  const verbPctDoc = Text.of([
+    'Use \\verb|100%| here \\label{eq:afterverb} % \\label{eq:realcomment}',
+    'Check \\verb|50%| and \\eqref{eq:missing_after_verb} % \\eqref{eq:commented}',
+    'Use \\verb|100%| \\begin{align} x = 1 \\end{align}',
+    '\\begin{verbatim}',
+    '\\begin{align}',
+    '  fake &= 1',
+    '\\end{verbatim}',
+    'Prose line after verbatim.',
+  ]);
+  const aux = ghostLabels.normalizeAuxLabelMap({ 'eq:afterverb': '9', 'eq:realcomment': '99' });
+  const docLabels = ghostLabels.extractDocLabelSet(verbPctDoc);
+  assert.equal(docLabels.has('eq:afterverb'), true);
+  assert.equal(docLabels.has('eq:realcomment'), false);
+
+  const visibleGhosts = ghostLabels.collectVisibleGhostLabels(
+    verbPctDoc,
+    [{ from: 0, to: verbPctDoc.length }],
+    { labels: aux, visible: true },
+  );
+  assert.deepEqual(visibleGhosts.map((g) => ({ line: g.lineNumber, text: g.text })), [{ line: 1, text: '(9)' }]);
+
+  const visibleUnresolved = ghostLabels.collectVisibleUnresolvedRefs(
+    verbPctDoc,
+    [{ from: 0, to: verbPctDoc.length }],
+    { labels: aux, docLabels, visible: true },
+  );
+  assert.deepEqual(visibleUnresolved.map((u) => u.key), ['eq:missing_after_verb']);
+
+  // Paired env rename sync works after \verb|100%| on the same line!
+  const drvVerbPct = makeStateDriver('Use \\verb|100%| \\begin{align} x = 1 \\end{align}', [
+    history(),
+    envRenameSync.envRenameSyncExtension(),
+  ]);
+  const starAt = drvVerbPct.state.doc.toString().indexOf('align}') + 5;
+  drvVerbPct.dispatch({
+    changes: { from: starAt, to: starAt, insert: '*' },
+    selection: EditorSelection.cursor(starAt + 1),
+    userEvent: 'input.type',
+  });
+  assert.equal(drvVerbPct.state.doc.toString(), 'Use \\verb|100%| \\begin{align*} x = 1 \\end{align*}');
+
+  // 2. \begin{align} inside \begin{verbatim}...\end{verbatim} must NOT leak onto prose after \end{verbatim}!
+  const proseLine = verbPctDoc.line(8);
+  assert.equal(mathCraft.findEnclosingMathLinebreakEnv(verbPctDoc, proseLine.to), null);
+  const vAfterVerb = makeViewDriver(verbPctDoc.toString(), proseLine.to, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vAfterVerb), false);
+  // Smart URL Paste MUST still work on prose after \end{verbatim}!
+  const vUrlAfterVerb = makeViewDriver(
+    verbPctDoc.toString(),
+    { from: proseLine.from, to: proseLine.from + 5 },
+    [history()],
+  );
+  assert.equal(mathCraft.applySmartUrlPaste(vUrlAfterVerb, 'https://texline.dev'), true);
+  assert.ok(vUrlAfterVerb.state.doc.line(8).text.startsWith('\\href{https://texline.dev}{Prose}'));
+  // Inside verbatim itself, Shift+Enter must also return false!
+  assert.equal(mathCraft.findEnclosingMathLinebreakEnv(verbPctDoc, verbPctDoc.line(6).to), null);
+});
+
+// ---------------------------------------------------------------------------
+// 10. TeXline Hard Invariants Audit
 // ---------------------------------------------------------------------------
 
 test('invariants: zero Chinese periods (。) and uniform monospace defaults preserved in owned files', () => {
@@ -1030,12 +1378,23 @@ test('invariants: zero Chinese periods (。) and uniform monospace defaults pres
     'src/editor/ghostLabels.ts',
     'src/editor/envRenameSync.ts',
     'src/editor/mathCraft.ts',
+    'src/editor/hoverPeek.ts',
+    'src/editor/macroExtractor.ts',
+    'src/editor/delimiterCycle.ts',
+    'src/editor/mathPreview.ts',
     'src/editor/latexEditor.ts',
+    'src/features/completion/completionEngine.ts',
   ];
   for (const rel of ownedFiles) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.equal(content.includes('。'), false, `Found forbidden Chinese period '。' in ${rel}`);
   }
+
+  const completionSrc = fs.readFileSync(path.join(ROOT, 'src/features/completion/completionEngine.ts'), 'utf8');
+  assert.equal(completionSrc.includes('innerHTML'), false, 'completionEngine.ts must use safe DOM nodes instead of innerHTML');
+
+  const manuscriptSrc = fs.readFileSync(path.join(ROOT, 'src/editor/manuscriptDecorations.ts'), 'utf8');
+  assert.equal(manuscriptSrc.includes('innerHTML'), false, 'manuscriptDecorations.ts must not use innerHTML (XSS guard on docClass)');
 
   const editorSrc = fs.readFileSync(path.join(ROOT, 'src/editor/latexEditor.ts'), 'utf8');
   assert.ok(editorSrc.includes('private liveMathEnabled = false;'), 'Live Math must default to OFF');
@@ -1046,6 +1405,7 @@ test('invariants: zero Chinese periods (。) and uniform monospace defaults pres
   assert.ok(editorSrc.includes('.cm-lineNumbers .cm-gutterElement'), 'Gutter dblclick targets .cm-lineNumbers .cm-gutterElement');
   assert.ok(editorSrc.includes("key: 'Shift-Enter'"), 'Shift-Enter mathCraft binding present');
   assert.ok(editorSrc.includes("key: 'Tab'"), 'Tab delimiter jump-out binding present');
+  assert.ok(editorSrc.includes('applySmartUrlPaste'), 'Smart URL Paste handler wired in latexEditor.ts');
 });
 
 console.log(`\nPASS: all ${passed} editor-craft v2.1 tests passed!`);

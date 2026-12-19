@@ -12,6 +12,7 @@ import {
   resolveTextAnchor,
 } from './reviewModel';
 import { ReviewStore, sha256HexBytes } from './reviewStore';
+import { pickAfterResolveHunkId, pickNextReviewHunkId, sortReviewHunksByOffset } from './hunkDiff';
 import type { ActiveCommentMarker, ActiveSuggestionItem, CapturedSuggestChange } from '../../editor/reviewExtension';
 
 export type CollabTab = 'comments' | 'changes' | 'timeline' | 'sync';
@@ -121,7 +122,116 @@ export class CollabDrawerController {
     if (this.store.suggestions.some((s) => s.id === id)) this.open('changes');
     else if (this.store.threads.some((t) => t.id === id)) this.open('comments');
     this.syncDecorations();
-    if (this.visible) this.render();
+    if (this.visible) {
+      this.render();
+      this.scrollActiveCardIntoView();
+    }
+  }
+
+  public getPendingHunksForCurrentDoc(): { item: SuggestedEdit; id: string; from: number; to: number; line: number; anchored: boolean }[] {
+    const docText = this.host.getText();
+    const rel = this.host.getDocRelPath();
+    const pending = this.store.suggestions.filter((s) => s.status === 'pending' && (!rel || s.anchor.docRelPath === rel));
+    const resolved = pending.map((item) => {
+      const r = resolveTextAnchor(docText, item.anchor);
+      if (r.status === 'anchored') {
+        return { item, id: item.id, from: r.from, to: r.to, line: r.line, anchored: true };
+      }
+      return { item, id: item.id, from: item.anchor.from, to: item.anchor.to, line: item.anchor.lineHint, anchored: false };
+    });
+    return sortReviewHunksByOffset(resolved);
+  }
+
+  public hasPendingHunks(): boolean {
+    const rel = this.host.getDocRelPath();
+    return this.store.suggestions.some((s) => s.status === 'pending' && (!rel || s.anchor.docRelPath === rel));
+  }
+
+  public getActiveHunkId(): string | null {
+    return this.activeId;
+  }
+
+  private scrollActiveCardIntoView(): void {
+    if (!this.visible || !this.activeId) return;
+    const card = this.drawerEl.querySelector<HTMLElement>(`.sd-card.tl-review-hunk-active, .sd-card.active`);
+    if (!card || typeof card.scrollIntoView !== 'function') return;
+    const reduce = typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion');
+    card.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+  }
+
+  public navigateHunk(dir: 1 | -1): { ok: boolean; id?: string; index?: number; total?: number; line?: number } {
+    const ordered = this.getPendingHunksForCurrentDoc();
+    if (!ordered.length) return { ok: false };
+    const nextId = pickNextReviewHunkId(ordered, this.activeId, dir);
+    if (!nextId) return { ok: false };
+    const idx = ordered.findIndex((h) => h.id === nextId);
+    const hit = ordered[idx];
+    if (!hit) return { ok: false };
+    this.activeId = hit.id;
+    if (hit.anchored) this.host.jumpToOffset(hit.from, hit.to);
+    this.syncDecorations();
+    if (this.visible) {
+      if (this.tab !== 'changes') this.tab = 'changes';
+      this.render();
+      this.scrollActiveCardIntoView();
+    } else {
+      const en = this.host.getLang() === 'en';
+      this.host.showToast(en ? `Edit ${idx + 1} / ${ordered.length} · Ln ${hit.line}` : `待审修订 ${idx + 1} / ${ordered.length} · 第 ${hit.line} 行`);
+    }
+    return { ok: true, id: hit.id, index: idx + 1, total: ordered.length, line: hit.line };
+  }
+
+  public async resolveActiveHunk(decision: 'accept' | 'reject'): Promise<{ ok: boolean; remaining: number }> {
+    const ordered = this.getPendingHunksForCurrentDoc();
+    if (!ordered.length) return { ok: false, remaining: 0 };
+    const target = ordered.find((h) => h.id === this.activeId) || ordered[0];
+    const en = this.host.getLang() === 'en';
+    const nextActiveId = pickAfterResolveHunkId(ordered, target.id);
+
+    if (decision === 'accept') {
+      if (!target.anchored || resolveTextAnchor(this.host.getText(), target.item.anchor).status !== 'anchored') {
+        this.host.showToast(en ? 'Suggestion drifted from source text — locate manually' : '对应源码上下文已变化，请核对后再处理');
+        return { ok: false, remaining: ordered.length };
+      }
+      this.activeId = target.id;
+      this.syncDecorations();
+      const r = this.host.acceptSuggestion(target.id);
+      if (!r.ok) {
+        this.host.showToast(r.error || (en ? 'Source text changed' : '对应源码已改动，无法直接应用'));
+        return { ok: false, remaining: ordered.length };
+      }
+      this.activeId = nextActiveId;
+      await this.finishSuggestionTransition([target.id], 'accepted');
+    } else {
+      this.host.rejectSuggestions([target.id]);
+      this.activeId = nextActiveId;
+      await this.finishSuggestionTransition([target.id], 'rejected');
+    }
+
+    const after = this.getPendingHunksForCurrentDoc();
+    if (nextActiveId) {
+      const nextHit = after.find((h) => h.id === nextActiveId);
+      if (nextHit?.anchored) this.host.jumpToOffset(nextHit.from, nextHit.to);
+      this.syncDecorations();
+      if (this.visible) {
+        this.render();
+        this.scrollActiveCardIntoView();
+      }
+    }
+    if (after.length === 0) {
+      this.host.showToast(
+        decision === 'accept'
+          ? (en ? 'All pending edits reviewed · Ctrl+Z to undo' : '全部修订已处理 · 可按 Ctrl+Z 撤销')
+          : (en ? 'All pending edits reviewed' : '全部修订已处理'),
+      );
+    } else if (!this.visible) {
+      this.host.showToast(
+        decision === 'accept'
+          ? (en ? `Accepted edit (${after.length} left) · Ctrl+Z to undo` : `已接受修订（剩余 ${after.length} 处）· Ctrl+Z 撤销`)
+          : (en ? `Rejected edit (${after.length} left)` : `已拒绝修订（剩余 ${after.length} 处）`),
+      );
+    }
+    return { ok: true, remaining: after.length };
   }
 
   private async persistSuggestions(rollbackIds?: string[]): Promise<{ ok: boolean; error?: string }> {
@@ -429,24 +539,33 @@ export class CollabDrawerController {
   }
 
   private renderChangesTab(body: HTMLElement, en: boolean, rel: string, docText: string): void {
-    const pending = this.store.suggestions.filter((s) => s.status === 'pending' && (!rel || s.anchor.docRelPath === rel));
+    const ordered = this.getPendingHunksForCurrentDoc();
+    const pending = ordered.map((o) => o.item);
+    const activeIdx = this.activeId ? ordered.findIndex((o) => o.id === this.activeId) : -1;
     const srcLabel = (src: SuggestedEdit['source']) =>
       src === 'agent' ? (en ? 'Agent' : 'AI 建议') : src === 'external' || src === 'git' ? (en ? 'External' : '外部更新') : (en ? 'Suggestion' : '建议修订');
 
     body.innerHTML = `
       <div class="sd-toolbar-card">
         <label class="sd-switch-row"><span>${en ? 'Suggesting mode' : '建议模式'}</span><input type="checkbox" id="cl-suggest-toggle" ${this.host.isSuggestingMode() ? 'checked' : ''} /></label>
-        ${pending.length ? `<div class="sd-bulk-row">
+        ${pending.length ? `<div class="sd-hunk-nav">
+          <span class="sd-hunk-nav-pos">${activeIdx >= 0 ? `${activeIdx + 1} / ${pending.length}` : `${pending.length}`}</span>
+          <div class="sd-hunk-nav-btns">
+            <button type="button" class="sd-link-btn" id="cl-hunk-prev" title="${en ? 'Previous edit (Alt+[)' : '上一处修订 (Alt+[)'}">‹</button>
+            <button type="button" class="sd-link-btn" id="cl-hunk-next" title="${en ? 'Next edit (Alt+])' : '下一处修订 (Alt+])'}">›</button>
+          </div>
+        </div>
+        <div class="sd-bulk-row">
           <button type="button" class="btn-subtle sd-btn-sm" id="cl-reject-all">${en ? 'Reject all' : '全部拒绝'}</button>
           <button type="button" class="btn-primary sd-btn-sm" id="cl-accept-all">${en ? `Accept all (${pending.length})` : `全部接受 (${pending.length})`}</button>
         </div>` : ''}
       </div>
       <div class="sd-list">
-        ${!pending.length ? `<div class="sd-empty">${en ? 'No pending edits' : '暂无修订'}</div>` : pending.map((s) => {
+        ${!pending.length ? `<div class="sd-empty">${en ? 'No pending edits' : '暂无修订'}</div>` : ordered.map(({ item: s, anchored, line }) => {
           const safeId = escHtml(s.id);
-          const res = resolveTextAnchor(docText, s.anchor);
-          const loc = res.status === 'anchored' ? (en ? `L${res.line}` : `第 ${res.line} 行`) : (en ? `Drifted (L${s.anchor.lineHint})` : `已漂移 (L${s.anchor.lineHint})`);
-          return `<article class="sd-card${this.activeId === s.id ? ' active' : ''}" data-sid="${safeId}">
+          const loc = anchored ? (en ? `L${line}` : `第 ${line} 行`) : (en ? `Drifted (L${s.anchor.lineHint})` : `已漂移 (L${s.anchor.lineHint})`);
+          const isAct = this.activeId === s.id;
+          return `<article class="sd-card${isAct ? ' active tl-review-hunk-active' : ''}" data-sid="${safeId}">
             <div class="sd-card-top"><span class="sd-source-tag src-${escHtml(s.source)}">${srcLabel(s.source)} · ${escHtml(s.actor.display)}</span><span class="sd-meta">${escHtml(loc)}</span></div>
             ${s.note ? `<div class="sd-change-note">${escHtml(s.note)}</div>` : ''}
             <div class="sd-diff-mini">${s.oldText ? `<div class="sd-diff-del">− ${escHtml(s.oldText.slice(0, 140))}</div>` : ''}${s.replacement ? `<div class="sd-diff-ins">+ ${escHtml(s.replacement.slice(0, 140))}</div>` : ''}</div>
@@ -458,6 +577,9 @@ export class CollabDrawerController {
           </article>`;
         }).join('')}
       </div>`;
+
+    body.querySelector('#cl-hunk-prev')?.addEventListener('click', () => { this.navigateHunk(-1); });
+    body.querySelector('#cl-hunk-next')?.addEventListener('click', () => { this.navigateHunk(1); });
 
     body.querySelector('#cl-suggest-toggle')!.addEventListener('change', (ev) => {
       const on = (ev.target as HTMLInputElement).checked;

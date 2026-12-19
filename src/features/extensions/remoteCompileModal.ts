@@ -49,8 +49,8 @@ export function openRemoteCompileModal(opts: {
         <label style="display:flex;flex-direction:column;gap:4px">
           <span style="font-size:12px;color:var(--ink-secondary)">${en ? 'Source Sync Mode' : '文件传输方式'}</span>
           <select id="rc-mode" class="settings-select" style="width:100%">
-            <option value="shared-cloud"${cfg.syncMode === 'shared-cloud' ? ' selected' : ''}>${en ? 'Shared Cloud Folder' : '共享同步盘（免上传）'}</option>
-            <option value="scp-upload"${cfg.syncMode === 'scp-upload' ? ' selected' : ''}>${en ? 'Upload via SCP' : 'SSH 上传源码编译'}</option>
+            <option value="shared-cloud"${cfg.syncMode === 'shared-cloud' ? ' selected' : ''}>${en ? 'Shared Cloud Folder' : '共享同步盘'}</option>
+            <option value="scp-upload"${cfg.syncMode === 'scp-upload' ? ' selected' : ''}>${en ? 'Upload via SCP' : 'SCP 上传源码'}</option>
           </select>
         </label>
       </div>

@@ -98,7 +98,7 @@ export function openProjectProfilesModal(opts: {
       return;
     }
     if (!manifest.profiles.length) {
-      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:8px 2px">${en ? 'No profiles yet' : '尚未定义项目配置档'}</div>`;
+      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:8px 2px">${en ? 'No profiles' : '暂无项目配置档'}</div>`;
       return;
     }
     listEl.innerHTML = manifest.profiles.map((p, idx) => `

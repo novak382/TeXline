@@ -272,6 +272,74 @@ function isInsideRoot(candidatePath, realRoot) {
 }
 
 // ---------------------------------------------------------------------------
+// Compile Phase Mapping & latexmk Inline Line Parser (v2.1 Parity)
+// ---------------------------------------------------------------------------
+
+export function mapCompilePhase(rawPhase, engine = 'pdflatex', pass = 1) {
+  const safeEngine = typeof engine === 'string' && engine ? engine : 'pdflatex';
+  if (rawPhase === 'bibtex' || rawPhase === 'biber') {
+    return {
+      compiling: true,
+      phase: 'bib',
+      rawPhase,
+      pass: Math.max(1, Number(pass) || 1),
+      tool: rawPhase,
+      engine: safeEngine,
+    };
+  }
+  if (rawPhase === 'sync') {
+    return {
+      compiling: true,
+      phase: 'sync',
+      rawPhase: 'sync',
+      pass: Math.max(1, Number(pass) || 1),
+      tool: 'synctex',
+      engine: safeEngine,
+    };
+  }
+  const texMatch = /^tex(\d+)$/.exec(String(rawPhase || ''));
+  if (texMatch) {
+    const n = Math.max(1, Number(texMatch[1]) || Number(pass) || 1);
+    return {
+      compiling: true,
+      phase: n <= 1 ? 'pass1' : 'pass2',
+      rawPhase: `tex${Math.min(4, n)}`,
+      pass: n,
+      tool: safeEngine,
+      engine: safeEngine,
+    };
+  }
+  return {
+    compiling: true,
+    phase: 'pass1',
+    rawPhase: 'tex1',
+    pass: Math.max(1, Number(pass) || 1),
+    tool: safeEngine,
+    engine: safeEngine,
+  };
+}
+
+export function parseLatexmkPhaseLine(line) {
+  if (typeof line !== 'string' || !line) return null;
+  const runMatch = /Run number\s+(\d+)\s+of rule\s+'([^']+)'/i.exec(line);
+  if (runMatch) {
+    const n = Math.max(1, Number(runMatch[1]) || 1);
+    const rule = runMatch[2].toLowerCase();
+    if (rule.includes('biber')) return { rawPhase: 'biber', pass: n, bibTool: 'biber' };
+    if (rule.includes('bibtex')) return { rawPhase: 'bibtex', pass: n, bibTool: 'bibtex' };
+    if (/(?:pdf|xe|lua)latex|^latex$/.test(rule)) {
+      return { rawPhase: `tex${Math.min(4, n)}`, pass: n, bibTool: '' };
+    }
+  }
+  const runningMatch = /Running\s+'(biber|bibtex)\b/i.exec(line);
+  if (runningMatch) {
+    const tool = runningMatch[1].toLowerCase();
+    return { rawPhase: tool, pass: 1, bibTool: tool };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Companion Server Factory
 // ---------------------------------------------------------------------------
 
@@ -441,7 +509,7 @@ export function createCompanionServer(options = {}) {
 
   function parseDiagnostics(log, defaultFile) {
     const out = [];
-    const errRe = /^(.+?\.(?:tex|sty|cls|bib)):(\d+):\s*(.+)$/;
+    const errRe = /^\s*(.+?\.(?:tex|sty|cls|bib|bbl|aux)):(\d+):\s*(.+)$/;
     for (const line of log.split(/\r?\n/)) {
       if (out.length >= 80) break;
       const m = errRe.exec(line);
@@ -452,6 +520,104 @@ export function createCompanionServer(options = {}) {
       }
     }
     return out;
+  }
+
+  function readAuxLabelsData(params = {}) {
+    const rootPath = params.rootPath ? assertAllowedPath(params.rootPath) : '';
+    const pdfPath = params.pdfPath ? assertAllowedPath(params.pdfPath) : '';
+    const docDir = params.docDir ? assertAllowedPath(params.docDir) : '';
+    const ref = rootPath || pdfPath;
+    if (!ref) return { ok: false, auxDir: '', auxTexts: [] };
+    const stem = path.basename(ref, path.extname(ref));
+    const candidates = [];
+    const seenCandidates = new Set();
+    const pushCandidate = (p) => {
+      if (!p) return;
+      const key = normalizeForPrefix(p);
+      if (seenCandidates.has(key)) return;
+      seenCandidates.add(key);
+      candidates.push(p);
+    };
+    if (pdfPath) pushCandidate(path.join(path.dirname(pdfPath), `${stem}.aux`));
+    if (docDir) {
+      pushCandidate(path.join(docDir, '.texline-cache', `${stem}.aux`));
+      pushCandidate(path.join(docDir, `${stem}.aux`));
+    }
+    if (rootPath) {
+      pushCandidate(path.join(path.dirname(rootPath), '.texline-cache', `${stem}.aux`));
+      pushCandidate(path.join(path.dirname(rootPath), `${stem}.aux`));
+    }
+    let best = '';
+    let bestMtime = -1;
+    for (const c of candidates) {
+      if (!isInsideRoot(c, workspaceRoot) || !fs.existsSync(c)) continue;
+      const st = fs.lstatSync(c);
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+      if (st.mtimeMs >= bestMtime) {
+        bestMtime = st.mtimeMs;
+        best = c;
+      }
+    }
+    if (!best) return { ok: false, auxDir: '', auxTexts: [] };
+
+    const auxDir = fs.realpathSync(path.dirname(best));
+    const visited = new Set();
+    const auxTexts = [];
+    let totalBytes = 0;
+    const maxFiles = 24;
+    const maxBytes = 2 * 1024 * 1024;
+
+    function loadAux(fp, depth) {
+      if (depth > 3 || visited.size >= maxFiles || totalBytes >= maxBytes) return;
+      if (!fs.existsSync(fp)) return;
+      const lst = fs.lstatSync(fp);
+      if (!lst.isFile() || lst.isSymbolicLink()) return;
+      const real = fs.realpathSync(fp);
+      if (!isInsideRoot(real, auxDir)) return;
+      const key = normalizeForPrefix(real);
+      if (visited.has(key)) return;
+      visited.add(key);
+      if (totalBytes + lst.size > maxBytes || path.extname(real).toLowerCase() !== '.aux') return;
+      const buf = fs.readFileSync(real);
+      if (totalBytes + buf.length > maxBytes) return;
+      totalBytes += buf.length;
+      const text = buf.toString('utf8');
+      auxTexts.push(text);
+      const re = /\\@input\{([^}]+)\}/g;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const rel = m[1].trim();
+        if (!rel || rel.includes('..') || path.isAbsolute(rel)) continue;
+        loadAux(path.join(auxDir, rel), depth + 1);
+      }
+    }
+
+    loadAux(best, 0);
+    return { ok: auxTexts.length > 0, auxDir, auxTexts };
+  }
+
+  function emitAuxUpdate(targetClient, params, broadcastToEditors = false) {
+    try {
+      const aux = readAuxLabelsData(params);
+      if (!aux.ok) return '';
+      const sig = sha256Hex(Buffer.from(aux.auxTexts.join('\0'), 'utf8'));
+      const payload = {
+        rootPath: params.rootPath || '',
+        pdfPath: params.pdfPath || '',
+        auxDir: aux.auxDir,
+        auxTexts: aux.auxTexts,
+      };
+      if (broadcastToEditors) {
+        for (const peer of clients) {
+          if (!peer.display) peer.sendJson({ event: 'tex.auxUpdated', data: payload });
+        }
+      } else if (targetClient && !targetClient.display) {
+        targetClient.sendJson({ event: 'tex.auxUpdated', data: payload });
+      }
+      return sig;
+    } catch {
+      return '';
+    }
   }
 
   function detectAutoEngine(requested, texPath) {
@@ -610,6 +776,15 @@ export function createCompanionServer(options = {}) {
         if (!params.path) return { ok: true };
         const target = mutablePath(params.path);
         const event = method === 'file.watch' ? 'file.externalChanged' : 'pdf.externalChanged';
+        const targetDir = path.dirname(target);
+        const targetStem = path.basename(target, path.extname(target));
+        const auxFilename = `${targetStem}.aux`;
+        const auxDirectPath = path.join(targetDir, auxFilename);
+        const cacheDirPath = path.join(targetDir, '.texline-cache');
+        const auxCachePath = path.join(cacheDirPath, auxFilename);
+        const auxParams = method === 'file.watch'
+          ? { rootPath: target, docDir: targetDir }
+          : { pdfPath: target, docDir: targetDir };
         // A parent subscription catches atomic replacement and recreation.
         // macOS can also deliver file events via kqueue when FSEvents is unavailable.
         // FSEvents may deliver buffered changes from before subscription.
@@ -620,8 +795,35 @@ export function createCompanionServer(options = {}) {
             return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
           } catch (err) { return err.code; }
         };
+        const computeAuxSig = () => {
+          try {
+            const aux = readAuxLabelsData(auxParams);
+            return aux.ok ? sha256Hex(Buffer.from(aux.auxTexts.join('\0'), 'utf8')) : '';
+          } catch { return ''; }
+        };
         let last = revision();
-        let parent, file, timer, closed = false;
+        let lastAuxSig = client.display ? '' : computeAuxSig();
+        let parent, file, cacheWatcher, timer, auxTimer, closed = false;
+        const notifyAux = () => {
+          if (closed || client.display) return;
+          clearTimeout(auxTimer);
+          auxTimer = setTimeout(() => {
+            if (closed || client.display) return;
+            try {
+              const aux = readAuxLabelsData(auxParams);
+              if (!aux.ok) return;
+              const sig = sha256Hex(Buffer.from(aux.auxTexts.join('\0'), 'utf8'));
+              if (sig === lastAuxSig) return;
+              lastAuxSig = sig;
+              emit('tex.auxUpdated', {
+                rootPath: auxParams.rootPath || '',
+                pdfPath: auxParams.pdfPath || '',
+                auxDir: aux.auxDir,
+                auxTexts: aux.auxTexts,
+              });
+            } catch { /* ignore transient aux writes */ }
+          }, 120);
+        };
         const attachFile = () => {
           if (closed || file || process.platform !== 'darwin') return;
           try {
@@ -641,6 +843,20 @@ export function createCompanionServer(options = {}) {
             });
           } catch { /* A missing file can still be created or replaced later */ }
         };
+        const attachCacheAuxWatch = () => {
+          if (closed || cacheWatcher || client.display || method !== 'file.watch' || !/\.tex$/i.test(target)) return;
+          try {
+            const st = fs.lstatSync(cacheDirPath, { throwIfNoEntry: false });
+            if (!st?.isDirectory() || st.isSymbolicLink() || !isInsideRoot(cacheDirPath, workspaceRoot)) return;
+            const watcher = fs.watch(cacheDirPath, (_ev, filename) => {
+              if (filename && normalizeForPrefix(path.join(cacheDirPath, filename.toString())).normalize()
+                  !== normalizeForPrefix(auxCachePath).normalize()) return;
+              notifyAux();
+            });
+            cacheWatcher = watcher;
+            watcher.on('error', () => { watcher.close(); if (cacheWatcher === watcher) cacheWatcher = undefined; });
+          } catch { /* optional cache watcher */ }
+        };
         const notify = () => {
           if (closed) return;
           clearTimeout(timer);
@@ -653,20 +869,39 @@ export function createCompanionServer(options = {}) {
             file = undefined;
             attachFile();
             emit(event, { path: target });
+            if (method === 'pdf.watch') notifyAux();
           }, 120);
         };
         const release = () => {
           closed = true;
           clearTimeout(timer);
+          clearTimeout(auxTimer);
           parent?.close();
           file?.close();
+          cacheWatcher?.close();
         };
         attachFile();
+        attachCacheAuxWatch();
         try {
-          parent = fs.watch(path.dirname(target), (_ev, filename) => {
-            if (filename && normalizeForPrefix(path.join(path.dirname(target), filename.toString())).normalize()
-                !== normalizeForPrefix(target).normalize()) return;
-            notify();
+          parent = fs.watch(targetDir, (_ev, filename) => {
+            if (!filename) {
+              notify();
+              if (method === 'file.watch' && /\.tex$/i.test(target)) notifyAux();
+              return;
+            }
+            const changed = normalizeForPrefix(path.join(targetDir, filename.toString())).normalize();
+            if (changed === normalizeForPrefix(target).normalize()) {
+              notify();
+              return;
+            }
+            if (method === 'file.watch' && /\.tex$/i.test(target)) {
+              if (changed === normalizeForPrefix(auxDirectPath).normalize()) {
+                notifyAux();
+              } else if (changed === normalizeForPrefix(cacheDirPath).normalize()) {
+                attachCacheAuxWatch();
+                notifyAux();
+              }
+            }
           });
           parent.on('error', () => { parent.close(); parent = undefined; });
         } catch (err) {
@@ -792,9 +1027,40 @@ export function createCompanionServer(options = {}) {
         const startMs = Date.now();
         compileCancelled = false;
         compileOwner = client;
+        let emittedIdle = false;
+        const emitCompilePeers = (evName, payload) => {
+          emit(evName, payload);
+          for (const peer of clients) {
+            if (peer.display && peer !== client) peer.sendJson({ event: evName, data: payload });
+          }
+        };
+        const emitIdleState = () => {
+          if (emittedIdle) return;
+          emittedIdle = true;
+          emitCompilePeers('compile.state', { compiling: false });
+        };
         try {
-          const phase = name => emit('compile.state', { compiling: true, phase: name, engine, rootPath });
-          phase('tex1');
+          let lastEmittedPhaseKey = '';
+          const phase = (name, passNum = 1) => {
+            const info = mapCompilePhase(name, engine, passNum);
+            const key = `${info.rawPhase}:${info.pass}`;
+            if (key === lastEmittedPhaseKey) return;
+            lastEmittedPhaseKey = key;
+            emitCompilePeers('compile.state', {
+              compiling: true,
+              phase: info.rawPhase,
+              stage: info.phase,
+              pass: info.pass,
+              tool: info.tool,
+              engine,
+              rootPath,
+            });
+            emitCompilePeers('compile.phase', {
+              ...info,
+              rootPath,
+            });
+          };
+          phase('tex1', 1);
 
           if (!commandExists(engine)) {
             const done = {
@@ -802,22 +1068,45 @@ export function createCompanionServer(options = {}) {
               engine, rootPath, pdfPath: '', log: `TeX engine not found: ${engine}`,
               diagnostics: [], passes: 0, bibTool: '', cacheDir,
             };
+            emitIdleState();
             emit('compile.done', done);
             return { started: true, ...done };
           }
 
-          const onChunk = (chunk) => emit('compile.log', { chunk });
           let combinedLog = '', finalLog = '';
           let exitCode = 0;
           let passes = 0;
           let bibTool = '';
+          let latexmkRemainder = '';
+          const onChunk = (chunk) => {
+            emit('compile.log', { chunk });
+            if (engine === 'latexmk' && chunk) {
+              const parts = (latexmkRemainder + chunk).split(/\r?\n/);
+              latexmkRemainder = parts.pop() || '';
+              for (const line of parts) {
+                const parsed = parseLatexmkPhaseLine(line);
+                if (!parsed) continue;
+                if (parsed.bibTool) bibTool = parsed.bibTool;
+                if (parsed.rawPhase.startsWith('tex')) passes = Math.max(passes, parsed.pass);
+                phase(parsed.rawPhase, parsed.pass);
+              }
+            }
+          };
 
           const baseArgs = ['-no-shell-escape', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', `-output-directory=${cacheDir}`, fileName];
           if (engine === 'latexmk') {
             const r = await runProcess('latexmk', ['-norc', '-pdf', '-no-shell-escape', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', `-outdir=${cacheDir}`, fileName], docDir, onChunk);
+            if (latexmkRemainder) {
+              const parsed = parseLatexmkPhaseLine(latexmkRemainder);
+              if (parsed) {
+                if (parsed.bibTool) bibTool = parsed.bibTool;
+                if (parsed.rawPhase.startsWith('tex')) passes = Math.max(passes, parsed.pass);
+                phase(parsed.rawPhase, parsed.pass);
+              }
+            }
             finalLog = r.output; combinedLog += finalLog;
             exitCode = r.exitCode;
-            passes = 1;
+            passes = Math.max(1, passes);
           } else {
             const r1 = await runProcess(engine, baseArgs, docDir, onChunk);
             finalLog = r1.output; combinedLog += finalLog;
@@ -831,13 +1120,13 @@ export function createCompanionServer(options = {}) {
             if (exitCode === 0 && !compileCancelled) {
               if (fs.existsSync(bcfPath) && commandExists('biber')) {
                 bibTool = 'biber';
-                phase(bibTool);
+                phase(bibTool, 1);
                 const br = await runProcess('biber', ['--input-directory', cacheDir, '--output-directory', cacheDir, stem], docDir, onChunk);
                 finalLog = br.output; combinedLog += finalLog;
                 exitCode = br.exitCode;
               } else if (auxText.includes('\\bibdata{') && commandExists('bibtex')) {
                 bibTool = 'bibtex';
-                phase(bibTool);
+                phase(bibTool, 1);
                 const br = await runProcess('bibtex', [stem], cacheDir, onChunk);
                 finalLog = br.output; combinedLog += finalLog;
                 exitCode = br.exitCode;
@@ -846,13 +1135,13 @@ export function createCompanionServer(options = {}) {
                 || r1.output.includes('Rerun to get cross-references right')
                 || r1.output.includes('Label(s) may have changed');
               if (needsRerun && exitCode === 0 && !compileCancelled) {
-                phase('tex2');
+                phase('tex2', 2);
                 const r2 = await runProcess(engine, baseArgs, docDir, onChunk);
                 finalLog = r2.output; combinedLog += finalLog;
                 exitCode = r2.exitCode;
                 passes += 1;
                 if (exitCode === 0 && !compileCancelled && (bibTool || r2.output.includes('Rerun to get cross-references right'))) {
-                  phase('tex3');
+                  phase('tex3', 3);
                   const r3 = await runProcess(engine, baseArgs, docDir, onChunk);
                   finalLog = r3.output; combinedLog += finalLog;
                   exitCode = r3.exitCode;
@@ -866,6 +1155,7 @@ export function createCompanionServer(options = {}) {
           const outPdf = mutablePath(path.join(docDir, stem + '.pdf'));
           let activePdf = '';
           if (!compileCancelled && exitCode === 0 && fs.existsSync(cachePdf) && !combinedLog.includes('No pages of output.')) {
+            phase('sync', Math.max(1, passes));
             activePdf = cachePdf;
             if (params.writeBack ?? !params.isolateCache) {
               atomicWrite(outPdf, fs.readFileSync(cachePdf));
@@ -895,75 +1185,20 @@ export function createCompanionServer(options = {}) {
             bibTool,
           };
           if (done.ok && activePdf) showOnDesktop(activePdf, client);
+          emitIdleState();
           emit('compile.done', done);
+          if (done.ok) {
+            emitAuxUpdate(client, { rootPath, pdfPath: activePdf, docDir }, true);
+          }
           return { started: true, ...done };
         } finally {
           compileOwner = null;
-          emit('compile.state', { compiling: false });
+          emitIdleState();
         }
       }
 
-      case 'tex.readAuxLabels': {
-        const rootPath = params.rootPath ? assertAllowedPath(params.rootPath) : '';
-        const pdfPath = params.pdfPath ? assertAllowedPath(params.pdfPath) : '';
-        const ref = rootPath || pdfPath;
-        if (!ref) return { ok: false, auxDir: '', auxTexts: [] };
-        const stem = path.basename(ref, path.extname(ref));
-        const candidates = [];
-        if (pdfPath) candidates.push(path.join(path.dirname(pdfPath), `${stem}.aux`));
-        if (params.docDir) candidates.push(path.join(assertAllowedPath(params.docDir), '.texline-cache', stem + '.aux'));
-        if (rootPath) {
-          candidates.push(path.join(path.dirname(rootPath), '.texline-cache', `${stem}.aux`));
-          candidates.push(path.join(path.dirname(rootPath), `${stem}.aux`));
-        }
-        let best = '';
-        let bestMtime = -1;
-        for (const c of candidates) {
-          if (!isInsideRoot(c, workspaceRoot) || !fs.existsSync(c)) continue;
-          const st = fs.lstatSync(c);
-          if (!st.isFile() || st.isSymbolicLink()) continue;
-          if (st.mtimeMs >= bestMtime) {
-            bestMtime = st.mtimeMs;
-            best = c;
-          }
-        }
-        if (!best) return { ok: false, auxDir: '', auxTexts: [] };
-
-        const auxDir = fs.realpathSync(path.dirname(best));
-        const visited = new Set();
-        const auxTexts = [];
-        let totalBytes = 0;
-        const maxFiles = 24;
-        const maxBytes = 2 * 1024 * 1024;
-
-        function loadAux(fp, depth) {
-          if (depth > 3 || visited.size >= maxFiles || totalBytes >= maxBytes) return;
-          if (!fs.existsSync(fp)) return;
-          const lst = fs.lstatSync(fp);
-          if (!lst.isFile() || lst.isSymbolicLink()) return;
-          const real = fs.realpathSync(fp);
-          if (!isInsideRoot(real, auxDir)) return;
-          const key = normalizeForPrefix(real);
-          if (visited.has(key)) return;
-          visited.add(key);
-          if (totalBytes + lst.size > maxBytes || path.extname(real).toLowerCase() !== '.aux') return;
-          const buf = fs.readFileSync(real);
-          if (totalBytes + buf.length > maxBytes) return;
-          totalBytes += buf.length;
-          const text = buf.toString('utf8');
-          auxTexts.push(text);
-          const re = /\\@input\{([^}]+)\}/g;
-          let m;
-          while ((m = re.exec(text)) !== null) {
-            const rel = m[1].trim();
-            if (!rel || rel.includes('..') || path.isAbsolute(rel)) continue;
-            loadAux(path.join(auxDir, rel), depth + 1);
-          }
-        }
-
-        loadAux(best, 0);
-        return { ok: auxTexts.length > 0, auxDir, auxTexts };
-      }
+      case 'tex.readAuxLabels':
+        return readAuxLabelsData(params);
 
       case 'synctex.forward': {
         const texPath = assertAllowedPath(params.texPath || params.file);

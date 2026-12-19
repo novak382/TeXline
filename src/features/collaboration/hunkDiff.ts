@@ -111,3 +111,37 @@ export function buildMergedFromHunks(summary: LineDiffSummary, choices: Map<numb
   out.push(...summary.baseLines.slice(cursor));
   return out.join('\n');
 }
+
+export interface ReviewHunkOrderItem {
+  id: string;
+  from: number;
+  to: number;
+}
+
+export function sortReviewHunksByOffset<T extends ReviewHunkOrderItem>(items: readonly T[]): T[] {
+  return items.slice().sort((a, b) => a.from - b.from || a.to - b.to || a.id.localeCompare(b.id));
+}
+
+export function pickNextReviewHunkId(
+  items: readonly ReviewHunkOrderItem[],
+  activeId: string | null,
+  dir: 1 | -1,
+): string | null {
+  if (!items.length) return null;
+  const ordered = sortReviewHunksByOffset(items);
+  const idx = activeId ? ordered.findIndex((it) => it.id === activeId) : -1;
+  if (idx < 0) return dir > 0 ? ordered[0].id : ordered[ordered.length - 1].id;
+  return ordered[(idx + dir + ordered.length) % ordered.length].id;
+}
+
+export function pickAfterResolveHunkId(
+  items: readonly ReviewHunkOrderItem[],
+  resolvedId: string,
+): string | null {
+  const ordered = sortReviewHunksByOffset(items);
+  const idx = ordered.findIndex((it) => it.id === resolvedId);
+  if (idx < 0) return ordered[0]?.id ?? null;
+  const remaining = ordered.filter((it) => it.id !== resolvedId);
+  if (!remaining.length) return null;
+  return remaining[Math.min(idx, remaining.length - 1)].id;
+}

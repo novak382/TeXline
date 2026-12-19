@@ -75,7 +75,7 @@ export function openCustomCommandsModal(opts: {
         <input id="cc-exe" class="settings-num" style="width:100%;text-align:left" placeholder="python.exe" />
       </div>
       <div style="display:grid;grid-template-columns:1.5fr 116px auto;gap:8px;align-items:center;margin-bottom:8px">
-        <input id="cc-args" class="settings-num" style="width:100%;text-align:left" placeholder="${en ? 'Args (space-separated, {file} {dir})' : '参数（空格分隔，支持 {file} {dir}）'}" />
+        <input id="cc-args" class="settings-num" style="width:100%;text-align:left" placeholder="${en ? 'Args ({file} {dir})' : '参数，支持 {file} {dir}'}" />
         <select id="cc-scope" class="settings-select" style="width:100%">
           <option value="file">${en ? 'File' : '当前文件'}</option>
           <option value="selection">${en ? 'Selection' : '选区滤镜'}</option>
@@ -83,7 +83,7 @@ export function openCustomCommandsModal(opts: {
         </select>
         <button type="button" class="btn-subtle" id="cc-add">${en ? 'Add' : '添加'}</button>
       </div>
-      <label class="toggle-row" style="font-size:12.2px"><span>${en ? 'Replace source with stdout (1-step undo)' : '用标准输出替换源码（支持一步撤销）'}</span><input type="checkbox" id="cc-replace" /></label>
+      <label class="toggle-row" style="font-size:12.2px"><span>${en ? 'Replace source with stdout' : '用标准输出替换源码'}</span><input type="checkbox" id="cc-replace" /></label>
       <div id="cc-err" style="font-size:12px;color:var(--accent-danger);margin-top:6px;min-height:16px"></div>
     `,
     footerHtml: `
@@ -102,7 +102,7 @@ export function openCustomCommandsModal(opts: {
 
   const render = () => {
     if (!items.length) {
-      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:6px 2px">${en ? 'No custom commands registered' : '尚未登记自定义命令'}</div>`;
+      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:6px 2px">${en ? 'No custom commands' : '暂无自定义命令'}</div>`;
       return;
     }
     listEl.innerHTML = items.map((c, idx) => `

@@ -3,7 +3,8 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PdfPaperColor, PdfFitMode } from '../bridge/nativeBridge';
 import { buildPdfResourceUrl, getMaxHydratedPdfPages } from '../bridge/platform';
 import type { Lang } from '../ui/i18n';
-import { PdfLinkHoverPopover, PdfResolvedDest, mountPdfLinkLayer } from './pdfLinkPreview';
+import { PdfLinkHoverPopover, PdfLinkPinRequest, PdfResolvedDest, mountPdfLinkLayer } from './pdfLinkPreview';
+export type { PdfLinkPinRequest, PdfResolvedDest };
 import { PdfOpticalStage, OpticalBuildDelta } from './pdfOpticalStage';
 import type { CiteClickRequest } from './pointToCiteUi';
 
@@ -184,6 +185,7 @@ export interface PdfViewerCallbacks {
   onStatusChange: (currentPage: number, numPages: number, zoomPercent: number) => void;
   onHistoryChange?: (canBack: boolean) => void;
   onOpenExternalUrl?: (url: string) => void;
+  onPinLinkDest?: (req: PdfLinkPinRequest) => void;
   onPageGeometryChange?: (pageNum: number, meta: PageMeta) => void;
   onPagesRebuilt?: () => void;
   getLang?: () => Lang;
@@ -264,6 +266,7 @@ export class PdfViewerController {
       getScale: () => this.activeScale,
       isSuppressed: () => this.grabMode || this.pointToCiteArmed || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
       onJumpDest: (dest) => this.goToDest(dest),
+      ...(this.callbacks.onPinLinkDest ? { onPinDest: (req) => this.callbacks.onPinLinkDest?.(req) } : {}),
     });
     this.onScroll = () => {
       this.linkPopover.hideNow();
@@ -877,7 +880,13 @@ export class PdfViewerController {
     this.currentPath = ''; this.pageCache.clear();
     this.doc?.destroy(); this.doc = null; this.pages = [];
     this.zoomStageEl = null;
-    this.scrollEl.innerHTML = `<div class="pdf-empty"><span>${emptyMessage}</span></div>`;
+    this.scrollEl.innerHTML = '';
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'pdf-empty';
+    const emptySpan = document.createElement('span');
+    emptySpan.textContent = emptyMessage;
+    emptyEl.appendChild(emptySpan);
+    this.scrollEl.appendChild(emptyEl);
     this.callbacks.onStatusChange(0, 0, Math.round(this.activeScale * 100));
   }
 

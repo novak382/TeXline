@@ -13,6 +13,7 @@ struct PhoneReader: View {
     @ObservedObject var transport: RemoteRpcTransport
     let library: LocalLibrary
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(PadPaper.key) private var paper = PadPaper.white
     @State private var browsing = false
     @State private var editing: PhoneMark?
@@ -67,6 +68,7 @@ struct PhoneReader: View {
                 }
         }
         .overlay { if feed.loading { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: feed.loading)
         .sheet(isPresented: $browsing) {
             PhoneIndex(model: current) { mark in editing = mark }
                 .presentationDetents([.medium, .large])
@@ -95,6 +97,7 @@ struct PhoneSurface: View {
     @Binding var browsing: Bool
     @Binding var editing: PhoneMark?
     @State private var ready = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         PhonePageView(model: model)
@@ -130,7 +133,12 @@ struct PhoneSurface: View {
                         }
                     }.accessibilityLabel("目录、书签与批注，第 \(model.page + 1) 页，共 \(model.document.pageCount) 页")
                     Spacer()
-                    Button { model.searching.toggle(); model.query = "" } label: {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                            model.searching.toggle()
+                            model.query = ""
+                        }
+                    } label: {
                         Label("搜索", systemImage: "magnifyingglass")
                     }
                     Spacer()
@@ -146,6 +154,7 @@ struct PhoneSurface: View {
                     }
                 }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: model.searching)
             .alert("阅读", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
                 Button("好") {}
             } message: { Text(model.message) }
@@ -155,6 +164,7 @@ struct PhoneSurface: View {
 private struct PhoneSearch: View {
     @ObservedObject var model: PhoneDocument
     @FocusState private var focus: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -176,7 +186,12 @@ private struct PhoneSearch: View {
                     Image(systemName: "chevron.down").frame(width: 44, height: 44)
                 }.accessibilityLabel("下一个结果")
             }.disabled(model.results.isEmpty)
-            Button { model.query = ""; model.searching = false } label: {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                    model.query = ""
+                    model.searching = false
+                }
+            } label: {
                 Image(systemName: "xmark").frame(width: 44, height: 44)
             }.accessibilityLabel("关闭搜索")
         }

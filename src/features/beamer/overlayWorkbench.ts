@@ -5,32 +5,86 @@ import { escHtml, mountModal, qs } from '../../ui/dom';
 import { L } from '../../ui/i18n';
 import type { BeamerFrame } from './beamerParser';
 
-interface OverlayItem { id: number; lineIndex: number; previewText: string; startStep: number; endStep: number | null; }
+export interface OverlayItem {
+  id: number;
+  lineIndex: number;
+  previewText: string;
+  startStep: number;
+  endStep: number | null;
+}
 
-function parseOverlayItems(src: string): OverlayItem[] {
-  const items: OverlayItem[] = []; let step = 1;
-  src.split('\n').forEach((l, i) => {
-    if (/\\pause\b/.test(l)) { step++; return; }
-    const m = /^(\s*\\item)(?:<([^>]*)>)?(.*)$/.exec(l); if (!m) return;
-    let start = step, end: number | null = null;
-    if (m[2]) {
-      const rm = /^(\d+)-(\d*)$/.exec(m[2].trim());
-      if (rm) { start = parseInt(rm[1], 10); end = rm[2] ? parseInt(rm[2], 10) : null; }
-      else if (/^\d+$/.test(m[2].trim())) { start = end = parseInt(m[2].trim(), 10); }
+function splitLineComment(line: string): { code: string; comment: string } {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '%') {
+      let bs = 0;
+      for (let j = i - 1; j >= 0 && line[j] === '\\'; j--) bs++;
+      if ((bs & 1) === 0) return { code: line.slice(0, i), comment: line.slice(i) };
     }
-    items.push({ id: items.length + 1, lineIndex: i, previewText: m[3].trim() || L(`(第 ${items.length + 1} 项)`, `(Item ${items.length + 1})`), startStep: start, endStep: end });
+  }
+  return { code: line, comment: '' };
+}
+
+export function parseOverlayItems(src: string): OverlayItem[] {
+  const items: OverlayItem[] = [];
+  let step = 1;
+  src.split('\n').forEach((line, i) => {
+    const { code } = splitLineComment(line);
+    if (/\\pause\b/.test(code)) { step++; return; }
+    const m = /^(\s*\\item)(?:<([^>]*)>)?(?:\[([^\]]*)\])?(?:<([^>]*)>)?(.*)$/.exec(code);
+    if (!m) return;
+    const rawSpec = (m[2] || m[4] || '').trim();
+    let start = step;
+    let end: number | null = null;
+    if (rawSpec) {
+      const rm = /^(\d+)-(\d*)$/.exec(rawSpec);
+      if (rm) {
+        start = parseInt(rm[1], 10);
+        end = rm[2] ? parseInt(rm[2], 10) : null;
+      } else if (/^\d+$/.test(rawSpec)) {
+        start = end = parseInt(rawSpec, 10);
+      }
+    }
+    const labelPrefix = m[3] ? `[${m[3].trim()}] ` : '';
+    const preview = `${labelPrefix}${(m[5] || '').trim()}`.trim();
+    items.push({
+      id: items.length + 1,
+      lineIndex: i,
+      previewText: preview || L(`(第 ${items.length + 1} 项)`, `(Item ${items.length + 1})`),
+      startStep: start,
+      endStep: end,
+    });
   });
   return items;
 }
 
-function rebuildFrameWithOverlays(src: string, items: OverlayItem[]): string {
-  const lines = src.split('\n').map((l) => l.replace(/\\pause\b\s*/g, ''));
-  for (const it of items) {
-    if (!lines[it.lineIndex]) continue;
-    const spec = it.endStep === null ? (it.startStep <= 1 ? '' : `<${it.startStep}->`) : it.endStep === it.startStep ? `<${it.startStep}>` : `<${it.startStep}-${it.endStep}>`;
-    lines[it.lineIndex] = lines[it.lineIndex].replace(/^(\s*\\item)(?:<[^>]*>)?/, `$1${spec}`);
+export function rebuildFrameWithOverlays(src: string, items: OverlayItem[]): string {
+  const itemByLine = new Map<number, OverlayItem>();
+  for (const it of items) itemByLine.set(it.lineIndex, it);
+
+  const outLines: string[] = [];
+  const lines = src.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const origLine = lines[i];
+    const { code, comment } = splitLineComment(origLine);
+
+    // Preserve comment lines and blank lines untouched; drop standalone \pause lines cleanly
+    if (/^\s*\\pause\b\s*$/.test(code) && !comment) {
+      continue;
+    }
+
+    let nextCode = code.includes('\\pause') ? code.replace(/\\pause\b[ \t]*/g, '') : code;
+    const it = itemByLine.get(i);
+    if (it) {
+      const spec = it.endStep === null
+        ? (it.startStep <= 1 ? '' : `<${it.startStep}->`)
+        : it.endStep === it.startStep
+          ? `<${it.startStep}>`
+          : `<${it.startStep}-${it.endStep}>`;
+      nextCode = nextCode.replace(/^(\s*\\item)(?:<[^>]*>)?(\[[^\]]*\])?(?:<[^>]*>)?/, (_full, lead, optLabel) => `${lead}${spec}${optLabel || ''}`);
+    }
+    outLines.push(nextCode + comment);
   }
-  return lines.join('\n');
+  return outLines.join('\n');
 }
 
 export function openOverlayWorkbench(opts: { fullDoc: string; frame: BeamerFrame; workDir: string; engine: string; onApply: (newFrameSrc: string) => void }): void {

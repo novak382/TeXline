@@ -27,9 +27,10 @@ export interface PointToCitePayload {
 
 export interface PointToCiteResult {
   reqId: string;
-  status: 'inserted' | 'ambiguous' | 'empty' | 'error';
+  status: 'inserted' | 'duplicate' | 'ambiguous' | 'empty' | 'error';
   insertText?: string;
   key?: string;
+  merged?: boolean;
   candidates?: CiteCandidate[];
   message?: string;
 }
@@ -180,6 +181,7 @@ export function showCiteCandidatePicker(
     });
   };
 
+  let hasAnySnippet = false;
   list.forEach((cand, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -198,7 +200,22 @@ export function showCiteCandidatePicker(
     idxSpan.className = 'pdf-cite-picker-idx';
     idxSpan.textContent = String(idx + 1);
 
-    btn.append(numSpan, keySpan, idxSpan);
+    const previewText = (cand.previewText || '').trim();
+    if (previewText) {
+      hasAnySnippet = true;
+      btn.classList.add('has-snippet');
+      btn.title = previewText;
+      const mainWrap = document.createElement('span');
+      mainWrap.className = 'pdf-cite-picker-main';
+      const snippetSpan = document.createElement('span');
+      snippetSpan.className = 'pdf-cite-picker-snippet';
+      snippetSpan.dataset.kind = cand.kind;
+      snippetSpan.textContent = previewText;
+      mainWrap.append(keySpan, snippetSpan);
+      btn.append(numSpan, mainWrap, idxSpan);
+    } else {
+      btn.append(numSpan, keySpan, idxSpan);
+    }
     btn.addEventListener('mouseenter', () => { selectedIdx = idx; syncSelected(); });
     btn.addEventListener('click', (ev) => {
       ev.preventDefault();
@@ -211,8 +228,8 @@ export function showCiteCandidatePicker(
 
   syncSelected();
   host.appendChild(el);
-  const w = Math.max(210, Math.min(340, el.offsetWidth || 260));
-  const h = Math.max(72, el.offsetHeight || (36 + list.length * 30));
+  const w = Math.max(hasAnySnippet ? 248 : 210, Math.min(hasAnySnippet ? 368 : 340, el.offsetWidth || (hasAnySnippet ? 300 : 260)));
+  const h = Math.max(72, el.offsetHeight || (36 + list.length * (hasAnySnippet ? 42 : 30)));
   const pos = clampLocalPosition(host, clientX, clientY, w, h);
   el.style.position = pos.isLocal ? 'absolute' : 'fixed';
   el.style.left = `${pos.left}px`;

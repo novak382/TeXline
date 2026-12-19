@@ -79,6 +79,8 @@ struct LibraryView: View {
                     .padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: pendingOnly)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: library.busy)
         .alert("移除本机文稿", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } }), presenting: remove) { item in
             Button("移除", role: .destructive) { library.remove(item); if library.pending.isEmpty { pendingOnly = false } }
             Button("取消", role: .cancel) {}
@@ -91,6 +93,7 @@ struct LibraryView: View {
 
     @Environment(\.colorScheme) private var appearance
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var wordmark: some View {
         HStack(alignment: .lastTextBaseline, spacing: 2) {

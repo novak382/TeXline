@@ -267,6 +267,15 @@ function formatDestLabel(dest: PdfResolvedDest, lang: Lang): string {
   return en ? `${label} · p.${dest.pageNum}` : `${label} · 第 ${dest.pageNum} 页`;
 }
 
+export const PDF_LINK_HOVER_INTENT_MS = 140;
+
+export interface PdfLinkPinRequest {
+  dest: PdfResolvedDest;
+  labelText: string;
+  previewWidth: number;
+  previewHeight: number;
+}
+
 export interface PdfLinkPopoverHooks {
   getLang: () => Lang;
   getDoc: () => pdfjsLib.PDFDocumentProxy | null;
@@ -274,11 +283,13 @@ export interface PdfLinkPopoverHooks {
   getScale: () => number;
   isSuppressed?: () => boolean;
   onJumpDest: (dest: PdfResolvedDest) => void;
+  onPinDest?: (req: PdfLinkPinRequest) => void;
 }
 
 export class PdfLinkHoverPopover {
   private el: HTMLDivElement;
   private titleEl: HTMLSpanElement;
+  private pinBtn: HTMLButtonElement;
   private jumpBtn: HTMLButtonElement;
   private bodyEl: HTMLDivElement;
   private hoverTimer: number | null = null;
@@ -286,17 +297,37 @@ export class PdfLinkHoverPopover {
   private reqToken = 0;
   private activeRenderTask: pdfjsLib.RenderTask | null = null;
   private activeDest: PdfResolvedDest | null = null;
+  private activePreviewSize: { width: number; height: number } = { width: 0, height: 0 };
   private activeAnchor: HTMLElement | null = null;
   private pointerOnCard = false;
+
+  private readonly onWinKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key !== 'Escape') return;
+    const wasVisible = this.isVisible();
+    if (!wasVisible && this.hoverTimer === null && this.activeRenderTask === null) return;
+    this.hideNow();
+    if (wasVisible) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  };
 
   constructor(private host: HTMLElement, private hooks: PdfLinkPopoverHooks) {
     this.el = document.createElement('div');
     this.el.className = 'pdf-link-preview';
     this.el.setAttribute('role', 'tooltip');
-    this.el.innerHTML = `<div class="pdf-lp-head"><span class="pdf-lp-title"></span><button type="button" class="pdf-lp-jump"></button></div><div class="pdf-lp-body"></div>`;
+    this.el.innerHTML = `<div class="pdf-lp-head"><span class="pdf-lp-title"></span><div class="pdf-lp-actions"><button type="button" class="pdf-lp-pin" hidden></button><button type="button" class="pdf-lp-jump"></button></div></div><div class="pdf-lp-body"></div>`;
     this.titleEl = this.el.querySelector('.pdf-lp-title')!;
+    this.pinBtn = this.el.querySelector('.pdf-lp-pin')!;
     this.jumpBtn = this.el.querySelector('.pdf-lp-jump')!;
     this.bodyEl = this.el.querySelector('.pdf-lp-body')!;
+    this.pinBtn.onclick = () => {
+      const d = this.activeDest;
+      const labelText = this.titleEl.textContent || '';
+      const { width: previewWidth, height: previewHeight } = this.activePreviewSize;
+      this.hideNow();
+      if (d) this.hooks.onPinDest?.({ dest: d, labelText, previewWidth, previewHeight });
+    };
     this.jumpBtn.onclick = () => {
       const d = this.activeDest;
       this.hideNow();
@@ -304,11 +335,13 @@ export class PdfLinkHoverPopover {
     };
     this.el.addEventListener('mouseenter', () => { this.pointerOnCard = true; this.clearHideTimer(); });
     this.el.addEventListener('mouseleave', () => { this.pointerOnCard = false; this.scheduleHide(); });
+    window.addEventListener('keydown', this.onWinKeyDown, true);
     host.appendChild(this.el);
   }
 
   public destroy(): void {
     this.hideNow();
+    window.removeEventListener('keydown', this.onWinKeyDown, true);
     this.el.remove();
   }
 
@@ -328,6 +361,9 @@ export class PdfLinkHoverPopover {
     this.reqToken++;
     if (this.activeRenderTask) { try { this.activeRenderTask.cancel(); } catch { /* ignore */ } this.activeRenderTask = null; }
     this.activeDest = null;
+    this.activePreviewSize = { width: 0, height: 0 };
+    this.bodyEl.style.width = '';
+    this.bodyEl.style.height = '';
     if (this.activeAnchor) { this.activeAnchor.classList.remove('is-previewing'); this.activeAnchor = null; }
     this.pointerOnCard = false;
     this.el.classList.remove('visible');
@@ -341,7 +377,7 @@ export class PdfLinkHoverPopover {
     }, delayMs);
   }
 
-  public scheduleShow(anchor: HTMLElement, rawDest: string | unknown[], delayMs = 185): void {
+  public scheduleShow(anchor: HTMLElement, rawDest: string | unknown[], delayMs = PDF_LINK_HOVER_INTENT_MS): void {
     if (this.hooks.isSuppressed?.()) return;
     this.clearTimers();
     if (this.activeAnchor === anchor && this.isVisible()) return;
@@ -369,14 +405,26 @@ export class PdfLinkHoverPopover {
     const lang = this.hooks.getLang();
     if (this.activeAnchor && this.activeAnchor !== anchor) this.activeAnchor.classList.remove('is-previewing');
     this.activeDest = dest;
+    this.activePreviewSize = { width: preview.cssWidth, height: preview.cssHeight };
     this.activeAnchor = anchor;
     anchor.classList.add('is-previewing');
     this.titleEl.textContent = formatDestLabel(dest, lang);
+    const canPin = typeof this.hooks.onPinDest === 'function';
+    this.pinBtn.hidden = !canPin;
+    if (canPin) {
+      this.pinBtn.textContent = lang === 'en' ? 'Pin' : '固定';
+      this.pinBtn.title = lang === 'en' ? 'Pin to sidebar' : '固定到侧栏';
+      this.pinBtn.setAttribute('aria-label', this.pinBtn.title);
+    }
     this.jumpBtn.textContent = lang === 'en' ? 'Jump' : '跳转';
     this.bodyEl.innerHTML = '';
+    this.bodyEl.style.width = `${preview.cssWidth}px`;
+    this.bodyEl.style.height = `${preview.cssHeight}px`;
     preview.canvas.className = 'pdf-lp-canvas';
     this.bodyEl.appendChild(preview.canvas);
 
+    // Pre-position before revealing so the popover lands at its final coordinates with zero layout shift
+    this.placeNearAnchor(anchor, preview.cssWidth + 16, preview.cssHeight + 42);
     this.el.classList.add('visible');
     this.placeNearAnchor(anchor, preview.cssWidth + 16, preview.cssHeight + 42);
     return true;

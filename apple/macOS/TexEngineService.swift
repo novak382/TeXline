@@ -131,6 +131,140 @@ public final class TexEngineService: @unchecked Sendable {
         return rpcOk()
     }
 
+    private static let latexmkRunRegex = try? NSRegularExpression(
+        pattern: #"Run number\s+(\d+)\s+of rule\s+'([^']+)'"#,
+        options: .caseInsensitive
+    )
+    private static let latexmkBibRegex = try? NSRegularExpression(
+        pattern: #"Running\s+'(biber|bibtex)\b"#,
+        options: .caseInsensitive
+    )
+
+    private final class LatexmkPhaseTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var remainder = ""
+        private var lastKey = "tex1:1"
+        private var maxPass = 1
+        private var bibTool = ""
+
+        func consume(chunk: String, engine: String, rootPath: String, emit: @Sendable (String, JSONValue) -> Void) {
+            let lines: [String] = lock.withLock {
+                let combined = remainder + chunk
+                let parts = combined.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+                if let last = parts.last, !(combined.hasSuffix("\n") || combined.hasSuffix("\r")) {
+                    remainder = last
+                    return Array(parts.dropLast())
+                }
+                remainder = ""
+                return parts
+            }
+            for line in lines {
+                handleLine(line, engine: engine, rootPath: rootPath, emit: emit)
+            }
+        }
+
+        func finish(engine: String, rootPath: String, emit: @Sendable (String, JSONValue) -> Void) {
+            let tail = lock.withLock {
+                let pending = remainder
+                remainder = ""
+                return pending
+            }
+            if !tail.isEmpty {
+                handleLine(tail, engine: engine, rootPath: rootPath, emit: emit)
+            }
+        }
+
+        var summary: (passes: Int, bibTool: String) {
+            lock.withLock { (maxPass, bibTool) }
+        }
+
+        private func handleLine(_ line: String, engine: String, rootPath: String, emit: @Sendable (String, JSONValue) -> Void) {
+            guard let parsed = TexEngineService.parseLatexmkPhaseLine(line) else { return }
+            let shouldEmit = lock.withLock { () -> Bool in
+                if !parsed.bibTool.isEmpty { bibTool = parsed.bibTool }
+                if parsed.rawPhase.hasPrefix("tex") { maxPass = max(maxPass, parsed.pass) }
+                let key = "\(parsed.rawPhase):\(parsed.pass)"
+                if key == lastKey { return false }
+                lastKey = key
+                return true
+            }
+            if shouldEmit {
+                TexEngineService.emitCompilePhase(
+                    rawPhase: parsed.rawPhase,
+                    pass: parsed.pass,
+                    engine: engine,
+                    rootPath: rootPath,
+                    emit: emit
+                )
+            }
+        }
+    }
+
+    private static func mapCompilePhase(rawPhase: String, engine: String, pass: Int) -> (stage: String, rawPhase: String, pass: Int, tool: String) {
+        let safePass = max(1, pass)
+        if rawPhase == "bibtex" || rawPhase == "biber" {
+            return ("bib", rawPhase, safePass, rawPhase)
+        }
+        if rawPhase == "sync" {
+            return ("sync", "sync", safePass, "synctex")
+        }
+        if rawPhase.hasPrefix("tex"), let n = Int(rawPhase.dropFirst(3)), n > 0 {
+            let clamped = min(4, n)
+            return (n <= 1 ? "pass1" : "pass2", "tex\(clamped)", n, engine)
+        }
+        return ("pass1", "tex1", safePass, engine)
+    }
+
+    private static func parseLatexmkPhaseLine(_ line: String) -> (rawPhase: String, pass: Int, bibTool: String)? {
+        guard !line.isEmpty else { return nil }
+        let ns = line as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        if let runRe = latexmkRunRegex,
+           let m = runRe.firstMatch(in: line, range: full), m.numberOfRanges >= 3 {
+            let n = max(1, Int(ns.substring(with: m.range(at: 1))) ?? 1)
+            let rule = ns.substring(with: m.range(at: 2)).lowercased()
+            if rule.contains("biber") { return ("biber", n, "biber") }
+            if rule.contains("bibtex") { return ("bibtex", n, "bibtex") }
+            if rule.contains("pdflatex") || rule.contains("xelatex") || rule.contains("lualatex") || rule == "latex" {
+                return ("tex\(min(4, n))", n, "")
+            }
+        }
+        if let bibRe = latexmkBibRegex,
+           let m = bibRe.firstMatch(in: line, range: full), m.numberOfRanges >= 2 {
+            let tool = ns.substring(with: m.range(at: 1)).lowercased()
+            return (tool, 1, tool)
+        }
+        return nil
+    }
+
+    private static func emitCompilePhase(
+        rawPhase: String,
+        pass: Int,
+        engine: String,
+        rootPath: String,
+        emit: @Sendable (String, JSONValue) -> Void
+    ) {
+        let info = mapCompilePhase(rawPhase: rawPhase, engine: engine, pass: pass)
+        emit("compile.state", .object([
+            "compiling": .bool(true),
+            "phase": .string(info.rawPhase),
+            "stage": .string(info.stage),
+            "pass": .number(Double(info.pass)),
+            "tool": .string(info.tool),
+            "engine": .string(engine),
+            "rootPath": .string(rootPath),
+        ]))
+        emit("compile.phase", .object([
+            "compiling": .bool(true),
+            "phase": .string(info.stage),
+            "rawPhase": .string(info.rawPhase),
+            "pass": .number(Double(info.pass)),
+            "tool": .string(info.tool),
+            "engine": .string(engine),
+            "rootPath": .string(rootPath),
+        ]))
+    }
+
     public func compile(
         params: [String: JSONValue],
         emit: @escaping @Sendable (String, JSONValue) -> Void
@@ -162,7 +296,7 @@ public final class TexEngineService: @unchecked Sendable {
         let outDir = cacheDir(for: rootPath, isSync: isSync)
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-        emit("compile.state", .object(["compiling": .bool(true), "phase": .string("tex1"), "engine": .string(engine), "rootPath": .string(rootPath)]))
+        Self.emitCompilePhase(rawPhase: "tex1", pass: 1, engine: engine, rootPath: rootPath, emit: emit)
 
         guard ["pdflatex", "xelatex", "lualatex", "latexmk"].contains(engine), let exePath = resolveExecutable(engine) else {
             let err = "TeX engine not found: \(engine)"
@@ -187,11 +321,17 @@ public final class TexEngineService: @unchecked Sendable {
                 "-norc", "-pdf", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "-file-line-error",
                 "-outdir=\(outDir.path)", docUrl.lastPathComponent,
             ]
-            let res = await runStreamingProcess(exe: exePath, args: args, cwd: docDir, emit: emit)
+            let tracker = LatexmkPhaseTracker()
+            let res = await runStreamingProcess(exe: exePath, args: args, cwd: docDir, emit: emit) { chunk in
+                tracker.consume(chunk: chunk, engine: engine, rootPath: rootPath, emit: emit)
+            }
+            tracker.finish(engine: engine, rootPath: rootPath, emit: emit)
+            let summary = tracker.summary
             combinedLog += res.output
             diagnosticLog = res.output
             exitCode = res.exitCode
-            passes = 1
+            passes = summary.passes
+            bibToolUsed = summary.bibTool
         } else {
             let baseArgs = [
                 "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "-file-line-error",
@@ -210,14 +350,14 @@ public final class TexEngineService: @unchecked Sendable {
             if exitCode == 0 && !isCancelled() {
                 if FileManager.default.fileExists(atPath: bcfUrl.path), let biber = resolveExecutable("biber") {
                     bibToolUsed = "biber"
-                    emit("compile.state", .object(["compiling": .bool(true), "phase": .string("biber")]))
+                    Self.emitCompilePhase(rawPhase: "biber", pass: 1, engine: engine, rootPath: rootPath, emit: emit)
                     let bibRes = await runStreamingProcess(exe: biber, args: ["--input-directory", outDir.path, "--output-directory", outDir.path, stem], cwd: docDir, emit: emit)
                     combinedLog += bibRes.output
                     if bibRes.exitCode != 0 { diagnosticLog = bibRes.output }
                     exitCode = bibRes.exitCode
                 } else if auxText.contains("\\bibdata{"), let bibtex = resolveExecutable("bibtex") {
                     bibToolUsed = "bibtex"
-                    emit("compile.state", .object(["compiling": .bool(true), "phase": .string("bibtex")]))
+                    Self.emitCompilePhase(rawPhase: "bibtex", pass: 1, engine: engine, rootPath: rootPath, emit: emit)
                     let bibRes = await runStreamingProcess(exe: bibtex, args: [stem], cwd: outDir, bibliographyRoot: docDir, emit: emit)
                     combinedLog += bibRes.output
                     if bibRes.exitCode != 0 { diagnosticLog = bibRes.output }
@@ -228,14 +368,14 @@ public final class TexEngineService: @unchecked Sendable {
                     || pass1.output.contains("Rerun to get cross-references right")
                     || pass1.output.contains("Label(s) may have changed")
                 if needsRerun && exitCode == 0 && !isCancelled() {
-                    emit("compile.state", .object(["compiling": .bool(true), "phase": .string("tex2")]))
+                    Self.emitCompilePhase(rawPhase: "tex2", pass: 2, engine: engine, rootPath: rootPath, emit: emit)
                     let pass2 = await runStreamingProcess(exe: exePath, args: baseArgs, cwd: docDir, emit: emit)
                     combinedLog += pass2.output
                     diagnosticLog = pass2.output
                     exitCode = pass2.exitCode
                     passes += 1
                     if exitCode == 0 && (!bibToolUsed.isEmpty || pass2.output.contains("Rerun to get cross-references right")) && !isCancelled() {
-                        emit("compile.state", .object(["compiling": .bool(true), "phase": .string("tex3")]))
+                        Self.emitCompilePhase(rawPhase: "tex3", pass: 3, engine: engine, rootPath: rootPath, emit: emit)
                         let pass3 = await runStreamingProcess(exe: exePath, args: baseArgs, cwd: docDir, emit: emit)
                         combinedLog += pass3.output
                         diagnosticLog = pass3.output
@@ -253,6 +393,7 @@ public final class TexEngineService: @unchecked Sendable {
         var wroteBack = false
 
         if !cancelled && exitCode == 0 && !combinedLog.contains("No pages of output.") && FileManager.default.fileExists(atPath: cachePdf.path) {
+            Self.emitCompilePhase(rawPhase: "sync", pass: max(1, passes), engine: engine, rootPath: rootPath, emit: emit)
             activePdf = cachePdf.path
             if writeBackSync {
                 let published = publishPdf(params: [
@@ -301,6 +442,11 @@ public final class TexEngineService: @unchecked Sendable {
         var candidates: [URL] = []
         if !pdfPath.isEmpty {
             candidates.append(URL(fileURLWithPath: pdfPath).deletingLastPathComponent().appendingPathComponent("\(stem).aux"))
+        }
+        if !dir.isEmpty {
+            let dirUrl = URL(fileURLWithPath: dir)
+            candidates.append(dirUrl.appendingPathComponent(".texline-cache").appendingPathComponent("\(stem).aux"))
+            candidates.append(dirUrl.appendingPathComponent("\(stem).aux"))
         }
         if !rootPath.isEmpty {
             let docUrl = URL(fileURLWithPath: rootPath)
@@ -668,7 +814,8 @@ public final class TexEngineService: @unchecked Sendable {
         args: [String],
         cwd: URL,
         bibliographyRoot: URL? = nil,
-        emit: (@Sendable (String, JSONValue) -> Void)?
+        emit: (@Sendable (String, JSONValue) -> Void)?,
+        onChunk: (@Sendable (String) -> Void)? = nil
     ) async -> (exitCode: Int32, output: String) {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -698,7 +845,9 @@ public final class TexEngineService: @unchecked Sendable {
                         let chunk = pipe.fileHandleForReading.availableData
                         if chunk.isEmpty { break }
                         output.append(chunk)
-                        emit?("compile.log", .object(["chunk": .string(String(decoding: chunk, as: UTF8.self))]))
+                        let text = String(decoding: chunk, as: UTF8.self)
+                        emit?("compile.log", .object(["chunk": .string(text)]))
+                        onChunk?(text)
                     }
                     proc.waitUntilExit()
                     lock.withLock { if activeProcess === proc { activeProcess = nil } }
@@ -712,7 +861,7 @@ public final class TexEngineService: @unchecked Sendable {
 
     private func parseDiagnostics(log: String, defaultFile: String) -> [JSONValue] {
         var diags: [JSONValue] = []
-        let errRe = try? NSRegularExpression(pattern: #"^(.+?\.(?:tex|sty|cls|bib)):(\d+):\s*(.+)$"#)
+        let errRe = try? NSRegularExpression(pattern: #"^\s*(.+?\.(?:tex|sty|cls|bib|bbl|aux)):(\d+):\s*(.+)$"#)
         for raw in log.split(separator: "\n") {
             if diags.count >= 80 { break }
             let line = String(raw)

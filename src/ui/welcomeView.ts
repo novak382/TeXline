@@ -22,8 +22,9 @@ export class WelcomeViewController {
   public show(lang: Lang, recentFiles: string[], showRecent: boolean): void {
     this.visible = true;
     const recentHtml = showRecent && recentFiles.length ? `<div class="welcome-recent"><div class="welcome-section-label">${tr(lang, 'welcomeRecent')}</div><div class="welcome-recent-list">${recentFiles.slice(0, 6).map((p, idx) => {
-      const parts = p.split(/[\\/]/), name = parts.pop() || p;
-      return `<button type="button" class="welcome-recent-row" data-idx="${idx}" title="${escHtml(p)}"><span class="welcome-recent-name">${monoIcon('doc')}<span>${escHtml(name)}</span></span><span class="welcome-recent-path">${escHtml(parts.slice(-2).join(' / '))}</span></button>`;
+      const parts = p.split(/[\\/]/).filter(Boolean), name = parts.pop() || p;
+      const dirTrail = parts.slice(-2).join(' / ');
+      return `<button type="button" class="welcome-recent-row" data-idx="${idx}" title="${escHtml(p)}"><span class="welcome-recent-name">${monoIcon('doc')}<span>${escHtml(name)}</span></span>${dirTrail ? `<span class="welcome-recent-path">${escHtml(dirTrail)}</span>` : ''}</button>`;
     }).join('')}</div></div>` : '';
 
     this.el.innerHTML = `<div class="welcome-card">

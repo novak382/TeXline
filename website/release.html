@@ -49,7 +49,7 @@
       <section class="doc-section" id="downloads">
         <div data-lang-block="en">
           <h2>Windows 10/11 x64</h2>
-          <p><a href="/downloads/TeXline-2.0.1-Setup-x64.exe" download>Download installer · 48.62 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup">GitHub Release</a></p>
+          <p><a href="/downloads/TeXline-2.0.1-Setup-x64.exe" download>Download installer · 48.62 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup">GitHub release</a></p>
           <p>Verify the unsigned installer, close TeXline and run the EXE. Open TeXline from the Start menu. Quick Connect and 12 offline demos are included. No separate Node.js installation is needed. Requires WebView2 and a local TeX distribution for typesetting.</p>
           <p>Uninstall through Windows Settings. Your local profile stays on this PC. An existing portable copy keeps its own drafts and settings.</p>
           <p><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">Personal non-commercial research license</a></p>
@@ -84,41 +84,41 @@
 
       <section class="doc-section" id="mobile">
         <div data-lang-block="en">
-          <h2>iOS · TeXline Remote build 9</h2>
+          <h2>iPad &amp; iPhone · TeXline Remote build 9</h2>
           <p>Beta · Not yet on the App Store</p>
-          <p><a href="/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip" download>Download Xcode source · 33.66 MB</a> · <a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/README.md#mobile">Build guide</a></p>
-          <p>Requires iPadOS 17 or later. On a Mac with Xcode, XcodeGen, Python 3 and Node.js 24, extract the source ZIP. Run these commands in the <code>TeXline-Remote-9</code> folder.</p>
+          <p><a href="/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip" download>Download Xcode source · 33.66 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9">GitHub release</a> · <a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/README.md#mobile">Build guide</a></p>
+          <p>Requires iOS or iPadOS 17 or later. One Xcode target covers both devices: source editing and Apple Pencil markup on iPad, plus a native PDFKit reader with search, outline, bookmarks, highlights, and notes on iPhone. On a Mac with Xcode, XcodeGen, Python 3 and Node.js 24, extract the source ZIP and run these commands in the <code>TeXline-Remote-9</code> folder.</p>
         </div>
         <div data-lang-block="zh" hidden>
-          <h2>iOS · TeXline Remote 构建 9</h2>
+          <h2>iPad 与 iPhone · TeXline Remote 构建 9</h2>
           <p>测试版，尚未上架 App Store</p>
-          <p><a href="/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip" download>下载 Xcode 源码 · 33.66 MB</a> · <a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/README.md#mobile">构建说明</a></p>
-          <p>需要 iPadOS 17 或更高版本。请在 Mac 上安装 Xcode、XcodeGen、Python 3 和 Node.js 24，解压源码后进入 <code>TeXline-Remote-9</code> 文件夹，依次运行以下命令</p>
+          <p><a href="/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip" download>下载 Xcode 源码 · 33.66 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9">GitHub 版本说明</a> · <a href="https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/apple/README.md#mobile">构建说明</a></p>
+          <p>需要 iOS 或 iPadOS 17 及以上版本。同一 Xcode 工程同时覆盖两端：iPad 提供源码编辑与 Apple Pencil 手写批注，iPhone 提供带搜索、目录、书签、高亮与备注的原生 PDFKit 阅读器。请在 Mac 上安装 Xcode、XcodeGen、Python 3 和 Node.js 24，解压源码后进入 <code>TeXline-Remote-9</code> 文件夹，依次运行以下命令</p>
         </div>
         <div class="code-block">npm ci<br>npm run build<br>python3 apple/tools/sync_dist_to_apple.py<br>(cd apple &amp;&amp; xcodegen generate)<br>open apple/TeXlineApple.xcodeproj</div>
-        <p data-lang-block="en">Select the <code>TeXlineiPad</code> scheme, your device and your signing team in Xcode, then choose Run.</p>
-        <p data-lang-block="zh" hidden>在 Xcode 中选择 <code>TeXlineiPad</code> 方案、目标设备和自己的签名团队，然后点「运行」</p>
+        <p data-lang-block="en">Select the <code>TeXlineiPad</code> scheme, your iPad or iPhone, and your signing team in Xcode, then choose Run.</p>
+        <p data-lang-block="zh" hidden>在 Xcode 中选择 <code>TeXlineiPad</code> 方案、目标 iPad 或 iPhone 和自己的签名团队，然后点「运行」</p>
         <p>ZIP · SHA-256<br><code>C117B686BE5570DD550941698B1C85026F19CE3798415112A52EC3A3397A6768</code></p>
       </section>
 
       <section class="doc-section" id="pairing">
         <div data-lang-block="en">
-          <h2>Pair TeXline Remote on iOS</h2>
+          <h2>Pair TeXline Remote on iPad and iPhone</h2>
           <ol>
             <li>Connect both devices to the same trusted Wi-Fi. Quick Connect is included with the Windows installer and Mac build 10.</li>
             <li>Open a saved TeX file in a dedicated folder. Press <strong>Ctrl+Alt+I</strong> on Windows or <strong>⌘⌥I</strong> on Mac and choose <strong>Pair &amp; Remember</strong>.</li>
             <li>Scan the QR code in TeXline Remote and confirm the host address. Sharing allows reading, editing and compiling in this folder. The LAN connection is unencrypted. Keep the code private and stop sharing when done. If campus Wi-Fi isolates devices, use a private network that permits peer connections.</li>
           </ol>
-          <p>Follow the PDF as you compile, edit the source in TeXline Remote with ⌘Return to compile on the computer, or send back a copy annotated with Apple Pencil.</p>
+          <p>On iPad, follow the live PDF, edit source with ⌘Return to compile on your computer, or send back a copy annotated with Apple Pencil. On iPhone, pull the latest compiled PDF to read, search, bookmark, and highlight offline.</p>
         </div>
         <div data-lang-block="zh" hidden>
-          <h2>连接 iOS 设备</h2>
+          <h2>连接 iPad 与 iPhone</h2>
           <ol>
             <li>两台设备连接同一可信 Wi-Fi。Windows 安装版与 Mac 构建 10 均可直接配对，无需另装 Node.js</li>
             <li>打开独立项目文件夹中已保存的主文稿，Windows 按 <strong>Ctrl+Alt+I</strong>，Mac 按 <strong>⌘⌥I</strong>，选择「配对并记住」</li>
             <li>用 TeXline Remote 扫码并核对主机地址，共享允许读写和编译项目文件，局域网连接未加密，请保管好二维码，用完停止共享。若校园网隔离设备，请改用允许设备互访的私人网络</li>
           </ol>
-          <p>电脑编译后，TeXline Remote 会刷新 PDF。也可以直接编辑源码，按 ⌘Return 让电脑编译，或用 Apple Pencil 手写批注并回传副本</p>
+          <p>电脑编译后，iPad 可实时刷新 PDF、按 ⌘Return 远程编译源码，或用 Apple Pencil 手写批注并回传副本；iPhone 可拉取最新编译版 PDF，离线阅读、搜索、书签与高亮</p>
         </div>
       </section>
       <div data-lang-block="en">
@@ -130,6 +130,15 @@
             <li>Switching tabs no longer drops queued saves. Save As stops if another tab has the destination open.</li>
             <li>Finishing an IME composition in suggestion mode no longer changes the next tab.</li>
             <li>Repeated scans of multi-file papers reuse the outline after checking the included files. Off-screen editor and PDF windows move back into view when the display layout changes.</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="v21-highlights">
+          <h2>Next release · 2.1 highlights</h2>
+          <ul>
+            <li>Cursor-anchored two-stage GPU zoom keeps the formula under your pointer steady, paired with an off-main-thread optical build-diff worker.</li>
+            <li>Live ghost equation and theorem numbers read from <code>.aux</code> appear quietly beside each <code>\label</code> (auto-hidden in Focus mode), alongside paired <code>\begin</code>/<code>\end</code> rename.</li>
+            <li>Single-row error quick-fix explains 16 common LaTeX errors and routes AI fixes through inline review, plus direct arXiv ID and DOI lookup into BibTeX.</li>
           </ul>
         </section>
 
@@ -153,6 +162,15 @@
             <li>连续保存后立即切换标签，排队中的保存仍会写到原文件。另存为时，已在其他标签打开的文件受到保护。</li>
             <li>修复建议模式下中文输入结束后切换标签，输入内容可能改到另一份文档的问题。</li>
             <li>多文件论文再次扫描时，先检查章节和文献库是否变化。显示器布局改变后，移出屏幕的源码窗和 PDF 窗会回到可见区域。</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="v21-highlights-zh">
+          <h2>下个版本 · 2.1 预览</h2>
+          <ul>
+            <li>双阶段光标锚定 GPU 缩放锁定指针下的公式位置，光学叠影差分迁入独立 Worker。</li>
+            <li>异步读取 <code>.aux</code> 在 <code>\label</code> 行尾轻显编译编号（专注模式自动隐藏），并支持成对 <code>\begin</code>/<code>\end</code> 同步改名。</li>
+            <li>16 类常见 LaTeX 报错单行速修浮卡（AI 修复统一走行内修订审阅），并新增 arXiv ID 与 DOI 直查 BibTeX。</li>
           </ul>
         </section>
 

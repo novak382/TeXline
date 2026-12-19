@@ -223,7 +223,7 @@ export function openPatchImportModal(opts: {
     width: 600,
     bodyHtml: `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <span style="font-size:12.2px;color:var(--ink-secondary)">${en ? 'Paste unified diff (.patch) or load from file' : '粘贴统一差异补丁（.patch / diff）或从文件读取'}</span>
+        <span style="font-size:12.2px;color:var(--ink-secondary)">${en ? 'Paste unified diff or open .patch file' : '粘贴 .patch 差异内容或打开文件'}</span>
         <button type="button" class="btn-subtle" id="pi-load-file">${en ? 'Open .patch…' : '选择补丁文件…'}</button>
       </div>
       <textarea id="pi-input" style="width:100%;height:150px;font-family:var(--font-mono);font-size:12px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-canvas);color:var(--ink-primary);resize:vertical;outline:none" placeholder="@@ -10,4 +10,5 @@"></textarea>
@@ -231,7 +231,7 @@ export function openPatchImportModal(opts: {
     `,
     footerHtml: `
       <button type="button" class="btn-subtle" data-close>${en ? 'Cancel' : '取消'}</button>
-      <button type="button" class="btn-save" id="pi-apply" disabled>${en ? 'Send to Review' : '转为行内建议修订'}</button>
+      <button type="button" class="btn-save" id="pi-apply" disabled>${en ? 'Send to Review' : '导入审阅'}</button>
     `,
   });
 

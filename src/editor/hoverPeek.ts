@@ -1,6 +1,10 @@
 import { hoverTooltip, Tooltip, EditorView } from '@codemirror/view';
 import { Extension } from '@codemirror/state';
-import { renderMathToElement } from './mathPreview';
+import { getDynamicKatexMacrosVersion, loadKatex, renderKatexToStringSync } from './mathPreview';
+import {
+  GhostLabelEntry, NormalizedGhostLabel, formatGhostLabelText,
+  ghostLabelStateField, normalizeAuxLabelMap,
+} from './ghostLabels';
 import type { ArticleStructure, ArticleTheoremObj } from '../features/article/articleManager';
 import { tr, Lang } from '../ui/i18n';
 
@@ -22,9 +26,82 @@ export interface HoverPeekProvider {
   onPinTheorem: (thm: ArticleTheoremObj) => void;
   resolveLabelAcrossProject?: (label: string) => Promise<ResolvedLabelTarget | null>;
   requestLspHover?: (line0: number, col0: number) => Promise<string | null>;
+  getAuxLabel?: (label: string) => GhostLabelEntry | null | undefined;
 }
 
-const REF_RE = /\\(ref|eqref|autoref|cref|Cref|pageref)\{([^}]+)\}/g;
+export const HOVER_KATEX_CACHE_MAX = 128;
+
+export class KatexHtmlLruCache {
+  private map = new Map<string, string>();
+  constructor(readonly maxEntries = HOVER_KATEX_CACHE_MAX) {}
+  get size(): number { return this.map.size; }
+  clear(): void { this.map.clear(); }
+  has(key: string): boolean { return this.map.has(key); }
+  get(key: string): string | undefined {
+    const val = this.map.get(key);
+    if (val === undefined) return undefined;
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+  set(key: string, html: string): void {
+    if (this.map.has(key)) this.map.delete(key);
+    this.map.set(key, html);
+    while (this.map.size > this.maxEntries) {
+      const oldest = this.map.keys().next().value;
+      if (oldest === undefined) break;
+      this.map.delete(oldest);
+    }
+  }
+}
+
+export const hoverKatexCache = new KatexHtmlLruCache(HOVER_KATEX_CACHE_MAX);
+
+export function buildHoverKatexCacheKey(tex: string, displayMode: boolean, macroVersion = getDynamicKatexMacrosVersion()): string {
+  return `${macroVersion}|${displayMode ? 'D' : 'I'}|${tex}`;
+}
+
+export function renderHoverMathCached(
+  el: HTMLElement,
+  tex: string,
+  displayMode: boolean,
+  options?: {
+    cache?: KatexHtmlLruCache;
+    macroVersion?: number;
+    renderSync?: (src: string, display: boolean) => string | null;
+  },
+): { ok: boolean; fromCache: boolean } {
+  const cache = options?.cache ?? hoverKatexCache;
+  const macroVersion = options?.macroVersion ?? getDynamicKatexMacrosVersion();
+  const renderSync = options?.renderSync ?? renderKatexToStringSync;
+  const key = buildHoverKatexCacheKey(tex, displayMode, macroVersion);
+
+  const hit = cache.get(key);
+  if (hit !== undefined) {
+    el.innerHTML = hit;
+    return { ok: true, fromCache: true };
+  }
+
+  const rendered = renderSync(tex, displayMode);
+  if (rendered !== null) {
+    cache.set(key, rendered);
+    el.innerHTML = rendered;
+    return { ok: true, fromCache: false };
+  }
+
+  el.textContent = tex;
+  if (!options?.renderSync) {
+    void loadKatex().then(() => {
+      const html = renderKatexToStringSync(tex, displayMode);
+      if (html === null) return;
+      cache.set(buildHoverKatexCacheKey(tex, displayMode, getDynamicKatexMacrosVersion()), html);
+      if (el.isConnected) el.innerHTML = html;
+    });
+  }
+  return { ok: true, fromCache: false };
+}
+
+const REF_RE = /\\(ref|eqref|autoref|cref|Cref|pageref)\*?\s*\{([^}]+)\}/g;
 const CITE_RE = /\\(cite|citet|citep|citeauthor|citeyear|citealp|citealt)(?:\[[^\]]*\])*\{([^}]+)\}/g;
 const MATH_ENV_NAMES = 'equation\\*?|align\\*?|gather\\*?|multline\\*?|flalign\\*?|alignat\\*?|eqnarray\\*?';
 const MATH_ENV_BLOCK_RE = new RegExp(`\\\\begin\\{(${MATH_ENV_NAMES})\\}([\\s\\S]*?)\\\\end\\{\\1\\}`, 'g');
@@ -75,6 +152,26 @@ export function normalizeEnvToKatex(env: string, inner: string): string {
   return clean;
 }
 
+function sliceLinesAroundPos(docText: string, pos: number, beforeLines: number, afterLines: number): string[] {
+  let start = docText.lastIndexOf('\n', pos - 1) + 1;
+  for (let i = 0; i < beforeLines && start > 0; i++) {
+    start = docText.lastIndexOf('\n', start - 2) + 1;
+  }
+  let end = docText.indexOf('\n', pos);
+  if (end < 0) end = docText.length;
+  for (let i = 0; i < afterLines && end < docText.length; i++) {
+    const next = docText.indexOf('\n', end + 1);
+    end = next < 0 ? docText.length : next;
+  }
+  return docText.slice(start, end).split('\n');
+}
+
+function countLineNumberAt(docText: string, pos: number): number {
+  let line = 1;
+  for (let i = 0; i < pos; i++) if (docText.charCodeAt(i) === 10) line++;
+  return line;
+}
+
 export function resolveLabelInText(docText: string, label: string, filePath = ''): ResolvedLabelTarget | null {
   const needle = `\\label{${label}}`;
   let pos = -1;
@@ -96,7 +193,7 @@ export function resolveLabelInText(docText: string, label: string, filePath = ''
   }
   if (pos < 0) return null;
 
-  const line = docText.slice(0, pos).split('\n').length;
+  const line = countLineNumberAt(docText, pos);
   const winStart = Math.max(0, pos - 2800), winEnd = Math.min(docText.length, pos + 2800);
   const slice = docText.slice(winStart, winEnd), rel = pos - winStart;
 
@@ -118,15 +215,14 @@ export function resolveLabelInText(docText: string, label: string, filePath = ''
     }
   }
 
-  // 3. Check section / figure / table context
-  const lines = docText.split('\n');
-  const rawSnippet = lines.slice(Math.max(0, line - 2), Math.min(lines.length, line + 5)).join('\n').trim();
-  const near = lines.slice(Math.max(0, line - 3), Math.min(lines.length, line + 2)).join('\n');
+  // 3. Check section / figure / table context using O(1) local line window (never split full 50k-line doc).
+  const rawSnippet = sliceLinesAroundPos(docText, pos, 1, 5).join('\n').trim();
+  const near = sliceLinesAroundPos(docText, pos, 2, 1).join('\n');
   const secM = /\\(chapter|section|subsection|subsubsection|paragraph)\*?\{([^}]+)\}/.exec(near);
   if (secM) return { filePath, line, kind: 'section', title: secM[2].trim(), rawSnippet };
   const capM = /\\caption(?:\[[^\]]*\])?\{([^}]+)\}/.exec(near);
   if (capM) {
-    const isTab = /\\begin\{table/.test(lines.slice(Math.max(0, line - 12), line).join('\n'));
+    const isTab = /\\begin\{table/.test(sliceLinesAroundPos(docText, pos, 12, 0).join('\n'));
     return { filePath, line, kind: isTab ? 'table' : 'figure', title: capM[1].trim(), rawSnippet };
   }
   return { filePath, line, kind: 'label', rawSnippet };
@@ -146,21 +242,97 @@ function renderMixedTheoremBody(body: HTMLElement, rawExcerpt: string): void {
     const tex = mm[1] ? normalizeEnvToKatex(mm[1], mm[2]) : (mm[3] || mm[4] || '').trim();
     const sp = document.createElement(isDisplay ? 'div' : 'span');
     if (isDisplay) sp.className = 'tl-peek-math-block';
-    renderMathToElement(sp, { tex, displayMode: isDisplay, from: 0, to: 0 });
+    renderHoverMathCached(sp, tex, isDisplay);
     body.appendChild(sp);
     last = mm.index + mm[0].length;
   }
   if (last < clean.length) body.appendChild(document.createTextNode(clean.slice(last)));
 }
 
-function formatLabelHeader(label: string, target: ResolvedLabelTarget | null, thm: ArticleTheoremObj | null, lang: Lang): string {
-  if (thm) return `${thm.displayKind}${thm.title ? ` (${thm.title})` : ''}`;
-  if (!target) return tr(lang, 'peekRefNotFound');
+const FULL_THEOREM_NAMES: Record<string, [string, string]> = {
+  thm: ['定理', 'Theorem'],
+  theorem: ['定理', 'Theorem'],
+  lem: ['引理', 'Lemma'],
+  lemma: ['引理', 'Lemma'],
+  prop: ['命题', 'Proposition'],
+  proposition: ['命题', 'Proposition'],
+  cor: ['推论', 'Corollary'],
+  corollary: ['推论', 'Corollary'],
+  def: ['定义', 'Definition'],
+  defn: ['定义', 'Definition'],
+  definition: ['定义', 'Definition'],
+  rem: ['注', 'Remark'],
+  remark: ['注', 'Remark'],
+  ex: ['例', 'Example'],
+  example: ['例', 'Example'],
+  assump: ['假设', 'Assumption'],
+  assumption: ['假设', 'Assumption'],
+  conj: ['猜想', 'Conjecture'],
+  conjecture: ['猜想', 'Conjecture'],
+  claim: ['断言', 'Claim'],
+};
+
+const HOVER_PREFIXED_RE = /^(?:Theorem|Lemma|Proposition|Corollary|Definition|Remark|Example|Assumption|Conjecture|Claim|Figure|Table|Thm|Lem|Prop|Cor|Def|Rem|Ex|Fig|Tab|定理|引理|命题|推论|定义|注|例|图|表)\b/i;
+
+export function formatHoverAuxBadge(
+  label: string,
+  entry: NormalizedGhostLabel | null | undefined,
+  lang: Lang,
+  thm?: Pick<ArticleTheoremObj, 'displayKind'> | null,
+): string {
+  if (!entry) return '';
+  const num = entry.num.trim();
+  if (!num) return '';
   const en = lang === 'en';
-  if (target.kind === 'equation') return en ? `Equation · ${label}` : `公式 · ${label}`;
+
+  if (entry.kind === 'equation') return num.startsWith('(') && num.endsWith(')') ? num : `(${num})`;
+  if (entry.kind === 'section') return num.startsWith('§') ? num : `§${num}`;
+  if (entry.kind === 'figure') return HOVER_PREFIXED_RE.test(num) ? num : `${en ? 'Figure' : '图'} ${num}`;
+  if (entry.kind === 'table') return HOVER_PREFIXED_RE.test(num) ? num : `${en ? 'Table' : '表'} ${num}`;
+  if (entry.kind === 'theorem') {
+    if (HOVER_PREFIXED_RE.test(num)) return num;
+    if (thm?.displayKind) return `${thm.displayKind} ${num}`;
+    const prefixM = /^([a-zA-Z]+)[\s:._-]/.exec(label.trim());
+    const keyTok = prefixM ? prefixM[1].toLowerCase() : '';
+    const rawTok = entry.rawKind?.replace(/\*$/, '') ?? '';
+    const names = FULL_THEOREM_NAMES[keyTok] || FULL_THEOREM_NAMES[rawTok];
+    if (names) return `${en ? names[1] : names[0]} ${num}`;
+    return formatGhostLabelText(label, entry);
+  }
+  return num;
+}
+
+function resolveHoverAuxEntry(
+  view: EditorView,
+  provider: HoverPeekProvider,
+  label: string,
+): NormalizedGhostLabel | null {
+  const fromState = view.state.field(ghostLabelStateField, false)?.labels.get(label);
+  if (fromState) return fromState;
+  const supplied = provider.getAuxLabel?.(label);
+  if (supplied != null) {
+    return normalizeAuxLabelMap({ [label]: supplied }).get(label) ?? null;
+  }
+  return null;
+}
+
+function formatLabelHeader(
+  label: string,
+  target: ResolvedLabelTarget | null,
+  thm: ArticleTheoremObj | null,
+  lang: Lang,
+  hasAuxBadge = false,
+): string {
+  if (thm) {
+    if (hasAuxBadge) return thm.title || label;
+    return `${thm.displayKind}${thm.title ? ` (${thm.title})` : ''}`;
+  }
+  if (!target) return hasAuxBadge ? label : tr(lang, 'peekRefNotFound');
+  const en = lang === 'en';
+  if (target.kind === 'equation') return hasAuxBadge ? label : (en ? `Equation · ${label}` : `公式 · ${label}`);
   if (target.kind === 'section') return target.title || label;
-  if (target.kind === 'figure') return `${en ? 'Figure' : '图'} · ${target.title || label}`;
-  if (target.kind === 'table') return `${en ? 'Table' : '表'} · ${target.title || label}`;
+  if (target.kind === 'figure') return hasAuxBadge ? (target.title || label) : `${en ? 'Figure' : '图'} · ${target.title || label}`;
+  if (target.kind === 'table') return hasAuxBadge ? (target.title || label) : `${en ? 'Table' : '表'} · ${target.title || label}`;
   return `\\label{${label}}`;
 }
 
@@ -202,25 +374,36 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
           target = await provider.resolveLabelAcrossProject(label).catch(() => null);
         }
       }
+      const auxEntry = resolveHoverAuxEntry(view, provider, label);
+      const auxBadgeText = formatHoverAuxBadge(label, auxEntry, lang, thm);
       return {
         pos: line.from + refHit.start, end: line.from + refHit.end, above: true,
         create() {
           const dom = document.createElement('div'); dom.className = 'tl-peek-card';
           const head = document.createElement('div'); head.className = 'tl-peek-head';
+          const headMain = document.createElement('div'); headMain.className = 'tl-peek-head-main';
+          if (auxBadgeText && auxEntry) {
+            const badge = document.createElement('span');
+            badge.className = 'tl-peek-aux-badge';
+            badge.dataset.kind = auxEntry.kind;
+            badge.textContent = auxBadgeText;
+            headMain.appendChild(badge);
+          }
           const title = document.createElement('span'); title.className = 'tl-peek-title';
-          title.textContent = formatLabelHeader(label, target, thm, lang);
+          title.textContent = formatLabelHeader(label, target, thm, lang, Boolean(auxBadgeText));
+          headMain.appendChild(title);
           const actions = document.createElement('div'); actions.className = 'tl-peek-actions';
           const mkBtn = (txt: string, fn: () => void) => { const b = document.createElement('button'); b.className = 'tl-peek-btn'; b.textContent = txt; b.onclick = fn; actions.appendChild(b); };
           if (thm || target) mkBtn(tr(lang, 'peekJump'), () => provider.onJumpToLine(thm?.filePath || target?.filePath || '', thm ? thm.startLine : target!.line));
           if (thm) mkBtn(tr(lang, 'peekPin'), () => provider.onPinTheorem(thm));
-          head.append(title, actions);
+          head.append(headMain, actions);
           const body = document.createElement('div'); body.className = 'tl-peek-body';
           if (thm) {
             renderMixedTheoremBody(body, thm.sourceExcerpt);
           } else if (target?.kind === 'equation' && target.mathTex) {
             body.classList.add('tl-peek-eq-body');
             const eqEl = document.createElement('div'); eqEl.className = 'tl-peek-math-block';
-            const ok = renderMathToElement(eqEl, { tex: target.mathTex, displayMode: true, from: 0, to: 0 });
+            const { ok } = renderHoverMathCached(eqEl, target.mathTex, true);
             if (ok) body.appendChild(eqEl);
             else { const pre = document.createElement('pre'); pre.className = 'tl-peek-code'; pre.textContent = target.rawSnippet; body.appendChild(pre); }
           } else if (target) {

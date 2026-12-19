@@ -118,6 +118,7 @@ struct ReviewView: View {
     @SwiftUI.State private var pairing = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SwiftUI.State private var share: ReviewShare?
     @SwiftUI.State private var clearPage = false
     @SwiftUI.State private var deleteOld: URL?
@@ -166,13 +167,17 @@ struct ReviewView: View {
     private var tools: some View {
         HStack(spacing: 0) {
             ForEach(InkTool.allCases, id: \.self) { item in
-                Button { review.choose(item) } label: {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) { review.choose(item) }
+                } label: {
                     Image(systemName: item.icon).frame(width: 44, height: 44)
                         .foregroundStyle(item == .pen ? Color.red : item == .marker ? Color.orange : Color.primary)
                         .background(review.tool == item ? Color.accentColor.opacity(0.13) : .clear, in: Circle())
                 }.accessibilityLabel(item.rawValue).accessibilityAddTraits(review.tool == item ? .isSelected : [])
             }
-            Button { review.finger.toggle() } label: {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) { review.finger.toggle() }
+            } label: {
                 Image(systemName: "hand.draw").frame(width: 44, height: 44)
                     .foregroundStyle(review.finger ? Color.accentColor : .primary)
                     .background(review.finger ? Color.accentColor.opacity(0.13) : .clear, in: Circle())
@@ -204,7 +209,7 @@ struct ReviewView: View {
                 Group {
                     if let reading {
                         LocalReader(document: reading, page: review.index, onPage: { review.seek($0) }, onMarkup: annotate,
-                                    onTap: { immersive.toggle() }).id(ObjectIdentifier(reading))
+                                    onTap: { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { immersive.toggle() } }).id(ObjectIdentifier(reading))
                     } else { PaperSurface(review: review).disabled(review.sending) }
                 }.modifier(PaperDisplay())
                 if !review.notice.isEmpty {
@@ -222,10 +227,15 @@ struct ReviewView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(review.sending ? "正在同步" : reading != nil ? review.file.path : review.finger ? "手指书写" : "手写批注")
             .toolbar(immersive ? .hidden : .visible, for: .navigationBar)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: immersive)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(review.local == nil ? "完成" : "文稿") { if immersive { immersive = false } else { finish() } }.keyboardShortcut(.escape, modifiers: []).disabled(review.sending)
+                    Button(review.local == nil ? "完成" : "文稿") {
+                        if immersive {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { immersive = false }
+                        } else { finish() }
+                    }.keyboardShortcut(.escape, modifiers: []).disabled(review.sending)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if review.local != nil {

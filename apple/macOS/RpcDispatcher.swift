@@ -124,7 +124,7 @@ public final class RpcDispatcher {
         case "tex.compile":
             return await tex.compile(params: p) { event, data in
                 emitEditor(event, data)
-                if event == "compile.state" { emitPdf(event, data) }
+                if event == "compile.state" || event == "compile.phase" { emitPdf(event, data) }
             }
         case "tex.stop":
             return tex.stop()
