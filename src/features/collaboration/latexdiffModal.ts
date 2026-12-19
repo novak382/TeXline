@@ -161,7 +161,7 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
       if (trimmedFilter && SAFE_GIT_REF_RE.test(trimmedFilter)) {
         listEl.innerHTML = `<div class="ld-commit-row${selectedRef === trimmedFilter ? ' selected' : ''}" data-ref="${escHtml(trimmedFilter)}" role="button" tabindex="0">
           <span class="ld-commit-hash">${escHtml(trimmedFilter.slice(0, 12))}</span>
-          <span class="ld-commit-msg">${L(`对比指定引用 ${trimmedFilter}`, `Diff against ref ${trimmedFilter}`)}</span>
+          <span class="ld-commit-msg">${L(`对比指定引用 ${escHtml(trimmedFilter)}`, `Diff against ref ${escHtml(trimmedFilter)}`)}</span>
           <button type="button" class="btn-subtle ld-commit-quick-btn" data-quick-ref="${escHtml(trimmedFilter)}">${L('对比', 'Diff')}</button>
         </div>`;
       } else {

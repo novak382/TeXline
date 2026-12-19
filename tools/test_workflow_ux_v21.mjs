@@ -742,9 +742,10 @@ await test('src/main.ts wires all v2.1 workflow-ux contracts cleanly', () => {
   assert.ok(mainSrc.includes('insertFiguresSnippet'), 'Missing atomic insertFiguresSnippet');
   // Wave 3 wiring checks
   assert.ok(mainSrc.includes("bridge.on('compile.phase'"), 'Missing compile.phase streaming hook');
+  assert.ok(mainSrc.includes("this.setCompilePhase('sync')"), 'Missing sync compile phase transition');
   assert.ok(mainSrc.includes('getAuxLabel: (label) => this.currentAuxLabels?.get(label) ?? null'), 'Missing Hover Peek getAuxLabel hook');
   assert.ok(mainSrc.includes('ins.duplicate') && mainSrc.includes('ins.replaceBefore'), 'Missing Point-to-Cite multi-cite merge handling');
-  assert.ok(mainSrc.includes('pinPdfLinkDestination') && mainSrc.includes('onPinLinkDest:'), 'Missing PDF Link Preview pin handoff');
+  assert.ok(mainSrc.includes('pinPdfLinkDestination') && mainSrc.includes('onPinLinkDest:') && mainSrc.includes('req.dest?.pageNum'), 'Missing PDF Link Preview pin handoff with PdfResolvedDest pageNum');
   assert.ok(mainSrc.includes('applyPerFilePdfPaperColor') && mainSrc.includes('getSavedPdfReadingStateForCurrentDoc'), 'Missing per-file workspace pdfPaperColor/reading restore');
   assert.ok(mainSrc.includes('hasPendingReviewHunks') && mainSrc.includes('navigateReviewHunk') && mainSrc.includes('resolveActiveReviewHunk'), 'Missing keyboard-first AI diff review hooks');
   assert.ok(mainSrc.includes("ev.code === 'BracketRight'") && mainSrc.includes("ev.code === 'KeyY'") && mainSrc.includes("ev.code === 'KeyN'"), 'Missing Alt+]/[/Y/N review keybindings');

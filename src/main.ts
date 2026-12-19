@@ -160,7 +160,7 @@ function fitFocusName(slot: HTMLElement | null): void {
 interface CommandItem { id: string; label: string; detail?: string; shortcut?: string; keywords: string; run: () => void; }
 interface ExternalSyncSnapshot { filePath: string; syncVersion: number; prevText: string; nextText: string; added: number; removed: number; }
 type EnvSpan = { from: number; to: number; env: string; raw: string };
-type CompilePhaseAttr = '' | 'pass1' | 'bib' | 'pass2' | 'success' | 'error';
+type CompilePhaseAttr = '' | 'pass1' | 'bib' | 'pass2' | 'sync' | 'success' | 'error';
 type HoverPeekProviderV21 = EditorCallbacks['hoverPeek'] & {
   getAuxLabel?: (label: string) => AuxLabelRecord | null | undefined;
 };
@@ -183,8 +183,17 @@ interface ExtendedCiteInsertion {
   cursorOffset?: number;
 }
 interface PdfLinkPinRequestLike {
-  dest?: { page: number; yPt?: number; destName?: string };
+  dest?: {
+    pageNum?: number;
+    page?: number;
+    xPt?: number | null;
+    yPt?: number | null;
+    destName?: string;
+    kind?: string;
+  };
   labelText?: string;
+  previewWidth?: number;
+  previewHeight?: number;
 }
 const VALID_PDF_PAPER_COLORS = new Set<AppSettings['pdfPaperColor']>(['white', 'warm', 'cool', 'sage', 'night']);
 const isPdfPaperColorValue = (v: unknown): v is AppSettings['pdfPaperColor'] =>
@@ -3446,7 +3455,7 @@ class TeXEditorApp {
     } else if (stage === 'pass1' || raw === 'tex1') {
       this.setCompilePhase('pass1');
     } else if (stage === 'sync' || raw === 'sync') {
-      this.setCompilePhase('pass2');
+      this.setCompilePhase('sync');
       this.setStatus((l) => l === 'en' ? 'Syncing PDF & SyncTeX…' : '正在同步 PDF 与 SyncTeX…');
     } else if (stage === 'pass2' || (raw.startsWith('tex') && raw !== 'tex1')) {
       this.setCompilePhase('pass2');
@@ -4939,12 +4948,13 @@ class TeXEditorApp {
         }
       }
     }
-    if (bridge.isNative && this.currentPdfPath && req.dest?.page) {
+    const pageNum = req.dest?.pageNum ?? req.dest?.page ?? 0;
+    if (bridge.isNative && this.currentPdfPath && pageNum > 0) {
       const sync = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', {
         pdfPath: this.localBuiltPdfPath || this.currentPdfPath,
-        page: req.dest.page,
-        x: 72,
-        y: req.dest.yPt ?? 72,
+        page: pageNum,
+        x: req.dest?.xPt ?? 72,
+        y: req.dest?.yPt ?? 72,
         fallbackDocDir: this.getDocDir(),
       }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number }));
       if (sync?.ok && sync.line) {
