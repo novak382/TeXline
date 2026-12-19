@@ -2,18 +2,34 @@ import { isWebKitEngine } from '../bridge/platform';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
-const LIQUID_LENS_SELECTOR = [
+export const LIQUID_LENS_SELECTOR = [
   '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
   '.emb-top-pill', '.focus-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
+  '.tl-diag-quickfix', '.pdf-lt-badge', '.pdf-cite-picker',
   '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast',
 ].join(',');
 
+const IGNORED_SUBTREE_SELECTOR = '.cm-content, .cm-gutters, .cm-cursorLayer, .cm-selectionLayer, .pdf-text-layer';
+const THEME_CONTAINER_CLASSES = ['shell', 'pdf-window-body', 'emb-pdf-stage'] as const;
+
+export interface LiquidGlassMutationRecord {
+  type: string;
+  target: Node | null;
+  addedNodes?: Iterable<Node> | ArrayLike<Node>;
+  removedNodes?: Iterable<Node> | ArrayLike<Node>;
+  attributeName?: string | null;
+}
+
 interface LensMapBundle { filterId: string; key: string; filterEl: SVGFilterElement; }
-const MAX_CACHE_ENTRIES = 64;
+export const MAX_FILTER_CACHE = 48;
 const mapCache = new Map<string, LensMapBundle>();
 const elAppliedKey = new WeakMap<HTMLElement, string>();
+const observedElements = new WeakSet<HTMLElement>();
+const trackedElements = new Set<HTMLElement>();
+const themeSigCache = new WeakMap<HTMLElement, string>();
 let filterSeq = 0, svgDefsEl: SVGDefsElement | null = null, initialized = false;
+let sharedRo: ResizeObserver | null = null;
 
 function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
   const n = document.createElementNS(SVG_NS, tag);
@@ -26,12 +42,42 @@ function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
 
 function ensureSvgDefs(): SVGDefsElement {
   if (svgDefsEl?.isConnected) return svgDefsEl;
+  mapCache.clear();
   const svg = svgEl('svg', { width: '0', height: '0', 'aria-hidden': 'true' });
   svg.style.cssText = 'position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;';
   const defs = document.createElementNS(SVG_NS, 'defs');
   svg.appendChild(defs);
   document.body.prepend(svg);
   return (svgDefsEl = defs);
+}
+
+function evictOneFilter(): void {
+  const activeIds = new Set<string>();
+  for (const el of trackedElements) {
+    if (!el.isConnected) {
+      trackedElements.delete(el);
+      continue;
+    }
+    const fid = elAppliedKey.get(el);
+    if (fid) activeIds.add(fid);
+  }
+  let victimKey: string | undefined;
+  for (const [k, bundle] of mapCache.entries()) {
+    if (!activeIds.has(bundle.filterId)) {
+      victimKey = k;
+      break;
+    }
+  }
+  if (!victimKey) victimKey = mapCache.keys().next().value;
+  if (!victimKey) return;
+  const victim = mapCache.get(victimKey);
+  if (victim) {
+    victim.filterEl.remove();
+    mapCache.delete(victimKey);
+    for (const el of trackedElements) {
+      if (elAppliedKey.get(el) === victim.filterId) elAppliedKey.delete(el);
+    }
+  }
 }
 
 function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, cssBezel: number, specStrength: number, isDark: boolean, ior = 1.50) {
@@ -97,11 +143,14 @@ function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, 
   const er = Math.min(Math.round(r), Math.floor(Math.min(ew, eh) / 2)), eb = Math.round(bezel);
   const key = `${ew}x${eh}r${er}b${eb}s${blurPx}p${specStrength}d${isDark ? 1 : 0}`;
   const existing = mapCache.get(key);
-  if (existing) { mapCache.delete(key); mapCache.set(key, existing); return existing; }
-  if (mapCache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = mapCache.keys().next().value;
-    if (oldest) { mapCache.get(oldest)?.filterEl.remove(); mapCache.delete(oldest); }
+  if (existing && existing.filterEl.isConnected) {
+    mapCache.delete(key);
+    mapCache.set(key, existing);
+    return existing;
   }
+  if (existing) mapCache.delete(key);
+  while (mapCache.size >= MAX_FILTER_CACHE) evictOneFilter();
+
   const { dispUrl, specUrl, dispScale } = generateAppleLiquidGlassMaps(ew, eh, er, eb, specStrength, isDark);
   const defs = ensureSvgDefs(), filterId = `tl-lg-lens-${++filterSeq}`;
   const filter = svgEl('filter', { id: filterId, filterUnits: 'userSpaceOnUse', primitiveUnits: 'userSpaceOnUse', x: '0', y: '0', width: String(ew), height: String(eh), 'color-interpolation-filters': 'sRGB' }) as SVGFilterElement;
@@ -131,8 +180,133 @@ function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, 
   return bundle;
 }
 
+function getThemeClassSig(el: HTMLElement): string {
+  const cl = el.classList;
+  if (!cl) return '';
+  return `${cl.contains('theme-dark') ? 1 : 0}${cl.contains('reduce-motion') ? 1 : 0}${cl.contains('pdf-night-mode') ? 1 : 0}${cl.contains('tint-night') ? 1 : 0}${cl.contains('focus-warm') ? 1 : 0}`;
+}
+
+function isThemeContainer(el: HTMLElement): boolean {
+  if (typeof document !== 'undefined' && el === document.documentElement) return true;
+  const cl = el.classList;
+  if (!cl) return false;
+  for (const cls of THEME_CONTAINER_CLASSES) {
+    if (cl.contains(cls)) return true;
+  }
+  return false;
+}
+
+function isIgnoredEditorSubtree(node: Node | null): boolean {
+  if (!node) return false;
+  const el = (node.nodeType === 1 ? node : node.parentElement) as HTMLElement | null;
+  if (!el) return false;
+  const cl = el.classList;
+  if (cl && (cl.contains('cm-content') || cl.contains('cm-line') || cl.contains('cm-gutters') || cl.contains('cm-cursorLayer') || cl.contains('cm-selectionLayer') || cl.contains('pdf-text-layer'))) {
+    return true;
+  }
+  return typeof el.closest === 'function' && Boolean(el.closest(IGNORED_SUBTREE_SELECTOR));
+}
+
+function isStaticContentSubtree(el: HTMLElement): boolean {
+  const cl = el.classList;
+  if (!cl) return false;
+  return cl.contains('cm-line') || cl.contains('cm-content') || cl.contains('cm-gutters')
+    || cl.contains('pdf-text-layer') || cl.contains('pdf-page-wrap') || cl.contains('pdf-zoom-stage');
+}
+
+function toNodeArray(nodes?: Iterable<Node> | ArrayLike<Node>): Node[] {
+  if (!nodes) return [];
+  return Array.from(nodes);
+}
+
+/**
+ * Surgically filters MutationRecords so only actual liquid-glass elements
+ * (or newly inserted subtrees containing one, or theme/night containers whose
+ * dark/motion class actually changed) are scheduled for lens sync.
+ * CodeMirror typing, cursor blinks, active-line highlights, and PDF text-layer
+ * mutations are ignored in O(1) without touching querySelectorAll on the document.
+ */
+export function collectLiquidGlassMutationTargets(
+  records: Iterable<LiquidGlassMutationRecord>,
+  tracked?: ReadonlySet<HTMLElement>,
+): { toSync: Set<HTMLElement>; removed: Set<HTMLElement> } {
+  const toSync = new Set<HTMLElement>();
+  const removed = new Set<HTMLElement>();
+
+  for (const rec of records) {
+    if (rec.type === 'attributes') {
+      const target = rec.target;
+      if (!target || target.nodeType !== 1) continue;
+      const el = target as HTMLElement;
+      if (typeof el.matches === 'function' && el.matches(LIQUID_LENS_SELECTOR)) {
+        toSync.add(el);
+        continue;
+      }
+      if (el.classList?.contains('modal-backdrop')) {
+        if (el.classList.contains('visible') && typeof el.querySelectorAll === 'function') {
+          for (const child of el.querySelectorAll<HTMLElement>(LIQUID_LENS_SELECTOR)) toSync.add(child);
+        }
+        continue;
+      }
+      if (isThemeContainer(el)) {
+        const sig = getThemeClassSig(el);
+        if (themeSigCache.get(el) === sig) continue;
+        themeSigCache.set(el, sig);
+        if (tracked) {
+          const isRoot = typeof document !== 'undefined' && el === document.documentElement;
+          for (const item of tracked) {
+            if (!item.isConnected) {
+              removed.add(item);
+            } else if (isRoot || (typeof el.contains === 'function' && el.contains(item))) {
+              toSync.add(item);
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rec.type === 'childList') {
+      if (isIgnoredEditorSubtree(rec.target)) continue;
+
+      if (tracked && tracked.size > 0 && rec.removedNodes) {
+        for (const node of toNodeArray(rec.removedNodes)) {
+          if (!node || node.nodeType !== 1) continue;
+          const el = node as HTMLElement;
+          if (tracked.has(el)) {
+            removed.add(el);
+          } else if (((el.childElementCount ?? el.children?.length ?? 0) > 0) && !isStaticContentSubtree(el)) {
+            for (const item of tracked) {
+              if (!item.isConnected || (typeof el.contains === 'function' && el.contains(item))) {
+                removed.add(item);
+              }
+            }
+          }
+        }
+      }
+
+      if (rec.addedNodes) {
+        for (const node of toNodeArray(rec.addedNodes)) {
+          if (!node || node.nodeType !== 1) continue;
+          const el = node as HTMLElement;
+          if (typeof el.matches === 'function' && el.matches(LIQUID_LENS_SELECTOR)) {
+            toSync.add(el);
+          }
+          if (((el.childElementCount ?? el.children?.length ?? 0) > 0) && !isStaticContentSubtree(el) && typeof el.querySelectorAll === 'function') {
+            for (const child of el.querySelectorAll<HTMLElement>(LIQUID_LENS_SELECTOR)) toSync.add(child);
+          }
+        }
+      }
+    }
+  }
+
+  return { toSync, removed };
+}
+
 function syncElementLens(el: HTMLElement): void {
-  if (document.documentElement.classList.contains('reduce-motion')) { el.style.removeProperty('--lg-lens-url'); elAppliedKey.delete(el); return; }
+  if (!el.isConnected) return;
+  const reduced = document.documentElement.classList.contains('reduce-motion') || Boolean(el.closest('.shell.reduce-motion'));
+  if (reduced) { el.style.removeProperty('--lg-lens-url'); elAppliedKey.delete(el); return; }
   const w = el.offsetWidth, h = el.offsetHeight;
   if (w < 18 || h < 16) return;
   const cs = getComputedStyle(el);
@@ -140,17 +314,35 @@ function syncElementLens(el: HTMLElement): void {
   const rad = parseFloat(cs.borderTopLeftRadius || '16') || 16;
   const isModal = el.classList.contains('settings-box') || el.classList.contains('workbench-box') || el.classList.contains('side-drawer');
   const isPalette = el.classList.contains('palette-box');
-  const isMenu = el.classList.contains('popover') || el.classList.contains('submenu-panel') || el.classList.contains('completion-popup') || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip') || el.classList.contains('pdf-link-preview');
+  const isMenu = el.classList.contains('popover') || el.classList.contains('submenu-panel') || el.classList.contains('completion-popup')
+    || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip') || el.classList.contains('tl-diag-quickfix')
+    || el.classList.contains('pdf-link-preview') || el.classList.contains('pdf-cite-picker');
   const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
-  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill');
+  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill') || el.classList.contains('pdf-lt-badge');
   const isToast = el.classList.contains('toast');
-  const isDark = isToast || (!window.__TEXLINE_APPEARANCE__ && Boolean(el.closest('.shell.pdf-night-mode, .pdf-window-body.tint-night'))) || document.documentElement.classList.contains('theme-dark');
+  const isDark = isToast || (!window.__TEXLINE_APPEARANCE__ && Boolean(el.closest('.shell.pdf-night-mode, .pdf-window-body.tint-night, .emb-pdf-stage.pdf-night-mode'))) || document.documentElement.classList.contains('theme-dark');
   const [bezel, blurPx, spec] = isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]
     : isMenu ? [Math.min(20, h * 0.30), 2.4, 0.96] : isFindBar ? [Math.min(18, h * 0.36), 1.8, 0.98]
     : isDock ? [Math.min(18, h * 0.46), 1.8, 0.98]
     : isToast ? [Math.min(14, h * 0.45), 1.5, 0.78] : [Math.min(15, h * 0.48), 1.2, 1.0];
   const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isDark);
   if (elAppliedKey.get(el) !== bundle.filterId) { el.style.setProperty('--lg-lens-url', `url(#${bundle.filterId})`); elAppliedKey.set(el, bundle.filterId); }
+}
+
+function observeAndSyncElement(el: HTMLElement): void {
+  if (!el.isConnected) return;
+  if (sharedRo && !observedElements.has(el)) {
+    observedElements.add(el);
+    trackedElements.add(el);
+    sharedRo.observe(el);
+  }
+  syncElementLens(el);
+}
+
+export function syncLiquidGlassElement(el: HTMLElement): void {
+  if (typeof window === 'undefined' || !el?.isConnected) return;
+  if (isWebKitEngine()) return;
+  observeAndSyncElement(el);
 }
 
 export function initLiquidGlassMotion(): void {
@@ -163,17 +355,69 @@ export function initLiquidGlassMotion(): void {
     document.documentElement.classList.add('apple-webkit');
     return;
   }
-  const observed = new WeakSet<HTMLElement>();
-  const ro = new ResizeObserver((entries) => { for (const e of entries) { const t = e.target as HTMLElement; if (t.isConnected) syncElementLens(t); } });
-  const attachAll = () => document.querySelectorAll<HTMLElement>(LIQUID_LENS_SELECTOR).forEach((el) => {
-    if (!observed.has(el)) { observed.add(el); ro.observe(el); }
-    syncElementLens(el);
+
+  sharedRo = new ResizeObserver((entries) => {
+    for (const e of entries) {
+      const t = e.target as HTMLElement;
+      if (t.isConnected) syncElementLens(t);
+      else {
+        sharedRo?.unobserve(t);
+        observedElements.delete(t);
+        trackedElements.delete(t);
+      }
+    }
   });
+
+  const seedThemeCaches = () => {
+    themeSigCache.set(document.documentElement, getThemeClassSig(document.documentElement));
+    document.querySelectorAll<HTMLElement>('.shell, .pdf-window-body, .emb-pdf-stage').forEach((el) => {
+      themeSigCache.set(el, getThemeClassSig(el));
+    });
+  };
+
+  const attachInitial = () => {
+    seedThemeCaches();
+    document.querySelectorAll<HTMLElement>(LIQUID_LENS_SELECTOR).forEach(observeAndSyncElement);
+  };
+
+  const pendingSync = new Set<HTMLElement>();
   let mutRaf = 0;
-  new MutationObserver(() => { if (!mutRaf) mutRaf = window.requestAnimationFrame(() => { mutRaf = 0; attachAll(); }); })
-    .observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-  document.addEventListener('animationend', (ev: AnimationEvent) => { const el = ev.target as HTMLElement | null; if (el?.matches?.(LIQUID_LENS_SELECTOR)) syncElementLens(el); }, { passive: true });
-  window.requestAnimationFrame(attachAll);
+  const flushPending = () => {
+    mutRaf = 0;
+    const batch = Array.from(pendingSync);
+    pendingSync.clear();
+    for (const el of batch) {
+      if (el.isConnected) observeAndSyncElement(el);
+      else trackedElements.delete(el);
+    }
+  };
+
+  const handleMutations = (records: MutationRecord[]) => {
+    const { toSync, removed } = collectLiquidGlassMutationTargets(records, trackedElements);
+    for (const el of removed) {
+      if (!el.isConnected) {
+        sharedRo?.unobserve(el);
+        observedElements.delete(el);
+        trackedElements.delete(el);
+        pendingSync.delete(el);
+      }
+    }
+    if (toSync.size === 0) return;
+    for (const el of toSync) pendingSync.add(el);
+    if (!mutRaf) mutRaf = window.requestAnimationFrame(flushPending);
+  };
+
+  const bodyObserver = new MutationObserver(handleMutations);
+  bodyObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+
+  const rootObserver = new MutationObserver(handleMutations);
+  rootObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
+  document.addEventListener('animationend', (ev: AnimationEvent) => {
+    const el = ev.target as HTMLElement | null;
+    if (el?.matches?.(LIQUID_LENS_SELECTOR)) observeAndSyncElement(el);
+  }, { passive: true });
+  window.requestAnimationFrame(attachInitial);
 
   let activeEl: HTMLElement | null = null, pendingX = 0, pendingY = 0, rafId = 0;
   const clearActive = () => { activeEl?.classList.remove('lg-active'); activeEl = null; };
@@ -187,7 +431,7 @@ export function initLiquidGlassMotion(): void {
     if (document.documentElement.classList.contains('reduce-motion')) { clearActive(); return; }
     const host = (ev.target as HTMLElement | null)?.closest?.(LIQUID_LENS_SELECTOR) as HTMLElement | null;
     if (!host) { clearActive(); return; }
-    if (activeEl !== host) { clearActive(); activeEl = host; activeEl.classList.add('lg-active'); syncElementLens(host); }
+    if (activeEl !== host) { clearActive(); activeEl = host; activeEl.classList.add('lg-active'); observeAndSyncElement(host); }
     pendingX = ev.clientX; pendingY = ev.clientY;
     if (!rafId) rafId = window.requestAnimationFrame(commit);
   }, { passive: true });
