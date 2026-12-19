@@ -22,6 +22,7 @@ export type AuxLabelMapInput =
 
 export interface GhostLabelState {
   labels: ReadonlyMap<string, NormalizedGhostLabel>;
+  docLabels: ReadonlySet<string>;
   visible: boolean;
   version: number;
 }
@@ -33,8 +34,21 @@ export interface VisibleGhostLabel {
   kind: GhostLabelKind;
 }
 
+export interface VisibleUnresolvedRef {
+  lineNumber: number;
+  from: number;
+  to: number;
+  key: string;
+  command: string;
+}
+
 const EMPTY_LABEL_MAP: ReadonlyMap<string, NormalizedGhostLabel> = new Map();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const LABEL_DECL_RE = /\\label\s*\{([^}]+)\}/g;
+const REF_CALL_RE = /\\(ref|eqref|cref|Cref|autoref)\*?\s*\{([^}]+)\}/g;
+const INLINE_DOC_LABEL_SCAN_LIMIT = 4000;
+const INCREMENTAL_CHANGED_LINE_LIMIT = 250;
+const UNRESOLVED_REF_DECO = Decoration.mark({ class: 'tl-ref-unresolved' });
 
 const THEOREM_PREFIX_LABELS: Record<string, string> = {
   thm: 'Thm',
@@ -220,17 +234,71 @@ export function formatGhostLabelText(key: string, entry: NormalizedGhostLabel): 
 }
 
 export const setAuxLabelsEffect = StateEffect.define<ReadonlyMap<string, NormalizedGhostLabel>>();
+export const setDocLabelsEffect = StateEffect.define<ReadonlySet<string>>();
 export const setGhostLabelsVisibleEffect = StateEffect.define<boolean>();
 
+function extractLineLabelsInto(lineText: string, into: Set<string>): boolean {
+  if (lineText.indexOf('\\label') === -1) return false;
+  const commentAt = findLatexCommentStart(lineText);
+  let code = commentAt < lineText.length ? lineText.slice(0, commentAt) : lineText;
+  if (code.indexOf('\\label') === -1) return false;
+  code = maskLatexInlineVerb(code);
+  if (code.indexOf('\\label') === -1) return false;
+
+  LABEL_DECL_RE.lastIndex = 0;
+  let added = false;
+  let match: RegExpExecArray | null;
+  while ((match = LABEL_DECL_RE.exec(code)) !== null) {
+    if (!isUnescapedControlSeq(code, match.index)) continue;
+    const key = match[1].trim();
+    if (key && !into.has(key)) {
+      into.add(key);
+      added = true;
+    }
+  }
+  return added;
+}
+
+/**
+ * Extracts all declared `\label{...}` keys from a document (skipping `%` comments,
+ * `\verb`, and escaped `\\label`).
+ */
+export function extractDocLabelSet(doc: Text): Set<string> {
+  const out = new Set<string>();
+  const iter = doc.iterLines();
+  while (!iter.next().done) {
+    extractLineLabelsInto(iter.value, out);
+  }
+  return out;
+}
+
+function docLabelSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const k of a) if (!b.has(k)) return false;
+  return true;
+}
+
 export const ghostLabelStateField = StateField.define<GhostLabelState>({
-  create: () => ({ labels: EMPTY_LABEL_MAP, visible: true, version: 0 }),
+  create(state) {
+    const docLabels = state.doc.lines <= INLINE_DOC_LABEL_SCAN_LIMIT ? extractDocLabelSet(state.doc) : EMPTY_STRING_SET;
+    return { labels: EMPTY_LABEL_MAP, docLabels, visible: true, version: 0 };
+  },
   update(val, tr) {
-    let { labels, visible, version } = val;
+    let { labels, docLabels, visible, version } = val;
     let changed = false;
+    let explicitDocLabels = false;
+
     for (const ef of tr.effects) {
       if (ef.is(setAuxLabelsEffect)) {
         labels = ef.value;
         changed = true;
+      } else if (ef.is(setDocLabelsEffect)) {
+        explicitDocLabels = true;
+        if (!docLabelSetsEqual(docLabels, ef.value)) {
+          docLabels = ef.value;
+          changed = true;
+        }
       } else if (ef.is(setGhostLabelsVisibleEffect)) {
         if (visible !== ef.value) {
           visible = ef.value;
@@ -238,7 +306,65 @@ export const ghostLabelStateField = StateField.define<GhostLabelState>({
         }
       }
     }
-    return changed ? { labels, visible, version: version + 1 } : val;
+
+    if (tr.docChanged && !explicitDocLabels) {
+      const startDoc = tr.startState.doc;
+      const newDoc = tr.state.doc;
+      let touchesLabel = false;
+      let inspectedLines = 0;
+
+      tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+        if (touchesLabel || inspectedLines > INCREMENTAL_CHANGED_LINE_LIMIT) return;
+        const sA = startDoc.lineAt(Math.max(0, Math.min(fromA, startDoc.length))).number;
+        const eA = startDoc.lineAt(Math.max(0, Math.min(toA, startDoc.length))).number;
+        for (let ln = sA; ln <= eA; ln++) {
+          if (++inspectedLines > INCREMENTAL_CHANGED_LINE_LIMIT) break;
+          if (startDoc.line(ln).text.indexOf('\\label') !== -1) {
+            touchesLabel = true;
+            return;
+          }
+        }
+        const sB = newDoc.lineAt(Math.max(0, Math.min(fromB, newDoc.length))).number;
+        const eB = newDoc.lineAt(Math.max(0, Math.min(toB, newDoc.length))).number;
+        for (let ln = sB; ln <= eB; ln++) {
+          if (++inspectedLines > INCREMENTAL_CHANGED_LINE_LIMIT) break;
+          if (newDoc.line(ln).text.indexOf('\\label') !== -1) {
+            touchesLabel = true;
+            return;
+          }
+        }
+      });
+
+      if (touchesLabel) {
+        if (newDoc.lines <= INLINE_DOC_LABEL_SCAN_LIMIT) {
+          const nextDocLabels = extractDocLabelSet(newDoc);
+          if (!docLabelSetsEqual(docLabels, nextDocLabels)) {
+            docLabels = nextDocLabels;
+            changed = true;
+          }
+        } else {
+          // O(changed lines) incremental addition on 50k-line books; full reconciliation
+          // follows asynchronously via LatexEditorController's idle outline refresh.
+          const cloned = new Set(docLabels);
+          let added = false;
+          let count = 0;
+          tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+            if (count > INCREMENTAL_CHANGED_LINE_LIMIT) return;
+            const sB = newDoc.lineAt(Math.max(0, Math.min(fromB, newDoc.length))).number;
+            const eB = newDoc.lineAt(Math.max(0, Math.min(toB, newDoc.length))).number;
+            for (let ln = sB; ln <= eB && count <= INCREMENTAL_CHANGED_LINE_LIMIT; ln++, count++) {
+              if (extractLineLabelsInto(newDoc.line(ln).text, cloned)) added = true;
+            }
+          });
+          if (added) {
+            docLabels = cloned;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    return changed ? { labels, docLabels, visible, version: version + 1 } : val;
   },
 });
 
@@ -323,24 +449,115 @@ export function collectVisibleGhostLabels(
   return result;
 }
 
+export function collectVisibleUnresolvedRefs(
+  doc: Text,
+  visibleRanges: readonly { from: number; to: number }[],
+  state: Pick<GhostLabelState, 'labels' | 'visible'> & { docLabels?: ReadonlySet<string> },
+): VisibleUnresolvedRef[] {
+  // Zero noisy unresolved marks before `.aux` labels are loaded or while hidden in Focus mode.
+  if (!state.visible || state.labels.size === 0 || visibleRanges.length === 0) return [];
+
+  const docLabels = state.docLabels ?? EMPTY_STRING_SET;
+  const result: VisibleUnresolvedRef[] = [];
+  let lastLine = 0;
+
+  for (const range of visibleRanges) {
+    const clampedFrom = Math.max(0, Math.min(range.from, doc.length));
+    const clampedTo = Math.max(clampedFrom, Math.min(range.to, doc.length));
+    const startLine = Math.max(lastLine + 1, doc.lineAt(clampedFrom).number);
+    const endLine = doc.lineAt(clampedTo).number;
+
+    for (let ln = startLine; ln <= endLine; ln++) {
+      const line = doc.line(ln);
+      if (line.text.indexOf('ref') === -1) continue;
+
+      const commentAt = findLatexCommentStart(line.text);
+      let code = commentAt < line.text.length ? line.text.slice(0, commentAt) : line.text;
+      if (code.indexOf('ref') === -1) continue;
+      code = maskLatexInlineVerb(code);
+      if (code.indexOf('ref') === -1) continue;
+
+      REF_CALL_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = REF_CALL_RE.exec(code)) !== null) {
+        if (!isUnescapedControlSeq(code, match.index)) continue;
+        const command = match[1];
+        const rawBody = match[2];
+        const openBraceOffset = match[0].indexOf('{');
+        if (openBraceOffset < 0) continue;
+        const bodyStart = line.from + match.index + openBraceOffset + 1;
+
+        const isMultiKey = command === 'cref' || command === 'Cref';
+        let segStart = 0;
+        while (segStart <= rawBody.length) {
+          const commaIdx = isMultiKey ? rawBody.indexOf(',', segStart) : -1;
+          const segEnd = commaIdx >= 0 ? commaIdx : rawBody.length;
+
+          let trimStart = segStart;
+          let trimEnd = segEnd;
+          while (trimStart < trimEnd && /\s/.test(rawBody[trimStart])) trimStart++;
+          while (trimEnd > trimStart && /\s/.test(rawBody[trimEnd - 1])) trimEnd--;
+
+          if (trimEnd > trimStart) {
+            const key = rawBody.slice(trimStart, trimEnd);
+            if (
+              key.indexOf('\\') === -1 &&
+              key.indexOf('#') === -1 &&
+              !state.labels.has(key) &&
+              !docLabels.has(key)
+            ) {
+              result.push({
+                lineNumber: ln,
+                from: bodyStart + trimStart,
+                to: bodyStart + trimEnd,
+                key,
+                command,
+              });
+            }
+          }
+
+          if (commaIdx < 0) break;
+          segStart = commaIdx + 1;
+        }
+      }
+    }
+
+    if (endLine > lastLine) lastLine = endLine;
+  }
+
+  return result;
+}
+
 export function buildGhostLabelDecorations(
   doc: Text,
   visibleRanges: readonly { from: number; to: number }[],
-  state: Pick<GhostLabelState, 'labels' | 'visible'>,
+  state: Pick<GhostLabelState, 'labels' | 'visible'> & { docLabels?: ReadonlySet<string> },
 ): DecorationSet {
-  const items = collectVisibleGhostLabels(doc, visibleRanges, state);
-  if (items.length === 0) return Decoration.none;
+  const ghostItems = collectVisibleGhostLabels(doc, visibleRanges, state);
+  const unresolvedRefs = collectVisibleUnresolvedRefs(doc, visibleRanges, state);
+  if (ghostItems.length === 0 && unresolvedRefs.length === 0) return Decoration.none;
 
-  const builder = new RangeSetBuilder<Decoration>();
-  for (const item of items) {
-    builder.add(
-      item.pos,
-      item.pos,
-      Decoration.widget({
+  const entries: { from: number; to: number; side: number; deco: Decoration }[] = [];
+  for (const ref of unresolvedRefs) {
+    entries.push({ from: ref.from, to: ref.to, side: 0, deco: UNRESOLVED_REF_DECO });
+  }
+  for (const item of ghostItems) {
+    entries.push({
+      from: item.pos,
+      to: item.pos,
+      side: 1,
+      deco: Decoration.widget({
         widget: new GhostLabelWidget(item.text, item.kind),
         side: 1,
       }),
-    );
+    });
+  }
+
+  entries.sort((a, b) => a.from - b.from || a.side - b.side || a.to - b.to);
+
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const entry of entries) {
+    builder.add(entry.from, entry.to, entry.deco);
   }
   return builder.finish();
 }
