@@ -51,11 +51,16 @@
 .platform-ipados #shell:not(.beamer-active) #sidebar { position:absolute; transition:none }
 .platform-ipados #shell #sidebar.hidden { display:none }
 .platform-ipados #shell.pad-reading #embedded-pdf-pane { animation:none }
-/* v2.1 iPadOS touch ergonomics for quick-fix card & compile exposure hairline */
-.platform-ipados #shell .tl-diag-quickfix { right:12px; bottom:14px; width:min(380px, calc(100% - 24px)) }
+/* v2.1 iPadOS touch ergonomics for single-row quick-fix capsule, zoom HUD & compile exposure hairline */
+.platform-ipados #shell .tl-diag-quickfix {
+  right:10px; bottom:12px; height:44px; border-radius:22px; max-width:calc(100% - 20px);
+  overflow-x:auto; scrollbar-width:none;
+}
 .platform-ipados.pad-typing #shell .tl-diag-quickfix { bottom:58px }
-.platform-ipados #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 14px) }
+.platform-ipados #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 12px) }
 .platform-ipados.pad-typing #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 58px) }
-.platform-ipados #shell .tl-diag-quickfix-btn { min-height:36px; padding:0 13px }
-.platform-ipados #shell :is(.tl-diag-quickfix-icon-btn,.tl-diag-quickfix-close) { min-width:34px; min-height:34px }
+.platform-ipados #shell .tl-diag-quickfix-btn { min-height:34px; padding:0 12px; border-radius:17px }
+.platform-ipados #shell :is(.tl-diag-quickfix-icon-btn,.tl-diag-quickfix-close) { min-width:32px; min-height:32px; border-radius:16px }
 .platform-ipados #shell:not(.focus-mode) > #chrome-top::after { left:0; right:0 }
+.platform-ipados .pdf-zoom-hud { bottom:calc(68px + env(safe-area-inset-bottom, 0px)) }
+.platform-ipados #shell.pad-immersive .pdf-zoom-hud { bottom:calc(20px + env(safe-area-inset-bottom, 0px)) }

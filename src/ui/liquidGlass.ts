@@ -318,10 +318,11 @@ function syncElementLens(el: HTMLElement): void {
   const isModal = el.classList.contains('settings-box') || el.classList.contains('workbench-box') || el.classList.contains('side-drawer');
   const isPalette = el.classList.contains('palette-box');
   const isMenu = el.classList.contains('popover') || el.classList.contains('submenu-panel') || el.classList.contains('completion-popup')
-    || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip') || el.classList.contains('tl-diag-quickfix')
+    || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip')
     || el.classList.contains('pdf-link-preview') || el.classList.contains('pdf-cite-picker');
   const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
-  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill') || el.classList.contains('pdf-lt-badge');
+  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill')
+    || el.classList.contains('pdf-lt-badge') || el.classList.contains('tl-diag-quickfix');
   const isToast = el.classList.contains('toast');
   const isDark = isToast || (!window.__TEXLINE_APPEARANCE__ && Boolean(el.closest('.shell.pdf-night-mode, .pdf-window-body.tint-night, .emb-pdf-stage.pdf-night-mode'))) || document.documentElement.classList.contains('theme-dark');
   const [bezel, blurPx, spec] = isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]

@@ -208,43 +208,56 @@ test('Archival proofreading inline diff styling uses calm tones + 2px left ink b
   assert.equal(themeCss.includes('rgba(16, 185, 129'), false, 'Harsh neon green rgba(16, 185, 129, ...) should be replaced');
 });
 
-test('Cross-author v2.1 CSS contracts match @editor-craft (#8), @workflow-ux (#9), and @pdf-engine (#11)', () => {
-  // @editor-craft #8
+test('Cross-author v2.1 Wave 1+2 CSS contracts match @editor-craft (#8/#29), @workflow-ux (#9/#31), and @pdf-engine (#11/#32)', () => {
+  // @editor-craft #8 & #29
   const ghostBase = extractRuleBodies(themeCss, '.tl-ghost-label').find((r) => r.selector === '.tl-ghost-label');
   assert.ok(ghostBase, 'Missing .tl-ghost-label base rule');
-  assert.match(ghostBase.body, /opacity:\s*0\.38;/);
+  assert.match(ghostBase.body, /font-style:\s*normal;/);
   assert.match(ghostBase.body, /font-variant-numeric:\s*tabular-nums;/);
   assert.match(ghostBase.body, /font-family:\s*var\(--font-editorial-serif\);/);
+  assert.equal(themeCss.includes('.tl-ghost-label[data-kind="theorem"]'), false, 'Ghost labels should stay uniformly crisp upright across all kinds');
   assert.match(themeCss, /\.shell\.focus-mode\s+\.tl-ghost-label\s*\{\s*display:\s*none\s*!important;\s*\}/);
   assert.match(themeCss, /\.cm-focus-para-active[\s\S]*180ms\s+cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/);
   assert.ok(themeCss.includes('.cm-focus-para-dim'), 'Missing .cm-focus-para-dim');
 
-  // @workflow-ux #9
+  const unresolvedRef = extractRuleBodies(themeCss, '.tl-ref-unresolved').find((r) => r.selector === '.tl-ref-unresolved');
+  assert.ok(unresolvedRef, 'Missing .tl-ref-unresolved base rule');
+  assert.match(unresolvedRef.body, /text-decoration-style:\s*dotted;/);
+  assert.match(unresolvedRef.body, /text-decoration-thickness:\s*1px;/);
+  assert.match(themeCss, /\.shell\.focus-mode\s+\.tl-ref-unresolved\s*\{\s*text-decoration:\s*none\s*!important;\s*\}/);
+
+  // @workflow-ux #9 & #31 (single-row horizontal error capsule)
+  const qfBase = extractRuleBodies(themeCss, '.tl-diag-quickfix').find((r) => r.selector === '.tl-diag-quickfix');
+  assert.ok(qfBase, 'Missing .tl-diag-quickfix base rule');
+  assert.match(qfBase.body, /flex-direction:\s*row;/);
+  assert.match(qfBase.body, /height:\s*38px;/);
+  assert.match(qfBase.body, /white-space:\s*nowrap;/);
   for (const cls of [
     '.tl-diag-quickfix',
     '.tl-diag-quickfix.visible',
-    '.tl-diag-quickfix-head',
     '.tl-diag-quickfix-badge',
+    '.tl-diag-quickfix-title',
     '.tl-diag-quickfix-nav',
     '.tl-diag-quickfix-count',
+    '.tl-diag-quickfix-sep',
     '.tl-diag-quickfix-icon-btn',
     '.tl-diag-quickfix-close',
-    '.tl-diag-quickfix-title',
-    '.tl-diag-quickfix-hint',
-    '.tl-diag-quickfix-raw',
     '.tl-diag-quickfix-actions',
     '.tl-diag-quickfix-btn',
     '.tl-diag-quickfix-btn.is-primary',
   ]) {
-    assert.ok(themeCss.includes(cls), `Missing workflow-ux quick-fix class ${cls}`);
+    assert.ok(themeCss.includes(cls), `Missing workflow-ux quick-fix capsule class ${cls}`);
   }
+  assert.equal(themeCss.includes('.tl-diag-quickfix-head'), false, 'Obsolete multi-row .tl-diag-quickfix-head should be removed');
+  assert.equal(themeCss.includes('.tl-diag-quickfix-hint'), false, 'Obsolete multi-row .tl-diag-quickfix-hint should be removed');
+  assert.equal(themeCss.includes('.tl-diag-quickfix-raw'), false, 'Obsolete multi-row .tl-diag-quickfix-raw should be removed');
   assert.match(themeCss, /\.shell\.focus-mode\s+\.tl-diag-quickfix\s*\{\s*display:\s*none\s*!important;\s*\}/);
-  assert.match(themeCss, /\.shell\.single-window-mode\s+\.editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{[^}]*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*14px\);/s);
+  assert.match(themeCss, /\.shell\.single-window-mode\s+\.editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{[^}]*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*12px\);/s);
   assert.ok(ipadCss.includes('.tl-diag-quickfix'), 'ipad.css must style .tl-diag-quickfix for touch');
-  assert.match(ipadCss, /#editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{\s*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*14px\)/);
+  assert.match(ipadCss, /#editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{\s*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*12px\)/);
   assert.match(ipadCss, /\.pad-immersive\s+:is\([^)]*\.tl-diag-quickfix[^)]*\)\s*\{\s*display:\s*none\s*!important\s*\}/);
 
-  // @pdf-engine #11
+  // @pdf-engine #11 & #32 (.pdf-zoom-stage + .pdf-zoom-hud)
   const zoomRules = extractRuleBodies(themeCss, '.pdf-zoom-stage');
   const baseZoom = zoomRules.find((r) => r.selector === '.pdf-zoom-stage');
   assert.ok(baseZoom, 'Missing .pdf-zoom-stage base rule');
@@ -256,6 +269,42 @@ test('Cross-author v2.1 CSS contracts match @editor-craft (#8), @workflow-ux (#9
   assert.equal(/will-change\s*:/i.test(baseZoom.body), false, 'will-change must ONLY be set on .pdf-zoom-stage.is-zooming');
   const activeZoom = zoomRules.find((r) => r.selector === '.pdf-zoom-stage.is-zooming');
   assert.ok(activeZoom && /will-change:\s*transform;/.test(activeZoom.body), 'Missing .pdf-zoom-stage.is-zooming { will-change: transform; }');
+
+  const zoomHudBase = extractRuleBodies(themeCss, '.pdf-zoom-hud').find((r) => r.selector === '.pdf-zoom-hud');
+  assert.ok(zoomHudBase, 'Missing .pdf-zoom-hud base rule');
+  assert.match(zoomHudBase.body, /pointer-events:\s*none;/);
+  assert.match(zoomHudBase.body, /font-variant-numeric:\s*tabular-nums;/);
+  assert.equal(/backdrop-filter\s*:/i.test(zoomHudBase.body), false, '.pdf-zoom-hud must stay lightweight without GPU backdrop-filter during pinch zoom');
+  assert.ok(themeCss.includes('.pdf-zoom-hud.visible'), 'Missing .pdf-zoom-hud.visible');
+  assert.ok(ipadCss.includes('.pdf-zoom-hud'), 'ipad.css must add safe-area bottom offset for .pdf-zoom-hud');
+});
+
+test('All 6 appearance themes have coordinated contrast rules across v2.1 components', () => {
+  for (const themeSel of [
+    ':root.theme-dark .tl-ghost-label',
+    ':root.theme-dark.palette-nord-frost .tl-ghost-label',
+    ':root.theme-dark.palette-slate-ink .tl-ghost-label',
+    ':root.theme-dark.palette-forest-night .tl-ghost-label',
+    ':root.palette-paper-sepia .tl-ghost-label',
+    ':root.theme-dark .tl-ref-unresolved',
+    ':root.theme-dark.palette-nord-frost .tl-ref-unresolved',
+    ':root.theme-dark.palette-slate-ink .tl-ref-unresolved',
+    ':root.theme-dark.palette-forest-night .tl-ref-unresolved',
+    ':root.palette-paper-sepia .tl-ref-unresolved',
+    ':root.theme-dark .tl-diag-quickfix-btn.is-primary',
+    ':root.theme-dark.palette-nord-frost .tl-diag-quickfix-btn.is-primary',
+    ':root.theme-dark.palette-slate-ink .tl-diag-quickfix-btn.is-primary',
+    ':root.theme-dark.palette-forest-night .tl-diag-quickfix-btn.is-primary',
+    ':root.palette-paper-sepia .tl-diag-quickfix-btn.is-primary',
+    ':root.theme-dark .pdf-zoom-hud',
+    ':root.theme-dark.palette-nord-frost .pdf-zoom-hud',
+    ':root.theme-dark.palette-slate-ink .pdf-zoom-hud',
+    ':root.theme-dark.palette-forest-night .pdf-zoom-hud',
+    ':root.palette-paper-sepia .pdf-zoom-hud',
+    '.pdf-window-body.tint-night .pdf-zoom-hud',
+  ]) {
+    assert.ok(themeCss.includes(themeSel), `Missing 6-theme contrast rule: ${themeSel}`);
+  }
 });
 
 test('Every new v2.1 animation/transition has both .reduce-motion and @media (prefers-reduced-motion: reduce)', () => {
@@ -274,12 +323,14 @@ test('Every new v2.1 animation/transition has both .reduce-motion and @media (pr
     '.cm-focus-para-dim',
     '.tl-diag-quickfix.visible',
     '.pdf-zoom-stage',
+    '.pdf-zoom-hud',
   ]) {
     assert.ok(reducedMediaSlice.includes(token), `@media (prefers-reduced-motion: reduce) missing guard for ${token}`);
   }
   assert.ok(themeCss.includes(':root.reduce-motion[data-compile-phase="pass1"]'), 'Missing :root.reduce-motion compile phase guard');
   assert.ok(themeCss.includes(':root.reduce-motion .tl-diag-quickfix.visible'), 'Missing :root.reduce-motion .tl-diag-quickfix.visible guard');
   assert.ok(themeCss.includes(':root.reduce-motion .pdf-zoom-stage'), 'Missing :root.reduce-motion .pdf-zoom-stage guard');
+  assert.ok(themeCss.includes(':root.reduce-motion .pdf-zoom-hud'), 'Missing :root.reduce-motion .pdf-zoom-hud guard');
   assert.ok(themeCss.includes(':root.reduce-motion #editor-host .cm-line.cm-focus-para-active'), 'Missing :root.reduce-motion spotlight guard');
 });
 
