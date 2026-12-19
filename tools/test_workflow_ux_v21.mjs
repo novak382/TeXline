@@ -318,6 +318,15 @@ await test('buildDroppedFiguresSnippet generates clean single figure, 2-col mini
   assert.equal(mainMod.detectDocumentUsesSubcaption('\\usepackage[labelformat=simple]{subcaption}\n\\begin{document}'), true);
 });
 
+await test('buildDropDedupSignature normalizes basenames across Windows/macOS paths and DOM drops', () => {
+  assert.equal(
+    mainMod.buildDropDedupSignature(['C:\\Users\\demo\\B.PNG', '/tmp/a.pdf']),
+    mainMod.buildDropDedupSignature(['a.pdf', 'b.png']),
+  );
+  assert.equal(mainMod.buildDropDedupSignature(['figures/Plot.SVG']), 'plot.svg');
+  assert.equal(mainMod.buildDropDedupSignature(['']), '');
+});
+
 // ---- 2. arXiv / DOI parsing & BibTeX generation ----
 await test('parseIdentifier parses bare/prefixed/URL arXiv IDs and DOIs accurately', () => {
   assert.deepEqual(bibMod.parseIdentifier('2401.12345'), {
@@ -492,6 +501,11 @@ await test('src/main.ts wires all v2.1 workflow-ux contracts cleanly', () => {
   assert.ok(mainSrc.includes('handleDroppedDomImages'), 'Missing DOM drag-drop image handler');
   assert.ok(mainSrc.includes("addEventListener('dragover'"), 'Missing editor dragover handler');
   assert.ok(mainSrc.includes("addEventListener('drop'"), 'Missing editor drop handler');
+  assert.ok(
+    /addEventListener\('drop'[\s\S]{0,220}if \(!files\.length\) return;\s*ev\.preventDefault\(\);/.test(mainSrc),
+    'DOM drop handler must unconditionally call ev.preventDefault() when files.length > 0 to block file:/// navigation',
+  );
+  assert.ok(mainSrc.includes('isDuplicateImageDrop'), 'Missing 350ms image drop dedup guard');
   assert.ok(mainSrc.includes("file.copyAssetToFigures"), 'Missing file.copyAssetToFigures call');
   assert.ok(mainSrc.includes('insertFiguresSnippet'), 'Missing atomic insertFiguresSnippet');
 });

@@ -65,6 +65,14 @@ export function isDroppableImagePath(filePath: string): boolean {
   return DROPPABLE_IMAGE_EXTS.has(base.slice(dot + 1).toLowerCase());
 }
 
+export function buildDropDedupSignature(namesOrPaths: string[]): string {
+  return namesOrPaths
+    .map((p) => (p || '').trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase() || '')
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
 export function detectDocumentUsesSubcaption(docText: string): boolean {
   const head = (docText || '').slice(0, 8000);
   return /^[^%\n]*\\usepackage(?:\[[^\]]*\])?\{[^}]*\bsubcaption\b[^}]*\}/m.test(head);
@@ -214,6 +222,9 @@ class TeXEditorApp {
   private activeCompileVersion = -1;
   private compilePhaseTimer: number | null = null;
   private pendingAgentSelectionOverride: { from: number; to: number } | null = null;
+  private lastImageDropSig = '';
+  private lastImageDropNames = new Set<string>();
+  private lastImageDropAt = 0;
   private layoutSwitchSeq = 0;
   private beamerPausedByFocus = false;
   private sidebarAutoHiddenBySingle = false;
@@ -1268,18 +1279,14 @@ class TeXEditorApp {
     editorHostEl.addEventListener('drop', (ev) => {
       const files = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
       if (!files.length) return;
+      ev.preventDefault();
+      ev.stopPropagation();
       const imageFiles = files.filter((f) => isDroppableImagePath(f.name) || f.type.startsWith('image/'));
       if (!imageFiles.length) {
         const firstPath = (files[0] as File & { path?: string })?.path;
-        if (files.length === 1 && firstPath) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          void this.handleDroppedFiles([firstPath]);
-        }
+        if (files.length === 1 && firstPath) void this.handleDroppedFiles([firstPath]);
         return;
       }
-      ev.preventDefault();
-      ev.stopPropagation();
       const dropPos = this.editor.view.posAtCoords({ x: ev.clientX, y: ev.clientY });
       void this.handleDroppedDomImages(imageFiles, dropPos);
     });
@@ -4493,6 +4500,20 @@ class TeXEditorApp {
     this.editor.replaceRangeAtomic(from, to, finalSnippet, from + (needLeadNl ? 1 : 0) + cursorOffset);
   }
 
+  private isDuplicateImageDrop(namesOrPaths: string[], windowMs = 350): boolean {
+    const sig = buildDropDedupSignature(namesOrPaths);
+    if (!sig) return false;
+    const names = sig.split('|');
+    const now = Date.now();
+    if (now - this.lastImageDropAt < windowMs && (sig === this.lastImageDropSig || names.every((n) => this.lastImageDropNames.has(n)))) {
+      return true;
+    }
+    this.lastImageDropSig = sig;
+    this.lastImageDropNames = new Set(names);
+    this.lastImageDropAt = now;
+    return false;
+  }
+
   public async handleDroppedFiles(droppedPaths: string[], atPos?: number | null): Promise<boolean> {
     const cleaned = droppedPaths.map((p) => (p || '').trim()).filter(Boolean);
     if (!cleaned.length) return false;
@@ -4503,6 +4524,7 @@ class TeXEditorApp {
         return false;
       }
       if (!bridge.isNative) return false;
+      if (this.isDuplicateImageDrop(imagePaths)) return false;
       const snapGen = this.docGeneration;
       const docDir = this.getDocDir();
       const copied: string[] = [];
@@ -4538,6 +4560,7 @@ class TeXEditorApp {
       return false;
     }
     if (!bridge.isNative) return false;
+    if (this.isDuplicateImageDrop(files.map((f) => (f as File & { path?: string }).path || f.name))) return false;
     const snapGen = this.docGeneration;
     const docDir = this.getDocDir();
     const copied: string[] = [];
