@@ -449,6 +449,40 @@ static bool resolveSynctexStampW(const fs::path& pdfP, uint64_t& outMtime, uint6
     return false;
 }
 
+static bool resolveEffectiveSynctexPdfW(const fs::path& requestedPdf, const std::wstring& fallbackDocDir,
+                                        const std::wstring& userDataDir, fs::path& outPdf,
+                                        uint64_t& outMtime, uint64_t& outSize) {
+    if (resolveSynctexStampW(requestedPdf, outMtime, outSize)) {
+        outPdf = requestedPdf;
+        return true;
+    }
+    std::wstring stem = requestedPdf.stem().wstring();
+    if (stem.empty()) return false;
+    std::vector<fs::path> searchDirs;
+    fs::path pdfDir = requestedPdf.parent_path();
+    if (!pdfDir.empty()) searchDirs.push_back(pdfDir);
+    if (!fallbackDocDir.empty()) {
+        fs::path fbDir(fallbackDocDir);
+        if (toLowerWide(fbDir.wstring()) != toLowerWide(pdfDir.wstring())) searchDirs.push_back(fbDir);
+    }
+    for (const auto& baseDir : searchDirs) {
+        fs::path localCachePdf = baseDir / L".texline-cache" / (stem + L".pdf");
+        if (resolveSynctexStampW(localCachePdf, outMtime, outSize)) {
+            outPdf = localCachePdf;
+            return true;
+        }
+        if (!userDataDir.empty()) {
+            fs::path isoDir(resolveBuildCacheDirW(baseDir.wstring(), userDataDir, true));
+            fs::path isoPdf = isoDir / (stem + L".pdf");
+            if (resolveSynctexStampW(isoPdf, outMtime, outSize)) {
+                outPdf = isoPdf;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 namespace {
 struct SynctexFwdCacheEntry {
     std::wstring pdfKey, texKey;
@@ -468,15 +502,16 @@ std::vector<SynctexInvCacheEntry> g_synctexInvCache;
 constexpr size_t kMaxSynctexCacheEntries = 32;
 } // namespace
 
-Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int line, int col, const std::wstring& pdfPath) {
+Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int line, int col, const std::wstring& pdfPath, const std::wstring& userDataDir) {
     Json res = Json::object(); res["ok"] = false;
     if (tc.synctex.empty() || texPath.empty() || pdfPath.empty()) { res["error"] = "synctex binary or paths unavailable"; return res; }
-    fs::path pdfP(pdfPath);
+    fs::path reqPdf(pdfPath), pdfP;
+    std::wstring texDir = fs::path(texPath).parent_path().wstring();
     uint64_t syncMtime = 0, syncSize = 0;
-    if (!resolveSynctexStampW(pdfP, syncMtime, syncSize)) { res["error"] = "no synctex match"; return res; }
+    if (!resolveEffectiveSynctexPdfW(reqPdf, texDir, userDataDir, pdfP, syncMtime, syncSize)) { res["error"] = "no synctex match"; return res; }
 
     const int normLine = std::max(1, line), normCol = std::max(0, col);
-    const std::wstring pdfKey = toLowerWide(pdfPath);
+    const std::wstring pdfKey = toLowerWide(pdfP.wstring());
     const std::wstring texKey = toLowerWide(texPath);
     {
         std::lock_guard<std::mutex> lk(g_synctexCacheMu);
@@ -541,15 +576,15 @@ Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int 
     return res;
 }
 
-Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y, const std::wstring& fallbackDocDir) {
+Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y, const std::wstring& fallbackDocDir, const std::wstring& userDataDir) {
     Json res = Json::object(); res["ok"] = false;
     if (tc.synctex.empty() || pdfPath.empty() || page < 1) { res["error"] = "synctex binary or pdf unavailable"; return res; }
-    fs::path pdfP(pdfPath);
+    fs::path reqPdf(pdfPath), pdfP;
     uint64_t syncMtime = 0, syncSize = 0;
-    if (!resolveSynctexStampW(pdfP, syncMtime, syncSize)) { res["error"] = "no inverse synctex match"; return res; }
+    if (!resolveEffectiveSynctexPdfW(reqPdf, fallbackDocDir, userDataDir, pdfP, syncMtime, syncSize)) { res["error"] = "no inverse synctex match"; return res; }
 
     const int x100 = (int)std::llround(x * 100.0), y100 = (int)std::llround(y * 100.0);
-    const std::wstring pdfKey = toLowerWide(pdfPath);
+    const std::wstring pdfKey = toLowerWide(pdfP.wstring());
     const std::wstring fbKey = toLowerWide(fallbackDocDir);
     {
         std::lock_guard<std::mutex> lk(g_synctexCacheMu);

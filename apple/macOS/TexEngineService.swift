@@ -516,6 +516,34 @@ public final class TexEngineService: @unchecked Sendable {
 
     // MARK: - SyncTeX Forward & Inverse
 
+    private func hasSynctexAdjacent(to pdfUrl: URL) -> Bool {
+        let dir = pdfUrl.deletingLastPathComponent()
+        let stem = pdfUrl.deletingPathExtension().lastPathComponent
+        guard !stem.isEmpty else { return false }
+        let fm = FileManager.default
+        return fm.fileExists(atPath: dir.appendingPathComponent("\(stem).synctex.gz").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("\(stem).synctex").path)
+    }
+
+    private func resolveEffectiveSynctexPdf(requestedPdfPath: String, fallbackDocDir: String = "") -> URL {
+        let reqUrl = URL(fileURLWithPath: requestedPdfPath)
+        if hasSynctexAdjacent(to: reqUrl) { return reqUrl }
+        let stem = reqUrl.deletingPathExtension().lastPathComponent
+        guard !stem.isEmpty else { return reqUrl }
+        var searchDirs = [reqUrl.deletingLastPathComponent()]
+        if !fallbackDocDir.isEmpty {
+            let fbUrl = URL(fileURLWithPath: fallbackDocDir, isDirectory: true)
+            if fbUrl.path != searchDirs[0].path { searchDirs.append(fbUrl) }
+        }
+        for baseDir in searchDirs {
+            let localCachePdf = baseDir.appendingPathComponent(".texline-cache", isDirectory: true).appendingPathComponent("\(stem).pdf")
+            if hasSynctexAdjacent(to: localCachePdf) { return localCachePdf }
+            let isoPdf = cacheDir(for: baseDir.appendingPathComponent("\(stem).tex").path, isSync: true).appendingPathComponent("\(stem).pdf")
+            if hasSynctexAdjacent(to: isoPdf) { return isoPdf }
+        }
+        return reqUrl
+    }
+
     public func synctexForward(params: [String: JSONValue]) async -> JSONValue {
         let texPath = params.string("texPath").isEmpty ? params.string("file") : params.string("texPath")
         let pdfPath = params.string("pdfPath")
@@ -524,10 +552,12 @@ public final class TexEngineService: @unchecked Sendable {
         guard let exe = resolveExecutable("synctex"), !texPath.isEmpty, !pdfPath.isEmpty else {
             return .object(["ok": .bool(false), "error": .string("synctex unavailable")])
         }
+        let texDir = URL(fileURLWithPath: texPath).deletingLastPathComponent().path
+        let effectivePdf = resolveEffectiveSynctexPdf(requestedPdfPath: pdfPath, fallbackDocDir: texDir)
         let res = await runCapturedProcess(
             exe: exe,
-            args: ["view", "-i", "\(line):\(col):\(texPath)", "-o", pdfPath],
-            cwd: URL(fileURLWithPath: pdfPath).deletingLastPathComponent()
+            args: ["view", "-i", "\(line):\(col):\(texPath)", "-o", effectivePdf.path],
+            cwd: effectivePdf.deletingLastPathComponent()
         )
         var page = 0
         var x = 0.0, y = 0.0, w = 0.0, h = 0.0
@@ -556,10 +586,12 @@ public final class TexEngineService: @unchecked Sendable {
         guard let exe = resolveExecutable("synctex"), !pdfPath.isEmpty else {
             return .object(["ok": .bool(false), "error": .string("synctex unavailable")])
         }
+        let fallback = params.string("fallbackDocDir")
+        let effectivePdf = resolveEffectiveSynctexPdf(requestedPdfPath: pdfPath, fallbackDocDir: fallback)
         let res = await runCapturedProcess(
             exe: exe,
-            args: ["edit", "-o", "\(page):\(x):\(y):\(pdfPath)"],
-            cwd: URL(fileURLWithPath: pdfPath).deletingLastPathComponent()
+            args: ["edit", "-o", "\(page):\(x):\(y):\(effectivePdf.path)"],
+            cwd: effectivePdf.deletingLastPathComponent()
         )
         var file = ""
         var line = 0

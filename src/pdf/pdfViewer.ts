@@ -1458,10 +1458,12 @@ export class PdfViewerController {
       this.scrollEl.scrollTo({ top: Math.max(0, this.getPageOffsetTop(meta.wrap) + top - this.scrollEl.clientHeight * 0.35), behavior: this.scrollBehavior() });
       if (!meta.hydrated || meta.stale) await this.hydratePage(doc, meta, token);
       if (token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected) return;
-      const sf = meta.scale, lf = Math.max(4, xPt * sf - 4), hf = Math.max(16, hPt * sf + 6), tf = Math.max(4, (yPt - hPt) * sf - 3);
+      const sf = meta.scale, lf = Math.max(4, xPt * sf - 6), hf = Math.max(18, hPt * sf + 8), tf = Math.max(4, (yPt - hPt) * sf - 4);
+      meta.wrap.querySelectorAll('.pdf-synctex-highlight').forEach((old) => old.remove());
       const box = document.createElement('div'); box.className = 'pdf-synctex-highlight';
-      Object.assign(box.style, { left: `${Math.max(4, lf - 6)}px`, top: `${tf}px`, width: `${Math.min(meta.wrap.clientWidth - lf - 6, Math.max(96, wPt * sf + 8))}px`, height: `${hf}px` });
-      meta.wrap.appendChild(box); window.setTimeout(() => box.remove(), 1400);
+      const maxW = Math.max(64, meta.wrap.clientWidth - lf - 8);
+      Object.assign(box.style, { left: `${lf}px`, top: `${tf}px`, width: `${Math.min(maxW, Math.max(112, wPt * sf + 16))}px`, height: `${hf}px` });
+      meta.wrap.appendChild(box); window.setTimeout(() => box.remove(), 1450);
     })();
   }
 

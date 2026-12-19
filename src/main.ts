@@ -475,6 +475,9 @@ class TeXEditorApp {
         this.editor.jumpToLine(line, false);
         void this.triggerForwardSync({ line, col: 0 });
       },
+      onForwardSyncClick: (line, col) => {
+        void this.triggerForwardSync({ line, col });
+      },
       onRenameLabel: () => { if (!this.isExtEnabled('labelRefactor')) return false; void this.openLabelRefactor(); return true; },
       onDelimiterCycled: (lbl) => { this.setStatus((l) => `${tr(l, 'app.delimiters')} · ${lbl}`); },
       onMagicCommentClick: (act, el) => act === 'program' ? this.openMagicEnginePopover(el) : void this.openProjectFiles(),
@@ -868,6 +871,26 @@ class TeXEditorApp {
           this.showToast(tr(this.lang, 'app.addedSuggestionS', { count: res.count }));
           return true;
         },
+        readProjectAgentsMd: async () => {
+          const docDir = this.getDocDir();
+          if (!bridge.isNative || !docDir) return { exists: false, content: '', path: '' };
+          const target = joinPlatformPath(docDir, 'AGENTS.md');
+          const rd = await bridge.invoke<{ content?: string }>('file.read', { path: target }).catch(() => null);
+          if (typeof rd?.content === 'string') return { exists: true, content: rd.content, path: target };
+          return { exists: false, content: '', path: target };
+        },
+        createProjectAgentsMd: async (content: string) => {
+          const docDir = this.getDocDir();
+          if (!bridge.isNative || !docDir) return { ok: false, error: tr(this.lang, 'agent.agentsMdSaveFirst') };
+          const target = joinPlatformPath(docDir, 'AGENTS.md');
+          const wr = await bridge.invoke<{ ok?: boolean; conflict?: boolean; error?: string }>('file.write', {
+            path: target,
+            content,
+            expectedSha256: '__ABSENT__',
+          }).catch((e): { ok?: boolean; conflict?: boolean; error?: string } => ({ ok: false, error: String(e) }));
+          if (wr?.conflict) return { ok: true, existed: true, path: target };
+          return wr?.ok ? { ok: true, path: target } : { ok: false, error: wr?.error };
+        },
         showToast: (m) => this.showToast(m),
       });
     }
@@ -1259,6 +1282,7 @@ class TeXEditorApp {
       'n': () => void this.newDocument(false), 'w': () => void this.closeBuffer(),
       't': () => void this.compileCurrentFile(), 'shift+t': () => void this.publishCurrentPdf(), ',': () => void this.openSettings('general'),
       "'": () => void this.triggerForwardSync(),
+      'alt+j': () => void this.triggerForwardSync(),
       'shift+f': () => this.setFocusMode(!this.focusMode), 'shift+r': () => void this.toggleCollabDrawer(),
       'shift+a': () => void this.toggleAgentDrawer(), 'shift+l': () => void this.openPreflightCheck(),
       'shift+s': () => void this.saveFileAs(), 'shift+p': () => void this.handlePdfButtonClick(),
@@ -1312,8 +1336,10 @@ class TeXEditorApp {
       }
       if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && this.focusMode) { this.setFocusBarVisible(!this.focusBarVisible); return; }
       if (ev.ctrlKey || ev.metaKey) {
-        const sig = `${ev.shiftKey ? 'shift+' : ''}${ev.altKey ? 'alt+' : ''}${ev.key.toLowerCase()}`;
-        const fn = modKeys[sig];
+        const prefix = `${ev.shiftKey ? 'shift+' : ''}${ev.altKey ? 'alt+' : ''}`;
+        const sig = `${prefix}${ev.key.toLowerCase()}`;
+        const codeSig = ev.altKey && /^Key[A-Z]$/.test(ev.code) ? `${prefix}${ev.code.slice(3).toLowerCase()}` : '';
+        const fn = modKeys[sig] || (codeSig ? modKeys[codeSig] : undefined);
         if (fn) { ev.preventDefault(); fn(); }
       }
     });
@@ -1931,6 +1957,7 @@ class TeXEditorApp {
       const entries = await bridge.invoke<ProjectEntry[]>('project.listFiles', { dir: this.getDocDir() }).catch(() => this.projectEntries);
       if (gen !== this.docGeneration) return;
       this.projectEntries = entries;
+    this.editor.setCompletionProjectFiles(entries.filter((e) => !e.isDir).map((e) => e.relPath));
     }
     const txt = this.editor.getText();
     if (this.settings.autoDetectSlides && isBeamerText(txt) && !this.focusMode) { this.beamerAutoEntered = true; await this.setBeamerMode(true); }
@@ -2158,6 +2185,7 @@ class TeXEditorApp {
     ]);
     if (gen !== this.docGeneration) return;
     this.projectEntries = projEntries;
+    this.editor.setCompletionProjectFiles(projEntries.filter((e) => !e.isDir).map((e) => e.relPath));
     this.isDropboxDoc = Boolean(dbx?.isSync ?? dbx?.isDropbox);
     this.scheduleLivePreview();
     this.syncProvider = dbx?.provider || '';
@@ -4100,7 +4128,7 @@ class TeXEditorApp {
       ]),
       mkSub(tr(l, 'menuTypeset'), [
         [tr(l, 'menuCompile'), 'Ctrl+T', () => void this.compileCurrentFile()], [tr(l, 'menuCleanRebuild'), '', () => void this.cleanCacheAndRebuild()],
-        [tr(l, 'menuForwardSync'), "Ctrl+'", () => void this.triggerForwardSync()], [tr(l, 'menuPreflight'), 'Ctrl+Shift+L', () => void this.openPreflightCheck()],
+        [tr(l, 'menuForwardSync'), 'Ctrl+Alt+J', () => void this.triggerForwardSync()], [tr(l, 'menuPreflight'), 'Ctrl+Shift+L', () => void this.openPreflightCheck()],
         [tr(l, 'menuLatexDiff'), '', () => void this.openLatexDiff()], null,
         [tr(l, 'menuShowLog'), '', () => { this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); }],
         [tr(l, 'menuEnvDiag'), '', () => void this.openEnvDiagnostics()], null,
@@ -4123,7 +4151,7 @@ class TeXEditorApp {
     const mathAtCur = findMathAtCursorInDoc(this.editor.view.state.doc, this.editor.view.state.selection.main.head);
     const add = (label: string, sc: string, fn: () => void) => this.contextMenuPopover.append(this.mkMenuBtn(label, sc, fn));
     let ctxAdded = false;
-    if (this.currentPdfPath) { add(tr(l, 'ctxJumpPdf'), "Ctrl+'", () => void this.triggerForwardSync()); ctxAdded = true; }
+    if (this.currentPdfPath) { add(tr(l, 'ctxJumpPdf'), 'Ctrl+Alt+J', () => void this.triggerForwardSync()); ctxAdded = true; }
     if (thmAtCur) { add(tr(l, 'ctxPinThm'), '', () => void this.pinTheoremObject(thmAtCur)); ctxAdded = true; }
     if (env) {
       const map = { tikz: ['ctxEditTikz', () => void this.openTikzEditor(env.span)], table: ['ctxEditTable', () => void this.openTableEditor(env.span)], figure: ['ctxEditFigure', () => void this.openFigureEditor(env.span)], formula: ['ctxEditFormula', () => void this.openFormulaEditor(env.span)] } as const;
@@ -4173,7 +4201,8 @@ class TeXEditorApp {
       ...(supportsIpadSharing ? [c('ipad-remote', tr(l, 'app.iosRemote2'), 'ios ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), ipadShortcut)] : []),
       c('layout-toggle', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuSwitchDual') : tr(l, 'menuSwitchSingle'), 'window layout dual single split 双窗 单窗 分栏 布局', () => void this.setWindowLayoutMode(this.settings.windowLayoutMode === 'single' ? 'dual' : 'single', true)),
       ...(this.settings.windowLayoutMode === 'single' ? [] : [c('side', tr(l, 'menuSideBySide'), 'side by side tile 并排', () => { this.layoutActionSeq++; bridge.invoke('window.sideBySide').catch(() => {}); })]),
-      c('synctex', tr(l, 'menuForwardSync'), 'sync forward pdf 跳转', () => void this.triggerForwardSync(), "Ctrl+'"),
+      c('synctex', tr(l, 'menuForwardSync'), 'sync forward pdf alt click 跳转', () => void this.triggerForwardSync(), 'Ctrl+Alt+J'),
+      c('agent-create-agents-md', tr(l, 'agent.cmdCreateAgentsMd'), 'ai agent agents.md template 协作规范 模板', () => { void this.ensureAgentDrawer().then((d) => d.createProjectAgentsMd()); }),
       c('point-to-cite', tr(l, 'app.pointToCiteFrom'), 'point cite ref eqref cref pdf 指向 引用 公式 定理', () => void this.togglePointToCiteFromEditor(), 'Ctrl+Alt+R'),
       c('focus', tr(l, 'menuFocusMode'), 'focus zen 专注', () => this.setFocusMode(!this.focusMode), 'F11'),
       c('preflight', tr(l, 'menuPreflight'), 'preflight check lint 体检 检查', () => void this.openPreflightCheck(), 'Ctrl+Shift+L'),

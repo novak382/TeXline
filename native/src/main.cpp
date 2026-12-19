@@ -1416,11 +1416,11 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         std::wstring hdrs = L"Accept: " + wArg(p, "accept", "application/json") + L"\r\n" + (body.empty() ? L"" : L"Content-Type: application/json\r\n");
         return runAsyncRpc(slot, id, [host, port, https, mw = wArg(p, "method", "GET"), pw = wArg(p, "path", "/"), body = std::move(body), hdrs]() { return httpRequestJson(host, port, https, mw, pw, body, hdrs); });
     }
-    if (m == "synctex.forward") return runAsyncRpc(slot, id, [tp = wArg(p, "texPath"), pp = wArg(p, "pdfPath"), ln = iArg(p, "line", 1), col = iArg(p, "col", 0)]() { return runSynctexForward(snapshotTexTools(), tp, ln, col, pp); });
+    if (m == "synctex.forward") return runAsyncRpc(slot, id, [tp = wArg(p, "texPath"), pp = wArg(p, "pdfPath"), ln = iArg(p, "line", 1), col = iArg(p, "col", 0), ud = g_app.userDataDir]() { return runSynctexForward(snapshotTexTools(), tp, ln, col, pp, ud); });
     if (m == "synctex.inverse" && slot.role == "pdf" && g_ipad.inverse(p)) {
         Json r = Json::object(); r["routed"] = true; return reply(r);
     }
-    if (m == "synctex.inverse") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), pg = iArg(p, "page", 1), x = nArg(p, "x"), y = nArg(p, "y"), fb = wArg(p, "fallbackDocDir")]() { return runSynctexInverse(snapshotTexTools(), pp, pg, x, y, fb); });
+    if (m == "synctex.inverse") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), pg = iArg(p, "page", 1), x = nArg(p, "x"), y = nArg(p, "y"), fb = wArg(p, "fallbackDocDir"), ud = g_app.userDataDir]() { return runSynctexInverse(snapshotTexTools(), pp, pg, x, y, fb, ud); });
     if (m == "tex.readAuxLabels") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), dd = wArg(p, "docDir"), ud = g_app.userDataDir]() { return readAuxGroupTexts(pp, dd, ud); });
 
     if (m == "debug.capturePng") {

@@ -59,6 +59,7 @@ export interface EditorCallbacks {
   onFormatDocument?: () => void;
   onGotoDefinition?: (pos?: number) => void;
   onGutterDblClick?: (line: number) => void;
+  onForwardSyncClick?: (line: number, col: number) => void;
   onRenameLabel?: () => boolean;
   onDelimiterCycled?: (tierLabel: string) => void;
   onMagicCommentClick?: (action: 'program' | 'root', anchorEl: HTMLElement) => void;
@@ -687,6 +688,20 @@ export class LatexEditorController {
           this.callbacks.onMagicCommentClick?.(btn.dataset.magicAction, btn);
           return true;
         }
+        if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.button === 0 && this.callbacks.onForwardSyncClick) {
+          const pos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
+          if (pos != null) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const lineObj = view.state.doc.lineAt(pos);
+            const col = Math.max(0, pos - lineObj.from);
+            this.view.dispatch({ effects: setPulseLineEffect.of(lineObj.number) });
+            if (this.pulseTimer) window.clearTimeout(this.pulseTimer);
+            this.pulseTimer = window.setTimeout(() => this.view.dispatch({ effects: setPulseLineEffect.of(null) }), 1250);
+            this.callbacks.onForwardSyncClick(lineObj.number, col);
+            return true;
+          }
+        }
         if ((ev.ctrlKey || ev.metaKey) && ev.button === 0 && !ev.altKey && !ev.shiftKey && this.callbacks.onGotoDefinition) {
           const pos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
           if (pos != null) { ev.preventDefault(); this.callbacks.onGotoDefinition(pos); return true; }
@@ -834,7 +849,13 @@ export class LatexEditorController {
   acceptSuggestion(id: string) { return acceptSingleSuggestion(this.view, id); }
   acceptAllSuggestions() { return acceptAllSuggestionsAtomic(this.view); }
   rejectAllSuggestions(ids?: string[]) { return rejectSuggestionsAtomic(this.view, ids); }
-  refreshCompletionSymbols(bibTexts: string[] = []): void { this.completion.scanDocumentSymbols(this.getText(), bibTexts); }
+  refreshCompletionSymbols(bibTexts: string[] = [], projectFiles?: readonly string[]): void {
+    if (projectFiles) this.completion.setProjectFiles(projectFiles);
+    this.completion.scanDocumentSymbols(this.getText(), bibTexts);
+  }
+  setCompletionProjectFiles(projectFiles: readonly string[]): void {
+    this.completion.setProjectFiles(projectFiles);
+  }
   getText(): string { return this.view.state.doc.toString(); }
   getDocLength(): number { return this.view.state.doc.length; }
   getLineCount(): number { return this.view.state.doc.lines; }

@@ -7,43 +7,506 @@ import {
   ExtractedMacroSignature, buildMacroSnippet, extractMacroSignatures,
 } from '../../editor/macroExtractor';
 import { scanLineEnvTags } from '../../editor/envRenameSync';
-import { stripLatexCommentsAndVerb } from '../../editor/ghostLabels';
+import {
+  formatGhostLabelText,
+  ghostLabelStateField,
+  type NormalizedGhostLabel,
+  stripLatexCommentsAndVerb,
+} from '../../editor/ghostLabels';
 
 export type CompletionMode = 'off' | 'manual' | 'auto';
+export type CompletionZone = 'preamble' | 'math' | 'body';
+export type CompletionCommandZone = 'math' | 'preamble' | 'body' | 'any';
+export type FileCompletionKind = 'image' | 'tex' | 'bib' | 'any';
+
 export interface UserSnippet { prefix: string; body: string; description?: string; }
 export interface CompletionItem {
-  label: string; detail: string; insertText: string; isSnippet: boolean;
-  kind: 'command' | 'macro' | 'env' | 'label' | 'cite' | 'snippet'; usesSelection?: boolean; sortKey: number;
+  label: string;
+  detail: string;
+  insertText: string;
+  isSnippet: boolean;
+  kind: 'command' | 'macro' | 'env' | 'label' | 'cite' | 'snippet' | 'file';
+  usesSelection?: boolean;
+  sortKey: number;
 }
+
+export interface LabelCompletionMeta {
+  key: string;
+  auxNum?: string;
+  auxKind?: string;
+  context?: string;
+}
+
+export interface CiteCompletionEntry {
+  key: string;
+  title: string;
+  author?: string;
+  year?: string;
+  venue?: string;
+}
+
+export interface BuiltinCommandEntry {
+  cmd: string;
+  zone: CompletionCommandZone;
+  detailKey?: MessageKey;
+  detailLiteral?: string;
+  snippet?: string;
+}
+
 interface ParsedStop { index: number; from: number; to: number; defaultText: string; }
 interface ActiveSnippetGroup { index: number; ranges: { from: number; to: number }[]; }
 interface ActiveSnippetSession { groups: ActiveSnippetGroup[]; currentPos: number; suppressMirror: boolean; }
 
-const BUILTIN_COMMANDS: { cmd: string; snippet?: string; detailKey?: MessageKey; detailLiteral?: string }[] = [
-  ['\\frac', 'comp.cmdFrac', undefined, '\\frac{${1}}{${2}}$0'], ['\\sqrt', 'comp.cmdSqrt', undefined, '\\sqrt{${1}}$0'],
-  ['\\sum', 'comp.cmdSum', undefined, '\\sum_{${1:i=1}}^{${2:n}}$0'], ['\\prod', 'comp.cmdProd', undefined, '\\prod_{${1:i=1}}^{${2:n}}$0'],
-  ['\\int', 'comp.cmdInt', undefined, '\\int_{${1}}^{${2}}$0'], ['\\lim', 'comp.cmdLim', undefined, '\\lim_{${1:n \\to \\infty}}$0'],
-  ['\\begin', 'comp.cmdBegin', undefined, '\\begin{${1:align}}\n  $2\n\\end{$1}$0'], ['\\section', 'comp.cmdSection', undefined, '\\section{${1}}$0'],
-  ['\\subsection', 'comp.cmdSubsection', undefined, '\\subsection{${1}}$0'], ['\\subsubsection', 'comp.cmdSubsubsection', undefined, '\\subsubsection{${1}}$0'],
-  ['\\textbf', 'comp.cmdTextbf', undefined, '\\textbf{${1}}$0'], ['\\textit', 'comp.cmdTextit', undefined, '\\textit{${1}}$0'], ['\\emph', 'comp.cmdEmph', undefined, '\\emph{${1}}$0'],
-  ['\\texttt', 'comp.cmdTexttt', undefined, '\\texttt{${1}}$0'], ['\\mathbb', 'comp.cmdMathbb', undefined, '\\mathbb{${1:R}}$0'], ['\\mathcal', 'comp.cmdMathcal', undefined, '\\mathcal{${1:M}}$0'],
-  ['\\mathrm', 'comp.cmdMathrm', undefined, '\\mathrm{${1}}$0'], ['\\operatorname', 'comp.cmdOperatorname', undefined, '\\operatorname{${1}}$0'],
-  ['\\label', 'comp.cmdLabel', undefined, '\\label{${1}}$0'], ['\\ref', 'comp.cmdRef', undefined, '\\ref{${1}}$0'], ['\\eqref', 'comp.cmdEqref', undefined, '\\eqref{${1}}$0'],
-  ['\\cite', 'comp.cmdCite', undefined, '\\cite{${1}}$0'], ['\\left', 'comp.cmdLeft', undefined, '\\left(${1}\\right)$0'],
-  ['\\usepackage', 'comp.cmdUsepackage', undefined, '\\usepackage{${1}}$0'], ['\\includegraphics', 'comp.cmdIncludegraphics', undefined, '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
-  ['\\le', undefined, '≤'], ['\\ge', undefined, '≥'], ['\\neq', undefined, '≠'], ['\\approx', undefined, '≈'], ['\\equiv', undefined, '≡'], ['\\in', undefined, '∈'], ['\\notin', undefined, '∉'],
-  ['\\subset', undefined, '⊂'], ['\\subseteq', undefined, '⊆'], ['\\cup', undefined, '∪'], ['\\cap', undefined, '∩'], ['\\to', undefined, '→'], ['\\mapsto', undefined, '↦'],
-  ['\\implies', undefined, '⇒'], ['\\iff', undefined, '⇔'], ['\\forall', undefined, '∀'], ['\\exists', undefined, '∃'], ['\\infty', undefined, '∞'], ['\\partial', undefined, '∂'],
-  ['\\nabla', undefined, '∇'], ['\\cdot', undefined, '·'], ['\\times', undefined, '×'], ['\\otimes', undefined, '⊗'], ['\\oplus', undefined, '⊕'], ['\\bigl', 'comp.cmdBigl'], ['\\bigr', 'comp.cmdBigr'],
-  ['\\alpha', undefined, 'α'], ['\\beta', undefined, 'β'], ['\\gamma', undefined, 'γ'], ['\\delta', undefined, 'δ'], ['\\epsilon', undefined, 'ε'], ['\\varepsilon', undefined, 'ε'],
-  ['\\zeta', undefined, 'ζ'], ['\\eta', undefined, 'η'], ['\\theta', undefined, 'θ'], ['\\lambda', undefined, 'λ'], ['\\mu', undefined, 'μ'], ['\\nu', undefined, 'ν'], ['\\xi', undefined, 'ξ'],
-  ['\\pi', undefined, 'π'], ['\\rho', undefined, 'ρ'], ['\\sigma', undefined, 'σ'], ['\\tau', undefined, 'τ'], ['\\phi', undefined, 'φ'], ['\\varphi', undefined, 'φ'], ['\\psi', undefined, 'ψ'], ['\\omega', undefined, 'ω'],
-  ['\\Gamma', undefined, 'Γ'], ['\\Delta', undefined, 'Δ'], ['\\Theta', undefined, 'Θ'], ['\\Lambda', undefined, 'Λ'], ['\\Sigma', undefined, 'Σ'], ['\\Omega', undefined, 'Ω'],
-  ['\\det', 'comp.cmdDet'], ['\\log', 'comp.cmdLog'], ['\\exp', 'comp.cmdExp'], ['\\sin', 'comp.cmdSin'], ['\\cos', 'comp.cmdCos'], ['\\min', 'comp.cmdMin'],
-  ['\\max', 'comp.cmdMax'], ['\\sup', 'comp.cmdSup'], ['\\inf', 'comp.cmdInf'], ['\\arg', 'comp.cmdArg'], ['\\dim', 'comp.cmdDim'], ['\\ker', 'comp.cmdKer'],
-].map(([cmd, detailKey, detailLiteral, snippet]) => ({ cmd: cmd as string, detailKey: detailKey as MessageKey | undefined, detailLiteral, snippet }));
+type RawCmdTuple = [
+  cmd: string,
+  zone: CompletionCommandZone,
+  detailKey?: MessageKey,
+  detailLiteral?: string,
+  snippet?: string,
+];
 
-const BUILTIN_ENVS = 'align align* equation equation* gather gather* multline theorem lemma proposition corollary definition remark proof example itemize enumerate description figure table tabular frame columns column pmatrix bmatrix Bmatrix vmatrix Vmatrix cases aligned tikzpicture abstract'.split(' ');
+const RAW_BUILTIN_COMMANDS: readonly RawCmdTuple[] = [
+  // ---- Core Math Structures & Operators ----
+  ['\\frac', 'math', 'comp.cmdFrac', undefined, '\\frac{${1}}{${2}}$0'],
+  ['\\dfrac', 'math', 'comp.cmdFrac', undefined, '\\dfrac{${1}}{${2}}$0'],
+  ['\\tfrac', 'math', 'comp.cmdFrac', undefined, '\\tfrac{${1}}{${2}}$0'],
+  ['\\cfrac', 'math', 'comp.cmdFrac', undefined, '\\cfrac{${1}}{${2}}$0'],
+  ['\\binom', 'math', 'comp.catMathOp', undefined, '\\binom{${1:n}}{${2:k}}$0'],
+  ['\\dbinom', 'math', 'comp.catMathOp', undefined, '\\dbinom{${1:n}}{${2:k}}$0'],
+  ['\\sqrt', 'math', 'comp.cmdSqrt', undefined, '\\sqrt{${1}}$0'],
+  ['\\sum', 'math', 'comp.cmdSum', undefined, '\\sum_{${1:i=1}}^{${2:n}}$0'],
+  ['\\prod', 'math', 'comp.cmdProd', undefined, '\\prod_{${1:i=1}}^{${2:n}}$0'],
+  ['\\coprod', 'math', 'comp.catMathOp', undefined, '\\coprod_{${1}}^{${2}}$0'],
+  ['\\int', 'math', 'comp.cmdInt', undefined, '\\int_{${1}}^{${2}}$0'],
+  ['\\iint', 'math', 'comp.cmdInt', undefined, '\\iint_{${1}}$0'],
+  ['\\iiint', 'math', 'comp.cmdInt', undefined, '\\iiint_{${1}}$0'],
+  ['\\oint', 'math', 'comp.cmdInt', undefined, '\\oint_{${1}}$0'],
+  ['\\lim', 'math', 'comp.cmdLim', undefined, '\\lim_{${1:n \\to \\infty}}$0'],
+  ['\\limsup', 'math', 'comp.catMathOp', undefined, '\\limsup_{${1:n \\to \\infty}}$0'],
+  ['\\liminf', 'math', 'comp.catMathOp', undefined, '\\liminf_{${1:n \\to \\infty}}$0'],
+  ['\\sup', 'math', 'comp.cmdSup'],
+  ['\\inf', 'math', 'comp.cmdInf'],
+  ['\\max', 'math', 'comp.cmdMax'],
+  ['\\min', 'math', 'comp.cmdMin'],
+  ['\\arg', 'math', 'comp.cmdArg'],
+  ['\\det', 'math', 'comp.cmdDet'],
+  ['\\dim', 'math', 'comp.cmdDim'],
+  ['\\ker', 'math', 'comp.cmdKer'],
+  ['\\deg', 'math', undefined, 'deg'],
+  ['\\gcd', 'math', undefined, 'gcd'],
+  ['\\hom', 'math', undefined, 'hom'],
+  ['\\Pr', 'math', undefined, 'Pr'],
+  ['\\exp', 'math', 'comp.cmdExp'],
+  ['\\log', 'math', 'comp.cmdLog'],
+  ['\\ln', 'math', undefined, 'ln'],
+  ['\\lg', 'math', undefined, 'lg'],
+  ['\\sin', 'math', 'comp.cmdSin'],
+  ['\\cos', 'math', 'comp.cmdCos'],
+  ['\\tan', 'math', undefined, 'tan'],
+  ['\\cot', 'math', undefined, 'cot'],
+  ['\\sec', 'math', undefined, 'sec'],
+  ['\\csc', 'math', undefined, 'csc'],
+  ['\\arcsin', 'math', undefined, 'arcsin'],
+  ['\\arccos', 'math', undefined, 'arccos'],
+  ['\\arctan', 'math', undefined, 'arctan'],
+  ['\\sinh', 'math', undefined, 'sinh'],
+  ['\\cosh', 'math', undefined, 'cosh'],
+  ['\\tanh', 'math', undefined, 'tanh'],
+  ['\\operatorname', 'math', 'comp.cmdOperatorname', undefined, '\\operatorname{${1}}$0'],
+  ['\\operatorname*', 'math', 'comp.cmdOperatorname', undefined, '\\operatorname*{${1:arg\\,min}}$0'],
+  ['\\substack', 'math', 'comp.catMathOp', undefined, '\\substack{${1} \\\\ ${2}}$0'],
+  ['\\overset', 'math', 'comp.catMathAccent', undefined, '\\overset{${1}}{${2}}$0'],
+  ['\\underset', 'math', 'comp.catMathAccent', undefined, '\\underset{${1}}{${2}}$0'],
+  ['\\stackrel', 'math', 'comp.catMathAccent', undefined, '\\stackrel{${1}}{${2}}$0'],
+  ['\\xrightarrow', 'math', 'comp.catMathAccent', undefined, '\\xrightarrow{${1}}$0'],
+  ['\\xleftarrow', 'math', 'comp.catMathAccent', undefined, '\\xleftarrow{${1}}$0'],
+  ['\\boxed', 'math', 'comp.catMathAccent', undefined, '\\boxed{${1}}$0'],
+  ['\\cancel', 'math', 'comp.catMathAccent', undefined, '\\cancel{${1}}$0'],
+  ['\\phantom', 'math', 'comp.catSpacing', undefined, '\\phantom{${1}}$0'],
+  ['\\hphantom', 'math', 'comp.catSpacing', undefined, '\\hphantom{${1}}$0'],
+  ['\\vphantom', 'math', 'comp.catSpacing', undefined, '\\vphantom{${1}}$0'],
+  ['\\tag', 'math', 'comp.catRef', undefined, '\\tag{${1}}$0'],
+  ['\\notag', 'math', 'comp.catMathOp'],
+  ['\\nonumber', 'math', 'comp.catMathOp'],
+  ['\\intertext', 'math', 'comp.catText', undefined, '\\intertext{${1}}$0'],
+  ['\\shortintertext', 'math', 'comp.catText', undefined, '\\shortintertext{${1}}$0'],
+  ['\\displaystyle', 'math', 'comp.catMathOp'],
+  ['\\textstyle', 'math', 'comp.catMathOp'],
+  ['\\scriptstyle', 'math', 'comp.catMathOp'],
+  ['\\limits', 'math', 'comp.catMathOp'],
+  ['\\nolimits', 'math', 'comp.catMathOp'],
+  ['\\bmod', 'math', undefined, 'mod'],
+  ['\\pmod', 'math', undefined, '(mod …)', '\\pmod{${1:p}}$0'],
+
+  // ---- Math Fonts & Accents ----
+  ['\\mathbb', 'math', 'comp.cmdMathbb', undefined, '\\mathbb{${1:R}}$0'],
+  ['\\mathcal', 'math', 'comp.cmdMathcal', undefined, '\\mathcal{${1:M}}$0'],
+  ['\\mathfrak', 'math', 'comp.catFont', undefined, '\\mathfrak{${1:g}}$0'],
+  ['\\mathscr', 'math', 'comp.catFont', undefined, '\\mathscr{${1:F}}$0'],
+  ['\\mathrm', 'math', 'comp.cmdMathrm', undefined, '\\mathrm{${1}}$0'],
+  ['\\mathbf', 'math', 'comp.catFont', undefined, '\\mathbf{${1}}$0'],
+  ['\\boldsymbol', 'math', 'comp.catFont', undefined, '\\boldsymbol{${1}}$0'],
+  ['\\bm', 'math', 'comp.catFont', undefined, '\\bm{${1}}$0'],
+  ['\\mathsf', 'math', 'comp.catFont', undefined, '\\mathsf{${1}}$0'],
+  ['\\mathtt', 'math', 'comp.catFont', undefined, '\\mathtt{${1}}$0'],
+  ['\\mathit', 'math', 'comp.catFont', undefined, '\\mathit{${1}}$0'],
+  ['\\text', 'math', 'comp.catText', undefined, '\\text{${1}}$0'],
+  ['\\hat', 'math', 'comp.catMathAccent', undefined, '\\hat{${1:x}}$0'],
+  ['\\widehat', 'math', 'comp.catMathAccent', undefined, '\\widehat{${1}}$0'],
+  ['\\tilde', 'math', 'comp.catMathAccent', undefined, '\\tilde{${1:x}}$0'],
+  ['\\widetilde', 'math', 'comp.catMathAccent', undefined, '\\widetilde{${1}}$0'],
+  ['\\bar', 'math', 'comp.catMathAccent', undefined, '\\bar{${1:x}}$0'],
+  ['\\overline', 'math', 'comp.catMathAccent', undefined, '\\overline{${1}}$0'],
+  ['\\underline', 'any', 'comp.catText', undefined, '\\underline{${1}}$0'],
+  ['\\vec', 'math', 'comp.catMathAccent', undefined, '\\vec{${1:v}}$0'],
+  ['\\dot', 'math', 'comp.catMathAccent', undefined, '\\dot{${1:x}}$0'],
+  ['\\ddot', 'math', 'comp.catMathAccent', undefined, '\\ddot{${1:x}}$0'],
+  ['\\check', 'math', 'comp.catMathAccent', undefined, '\\check{${1:x}}$0'],
+  ['\\breve', 'math', 'comp.catMathAccent', undefined, '\\breve{${1:x}}$0'],
+  ['\\acute', 'math', 'comp.catMathAccent', undefined, '\\acute{${1:x}}$0'],
+  ['\\grave', 'math', 'comp.catMathAccent', undefined, '\\grave{${1:x}}$0'],
+  ['\\overbrace', 'math', 'comp.catMathAccent', undefined, '\\overbrace{${1}}^{${2}}$0'],
+  ['\\underbrace', 'math', 'comp.catMathAccent', undefined, '\\underbrace{${1}}_{${2}}$0'],
+  ['\\overrightarrow', 'math', 'comp.catMathAccent', undefined, '\\overrightarrow{${1}}$0'],
+
+  // ---- Delimiters & Brackets ----
+  ['\\left', 'math', 'comp.cmdLeft', undefined, '\\left(${1}\\right)$0'],
+  ['\\right', 'math', 'comp.catDelim'],
+  ['\\middle', 'math', 'comp.catDelim'],
+  ['\\bigl', 'math', 'comp.cmdBigl'],
+  ['\\bigr', 'math', 'comp.cmdBigr'],
+  ['\\Bigl', 'math', 'comp.catDelim'],
+  ['\\Bigr', 'math', 'comp.catDelim'],
+  ['\\biggl', 'math', 'comp.catDelim'],
+  ['\\biggr', 'math', 'comp.catDelim'],
+  ['\\Biggl', 'math', 'comp.catDelim'],
+  ['\\Biggr', 'math', 'comp.catDelim'],
+  ['\\bigm', 'math', 'comp.catDelim'],
+  ['\\Bigm', 'math', 'comp.catDelim'],
+  ['\\langle', 'math', undefined, '⟨'],
+  ['\\rangle', 'math', undefined, '⟩'],
+  ['\\lfloor', 'math', undefined, '⌊'],
+  ['\\rfloor', 'math', undefined, '⌋'],
+  ['\\lceil', 'math', undefined, '⌈'],
+  ['\\rceil', 'math', undefined, '⌉'],
+  ['\\lvert', 'math', undefined, '|'],
+  ['\\rvert', 'math', undefined, '|'],
+  ['\\lVert', 'math', undefined, '‖'],
+  ['\\rVert', 'math', undefined, '‖'],
+  ['\\vert', 'math', undefined, '|'],
+  ['\\Vert', 'math', undefined, '‖'],
+
+  // ---- Relations, Logic, Sets & Arrows ----
+  ['\\le', 'math', undefined, '≤'],
+  ['\\leq', 'math', undefined, '≤'],
+  ['\\leqslant', 'math', undefined, '⩽'],
+  ['\\ge', 'math', undefined, '≥'],
+  ['\\geq', 'math', undefined, '≥'],
+  ['\\geqslant', 'math', undefined, '⩾'],
+  ['\\neq', 'math', undefined, '≠'],
+  ['\\approx', 'math', undefined, '≈'],
+  ['\\equiv', 'math', undefined, '≡'],
+  ['\\sim', 'math', undefined, '∼'],
+  ['\\simeq', 'math', undefined, '≃'],
+  ['\\cong', 'math', undefined, '≅'],
+  ['\\asymp', 'math', undefined, '≍'],
+  ['\\propto', 'math', undefined, '∝'],
+  ['\\doteq', 'math', undefined, '≐'],
+  ['\\coloneqq', 'math', undefined, '≔'],
+  ['\\eqqcolon', 'math', undefined, '≕'],
+  ['\\ll', 'math', undefined, '≪'],
+  ['\\gg', 'math', undefined, '≫'],
+  ['\\prec', 'math', undefined, '≺'],
+  ['\\preceq', 'math', undefined, '⪯'],
+  ['\\succ', 'math', undefined, '≻'],
+  ['\\succeq', 'math', undefined, '⪰'],
+  ['\\perp', 'math', undefined, '⊥'],
+  ['\\parallel', 'math', undefined, '∥'],
+  ['\\mid', 'math', undefined, '∣'],
+  ['\\nmid', 'math', undefined, '∤'],
+  ['\\vdash', 'math', undefined, '⊢'],
+  ['\\models', 'math', undefined, '⊨'],
+  ['\\in', 'math', undefined, '∈'],
+  ['\\notin', 'math', undefined, '∉'],
+  ['\\ni', 'math', undefined, '∋'],
+  ['\\subset', 'math', undefined, '⊂'],
+  ['\\subseteq', 'math', undefined, '⊆'],
+  ['\\subsetneq', 'math', undefined, '⊊'],
+  ['\\supset', 'math', undefined, '⊃'],
+  ['\\supseteq', 'math', undefined, '⊇'],
+  ['\\cup', 'math', undefined, '∪'],
+  ['\\cap', 'math', undefined, '∩'],
+  ['\\bigcup', 'math', undefined, '⋃', '\\bigcup_{${1}}^{${2}}$0'],
+  ['\\bigcap', 'math', undefined, '⋂', '\\bigcap_{${1}}^{${2}}$0'],
+  ['\\sqcup', 'math', undefined, '⊔'],
+  ['\\bigsqcup', 'math', undefined, '⨆', '\\bigsqcup_{${1}}^{${2}}$0'],
+  ['\\setminus', 'math', undefined, '∖'],
+  ['\\emptyset', 'math', undefined, '∅'],
+  ['\\varnothing', 'math', undefined, '∅'],
+  ['\\to', 'math', undefined, '→'],
+  ['\\gets', 'math', undefined, '←'],
+  ['\\rightarrow', 'math', undefined, '→'],
+  ['\\leftarrow', 'math', undefined, '←'],
+  ['\\leftrightarrow', 'math', undefined, '↔'],
+  ['\\longrightarrow', 'math', undefined, '⟶'],
+  ['\\longleftarrow', 'math', undefined, '⟵'],
+  ['\\longleftrightarrow', 'math', undefined, '⟷'],
+  ['\\mapsto', 'math', undefined, '↦'],
+  ['\\longmapsto', 'math', undefined, '⟼'],
+  ['\\hookrightarrow', 'math', undefined, '↪'],
+  ['\\twoheadrightarrow', 'math', undefined, '↠'],
+  ['\\rightharpoonup', 'math', undefined, '⇀'],
+  ['\\implies', 'math', undefined, '⇒'],
+  ['\\impliedby', 'math', undefined, '⇐'],
+  ['\\iff', 'math', undefined, '⇔'],
+  ['\\Rightarrow', 'math', undefined, '⇒'],
+  ['\\Leftarrow', 'math', undefined, '⇐'],
+  ['\\Leftrightarrow', 'math', undefined, '⇔'],
+  ['\\uparrow', 'math', undefined, '↑'],
+  ['\\downarrow', 'math', undefined, '↓'],
+  ['\\nearrow', 'math', undefined, '↗'],
+  ['\\searrow', 'math', undefined, '↘'],
+  ['\\forall', 'math', undefined, '∀'],
+  ['\\exists', 'math', undefined, '∃'],
+  ['\\nexists', 'math', undefined, '∄'],
+  ['\\neg', 'math', undefined, '¬'],
+  ['\\lnot', 'math', undefined, '¬'],
+  ['\\land', 'math', undefined, '∧'],
+  ['\\lor', 'math', undefined, '∨'],
+  ['\\wedge', 'math', undefined, '∧'],
+  ['\\vee', 'math', undefined, '∨'],
+  ['\\bigwedge', 'math', undefined, '⋀'],
+  ['\\bigvee', 'math', undefined, '⋁'],
+  ['\\top', 'math', undefined, '⊤'],
+  ['\\bot', 'math', undefined, '⊥'],
+  ['\\infty', 'math', undefined, '∞'],
+  ['\\partial', 'math', undefined, '∂'],
+  ['\\nabla', 'math', undefined, '∇'],
+  ['\\hbar', 'math', undefined, 'ℏ'],
+  ['\\ell', 'math', undefined, 'ℓ'],
+  ['\\Re', 'math', undefined, 'ℜ'],
+  ['\\Im', 'math', undefined, 'ℑ'],
+  ['\\aleph', 'math', undefined, 'ℵ'],
+  ['\\wp', 'math', undefined, '℘'],
+  ['\\cdot', 'math', undefined, '·'],
+  ['\\times', 'math', undefined, '×'],
+  ['\\pm', 'math', undefined, '±'],
+  ['\\mp', 'math', undefined, '∓'],
+  ['\\div', 'math', undefined, '÷'],
+  ['\\circ', 'math', undefined, '∘'],
+  ['\\bullet', 'math', undefined, '•'],
+  ['\\star', 'math', undefined, '⋆'],
+  ['\\ast', 'math', undefined, '∗'],
+  ['\\otimes', 'math', undefined, '⊗'],
+  ['\\oplus', 'math', undefined, '⊕'],
+  ['\\odot', 'math', undefined, '⊙'],
+  ['\\bigoplus', 'math', undefined, '⨁', '\\bigoplus_{${1}}^{${2}}$0'],
+  ['\\bigotimes', 'math', undefined, '⨂', '\\bigotimes_{${1}}^{${2}}$0'],
+  ['\\dagger', 'math', undefined, '†'],
+  ['\\ddagger', 'math', undefined, '‡'],
+  ['\\triangle', 'math', undefined, '△'],
+  ['\\square', 'math', undefined, '□'],
+  ['\\blacksquare', 'math', undefined, '■'],
+  ['\\cdots', 'math', undefined, '⋯'],
+  ['\\ldots', 'math', undefined, '…'],
+  ['\\dots', 'math', undefined, '…'],
+  ['\\vdots', 'math', undefined, '⋮'],
+  ['\\ddots', 'math', undefined, '⋱'],
+  ['\\quad', 'math', 'comp.catSpacing'],
+  ['\\qquad', 'math', 'comp.catSpacing'],
+
+  // ---- Greek Alphabet ----
+  ['\\alpha', 'math', undefined, 'α'],
+  ['\\beta', 'math', undefined, 'β'],
+  ['\\gamma', 'math', undefined, 'γ'],
+  ['\\delta', 'math', undefined, 'δ'],
+  ['\\epsilon', 'math', undefined, 'ϵ'],
+  ['\\varepsilon', 'math', undefined, 'ε'],
+  ['\\zeta', 'math', undefined, 'ζ'],
+  ['\\eta', 'math', undefined, 'η'],
+  ['\\theta', 'math', undefined, 'θ'],
+  ['\\vartheta', 'math', undefined, 'ϑ'],
+  ['\\iota', 'math', undefined, 'ι'],
+  ['\\kappa', 'math', undefined, 'κ'],
+  ['\\lambda', 'math', undefined, 'λ'],
+  ['\\mu', 'math', undefined, 'μ'],
+  ['\\nu', 'math', undefined, 'ν'],
+  ['\\xi', 'math', undefined, 'ξ'],
+  ['\\pi', 'math', undefined, 'π'],
+  ['\\varpi', 'math', undefined, 'ϖ'],
+  ['\\rho', 'math', undefined, 'ρ'],
+  ['\\varrho', 'math', undefined, 'ϱ'],
+  ['\\sigma', 'math', undefined, 'σ'],
+  ['\\varsigma', 'math', undefined, 'ς'],
+  ['\\tau', 'math', undefined, 'τ'],
+  ['\\upsilon', 'math', undefined, 'υ'],
+  ['\\phi', 'math', undefined, 'ϕ'],
+  ['\\varphi', 'math', undefined, 'φ'],
+  ['\\chi', 'math', undefined, 'χ'],
+  ['\\psi', 'math', undefined, 'ψ'],
+  ['\\omega', 'math', undefined, 'ω'],
+  ['\\Gamma', 'math', undefined, 'Γ'],
+  ['\\Delta', 'math', undefined, 'Δ'],
+  ['\\Theta', 'math', undefined, 'Θ'],
+  ['\\Lambda', 'math', undefined, 'Λ'],
+  ['\\Xi', 'math', undefined, 'Ξ'],
+  ['\\Pi', 'math', undefined, 'Π'],
+  ['\\Sigma', 'math', undefined, 'Σ'],
+  ['\\Upsilon', 'math', undefined, 'Υ'],
+  ['\\Phi', 'math', undefined, 'Φ'],
+  ['\\Psi', 'math', undefined, 'Ψ'],
+  ['\\Omega', 'math', undefined, 'Ω'],
+
+  // ---- Preamble & Macro Definitions ----
+  ['\\documentclass', 'preamble', 'comp.catPreamble', undefined, '\\documentclass[${1:11pt}]{${2:article}}$0'],
+  ['\\usepackage', 'preamble', 'comp.cmdUsepackage', undefined, '\\usepackage{${1}}$0'],
+  ['\\RequirePackage', 'preamble', 'comp.catPreamble', undefined, '\\RequirePackage{${1}}$0'],
+  ['\\newcommand', 'preamble', 'comp.catPreamble', undefined, '\\newcommand{\\${1:cmd}}[${2:1}]{${3}}$0'],
+  ['\\renewcommand', 'preamble', 'comp.catPreamble', undefined, '\\renewcommand{\\${1:cmd}}{${2}}$0'],
+  ['\\providecommand', 'preamble', 'comp.catPreamble', undefined, '\\providecommand{\\${1:cmd}}{${2}}$0'],
+  ['\\DeclareMathOperator', 'preamble', 'comp.catPreamble', undefined, '\\DeclareMathOperator{\\${1:op}}{${2:op}}$0'],
+  ['\\DeclareMathOperator*', 'preamble', 'comp.catPreamble', undefined, '\\DeclareMathOperator*{\\${1:op}}{${2:op}}$0'],
+  ['\\newenvironment', 'preamble', 'comp.catPreamble', undefined, '\\newenvironment{${1:name}}{${2}}{${3}}$0'],
+  ['\\newtheorem', 'preamble', 'comp.catPreamble', undefined, '\\newtheorem{${1:theorem}}{${2:Theorem}}$0'],
+  ['\\theoremstyle', 'preamble', 'comp.catPreamble', undefined, '\\theoremstyle{${1:plain}}$0'],
+  ['\\numberwithin', 'preamble', 'comp.catPreamble', undefined, '\\numberwithin{${1:equation}}{${2:section}}$0'],
+  ['\\graphicspath', 'preamble', 'comp.catPreamble', undefined, '\\graphicspath{{${1:figures/}}}$0'],
+  ['\\addbibresource', 'preamble', 'comp.catCite', undefined, '\\addbibresource{${1:references.bib}}$0'],
+  ['\\hypersetup', 'preamble', 'comp.catPreamble', undefined, '\\hypersetup{${1:colorlinks=true}}$0'],
+  ['\\geometry', 'preamble', 'comp.catPreamble', undefined, '\\geometry{${1:margin=1in}}$0'],
+  ['\\usetikzlibrary', 'preamble', 'comp.catTikz', undefined, '\\usetikzlibrary{${1:arrows.meta,positioning}}$0'],
+  ['\\usetheme', 'preamble', 'comp.catBeamer', undefined, '\\usetheme{${1:default}}$0'],
+  ['\\usecolortheme', 'preamble', 'comp.catBeamer', undefined, '\\usecolortheme{${1:default}}$0'],
+  ['\\setmainfont', 'preamble', 'comp.catPreamble', undefined, '\\setmainfont{${1}}$0'],
+  ['\\setCJKmainfont', 'preamble', 'comp.catPreamble', undefined, '\\setCJKmainfont{${1}}$0'],
+  ['\\lstset', 'preamble', 'comp.catPreamble', undefined, '\\lstset{${1:basicstyle=\\ttfamily\\small}}$0'],
+  ['\\linespread', 'preamble', 'comp.catPreamble', undefined, '\\linespread{${1:1.25}}$0'],
+  ['\\title', 'preamble', 'comp.catStruct', undefined, '\\title{${1}}$0'],
+  ['\\subtitle', 'preamble', 'comp.catStruct', undefined, '\\subtitle{${1}}$0'],
+  ['\\author', 'preamble', 'comp.catStruct', undefined, '\\author{${1}}$0'],
+  ['\\institute', 'preamble', 'comp.catBeamer', undefined, '\\institute{${1}}$0'],
+  ['\\date', 'preamble', 'comp.catStruct', undefined, '\\date{${1:\\today}}$0'],
+  ['\\thanks', 'preamble', 'comp.catStruct', undefined, '\\thanks{${1}}$0'],
+
+  // ---- Document Structure, Cross-Refs & Citations ----
+  ['\\begin', 'any', 'comp.cmdBegin', undefined, '\\begin{${1:align}}\n  $2\n\\end{$1}$0'],
+  ['\\maketitle', 'body', 'comp.catStruct'],
+  ['\\tableofcontents', 'body', 'comp.catStruct'],
+  ['\\part', 'body', 'comp.catStruct', undefined, '\\part{${1}}$0'],
+  ['\\chapter', 'body', 'comp.catStruct', undefined, '\\chapter{${1}}$0'],
+  ['\\section', 'body', 'comp.cmdSection', undefined, '\\section{${1}}$0'],
+  ['\\section*', 'body', 'comp.cmdSection', undefined, '\\section*{${1}}$0'],
+  ['\\subsection', 'body', 'comp.cmdSubsection', undefined, '\\subsection{${1}}$0'],
+  ['\\subsection*', 'body', 'comp.cmdSubsection', undefined, '\\subsection*{${1}}$0'],
+  ['\\subsubsection', 'body', 'comp.cmdSubsubsection', undefined, '\\subsubsection{${1}}$0'],
+  ['\\paragraph', 'body', 'comp.catStruct', undefined, '\\paragraph{${1}}$0'],
+  ['\\appendix', 'body', 'comp.catStruct'],
+  ['\\input', 'body', 'comp.catStruct', undefined, '\\input{${1}}$0'],
+  ['\\include', 'body', 'comp.catStruct', undefined, '\\include{${1}}$0'],
+  ['\\label', 'any', 'comp.cmdLabel', undefined, '\\label{${1}}$0'],
+  ['\\ref', 'body', 'comp.cmdRef', undefined, '\\ref{${1}}$0'],
+  ['\\eqref', 'any', 'comp.cmdEqref', undefined, '\\eqref{${1}}$0'],
+  ['\\pageref', 'body', 'comp.catRef', undefined, '\\pageref{${1}}$0'],
+  ['\\autoref', 'body', 'comp.catRef', undefined, '\\autoref{${1}}$0'],
+  ['\\cref', 'body', 'comp.catRef', undefined, '\\cref{${1}}$0'],
+  ['\\Cref', 'body', 'comp.catRef', undefined, '\\Cref{${1}}$0'],
+  ['\\nameref', 'body', 'comp.catRef', undefined, '\\nameref{${1}}$0'],
+  ['\\cite', 'body', 'comp.cmdCite', undefined, '\\cite{${1}}$0'],
+  ['\\citet', 'body', 'comp.catCite', undefined, '\\citet{${1}}$0'],
+  ['\\citep', 'body', 'comp.catCite', undefined, '\\citep{${1}}$0'],
+  ['\\citeauthor', 'body', 'comp.catCite', undefined, '\\citeauthor{${1}}$0'],
+  ['\\citeyear', 'body', 'comp.catCite', undefined, '\\citeyear{${1}}$0'],
+  ['\\autocite', 'body', 'comp.catCite', undefined, '\\autocite{${1}}$0'],
+  ['\\parencite', 'body', 'comp.catCite', undefined, '\\parencite{${1}}$0'],
+  ['\\textcite', 'body', 'comp.catCite', undefined, '\\textcite{${1}}$0'],
+  ['\\nocite', 'body', 'comp.catCite', undefined, '\\nocite{${1:*}}$0'],
+  ['\\bibliography', 'body', 'comp.catCite', undefined, '\\bibliography{${1:references}}$0'],
+  ['\\bibliographystyle', 'body', 'comp.catCite', undefined, '\\bibliographystyle{${1:plain}}$0'],
+  ['\\printbibliography', 'body', 'comp.catCite'],
+
+  // ---- Floats, Tables, Typography, Packages & Beamer ----
+  ['\\includegraphics', 'body', 'comp.cmdIncludegraphics', undefined, '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
+  ['\\caption', 'body', 'comp.catFloat', undefined, '\\caption{${1}}$0'],
+  ['\\subcaption', 'body', 'comp.catFloat', undefined, '\\subcaption{${1}}$0'],
+  ['\\centering', 'body', 'comp.catFloat'],
+  ['\\toprule', 'body', 'comp.catTable'],
+  ['\\midrule', 'body', 'comp.catTable'],
+  ['\\bottomrule', 'body', 'comp.catTable'],
+  ['\\cmidrule', 'body', 'comp.catTable', undefined, '\\cmidrule(lr){${1:2}-${2:3}}$0'],
+  ['\\multicolumn', 'body', 'comp.catTable', undefined, '\\multicolumn{${1:2}}{${2:c}}{${3}}$0'],
+  ['\\multirow', 'body', 'comp.catTable', undefined, '\\multirow{${1:2}}{*}{${2}}$0'],
+  ['\\hline', 'body', 'comp.catTable'],
+  ['\\cline', 'body', 'comp.catTable', undefined, '\\cline{${1:1}-${2:2}}$0'],
+  ['\\textbf', 'body', 'comp.cmdTextbf', undefined, '\\textbf{${1}}$0'],
+  ['\\textit', 'body', 'comp.cmdTextit', undefined, '\\textit{${1}}$0'],
+  ['\\emph', 'body', 'comp.cmdEmph', undefined, '\\emph{${1}}$0'],
+  ['\\texttt', 'body', 'comp.cmdTexttt', undefined, '\\texttt{${1}}$0'],
+  ['\\textsc', 'body', 'comp.catText', undefined, '\\textsc{${1}}$0'],
+  ['\\textrm', 'body', 'comp.catText', undefined, '\\textrm{${1}}$0'],
+  ['\\textsf', 'body', 'comp.catText', undefined, '\\textsf{${1}}$0'],
+  ['\\textcolor', 'any', 'comp.catText', undefined, '\\textcolor{${1:blue}}{${2}}$0'],
+  ['\\href', 'body', 'comp.catText', undefined, '\\href{${1:https://}}{${2}}$0'],
+  ['\\url', 'body', 'comp.catText', undefined, '\\url{${1:https://}}$0'],
+  ['\\footnote', 'body', 'comp.catText', undefined, '\\footnote{${1}}$0'],
+  ['\\marginpar', 'body', 'comp.catText', undefined, '\\marginpar{${1}}$0'],
+  ['\\item', 'body', 'comp.catStruct', undefined, '\\item $0'],
+  ['\\qedhere', 'math', 'comp.catMathOp'],
+  ['\\num', 'any', 'comp.catMathOp', undefined, '\\num{${1}}$0'],
+  ['\\qty', 'any', 'comp.catMathOp', undefined, '\\qty{${1}}{${2}}$0'],
+  ['\\unit', 'any', 'comp.catMathOp', undefined, '\\unit{${1}}$0'],
+  ['\\SI', 'any', 'comp.catMathOp', undefined, '\\SI{${1}}{${2}}$0'],
+  ['\\si', 'any', 'comp.catMathOp', undefined, '\\si{${1}}$0'],
+  ['\\frametitle', 'body', 'comp.catBeamer', undefined, '\\frametitle{${1}}$0'],
+  ['\\framesubtitle', 'body', 'comp.catBeamer', undefined, '\\framesubtitle{${1}}$0'],
+  ['\\pause', 'body', 'comp.catBeamer'],
+  ['\\onslide', 'body', 'comp.catBeamer', undefined, '\\onslide<${1:2->}{${2}}$0'],
+  ['\\uncover', 'body', 'comp.catBeamer', undefined, '\\uncover<${1:2->}{${2}}$0'],
+  ['\\only', 'body', 'comp.catBeamer', undefined, '\\only<${1:2}>{${2}}$0'],
+  ['\\alert', 'body', 'comp.catBeamer', undefined, '\\alert{${1}}$0'],
+  ['\\note', 'body', 'comp.catBeamer', undefined, '\\note{${1}}$0'],
+  ['\\draw', 'body', 'comp.catTikz', undefined, '\\draw (${1:0,0}) -- (${2:1,1});$0'],
+  ['\\node', 'body', 'comp.catTikz', undefined, '\\node (${1:a}) at (${2:0,0}) {${3}};$0'],
+  ['\\path', 'body', 'comp.catTikz', undefined, '\\path (${1:0,0}) -- (${2:1,1});$0'],
+  ['\\coordinate', 'body', 'comp.catTikz', undefined, '\\coordinate (${1:p}) at (${2:0,0});$0'],
+  ['\\hspace', 'any', 'comp.catSpacing', undefined, '\\hspace{${1:1em}}$0'],
+  ['\\vspace', 'body', 'comp.catSpacing', undefined, '\\vspace{${1:1em}}$0'],
+  ['\\hfill', 'body', 'comp.catSpacing'],
+  ['\\vfill', 'body', 'comp.catSpacing'],
+  ['\\noindent', 'body', 'comp.catSpacing'],
+  ['\\smallskip', 'body', 'comp.catSpacing'],
+  ['\\medskip', 'body', 'comp.catSpacing'],
+  ['\\bigskip', 'body', 'comp.catSpacing'],
+  ['\\clearpage', 'body', 'comp.catSpacing'],
+  ['\\newpage', 'body', 'comp.catSpacing'],
+];
+
+export const BUILTIN_COMMANDS: readonly BuiltinCommandEntry[] = RAW_BUILTIN_COMMANDS.map(
+  ([cmd, zone, detailKey, detailLiteral, snippet]) => ({ cmd, zone, detailKey, detailLiteral, snippet }),
+);
+
+export const BUILTIN_ENVS: readonly string[] = [
+  'align', 'align*', 'aligned', 'alignat', 'alignat*', 'equation', 'equation*',
+  'gather', 'gather*', 'gathered', 'multline', 'multline*', 'flalign', 'flalign*',
+  'split', 'subequations', 'cases', 'dcases', 'rcases',
+  'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix', 'array',
+  'theorem', 'lemma', 'proposition', 'corollary', 'definition', 'remark', 'proof',
+  'example', 'assumption', 'conjecture', 'claim', 'abstract',
+  'itemize', 'enumerate', 'description',
+  'figure', 'figure*', 'subfigure', 'wrapfigure',
+  'table', 'table*', 'subtable', 'tabular', 'tabular*', 'tabularx', 'longtable', 'threeparttable',
+  'minipage', 'center', 'flushleft', 'flushright', 'quote', 'quotation',
+  'verbatim', 'lstlisting', 'minted', 'algorithm', 'algorithmic',
+  'tikzpicture', 'axis', 'scope',
+  'frame', 'block', 'alertblock', 'exampleblock', 'columns', 'column',
+  'thebibliography', 'appendix',
+];
+
+const MATH_ENV_SET = new Set([
+  'equation', 'equation*', 'align', 'align*', 'aligned', 'alignat', 'alignat*',
+  'gather', 'gather*', 'gathered', 'multline', 'multline*', 'flalign', 'flalign*',
+  'split', 'subequations', 'cases', 'dcases', 'rcases', 'eqnarray', 'eqnarray*',
+  'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix', 'array', 'math', 'displaymath',
+]);
 
 export const snippetHighlightEffect = StateEffect.define<{ from: number; to: number }[]>();
 export const snippetHighlightField = StateField.define<DecorationSet>({
@@ -144,28 +607,186 @@ function computeUsageBonus(tracker: CompletionUsageTracker | undefined, kind: Co
   return freqBonus + recencyBonus;
 }
 
+function isAsciiAlnum(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+/**
+ * Fast fuzzy subsequence scorer (lower = better match; `null` = no match).
+ * Prioritizes exact -> prefix -> contiguous substring -> tight word-boundary subsequence.
+ * Uses pure charCode scans (zero regex allocations) so 5k-symbol ranking stays < 1ms.
+ */
+export function fuzzySubsequenceScore(query: string, target: string): number | null {
+  return fuzzySubsequenceScoreLow(query.toLowerCase(), target);
+}
+
+function fuzzySubsequenceScoreLow(q: string, target: string): number | null {
+  if (!q) return 0;
+  const tgt = target.toLowerCase();
+  if (tgt === q) return -120;
+  if (tgt.startsWith(q)) return -55 + (tgt.length - q.length) * 0.04;
+  const subIdx = tgt.indexOf(q);
+  if (subIdx >= 0) {
+    const boundary = subIdx === 0 || !isAsciiAlnum(tgt.charCodeAt(subIdx - 1));
+    return (boundary ? -28 : -16) + subIdx * 0.2 + (tgt.length - q.length) * 0.04;
+  }
+  if (q.length < 2) return null;
+
+  let qi = 0;
+  let lastIdx = -1;
+  let gapPenalty = 0;
+  let boundaryBonus = 0;
+  let runBonus = 0;
+  const qLen = q.length;
+  const tLen = tgt.length;
+  for (let ti = 0; ti < tLen && qi < qLen; ti++) {
+    if (tgt.charCodeAt(ti) === q.charCodeAt(qi)) {
+      if (lastIdx >= 0) {
+        if (ti === lastIdx + 1) runBonus += 2.5;
+        else gapPenalty += (ti - lastIdx - 1) * 1.1;
+      } else {
+        gapPenalty += ti * 0.5;
+      }
+      const tc = target.charCodeAt(ti);
+      if (ti === 0 || !isAsciiAlnum(target.charCodeAt(ti - 1)) || (tc >= 65 && tc <= 90)) {
+        boundaryBonus += 3;
+      }
+      lastIdx = ti;
+      qi++;
+    }
+  }
+  if (qi < qLen) return null;
+  return 12 + gapPenalty - boundaryBonus - runBonus + tLen * 0.03;
+}
+
+/**
+ * Detects whether cursor `pos` lies in the preamble, inside math mode, or in document body
+ * in bounded `O(1)` time (`<= 80` lines) on arbitrarily large manuscripts.
+ */
+export function detectCompletionZone(doc: Text, pos: number): CompletionZone {
+  const clamped = Math.max(0, Math.min(pos, doc.length));
+  const curLine = doc.lineAt(clamped);
+
+  // Fast preamble check within first 24 KB (preamble is always near top of document)
+  const headSlice = doc.sliceString(0, Math.min(doc.length, 24000));
+  const beginDocIdx = headSlice.indexOf('\\begin{document}');
+  if (beginDocIdx >= 0 && clamped < beginDocIdx) return 'preamble';
+
+  // Local window check for enclosing math environments
+  const winStart = Math.max(1, curLine.number - 60);
+  const envStack: string[] = [];
+  for (let ln = winStart; ln <= curLine.number; ln++) {
+    const line = doc.line(ln);
+    if (line.text.indexOf('\\begin{') === -1 && line.text.indexOf('\\end{') === -1) continue;
+    for (const tag of scanLineEnvTags(line.text, line.from, ln)) {
+      if (tag.tagTo > clamped) break;
+      if (tag.name === 'document') { envStack.length = 0; continue; }
+      if (tag.kind === 'begin') envStack.push(tag.name);
+      else {
+        for (let i = envStack.length - 1; i >= 0; i--) {
+          if (envStack[i] === tag.name) { envStack.splice(i, 1); break; }
+        }
+      }
+    }
+  }
+  for (let i = envStack.length - 1; i >= 0; i--) {
+    if (MATH_ENV_SET.has(envStack[i])) return 'math';
+  }
+
+  // Inline / display math delimiter parity check on local paragraph window
+  const paraStartLine = Math.max(1, curLine.number - 8);
+  const localBefore = doc.sliceString(doc.line(paraStartLine).from, clamped);
+  let inSingleDollar = false;
+  let inDoubleDollar = false;
+  let inParenMath = false;
+  let inBracketMath = false;
+  for (let i = 0; i < localBefore.length; i++) {
+    const ch = localBefore[i];
+    if (ch === '%' && (i === 0 || localBefore[i - 1] !== '\\')) {
+      const nl = localBefore.indexOf('\n', i);
+      if (nl < 0) break;
+      i = nl;
+      continue;
+    }
+    if (ch === '\\') {
+      const nx = localBefore[i + 1];
+      if (nx === '(') { inParenMath = true; i++; continue; }
+      if (nx === ')') { inParenMath = false; i++; continue; }
+      if (nx === '[') { inBracketMath = true; i++; continue; }
+      if (nx === ']') { inBracketMath = false; i++; continue; }
+      i++;
+      continue;
+    }
+    if (ch === '$') {
+      if (localBefore[i + 1] === '$') {
+        inDoubleDollar = !inDoubleDollar;
+        i++;
+      } else if (!inDoubleDollar) {
+        inSingleDollar = !inSingleDollar;
+      }
+    }
+  }
+  if (inSingleDollar || inDoubleDollar || inParenMath || inBracketMath) return 'math';
+  return 'body';
+}
+
+function formatLabelDetail(
+  key: string,
+  meta: LabelCompletionMeta | undefined,
+  auxMap?: ReadonlyMap<string, NormalizedGhostLabel>,
+): string {
+  const auxEntry = auxMap?.get(key);
+  const auxTag = auxEntry
+    ? formatGhostLabelText(key, auxEntry)
+    : (meta?.auxNum ? (meta.auxKind === 'equation' && !meta.auxNum.startsWith('(') ? `(${meta.auxNum})` : meta.auxNum) : '');
+  const ctx = (meta?.context || '').trim();
+  if (auxTag && ctx) return `${auxTag} · ${ctx}`;
+  if (auxTag) return auxTag;
+  if (ctx) return ctx;
+  return t('comp.cmdLabel');
+}
+
 export function rankLabelCandidates(
-  labels: readonly string[],
+  labels: readonly (string | LabelCompletionMeta)[],
   query: string,
   refCommand = 'ref',
   tracker?: CompletionUsageTracker,
   limit = 24,
+  auxMap?: ReadonlyMap<string, NormalizedGhostLabel>,
 ): CompletionItem[] {
-  const q = query.toLowerCase();
+  const qLow = query.trim().toLowerCase();
   const isEqRef = refCommand.toLowerCase() === 'eqref';
   const scored: CompletionItem[] = [];
+  const defaultLabelDetail = t('comp.cmdLabel');
 
   for (let i = 0; i < labels.length; i++) {
-    const key = labels[i];
-    const keyLow = key.toLowerCase();
-    if (q && !keyLow.includes(q)) continue;
-    let score = keyLow === q ? -100 : keyLow.startsWith(q) ? -40 : 0;
-    if (isEqRef && /^(?:eq|eqn)[:._-]/i.test(key)) score -= 15;
+    const raw = labels[i];
+    const isStr = typeof raw === 'string';
+    const key = isStr ? raw : raw.key;
+    let matchScore = fuzzySubsequenceScoreLow(qLow, key);
+    let detail = '';
+
+    if (matchScore === null) {
+      if (!qLow) continue;
+      if (!isStr && raw.context) {
+        const ctxScore = fuzzySubsequenceScoreLow(qLow, raw.context);
+        if (ctxScore !== null) matchScore = ctxScore + 26;
+      }
+      if (matchScore === null) continue;
+    }
+
+    if (isStr && !auxMap?.size) {
+      detail = defaultLabelDetail;
+    } else {
+      detail = formatLabelDetail(key, isStr ? undefined : raw, auxMap);
+    }
+
+    let score = matchScore;
+    if (isEqRef && (/^(?:eq|eqn)[:._-]/i.test(key) || auxMap?.get(key)?.kind === 'equation')) score -= 18;
     score -= computeUsageBonus(tracker, 'label', key);
-    score += key.length * 0.02;
     scored.push({
       label: key,
-      detail: t('comp.label'),
+      detail,
       insertText: key,
       isSnippet: false,
       kind: 'label',
@@ -177,29 +798,57 @@ export function rankLabelCandidates(
   return scored.slice(0, limit);
 }
 
+function compactBibAuthor(rawAuthor: string): string {
+  const clean = rawAuthor.replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const authors = clean.split(/\s+and\s+/i).map((a) => a.trim()).filter(Boolean);
+  if (!authors.length) return '';
+  const surname = (a: string) => {
+    if (a.includes(',')) return a.split(',')[0].trim();
+    const parts = a.split(/\s+/);
+    return parts[parts.length - 1] || a;
+  };
+  if (authors.length === 1) return surname(authors[0]);
+  if (authors.length === 2) return `${surname(authors[0])} & ${surname(authors[1])}`;
+  return `${surname(authors[0])} et al.`;
+}
+
+function formatCiteDetail(c: CiteCompletionEntry): string {
+  const parts: string[] = [];
+  const auth = c.author ? compactBibAuthor(c.author) : '';
+  if (auth && c.year) parts.push(`${auth} (${c.year})`);
+  else if (auth) parts.push(auth);
+  else if (c.year) parts.push(`(${c.year})`);
+  if (c.title) parts.push(c.title.length > 62 ? `${c.title.slice(0, 61)}…` : c.title);
+  return parts.join(' · ') || t('comp.citation');
+}
+
 export function rankCiteCandidates(
-  cites: readonly { key: string; title: string }[],
+  cites: readonly CiteCompletionEntry[],
   query: string,
   tracker?: CompletionUsageTracker,
   limit = 24,
 ): CompletionItem[] {
-  const q = query.toLowerCase();
+  const qLow = query.trim().toLowerCase();
   const scored: CompletionItem[] = [];
 
   for (let i = 0; i < cites.length; i++) {
     const c = cites[i];
-    const keyLow = c.key.toLowerCase();
-    const titleLow = c.title.toLowerCase();
-    const keyMatch = !q || keyLow.includes(q);
-    const titleMatch = !keyMatch && titleLow.includes(q);
-    if (!keyMatch && !titleMatch) continue;
+    let matchScore = fuzzySubsequenceScoreLow(qLow, c.key);
+    if (qLow) {
+      const authScore = c.author ? fuzzySubsequenceScoreLow(qLow, c.author) : null;
+      const yearScore = c.year ? fuzzySubsequenceScoreLow(qLow, c.year) : null;
+      const titleScore = c.title ? fuzzySubsequenceScoreLow(qLow, c.title) : null;
+      if (authScore !== null && (matchScore === null || authScore + 12 < matchScore)) matchScore = authScore + 12;
+      if (yearScore !== null && (matchScore === null || yearScore + 14 < matchScore)) matchScore = yearScore + 14;
+      if (titleScore !== null && (matchScore === null || titleScore + 18 < matchScore)) matchScore = titleScore + 18;
+    }
+    if (matchScore === null) continue;
 
-    let score = keyLow === q ? -100 : keyLow.startsWith(q) ? -40 : keyMatch ? -10 : 5;
-    score -= computeUsageBonus(tracker, 'cite', c.key);
-    score += c.key.length * 0.02;
+    let score = matchScore - computeUsageBonus(tracker, 'cite', c.key);
     scored.push({
       label: c.key,
-      detail: c.title || t('comp.citation'),
+      detail: formatCiteDetail(c),
       insertText: c.key,
       isSnippet: false,
       kind: 'cite',
@@ -211,21 +860,97 @@ export function rankCiteCandidates(
   return scored.slice(0, limit);
 }
 
+const IMAGE_EXT_RE = /\.(?:pdf|png|jpe?g|eps|svg|webp|tiff?)$/i;
+const TEX_EXT_RE = /\.tex$/i;
+const BIB_EXT_RE = /\.bib$/i;
+
+export function rankFileCandidates(
+  files: readonly string[],
+  query: string,
+  kind: FileCompletionKind,
+  tracker?: CompletionUsageTracker,
+  limit = 24,
+): CompletionItem[] {
+  const q = query.trim().replace(/\\/g, '/');
+  const scored: CompletionItem[] = [];
+
+  for (let i = 0; i < files.length; i++) {
+    const rel = files[i].replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!rel || rel.startsWith('.texline-cache/') || rel.startsWith('.git/')) continue;
+
+    const isImg = IMAGE_EXT_RE.test(rel);
+    const isTex = TEX_EXT_RE.test(rel);
+    const isBib = BIB_EXT_RE.test(rel);
+    if (kind === 'image' && !isImg) continue;
+    if (kind === 'tex' && !isTex) continue;
+    if (kind === 'bib' && !isBib) continue;
+
+    const baseName = rel.split('/').pop() || rel;
+    const relScore = fuzzySubsequenceScore(q, rel);
+    const baseScore = fuzzySubsequenceScore(q, baseName);
+    const matchScore = relScore !== null && baseScore !== null
+      ? Math.min(relScore, baseScore - 4)
+      : (baseScore ?? relScore);
+    if (matchScore === null) continue;
+
+    const insertText = kind === 'tex'
+      ? rel.replace(/\.tex$/i, '')
+      : kind === 'bib' && !q.includes('.bib')
+        ? rel.replace(/\.bib$/i, '')
+        : rel;
+    const detail = isImg
+      ? t('comp.fileImage')
+      : isTex ? t('comp.fileTex')
+      : isBib ? t('comp.fileBib')
+      : t('comp.fileRel');
+
+    scored.push({
+      label: rel,
+      detail,
+      insertText,
+      isSnippet: false,
+      kind: 'file',
+      sortKey: matchScore - computeUsageBonus(tracker, 'file', rel),
+    });
+  }
+
+  scored.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
+  return scored.slice(0, limit);
+}
+
+const CORE_PRIORITY_CMDS = new Set([
+  '\\usepackage', '\\documentclass', '\\newcommand', '\\newtheorem',
+  '\\frac', '\\sqrt', '\\sum', '\\int', '\\lim', '\\mathbb', '\\mathcal', '\\mathrm',
+  '\\begin', '\\section', '\\subsection', '\\textbf', '\\emph', '\\label', '\\ref', '\\eqref', '\\cite', '\\includegraphics',
+]);
+
+function zoneBias(cmdZone: CompletionCommandZone, activeZone: CompletionZone | undefined): number {
+  if (!activeZone || cmdZone === 'any') return 0;
+  if (cmdZone === activeZone) return -14;
+  if (activeZone === 'math' && cmdZone === 'preamble') return 26;
+  if (activeZone === 'preamble' && cmdZone === 'math') return 22;
+  if (activeZone === 'body' && cmdZone === 'preamble') return 14;
+  return 6;
+}
+
 export function rankCommandCandidates(
   query: string,
   projectMacros: readonly ExtractedMacroSignature[],
   snippets: readonly UserSnippet[],
   tracker?: CompletionUsageTracker,
   limit = 18,
+  activeZone?: CompletionZone,
 ): CompletionItem[] {
-  const qLow = query.toLowerCase();
+  const qLow = (query.startsWith('\\') ? query.slice(1) : query).toLowerCase();
   const cands: CompletionItem[] = [];
   const seenMacroCmds = new Set<string>();
 
   for (const s of snippets) {
-    if (!s.prefix.startsWith('\\') || !s.prefix.toLowerCase().startsWith(qLow)) continue;
+    if (!s.prefix.startsWith('\\')) continue;
+    const ms = fuzzySubsequenceScoreLow(qLow, s.prefix.slice(1));
+    if (ms === null) continue;
     const exact = s.prefix === query;
-    const score = (exact ? -130 : -16) - computeUsageBonus(tracker, 'snippet', s.prefix) + s.prefix.length * 0.02;
+    const score = (exact ? -145 : ms - 18) - computeUsageBonus(tracker, 'snippet', s.prefix);
     cands.push({
       label: s.prefix,
       detail: s.description || t('comp.snippet'),
@@ -237,12 +962,14 @@ export function rankCommandCandidates(
   }
 
   for (const pm of projectMacros) {
-    if (!pm.cmd.toLowerCase().startsWith(qLow)) continue;
+    const ms = fuzzySubsequenceScoreLow(qLow, pm.cmd.slice(1));
+    if (ms === null) continue;
     seenMacroCmds.add(pm.cmd);
     const built = buildMacroSnippet(pm);
     const exact = pm.cmd === query;
     const arityBoost = pm.args > 0 ? -2 : 0;
-    const score = (exact ? -120 : -12) + arityBoost - computeUsageBonus(tracker, 'macro', pm.cmd) + pm.cmd.length * 0.02;
+    const zoneAdj = activeZone === 'math' && pm.kind === 'operator' ? -8 : 0;
+    const score = (exact ? -135 : ms - 14) + arityBoost + zoneAdj - computeUsageBonus(tracker, 'macro', pm.cmd);
     const detail = pm.body
       ? pm.body
       : pm.kind === 'operator'
@@ -259,13 +986,16 @@ export function rankCommandCandidates(
   }
 
   for (const b of BUILTIN_COMMANDS) {
-    if (seenMacroCmds.has(b.cmd) || !b.cmd.toLowerCase().startsWith(qLow)) continue;
+    if (seenMacroCmds.has(b.cmd)) continue;
+    const ms = fuzzySubsequenceScoreLow(qLow, b.cmd.slice(1));
+    if (ms === null) continue;
     const exact = b.cmd === query;
     const score =
-      (exact ? -100 : 10) -
+      (exact ? -120 : ms + 8) +
+      zoneBias(b.zone, activeZone) -
+      (CORE_PRIORITY_CMDS.has(b.cmd) ? 4 : 0) -
       computeUsageBonus(tracker, 'command', b.cmd) +
-      (b.snippet ? -1 : 0) +
-      b.cmd.length * 0.05;
+      (b.snippet ? -1 : 0);
     cands.push({
       label: b.snippet ? `${b.cmd}…` : b.cmd,
       detail: b.detailKey ? t(b.detailKey) : (b.detailLiteral || ''),
@@ -325,11 +1055,6 @@ const LITERAL_LABEL_ENV_RE = /^(?:[vV]erbatim|lstlisting|minted|comment)\*?$/;
 const HEADING_TITLE_RE = /\\(part|chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{([^}]+)\}/;
 const CAPTION_TITLE_RE = /\\caption(?:\[[^\]]*\])?\{([^}]+)\}/;
 
-/**
- * Converts a LaTeX section heading, theorem title, or figure/table caption into a
- * clean ASCII kebab-case label slug (`<= 36` chars), returning `''` when no ASCII
- * tokens are present (e.g. pure CJK headings fall back cleanly to bare `sec:`).
- */
 export function slugifyLatexTitle(rawTitle: string): string {
   const cleaned = rawTitle
     .replace(/\\(?:textbf|textit|textrm|textsf|texttt|emph|mathrm|mathbf|mathcal|mathbb|text)\s*\{([^}]*)\}/g, '$1')
@@ -346,10 +1071,6 @@ export function slugifyLatexTitle(rawTitle: string): string {
   return lastDash >= 12 ? cut.slice(0, lastDash) : cut.replace(/-+$/, '');
 }
 
-/**
- * Detects the enclosing environment or immediately preceding section heading around
- * `\label{|}` in bounded `O(1)` time (`<= 80` lines) regardless of total file length.
- */
 export function detectLabelContext(doc: Text, pos: number): LabelPrefixContext | null {
   const clampedPos = Math.max(0, Math.min(pos, doc.length));
   const curLineObj = doc.lineAt(clampedPos);
@@ -391,7 +1112,6 @@ export function detectLabelContext(doc: Text, pos: number): LabelPrefixContext |
 
   if (literalEnv !== null) return null;
 
-  // Walk from innermost enclosing environment outward to find a mapped labelable env.
   for (let i = stack.length - 1; i >= 0; i--) {
     const entry = stack[i];
     const prefix = LABEL_ENV_PREFIX_MAP[entry.name];
@@ -413,7 +1133,6 @@ export function detectLabelContext(doc: Text, pos: number): LabelPrefixContext |
     return { prefix, sourceEnv: entry.name, title };
   }
 
-  // Outside a mapped environment: check current line (before \label) or up to 4 preceding lines for a section heading.
   const sameLineBefore = stripLatexCommentsAndVerb(curLineObj.text.slice(0, clampedPos - curLineObj.from));
   const sameHeading = HEADING_TITLE_RE.exec(sameLineBefore);
   if (sameHeading) {
@@ -432,11 +1151,6 @@ export function detectLabelContext(doc: Text, pos: number): LabelPrefixContext |
   return null;
 }
 
-/**
- * Produces context-aware `\label{}` completion candidates ranking the inferred
- * environment/heading prefix (plus auto-slug from heading/theorem/caption title
- * when available) at #1 in `<2ms` on 50k-line manuscripts.
- */
 export function suggestLabelPrefixesForContext(
   doc: Text,
   pos: number,
@@ -484,6 +1198,38 @@ export function suggestLabelPrefixesForContext(
   return items.slice(0, 12);
 }
 
+function extractLabelContextSnippet(docText: string, labelPos: number): string {
+  const winStart = Math.max(0, labelPos - 260);
+  const winEnd = Math.min(docText.length, labelPos + 200);
+  const before = docText.slice(winStart, labelPos);
+  const after = docText.slice(labelPos, winEnd);
+
+  // Check nearest heading, caption, or theorem optional title immediately preceding
+  const capM = /\\caption(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\caption)/.exec(before);
+  if (capM) return capM[1].replace(/\s+/g, ' ').trim().slice(0, 56);
+  const headM = /\\(?:part|chapter|section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\(?:section|subsection|chapter))/.exec(before);
+  if (headM) return headM[1].replace(/\s+/g, ' ').trim().slice(0, 56);
+  const thmM = /\\begin\{(?:theorem|lemma|proposition|corollary|definition|remark|example|assumption|conjecture)\}\s*\[([^\]]{1,80})\](?![\s\S]*\\begin\{)/.exec(before);
+  if (thmM) return thmM[1].replace(/\s+/g, ' ').trim().slice(0, 56);
+
+  // Otherwise take the next clean non-empty source line after \label{...}
+  const closeIdx = after.indexOf('}');
+  if (closeIdx >= 0) {
+    const tail = after.slice(closeIdx + 1).split('\n')
+      .map((s) => s.replace(/%.*$/, '').trim())
+      .find((s) => s.length > 2 && !/^\\(?:end|begin)\{/.test(s));
+    if (tail) return tail.replace(/\s+/g, ' ').slice(0, 56);
+  }
+  return '';
+}
+
+function extractBibField(block: string, fieldName: string): string {
+  const re = new RegExp(`\\b${fieldName}\\s*=\\s*(?:\\{((?:[^{}]|\\{[^{}]*\\})*)\\}|"([^"]*)"|(\\d{4}))`, 'i');
+  const m = re.exec(block);
+  if (!m) return '';
+  return (m[1] || m[2] || m[3] || '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+}
+
 export class CompletionController {
   private mode: CompletionMode = 'off';
   private popupEl: HTMLDivElement | null = null;
@@ -500,9 +1246,11 @@ export class CompletionController {
   private recentUsed = new Map<string, number>();
   private recentSeq = 0;
   private projectMacros: ExtractedMacroSignature[] = [];
-  private projectEnvs: string[] = [];
-  private projectLabels: string[] = [];
-  private projectCites: { key: string; title: string }[] = [];
+  private projectEnvs: string[] = [...BUILTIN_ENVS];
+  private projectLabels: LabelCompletionMeta[] = [];
+  private projectCites: CiteCompletionEntry[] = [];
+  private projectFiles: string[] = [];
+  private auxLabelsOverride: ReadonlyMap<string, NormalizedGhostLabel> | null = null;
   private sessions: ActiveSnippetSession[] = [];
   private externalProvider: ExtProvider | null = null;
   private externalReqSeq = 0;
@@ -520,6 +1268,9 @@ export class CompletionController {
   }
 
   public setExternalProvider(fn: ExtProvider | null): void { this.externalProvider = fn; }
+  public setProjectFiles(relPaths: readonly string[]): void { this.projectFiles = relPaths.slice(0, 2000); }
+  public setAuxLabels(map: ReadonlyMap<string, NormalizedGhostLabel> | null): void { this.auxLabelsOverride = map; }
+
   private snippetsLoadPromise: Promise<{ ok: boolean; snippets: UserSnippet[] }> | null = null;
   async ensureSnippetsLoaded(): Promise<{ ok: boolean; snippets: UserSnippet[] }> {
     if (this.snippetsLoaded) return { ok: true, snippets: [...this.userSnippets] };
@@ -598,6 +1349,10 @@ export class CompletionController {
     return { counts: this.usageCounts, recent: this.recentUsed, seq: this.recentSeq };
   }
 
+  private getLiveAuxLabels(): ReadonlyMap<string, NormalizedGhostLabel> | undefined {
+    return this.auxLabelsOverride ?? this.view.state.field(ghostLabelStateField, false)?.labels;
+  }
+
   scanDocumentSymbols(docText: string, bibTexts: string[] = []): void {
     this.projectMacros = extractMacroSignatures(docText);
     const envSet = new Set<string>(BUILTIN_ENVS);
@@ -606,7 +1361,8 @@ export class CompletionController {
     }
     this.projectEnvs = Array.from(envSet);
 
-    const labelSet = new Set<string>();
+    const labelSeen = new Set<string>();
+    const labelMetas: LabelCompletionMeta[] = [];
     if (docText.includes('\\label{')) {
       const labelRe = /\\label\{([^}]+)\}/g;
       let lm: RegExpExecArray | null;
@@ -621,22 +1377,35 @@ export class CompletionController {
         }
         if (!commented) {
           const key = lm[1].trim();
-          if (key) labelSet.add(key);
+          if (key && !labelSeen.has(key)) {
+            labelSeen.add(key);
+            labelMetas.push({ key, context: extractLabelContextSnippet(docText, lm.index) });
+          }
         }
       }
     }
-    this.projectLabels = Array.from(labelSet);
+    this.projectLabels = labelMetas;
 
-    const cites: { key: string; title: string }[] = [], seen = new Set<string>();
+    const cites: CiteCompletionEntry[] = [], seen = new Set<string>();
     for (const bt of bibTexts) {
       for (const m of bt.matchAll(/@[a-zA-Z]+\s*\{\s*([^,\s]+)\s*,([\s\S]*?)(?=\n@|$)/g)) {
-        const key = m[1].trim(); if (seen.has(key)) continue; seen.add(key);
-        const tm = /title\s*=\s*[{"]([^}"]{1,80})/i.exec(m[2]);
-        cites.push({ key, title: tm ? tm[1].replace(/[{}]/g, '').trim() : '' });
+        const key = m[1].trim();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const body = m[2];
+        cites.push({
+          key,
+          title: extractBibField(body, 'title').slice(0, 100),
+          author: extractBibField(body, 'author').slice(0, 120),
+          year: extractBibField(body, 'year').slice(0, 12),
+          venue: (extractBibField(body, 'journal') || extractBibField(body, 'booktitle')).slice(0, 60),
+        });
       }
     }
     if (docText.includes('\\bibitem')) {
-      for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) if (!seen.has(m[1])) { seen.add(m[1]); cites.push({ key: m[1], title: 'bibitem' }); }
+      for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
+        if (!seen.has(m[1])) { seen.add(m[1]); cites.push({ key: m[1], title: 'bibitem' }); }
+      }
     }
     this.projectCites = cites;
   }
@@ -691,46 +1460,68 @@ export class CompletionController {
 
     const labelM = /\\label\{([^{}\s]*)$/.exec(before);
     if (labelM) {
-      const ranked = suggestLabelPrefixesForContext(state.doc, pos, labelM[1], this.projectLabels);
+      const ranked = suggestLabelPrefixesForContext(state.doc, pos, labelM[1], this.projectLabels.map((l) => l.key));
       this.presentCandidates(pos - labelM[1].length, pos, ranked);
       return;
     }
-    const refM = /\\((?:eq|page|auto|[cC])?ref)\*?\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
+    const refM = /\\((?:eq|page|auto|name|[cC])?ref)\*?\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
     if (refM) {
-      const ranked = rankLabelCandidates(this.projectLabels, refM[2], refM[1], this.getUsageTracker(), 24);
+      const auxMap = this.getLiveAuxLabels();
+      // Merge any extra labels known from .aux that live in other \input subfiles
+      const allLabels: LabelCompletionMeta[] = [...this.projectLabels];
+      if (auxMap?.size) {
+        const seen = new Set(allLabels.map((l) => l.key));
+        for (const [k, entry] of auxMap.entries()) {
+          if (!seen.has(k)) allLabels.push({ key: k, auxNum: entry.num, auxKind: entry.kind });
+        }
+      }
+      const ranked = rankLabelCandidates(allLabels, refM[2], refM[1], this.getUsageTracker(), 24, auxMap);
       this.presentCandidates(pos - refM[2].length, pos, ranked);
       return;
     }
-    const citeM = /\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
+    const citeM = /\\(?:auto|paren|text|foot|super)?cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
     if (citeM) {
       const ranked = rankCiteCandidates(this.projectCites, citeM[1], this.getUsageTracker(), 24);
       this.presentCandidates(pos - citeM[1].length, pos, ranked);
       return;
     }
+    const pathM = /\\(includegraphics|input|include|subfile|bibliography|addbibresource)\*?(?:\[[^\]]*\])*\{([^}]*)$/.exec(before);
+    if (pathM && this.projectFiles.length) {
+      const cmdName = pathM[1].toLowerCase();
+      const fKind: FileCompletionKind = cmdName === 'includegraphics'
+        ? 'image'
+        : (cmdName === 'bibliography' || cmdName === 'addbibresource') ? 'bib' : 'tex';
+      const ranked = rankFileCandidates(this.projectFiles, pathM[2], fKind, this.getUsageTracker(), 24);
+      this.presentCandidates(pos - pathM[2].length, pos, ranked);
+      return;
+    }
     const envM = /\\(?:begin|end)\{([a-zA-Z0-9_*]*)$/.exec(before);
     if (envM) {
-      const q = envM[1].toLowerCase(), isBegin = before.slice(0, before.length - envM[1].length).endsWith('\\begin{');
+      const q = envM[1], isBegin = before.slice(0, before.length - envM[1].length).endsWith('\\begin{');
       const closeBrace = state.doc.sliceString(pos, pos + 1) === '}';
       const tracker = this.getUsageTracker();
-      const envCands = this.projectEnvs
-        .filter((e) => e.toLowerCase().startsWith(q))
-        .map((e): CompletionItem => ({
+      const envCands: CompletionItem[] = [];
+      for (const e of this.projectEnvs) {
+        const ms = fuzzySubsequenceScore(q, e);
+        if (ms === null) continue;
+        envCands.push({
           label: e,
-          detail: t('comp.environment'),
+          detail: t('comp.cmdBegin'),
           insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`,
           isSnippet: true,
           kind: 'env',
-          sortKey: (e === q ? -100 : 0) - computeUsageBonus(tracker, 'env', e) + e.length * 0.02,
-        }))
-        .sort((a, b) => a.sortKey - b.sortKey)
-        .slice(0, 20);
-      this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, envCands);
+          sortKey: ms - computeUsageBonus(tracker, 'env', e),
+        });
+      }
+      envCands.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
+      this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, envCands.slice(0, 20));
       return;
     }
     const cmdM = /(\\[a-zA-Z@*]*)$/.exec(before);
     if (cmdM && (manual || cmdM[1].length >= 2)) {
       const q = cmdM[1], qLow = q.toLowerCase();
-      const cands = rankCommandCandidates(q, this.projectMacros, this.getEffectiveSnippets(), this.getUsageTracker(), 18);
+      const zone = detectCompletionZone(state.doc, pos);
+      const cands = rankCommandCandidates(q, this.projectMacros, this.getEffectiveSnippets(), this.getUsageTracker(), 18, zone);
       this.presentCandidates(pos - q.length, pos, cands);
       this.mergeExternalCandidates(pos - q.length, pos, qLow, line.number - 1, pos - line.from);
       return;
@@ -739,7 +1530,7 @@ export class CompletionController {
     if (wordM) {
       const q = wordM[1];
       const matched = this.getEffectiveSnippets().filter((s) => !s.prefix.startsWith('\\') && !s.body.includes('TM_SELECTED_TEXT') && (manual ? s.prefix.startsWith(q) : s.prefix === q))
-        .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || t('comp.snippet2'), insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
+        .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || t('comp.snippet'), insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
       if (matched.length) { this.presentCandidates(pos - q.length, pos, matched); return; }
     }
     this.closePopup();
@@ -771,7 +1562,7 @@ export class CompletionController {
     if (!coords) { this.closePopup(); return; }
     const pop = this.ensurePopup();
     this.visible = true; this.renderPopup(); pop.classList.add('visible');
-    const pw = pop.offsetWidth || 240, ph = pop.offsetHeight || 180;
+    const pw = pop.offsetWidth || 260, ph = pop.offsetHeight || 190;
     pop.style.left = `${Math.max(8, Math.min(coords.left, window.innerWidth - pw - 12))}px`;
     pop.style.top = `${coords.bottom + ph + 16 < window.innerHeight ? coords.bottom + 4 : Math.max(44, coords.top - ph - 4)}px`;
   }

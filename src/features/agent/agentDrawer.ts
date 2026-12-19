@@ -2,22 +2,59 @@ import { bridge, AgentStreamEvent, CliAgentInfo, CliModelOption, Diagnostic } fr
 import { type Lang, type MessageKey, tr } from '../../ui/i18n';
 import { monoIcon } from '../../ui/icons';
 import { escHtml } from '../../ui/dom';
+import { loadKatex, renderKatexToStringSync } from '../../editor/mathPreview';
 import { makeReviewId } from '../collaboration/reviewModel';
 import { buildLatexAgentContext, formatAgentScopeLabel } from './agentContext';
-import { VerifiedAgentPatch, buildAgentSystemPrompt, buildAgentUserPrompt, extractVerifiedAgentEdits } from './agentProtocol';
+import {
+  type AgentHistoryMessage,
+  type VerifiedAgentPatch,
+  buildAgentSystemPrompt,
+  buildAgentUserPrompt,
+  buildDefaultProjectAgentsMdTemplate,
+  buildPatchPreviewLines,
+  extractVerifiedAgentEdits,
+  renderAgentMarkdownHtml,
+} from './agentProtocol';
 
 export type AgentBackendId = 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama';
+
 interface AgentChatEntry {
-  id: string; role: 'user' | 'assistant' | 'error'; text: string; rawOutput?: string; backendLabel?: string;
-  docPath?: string; docGen?: number; docVersion?: number; scopeFrom?: number; scopeTo?: number;
-  excerpt?: string; patches?: VerifiedAgentPatch[]; rejectedCount?: number; sentToReview?: boolean;
+  id: string;
+  role: 'user' | 'assistant' | 'error';
+  text: string;
+  rawOutput?: string;
+  backendLabel?: string;
+  docPath?: string;
+  docGen?: number;
+  docVersion?: number;
+  scopeFrom?: number;
+  scopeTo?: number;
+  excerpt?: string;
+  patches?: VerifiedAgentPatch[];
+  rejectedCount?: number;
+  sentToReview?: boolean;
 }
+
+export interface ProjectAgentsMdState {
+  exists: boolean;
+  content: string;
+  path: string;
+}
+
 export interface AgentDrawerHost {
-  getLang: () => Lang; getFileName: () => string; getDocPath: () => string; getDocGen: () => number; getDocVersion: () => number;
-  getText: () => string; getSelection: () => { from: number; to: number }; getDiagnostics: () => Diagnostic[];
+  getLang: () => Lang;
+  getFileName: () => string;
+  getDocPath: () => string;
+  getDocGen: () => number;
+  getDocVersion: () => number;
+  getText: () => string;
+  getSelection: () => { from: number; to: number };
+  getDiagnostics: () => Diagnostic[];
   getBackendConfig: () => { backend: AgentBackendId; model: string; effort: string; serviceTier: '' | 'standard' | 'fast' | 'flex'; compatUrl: string; ollamaUrl: string };
   saveBackendConfig: (patch: { agentBackend?: AgentBackendId; agentModel?: string; agentEffort?: string; agentServiceTier?: 'standard' | 'fast' | 'flex'; agentCompatUrl?: string; agentOllamaUrl?: string }) => void;
   routePatchesToReview: (patches: VerifiedAgentPatch[], agentName: string) => Promise<boolean>;
+  readProjectAgentsMd?: () => Promise<ProjectAgentsMdState>;
+  createProjectAgentsMd?: (content: string) => Promise<{ ok: boolean; path?: string; existed?: boolean; error?: string }>;
   showToast: (msg: string) => void;
 }
 
@@ -27,6 +64,7 @@ const DEFAULT_MODELS: Record<AgentBackendId, string> = {
   deepseek: 'deepseek-chat', qwen: 'qwen-max', kimi: 'kimi-k3.1-pro', glm: 'glm-5.4',
   openai_compat: 'gpt-6.2-sol', ollama: 'qwen3:14b',
 };
+
 const MODEL_PRESETS: Record<AgentBackendId, string[]> = {
   codex: [], claude: [], gemini: [],
   openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna'],
@@ -39,24 +77,29 @@ const MODEL_PRESETS: Record<AgentBackendId, string[]> = {
   openai_compat: ['gpt-6.2-sol', 'deepseek-chat', 'qwen-max', 'claude-sonnet-5-5'],
   ollama: ['qwen3:14b', 'qwen3:32b', 'deepseek-r1:14b', 'llama4:scout'],
 };
+
 const CLI_INSTALL_CMDS: Record<'codex' | 'claude' | 'gemini', string> = {
   codex: 'npm i -g @openai/codex',
   claude: 'npm i -g @anthropic-ai/claude-code',
   gemini: 'npm i -g @google/gemini-cli',
 };
+
 const LEGACY_STALE_MODELS = new Set(['gpt-4.1', 'gpt-4o-mini', 'claude-sonnet-4-20250514', 'gemini-2.5-pro', 'qwen2.5:14b']);
+
 const BACKEND_LABELS: Record<AgentBackendId, string> = {
   codex: 'Codex CLI', claude: 'Claude Code', gemini: 'Gemini CLI',
   openai: 'OpenAI', anthropic: 'Anthropic', gemini_api: 'Google Gemini',
   deepseek: 'DeepSeek', qwen: 'Qwen', kimi: 'Kimi', glm: 'GLM',
   openai_compat: 'OpenAI Compatible', ollama: 'Ollama (Local)',
 };
+
 const EFFORT_LABEL_KEYS: Record<string, MessageKey> = {
   low: 'agent.effortLow', medium: 'agent.effortMedium', high: 'agent.effortHigh',
   xhigh: 'agent.effortXhigh', max: 'agent.effortMax', ultra: 'agent.effortUltra',
 };
+
 const formatEffort = (e: string, lang: Lang) => (EFFORT_LABEL_KEYS[e] ? tr(lang, EFFORT_LABEL_KEYS[e]) : e);
-const resolveActiveModel = (b: AgentBackendId, m: string) => { const t = (m || '').trim(); return !t || LEGACY_STALE_MODELS.has(t) ? DEFAULT_MODELS[b] : t; };
+const resolveActiveModel = (b: AgentBackendId, m: string) => { const trimmed = (m || '').trim(); return !trimmed || LEGACY_STALE_MODELS.has(trimmed) ? DEFAULT_MODELS[b] : trimmed; };
 const canonicalOrigin = (p: AgentBackendId, compat: string) =>
   p === 'openai' ? 'https://api.openai.com/v1'
   : p === 'anthropic' ? 'https://api.anthropic.com'
@@ -76,6 +119,7 @@ export class AgentDrawerController {
   private credStatuses: Record<string, boolean> = {};
   private entries: AgentChatEntry[] = [];
   private draftPrompt = '';
+  private quickPromptsOpen = false;
   private activeJobId: string | null = null;
   private activeEntryId: string | null = null;
   private streamRaf = 0;
@@ -83,26 +127,102 @@ export class AgentDrawerController {
   private lastDiscoveredAt = 0;
   private expandedInstallCli: string | null = null;
   private unsubEvent: (() => void) | null = null;
+  private agentsMd: ProjectAgentsMdState = { exists: false, content: '', path: '' };
+  private agentsMdDocPath = '';
 
   constructor(container: HTMLElement, private host: AgentDrawerHost) {
     this.drawerEl = document.createElement('aside');
-    this.drawerEl.id = 'agent-drawer'; this.drawerEl.className = 'side-drawer agent-drawer';
-    this.drawerEl.setAttribute('role', 'region'); this.drawerEl.setAttribute('aria-label', 'AI Agent');
+    this.drawerEl.id = 'agent-drawer';
+    this.drawerEl.className = 'side-drawer agent-drawer';
+    this.drawerEl.setAttribute('role', 'region');
+    this.drawerEl.setAttribute('aria-label', 'AI Agent');
     container.appendChild(this.drawerEl);
     this.unsubEvent = bridge.on('agent.event', (ev: AgentStreamEvent) => this.handleStreamEvent(ev));
   }
 
-  public destroy(): void { this.unsubEvent?.(); this.unsubEvent = null; }
+  public destroy(): void {
+    this.unsubEvent?.();
+    this.unsubEvent = null;
+    if (this.streamRaf) {
+      window.cancelAnimationFrame(this.streamRaf);
+      this.streamRaf = 0;
+    }
+  }
+
   public isVisible(): boolean { return this.visible; }
+
   public open(view?: 'assist' | 'accounts'): void {
     if (view) this.view = view;
     this.visible = true;
     this.drawerEl.classList.add('visible');
+    void loadKatex().then(() => { if (this.visible && this.entries.length) this.render(); }).catch(() => {});
     this.render();
-    if (view === 'accounts' || !this.clis.length || Date.now() - this.lastDiscoveredAt > 15000) void this.refreshConnections(view === 'accounts');
+    void this.refreshProjectAgentsMd();
+    if (view === 'accounts' || !this.clis.length || Date.now() - this.lastDiscoveredAt > 15000) {
+      void this.refreshConnections(view === 'accounts');
+    }
   }
+
   public close(): void { this.visible = false; this.drawerEl.classList.remove('visible'); }
   public toggle(view?: 'assist' | 'accounts'): void { if (this.visible && (!view || this.view === view)) this.close(); else this.open(view); }
+
+  public async refreshProjectAgentsMd(force = false): Promise<ProjectAgentsMdState> {
+    const docPath = this.host.getDocPath();
+    if (!force && docPath === this.agentsMdDocPath && this.agentsMd.path) return this.agentsMd;
+    this.agentsMdDocPath = docPath;
+    if (!this.host.readProjectAgentsMd) {
+      this.agentsMd = { exists: false, content: '', path: '' };
+      return this.agentsMd;
+    }
+    try {
+      const next = await this.host.readProjectAgentsMd();
+      const changed = next.exists !== this.agentsMd.exists || next.content !== this.agentsMd.content;
+      this.agentsMd = next;
+      if (changed && this.visible && this.view === 'assist') this.render();
+    } catch {
+      this.agentsMd = { exists: false, content: '', path: '' };
+    }
+    return this.agentsMd;
+  }
+
+  public async createProjectAgentsMd(): Promise<boolean> {
+    const lang = this.host.getLang();
+    if (!this.host.getDocPath()) {
+      this.host.showToast(tr(lang, 'agent.agentsMdSaveFirst'));
+      return false;
+    }
+    if (!this.host.createProjectAgentsMd) return false;
+    const template = buildDefaultProjectAgentsMdTemplate(this.host.getFileName(), lang);
+    const res = await this.host.createProjectAgentsMd(template).catch((e): { ok: boolean; path?: string; existed?: boolean; error?: string } => ({ ok: false, error: String(e) }));
+    if (res?.existed) {
+      this.host.showToast(tr(lang, 'agent.agentsMdExists'));
+      await this.refreshProjectAgentsMd(true);
+      return true;
+    }
+    if (!res?.ok) {
+      this.host.showToast(res?.error || tr(lang, 'agent.agentsMdFailed'));
+      return false;
+    }
+    this.host.showToast(tr(lang, 'agent.agentsMdCreated'));
+    await this.refreshProjectAgentsMd(true);
+    return true;
+  }
+
+  public resetSession(): void {
+    if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId });
+    this.activeJobId = null;
+    this.activeEntryId = null;
+    this.entries = [];
+    this.draftPrompt = '';
+    if (this.visible) this.render();
+  }
+
+  public getHistoryMessages(): AgentHistoryMessage[] {
+    return this.entries
+      .filter((e): e is AgentChatEntry & { role: 'user' | 'assistant' } =>
+        (e.role === 'user' || e.role === 'assistant') && Boolean(e.text.trim()))
+      .map((e) => ({ role: e.role, text: e.text }));
+  }
 
   public refreshConnections(force = false): Promise<void> {
     if (!bridge.isNative) return Promise.resolve();
@@ -142,31 +262,52 @@ export class AgentDrawerController {
   private handleStreamEvent(ev: AgentStreamEvent): void {
     if (!ev || ev.jobId !== this.activeJobId) return;
     if (ev.kind === 'started') return;
-    const entry = this.entries.find((e) => e.id === this.activeEntryId); if (!entry) return;
+    const entry = this.entries.find((e) => e.id === this.activeEntryId);
+    if (!entry) return;
     if (ev.kind === 'delta' && ev.text) {
       entry.text += ev.text;
-      if (!this.streamRaf) this.streamRaf = window.requestAnimationFrame(() => {
-        this.streamRaf = 0;
-        const pre = this.drawerEl.querySelector<HTMLElement>(`[data-stream-id="${entry.id}"]`);
-        if (pre) { pre.textContent = entry.text; const feed = this.drawerEl.querySelector('#ag-feed'); if (feed) feed.scrollTop = feed.scrollHeight; }
-      });
+      if (!this.streamRaf) {
+        this.streamRaf = window.requestAnimationFrame(() => {
+          this.streamRaf = 0;
+          const node = this.drawerEl.querySelector<HTMLElement>(`[data-stream-id="${entry.id}"]`);
+          if (node) {
+            node.textContent = entry.text;
+            const feed = this.drawerEl.querySelector('#ag-feed');
+            if (feed) feed.scrollTop = feed.scrollHeight;
+          }
+        });
+      }
       return;
     }
-    const en = this.host.getLang() === 'en';
+    const lang = this.host.getLang();
     if (ev.kind === 'done') {
-      const full = ev.text || entry.text; entry.rawOutput = full;
+      const full = ev.text || entry.text;
+      entry.rawOutput = full;
       const scope = this.resolveBoundExcerptRange(entry, this.host.getText());
       if (scope) {
         const parsed = extractVerifiedAgentEdits(full, this.host.getText(), scope.from, scope.to);
-        entry.text = parsed.cleanExplanation || full; entry.patches = parsed.patches; entry.rejectedCount = parsed.rejectedCount;
+        entry.text = parsed.cleanExplanation || full;
+        entry.patches = parsed.patches;
+        entry.rejectedCount = parsed.rejectedCount;
       } else {
-        entry.text = full.replace(/```texline-edits[\s\S]*?```/gi, '').trim() || full; entry.patches = []; entry.rejectedCount = 1;
-        this.host.showToast(tr(en ? 'en' : 'zh', 'agent.targetDocumentOrExcerpt'));
+        entry.text = full.replace(/```texline-edits[\s\S]*?```/gi, '').trim() || full;
+        entry.patches = [];
+        entry.rejectedCount = 1;
+        this.host.showToast(tr(lang, 'agent.targetDocumentOrExcerpt'));
       }
-    } else if (ev.kind === 'error') { entry.role = 'error'; entry.text = ev.error || 'Agent request failed'; entry.patches = []; }
-    else if (ev.kind === 'cancelled') { if (!entry.text.trim()) entry.text = tr(en ? 'en' : 'zh', 'agent.cancelled'); entry.patches = []; }
-    else return;
-    this.activeJobId = null; this.activeEntryId = null; this.render();
+    } else if (ev.kind === 'error') {
+      entry.role = 'error';
+      entry.text = ev.error || 'Agent request failed';
+      entry.patches = [];
+    } else if (ev.kind === 'cancelled') {
+      if (!entry.text.trim()) entry.text = tr(lang, 'agent.cancelled');
+      entry.patches = [];
+    } else {
+      return;
+    }
+    this.activeJobId = null;
+    this.activeEntryId = null;
+    this.render();
     if (ev.kind === 'done') {
       const cfg = this.host.getBackendConfig(), info = this.clis.find((c) => c.id === cfg.backend);
       if (info && !info.capabilities?.fromPlanCache) void this.refreshConnections(true);
@@ -211,22 +352,51 @@ export class AgentDrawerController {
   }
 
   private async runPrompt(instruction: string): Promise<boolean> {
-    const clean = instruction.trim(); if (!clean || this.activeJobId) return false;
-    const en = this.host.getLang() === 'en', cfg = this.host.getBackendConfig(), sel = this.host.getSelection();
-    const ctx = buildLatexAgentContext({ fileName: this.host.getFileName(), docText: this.host.getText(), selFrom: sel.from, selTo: sel.to, diagnostics: this.host.getDiagnostics() });
-    const sysPrompt = buildAgentSystemPrompt(this.host.getLang()), userPrompt = buildAgentUserPrompt(clean, ctx), jobId = makeReviewId('job');
+    const clean = instruction.trim();
+    if (!clean || this.activeJobId) return false;
+    const lang = this.host.getLang();
+    const cfg = this.host.getBackendConfig();
+    const sel = this.host.getSelection();
+    await this.refreshProjectAgentsMd();
+
+    const priorHistory = this.getHistoryMessages();
+    const ctx = buildLatexAgentContext({
+      fileName: this.host.getFileName(),
+      docText: this.host.getText(),
+      selFrom: sel.from,
+      selTo: sel.to,
+      diagnostics: this.host.getDiagnostics(),
+    });
+    const sysPrompt = buildAgentSystemPrompt({
+      uiLang: lang,
+      instruction: clean,
+      projectAgentsMd: this.agentsMd.exists ? this.agentsMd.content : '',
+    });
+    const userPrompt = buildAgentUserPrompt(clean, ctx, priorHistory);
+    const jobId = makeReviewId('job');
     const ctl = this.resolveActiveControls(cfg);
     const labelParts = [BACKEND_LABELS[cfg.backend] || cfg.backend];
     if (ctl.modelOpt?.name && ctl.modelOpt.name !== 'Auto') labelParts.push(ctl.modelOpt.name);
-    if (ctl.effort) labelParts.push(formatEffort(ctl.effort, en ? 'en' : 'zh'));
+    if (ctl.effort) labelParts.push(formatEffort(ctl.effort, lang));
     if (ctl.tier === 'fast' && ctl.modelOpt?.serviceTiers?.length) labelParts.push('Fast');
+
     const bot: AgentChatEntry = {
-      id: makeReviewId('a'), role: 'assistant', text: '', backendLabel: labelParts.join(' · '),
-      docPath: this.host.getDocPath(), docGen: this.host.getDocGen(), docVersion: this.host.getDocVersion(),
-      scopeFrom: ctx.scopeFrom, scopeTo: ctx.scopeTo, excerpt: ctx.excerpt,
+      id: makeReviewId('a'),
+      role: 'assistant',
+      text: '',
+      backendLabel: labelParts.join(' · '),
+      docPath: this.host.getDocPath(),
+      docGen: this.host.getDocGen(),
+      docVersion: this.host.getDocVersion(),
+      scopeFrom: ctx.scopeFrom,
+      scopeTo: ctx.scopeTo,
+      excerpt: ctx.excerpt,
     };
     this.entries.push({ id: makeReviewId('u'), role: 'user', text: clean }, bot);
-    this.activeJobId = jobId; this.activeEntryId = bot.id; this.draftPrompt = ''; this.render();
+    this.activeJobId = jobId;
+    this.activeEntryId = bot.id;
+    this.draftPrompt = '';
+    this.render();
 
     const isCli = cfg.backend === 'codex' || cfg.backend === 'claude' || cfg.backend === 'gemini';
     const res = await (isCli
@@ -240,9 +410,14 @@ export class AgentDrawerController {
           temperature: 0.2, maxTokens: 4096, reasoningEffort: ctl.effort,
         })
     ).catch((e) => ({ ok: false, error: String(e) }));
+
     if (!res?.ok) {
-      bot.role = 'error'; bot.text = res?.error || (tr(en ? 'en' : 'zh', 'agent.failedToStartAgent'));
-      this.activeJobId = null; this.activeEntryId = null; this.render(); return false;
+      bot.role = 'error';
+      bot.text = res?.error || tr(lang, 'agent.failedToStartAgent');
+      this.activeJobId = null;
+      this.activeEntryId = null;
+      this.render();
+      return false;
     }
     return true;
   }
@@ -255,47 +430,176 @@ export class AgentDrawerController {
     return id === 'ollama' || Boolean(this.credStatuses[id]);
   }
 
+  private renderMiniDiffHtml(entry: AgentChatEntry, lang: Lang): string {
+    const patches = entry.patches;
+    if (!patches?.length) return '';
+    const itemsHtml = patches.map((p) => {
+      const preview = buildPatchPreviewLines(p, 8);
+      const noteHtml = p.note ? `<div class="ag-diff-note">${escHtml(p.note)}</div>` : '';
+      const linesHtml = preview.lines.map((ln) =>
+        `<div class="ag-diff-line is-${ln.kind}"><span class="ag-diff-sign">${ln.kind === 'del' ? '−' : '+'}</span><span class="ag-diff-code">${escHtml(ln.text)}</span></div>`
+      ).join('');
+      const truncHtml = preview.omitted > 0
+        ? `<div class="ag-diff-more">${escHtml(tr(lang, 'agent.diffTruncated', { count: preview.omitted }))}</div>`
+        : '';
+      return `<div class="ag-diff-hunk">${noteHtml}<div class="ag-diff-lines">${linesHtml}${truncHtml}</div></div>`;
+    }).join('');
+
+    return `<div class="ag-patch-card">
+      <div class="ag-patch-head">
+        <span class="ag-patch-title">${escHtml(tr(lang, 'agent.diffSummary', { count: patches.length }))}</span>
+        <button type="button" class="ag-review-btn${entry.sentToReview ? ' is-sent' : ''}" data-apply-entry="${escHtml(entry.id)}" ${entry.sentToReview ? 'disabled' : ''}>${escHtml(tr(lang, entry.sentToReview ? 'agent.sentToReview' : 'agent.sendToReview'))}</button>
+      </div>
+      <div class="ag-diff-list">${itemsHtml}</div>
+    </div>`;
+  }
+
   public render(): void {
     const existingTa = this.drawerEl.querySelector<HTMLTextAreaElement>('#ag-prompt-in');
     const restoreFocus = Boolean(existingTa && document.activeElement === existingTa);
     const selStart = existingTa?.selectionStart || 0, selEnd = existingTa?.selectionEnd || 0;
-    const en = this.host.getLang() === 'en', cfg = this.host.getBackendConfig();
+    const lang = this.host.getLang(), cfg = this.host.getBackendConfig();
 
-    this.drawerEl.innerHTML = `<header class="sd-head"><div class="sd-title">${tr(en ? 'en' : 'zh', 'agent.aiAssistant')}</div><div class="sd-head-acts"><button type="button" class="sd-pill${this.view === 'assist' ? ' active' : ''}" id="ag-view-assist">${tr(en ? 'en' : 'zh', 'agent.chat')}</button><button type="button" class="sd-pill${this.view === 'accounts' ? ' active' : ''}" id="ag-view-acct">${tr(en ? 'en' : 'zh', 'agent.models')}</button><button type="button" class="tb-btn icon-only" id="ag-close" aria-label="${tr(en ? 'en' : 'zh', 'diagClose')}">${monoIcon('close')}</button></div></header><div class="sd-body ag-body" id="ag-body"></div>`;
+    const newChatBtn = this.view === 'assist' && this.entries.length > 0
+      ? `<button type="button" class="sd-link-btn ag-new-chat" id="ag-new-chat" title="${escHtml(tr(lang, 'agent.newChat'))}">${escHtml(tr(lang, 'agent.newChat'))}</button>`
+      : '';
+
+    this.drawerEl.innerHTML = `<header class="sd-head ag-head">
+      <div class="ag-head-left">
+        <div class="sd-title">${escHtml(tr(lang, 'agent.aiAssistant'))}</div>
+        ${newChatBtn}
+      </div>
+      <div class="sd-head-acts">
+        <div class="ag-seg" role="tablist">
+          <button type="button" class="ag-seg-btn${this.view === 'assist' ? ' active' : ''}" id="ag-view-assist" role="tab" aria-selected="${this.view === 'assist'}">${escHtml(tr(lang, 'agent.chat'))}</button>
+          <button type="button" class="ag-seg-btn${this.view === 'accounts' ? ' active' : ''}" id="ag-view-acct" role="tab" aria-selected="${this.view === 'accounts'}">${escHtml(tr(lang, 'agent.models'))}</button>
+        </div>
+        <button type="button" class="tb-btn icon-only" id="ag-close" aria-label="${escHtml(tr(lang, 'diagClose'))}">${monoIcon('close')}</button>
+      </div>
+    </header><div class="sd-body ag-body" id="ag-body"></div>`;
+
     this.drawerEl.querySelector<HTMLElement>('#ag-close')!.onclick = () => this.close();
     this.drawerEl.querySelector<HTMLElement>('#ag-view-assist')!.onclick = () => { this.view = 'assist'; this.render(); };
     this.drawerEl.querySelector<HTMLElement>('#ag-view-acct')!.onclick = () => { this.view = 'accounts'; this.render(); void this.refreshConnections(true); };
+    this.drawerEl.querySelector<HTMLElement>('#ag-new-chat')?.addEventListener('click', () => this.resetSession());
 
     const body = this.drawerEl.querySelector<HTMLElement>('#ag-body')!;
-    if (this.view === 'accounts') this.renderAccountsView(body, en, cfg);
-    else this.renderAssistView(body, en, cfg, this.isBackendReady(cfg.backend), restoreFocus, selStart, selEnd);
+    if (this.view === 'accounts') this.renderAccountsView(body, lang, cfg);
+    else this.renderAssistView(body, lang, cfg, this.isBackendReady(cfg.backend), restoreFocus, selStart, selEnd);
   }
 
-  private renderAssistView(body: HTMLElement, en: boolean, cfg: ReturnType<AgentDrawerHost['getBackendConfig']>, ready: boolean, restoreFocus: boolean, selStart: number, selEnd: number): void {
+  private renderAssistView(
+    body: HTMLElement,
+    lang: Lang,
+    cfg: ReturnType<AgentDrawerHost['getBackendConfig']>,
+    ready: boolean,
+    restoreFocus: boolean,
+    selStart: number,
+    selEnd: number,
+  ): void {
     const sel = this.host.getSelection();
-    const ctx = buildLatexAgentContext({ fileName: this.host.getFileName(), docText: this.host.getText(), selFrom: sel.from, selTo: sel.to, diagnostics: this.host.getDiagnostics() });
-    const diagChip = ctx.diagCount > 0 ? (tr(en ? 'en' : 'zh', 'agent.diagnosticS', { diagCount: ctx.diagCount })) : '';
+    const ctx = buildLatexAgentContext({
+      fileName: this.host.getFileName(),
+      docText: this.host.getText(),
+      selFrom: sel.from,
+      selTo: sel.to,
+      diagnostics: this.host.getDiagnostics(),
+    });
+    const diagChip = ctx.diagCount > 0 ? tr(lang, 'agent.diagnosticS', { diagCount: ctx.diagCount }) : '';
 
     const ctl = this.resolveActiveControls(cfg);
     const hasFast = Boolean(ctl.modelOpt?.serviceTiers?.some((t) => t.id === 'fast' || t.id === 'priority'));
     const ctrlBarHtml = ctl.models.length ? `<div class="ag-ctrl-bar">
-      <select class="ag-mini-sel" id="ag-inline-model" title="${tr(en ? 'en' : 'zh', 'agent.model')}">${ctl.models.map((m) => `<option value="${escHtml(m.id)}" ${m.id === ctl.modelId ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}</select>
-      ${ctl.modelOpt?.efforts.length ? `<select class="ag-mini-sel" id="ag-inline-effort" title="${tr(en ? 'en' : 'zh', 'agent.reasoningEffort')}">${ctl.modelOpt.efforts.map((ef) => `<option value="${escHtml(ef)}" ${ef === ctl.effort ? 'selected' : ''}>${escHtml(formatEffort(ef, en ? 'en' : 'zh'))}</option>`).join('')}</select>` : ''}
-      ${hasFast ? `<button type="button" class="ag-mini-toggle${ctl.tier === 'fast' ? ' active' : ''}" id="ag-inline-tier" title="${tr(en ? 'en' : 'zh', 'agent.speedTier')}">${ctl.tier === 'fast' ? 'Fast' : (tr(en ? 'en' : 'zh', 'agent.normal'))}</button>` : ''}
+      <select class="ag-mini-sel" id="ag-inline-model" title="${escHtml(tr(lang, 'agent.model'))}">${ctl.models.map((m) => `<option value="${escHtml(m.id)}" ${m.id === ctl.modelId ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}</select>
+      ${ctl.modelOpt?.efforts.length ? `<select class="ag-mini-sel" id="ag-inline-effort" title="${escHtml(tr(lang, 'agent.reasoningEffort'))}">${ctl.modelOpt.efforts.map((ef) => `<option value="${escHtml(ef)}" ${ef === ctl.effort ? 'selected' : ''}>${escHtml(formatEffort(ef, lang))}</option>`).join('')}</select>` : ''}
+      ${hasFast ? `<button type="button" class="ag-mini-toggle${ctl.tier === 'fast' ? ' active' : ''}" id="ag-inline-tier" title="${escHtml(tr(lang, 'agent.speedTier'))}">${ctl.tier === 'fast' ? 'Fast' : escHtml(tr(lang, 'agent.normal'))}</button>` : ''}
     </div>` : '';
 
-    body.innerHTML = `<div class="ag-status-strip"><button type="button" class="ag-engine-chip" id="ag-switch-acct"><span>${escHtml(BACKEND_LABELS[cfg.backend])}</span><span class="ag-state-lbl">${ready ? (tr(en ? 'en' : 'zh', 'agent.connected')) : (tr(en ? 'en' : 'zh', 'agent.signIn'))}</span></button><div class="ag-strip-right"><span class="sd-meta">${escHtml(formatAgentScopeLabel(ctx, en ? 'en' : 'zh'))}${escHtml(diagChip)}</span>${this.entries.length ? `<button type="button" class="sd-link-btn" id="ag-clear">${tr(en ? 'en' : 'zh', 'agent.clear')}</button>` : ''}</div></div>
-      <div class="ag-quick-grid"><button type="button" class="ag-quick-btn" data-q="fix">${tr(en ? 'en' : 'zh', 'agent.fixError')}</button><button type="button" class="ag-quick-btn" data-q="polish">${tr(en ? 'en' : 'zh', 'agent.polishProse')}</button><button type="button" class="ag-quick-btn" data-q="audit">${tr(en ? 'en' : 'zh', 'agent.checkProof')}</button><button type="button" class="ag-quick-btn" data-q="draft">${tr(en ? 'en' : 'zh', 'agent.tableEquation')}</button></div>
-      <div class="ag-feed" id="ag-feed">${this.entries.map((e) => {
-        const streaming = e.id === this.activeEntryId && Boolean(this.activeJobId), pc = e.patches?.length || 0;
-        return `<div class="ag-msg role-${e.role}">${e.backendLabel ? `<div class="sd-meta" style="margin-bottom:4px">${escHtml(e.backendLabel)}${streaming ? (tr(en ? 'en' : 'zh', 'agent.working')) : ''}</div>` : ''}<div class="ag-msg-text" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || (streaming ? '…' : ''))}</div>${pc ? `<div class="ag-patch-card"><div class="ag-patch-head"><span>${tr(en ? 'en' : 'zh', 'agent.editS', { pc })}</span><button type="button" class="btn-primary sd-btn-sm" data-apply-entry="${escHtml(e.id)}" ${e.sentToReview ? 'disabled' : ''}>${e.sentToReview ? (tr(en ? 'en' : 'zh', 'agent.added')) : (tr(en ? 'en' : 'zh', 'agent.review'))}</button></div></div>` : ''}</div>`;
-      }).join('')}</div>
-      <div class="ag-composer"><div class="ag-composer-shell"><textarea id="ag-prompt-in" class="ag-prompt-ta" rows="2" placeholder="${tr(en ? 'en' : 'zh', 'agent.askAi')}"></textarea><div class="ag-composer-bar">${ctrlBarHtml}<div class="ag-composer-acts">${this.activeJobId ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${tr(en ? 'en' : 'zh', 'stopBtn')}</button>` : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${tr(en ? 'en' : 'zh', 'agent.send')}</button>`}</div></div></div></div>`;
+    const agentsMdChip = this.agentsMd.exists
+      ? `<span class="ag-ctx-tag is-loaded" title="${escHtml(this.agentsMd.path)}">${escHtml(tr(lang, 'agent.agentsMdLoaded'))}</span>`
+      : (this.host.createProjectAgentsMd && this.host.getDocPath()
+        ? `<button type="button" class="ag-ctx-action" id="ag-create-agents-md">${escHtml(tr(lang, 'agent.agentsMdCreate'))}</button>`
+        : '');
+
+    const emptyHtml = `<div class="ag-empty">
+      <div class="ag-empty-title">${escHtml(tr(lang, 'agent.emptyTitle'))}</div>
+      <p class="ag-empty-desc">${escHtml(tr(lang, 'agent.emptyHint'))}</p>
+      <details class="ag-quick-fold" id="ag-quick-fold"${this.quickPromptsOpen ? ' open' : ''}>
+        <summary class="ag-quick-summary">${escHtml(tr(lang, 'agent.quickPrompts'))}</summary>
+        <div class="ag-quick-list">
+          <button type="button" class="ag-quick-chip" data-q="fix">${escHtml(tr(lang, 'agent.fixError'))}</button>
+          <button type="button" class="ag-quick-chip" data-q="polish">${escHtml(tr(lang, 'agent.polishProse'))}</button>
+          <button type="button" class="ag-quick-chip" data-q="audit">${escHtml(tr(lang, 'agent.checkProof'))}</button>
+          <button type="button" class="ag-quick-chip" data-q="draft">${escHtml(tr(lang, 'agent.tableEquation'))}</button>
+        </div>
+      </details>
+    </div>`;
+
+    const copyLbl = tr(lang, 'agent.copyCode');
+    const feedHtml = this.entries.length === 0
+      ? emptyHtml
+      : this.entries.map((e) => {
+          const streaming = e.id === this.activeEntryId && Boolean(this.activeJobId);
+          if (e.role === 'user') {
+            return `<div class="ag-turn role-user"><div class="ag-user-bubble">${escHtml(e.text)}</div></div>`;
+          }
+          if (e.role === 'error') {
+            return `<div class="ag-turn role-error"><div class="ag-error-card">${escHtml(e.text)}</div></div>`;
+          }
+          const bodyContent = streaming
+            ? `<div class="ag-msg-streaming" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || '…')}</div>`
+            : `<div class="ag-md" data-stream-id="${escHtml(e.id)}">${renderAgentMarkdownHtml(e.text, renderKatexToStringSync, copyLbl)}</div>`;
+          const metaLine = e.backendLabel
+            ? `<div class="ag-turn-meta"><span>${escHtml(e.backendLabel)}</span>${streaming ? `<span class="ag-turn-live">${escHtml(tr(lang, 'agent.working'))}</span>` : ''}</div>`
+            : '';
+          return `<article class="ag-turn role-assistant">${metaLine}${bodyContent}${this.renderMiniDiffHtml(e, lang)}</article>`;
+        }).join('');
+
+    body.innerHTML = `<div class="ag-context-bar">
+      <button type="button" class="ag-engine-btn" id="ag-switch-acct">
+        <span class="ag-dot${ready ? ' is-ready' : ''}" aria-hidden="true"></span>
+        <span>${escHtml(BACKEND_LABELS[cfg.backend])}</span>
+        ${!ready ? `<span class="ag-state-lbl">${escHtml(tr(lang, 'agent.signIn'))}</span>` : ''}
+      </button>
+      <div class="ag-context-right">
+        <span class="ag-scope-lbl">${escHtml(formatAgentScopeLabel(ctx, lang))}${escHtml(diagChip)}</span>
+        ${agentsMdChip}
+      </div>
+    </div>
+    <div class="ag-feed" id="ag-feed">${feedHtml}</div>
+    <div class="ag-composer">
+      <div class="ag-composer-shell">
+        <textarea id="ag-prompt-in" class="ag-prompt-ta" rows="2" placeholder="${escHtml(tr(lang, 'agent.askAi'))}"></textarea>
+        <div class="ag-composer-bar">
+          ${ctrlBarHtml}
+          <div class="ag-composer-acts">
+            ${this.activeJobId
+              ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${escHtml(tr(lang, 'stopBtn'))}</button>`
+              : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${escHtml(tr(lang, 'agent.send'))}</button>`}
+          </div>
+        </div>
+      </div>
+      <div class="ag-composer-hint">${escHtml(tr(lang, 'agent.sendHint'))}</div>
+    </div>`;
 
     const ta = body.querySelector<HTMLTextAreaElement>('#ag-prompt-in')!;
-    ta.value = this.draftPrompt; ta.oninput = () => { this.draftPrompt = ta.value; };
+    const autoGrow = () => {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.max(44, Math.min(148, ta.scrollHeight))}px`;
+    };
+    ta.value = this.draftPrompt;
+    autoGrow();
+    ta.oninput = () => { this.draftPrompt = ta.value; autoGrow(); };
     if (restoreFocus) { ta.focus(); try { ta.setSelectionRange(selStart, selEnd); } catch {} }
-    const feed = body.querySelector('#ag-feed'); if (feed) feed.scrollTop = feed.scrollHeight;
+    const feed = body.querySelector('#ag-feed');
+    if (feed && this.entries.length > 0) feed.scrollTop = feed.scrollHeight;
+
+    body.querySelector<HTMLDetailsElement>('#ag-quick-fold')?.addEventListener('toggle', (ev) => {
+      this.quickPromptsOpen = (ev.currentTarget as HTMLDetailsElement).open;
+    });
+    body.querySelector<HTMLButtonElement>('#ag-create-agents-md')?.addEventListener('click', () => {
+      void this.createProjectAgentsMd();
+    });
 
     body.querySelector<HTMLSelectElement>('#ag-inline-model')?.addEventListener('change', (ev) => {
       const nextM = (ev.target as HTMLSelectElement).value;
@@ -315,59 +619,90 @@ export class AgentDrawerController {
     });
 
     body.querySelector<HTMLElement>('#ag-switch-acct')!.onclick = () => { this.view = 'accounts'; this.render(); void this.refreshConnections(); };
-    body.querySelector<HTMLElement>('#ag-clear')?.addEventListener('click', () => { if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId }); this.activeJobId = this.activeEntryId = null; this.entries = []; this.draftPrompt = ''; this.render(); });
     body.querySelector<HTMLElement>('#ag-stop')?.addEventListener('click', () => { if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId }); });
-    const sendNow = () => { const v = ta.value.trim(); if (v && !this.activeJobId) void this.runPrompt(v); };
-    body.querySelector<HTMLElement>('#ag-send')?.addEventListener('click', sendNow);
-    ta.addEventListener('keydown', (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); sendNow(); } });
 
-    const lang: Lang = en ? 'en' : 'zh';
+    const sendNow = () => {
+      const v = ta.value.trim();
+      if (v && !this.activeJobId) void this.runPrompt(v);
+    };
+    body.querySelector<HTMLElement>('#ag-send')?.addEventListener('click', sendNow);
+    ta.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        sendNow();
+      }
+    });
+
+    body.querySelectorAll<HTMLButtonElement>('[data-copy-code]').forEach((btn) => {
+      btn.onclick = () => {
+        const slot = btn.dataset.copyCode;
+        const codeEl = body.querySelector<HTMLElement>(`[data-code-slot="${slot}"]`);
+        const raw = codeEl?.textContent || '';
+        if (!raw) return;
+        void navigator.clipboard.writeText(raw).then(() => {
+          btn.textContent = tr(lang, 'agent.copiedCode');
+          window.setTimeout(() => { if (btn.isConnected) btn.textContent = tr(lang, 'agent.copyCode'); }, 1400);
+        }).catch(() => {});
+      };
+    });
+
     const quick: Record<string, string> = {
       fix: tr(lang, 'agent.quickFixPrompt'),
       polish: tr(lang, 'agent.quickPolishPrompt'),
       audit: tr(lang, 'agent.quickAuditPrompt'),
       draft: tr(lang, 'agent.quickDraftPrompt'),
     };
-    body.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((b) => { b.onclick = () => { const q = quick[b.dataset.q || '']; if (q) void this.runPrompt(q); }; });
+    body.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((b) => {
+      b.onclick = () => { const q = quick[b.dataset.q || '']; if (q) void this.runPrompt(q); };
+    });
+
     body.querySelectorAll<HTMLButtonElement>('[data-apply-entry]').forEach((b) => {
       b.onclick = async () => {
         const entry = this.entries.find((x) => x.id === b.dataset.applyEntry);
         if (!entry?.patches?.length || entry.sentToReview) return;
         const live = this.host.getText(), scope = this.resolveBoundExcerptRange(entry, live);
-        if (!scope) { this.host.showToast(tr(en ? 'en' : 'zh', 'agent.originalDocumentOrExcerpt')); return; }
+        if (!scope) { this.host.showToast(tr(lang, 'agent.originalDocumentOrExcerpt')); return; }
         const verified = entry.rawOutput ? extractVerifiedAgentEdits(entry.rawOutput, live, scope.from, scope.to).patches : entry.patches.filter((p) => live.slice(p.from, p.to) === p.oldText);
-        if (!verified.length) { this.host.showToast(tr(en ? 'en' : 'zh', 'agent.targetExcerptChangedRe')); return; }
-        if (await this.host.routePatchesToReview(verified, entry.backendLabel || 'AI Agent')) { entry.sentToReview = true; this.render(); }
+        if (!verified.length) { this.host.showToast(tr(lang, 'agent.targetExcerptChangedRe')); return; }
+        if (await this.host.routePatchesToReview(verified, entry.backendLabel || 'AI Agent')) {
+          entry.sentToReview = true;
+          this.render();
+        }
       };
     });
   }
 
-  private renderAccountsView(body: HTMLElement, en: boolean, cfg: ReturnType<AgentDrawerHost['getBackendConfig']>): void {
+  private renderAccountsView(body: HTMLElement, lang: Lang, cfg: ReturnType<AgentDrawerHost['getBackendConfig']>): void {
     const cliMeta: ['codex' | 'claude' | 'gemini', string][] = [['codex', 'OpenAI Codex CLI'], ['claude', 'Claude Code CLI'], ['gemini', 'Gemini CLI']];
     const httpMeta: ['openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama', string, boolean][] = [
       ['openai', 'OpenAI', true], ['anthropic', 'Anthropic', true], ['gemini_api', 'Google Gemini', true],
-      ['deepseek', 'DeepSeek', true], ['qwen', tr(en ? 'en' : 'zh', 'agent.qwenDashscope'), true],
-      ['kimi', 'Kimi (Moonshot)', true], ['glm', tr(en ? 'en' : 'zh', 'agent.zhipuGlm'), true],
-      ['openai_compat', tr(en ? 'en' : 'zh', 'agent.openaiCompatible'), true], ['ollama', 'Ollama', false],
+      ['deepseek', 'DeepSeek', true], ['qwen', tr(lang, 'agent.qwenDashscope'), true],
+      ['kimi', 'Kimi (Moonshot)', true], ['glm', tr(lang, 'agent.zhipuGlm'), true],
+      ['openai_compat', tr(lang, 'agent.openaiCompatible'), true], ['ollama', 'Ollama', false],
     ];
-    const stateText = (info?: CliAgentInfo) => !info?.installed ? (tr(en ? 'en' : 'zh', 'agent.notInstalled')) : info.authState === 'ready' ? (tr(en ? 'en' : 'zh', 'agent.signedIn')) : info.authState === 'signed_out' ? (tr(en ? 'en' : 'zh', 'agent.signedOut')) : (tr(en ? 'en' : 'zh', 'agent.installed'));
+    const stateText = (info?: CliAgentInfo) => !info?.installed
+      ? tr(lang, 'agent.notInstalled')
+      : info.authState === 'ready' ? tr(lang, 'agent.signedIn')
+      : info.authState === 'signed_out' ? tr(lang, 'agent.signedOut')
+      : tr(lang, 'agent.installed');
     const isHttp = !['codex', 'claude', 'gemini'].includes(cfg.backend), activeHttp = isHttp ? cfg.backend : 'openai', hasKey = Boolean(this.credStatuses[activeHttp]);
 
-    body.innerHTML = `<section class="sd-section"><div class="sd-section-head"><div class="sd-section-title">${tr(en ? 'en' : 'zh', 'agent.localCli')}</div><button type="button" class="sd-link-btn" id="ag-refresh-cli">${Boolean(this.refreshPromise) ? (tr(en ? 'en' : 'zh', 'agent.checking')) : (tr(en ? 'en' : 'zh', 'agent.refresh'))}</button></div><div class="sd-list">${cliMeta.map(([id, name]) => {
+    body.innerHTML = `<section class="sd-section"><div class="sd-section-head"><div class="sd-section-title">${escHtml(tr(lang, 'agent.localCli'))}</div><button type="button" class="sd-link-btn" id="ag-refresh-cli">${Boolean(this.refreshPromise) ? escHtml(tr(lang, 'agent.checking')) : escHtml(tr(lang, 'agent.refresh'))}</button></div><div class="sd-list">${cliMeta.map(([id, name]) => {
       const info = this.clis.find((x) => x.id === id), sel = cfg.backend === id, showGuide = !info?.installed && this.expandedInstallCli === id;
-      return `<div class="sd-card${sel ? ' active' : ''}"><div class="sd-card-top"><span class="sd-author">${name}</span><span class="sd-meta">${escHtml(stateText(info))}${info?.version ? ` · ${escHtml(info.version.slice(0, 24))}` : ''}</span></div>${info?.installed
-        ? `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-login="${id}">${tr(en ? 'en' : 'zh', 'agent.signIn')}</button>${info.executable ? `<button type="button" class="sd-link-btn is-accept" data-use-backend="${id}">${sel ? (tr(en ? 'en' : 'zh', 'agent.active')) : (tr(en ? 'en' : 'zh', 'agent.use'))}</button>` : ''}</div>`
-        : `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-install="${id}">${showGuide ? (tr(en ? 'en' : 'zh', 'agent.hide')) : (tr(en ? 'en' : 'zh', 'agent.install'))}</button></div>${showGuide ? `<div class="ag-cli-guide"><code class="ag-cli-cmd">${escHtml(CLI_INSTALL_CMDS[id])}</code><button type="button" class="sd-link-btn is-accept" data-cli-copy="${id}">${tr(en ? 'en' : 'zh', 'ctxCopy')}</button></div>` : ''}`}</div>`;
+      return `<div class="sd-card${sel ? ' active' : ''}"><div class="sd-card-top"><span class="sd-author">${escHtml(name)}</span><span class="sd-meta">${escHtml(stateText(info))}${info?.version ? ` · ${escHtml(info.version.slice(0, 24))}` : ''}</span></div>${info?.installed
+        ? `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-login="${id}">${escHtml(tr(lang, 'agent.signIn'))}</button>${info.executable ? `<button type="button" class="sd-link-btn is-accept" data-use-backend="${id}">${escHtml(sel ? tr(lang, 'agent.active') : tr(lang, 'agent.use'))}</button>` : ''}</div>`
+        : `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-install="${id}">${escHtml(showGuide ? tr(lang, 'agent.hide') : tr(lang, 'agent.install'))}</button></div>${showGuide ? `<div class="ag-cli-guide"><code class="ag-cli-cmd">${escHtml(CLI_INSTALL_CMDS[id])}</code><button type="button" class="sd-link-btn is-accept" data-cli-copy="${id}">${escHtml(tr(lang, 'ctxCopy'))}</button></div>` : ''}`}</div>`;
     }).join('')}</div></section>
       <section class="sd-section"><div class="sd-section-title">API</div><div class="sd-field-col">
-        <label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.provider')}</label>
-        <select id="ag-http-prov" class="sd-input">${httpMeta.map(([id, name, nk]) => `<option value="${id}" ${activeHttp === id ? 'selected' : ''}>${name}${nk && this.credStatuses[id] ? (tr(en ? 'en' : 'zh', 'agent.saved')) : ''}</option>`).join('')}</select>
-        <label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.model')}</label>
+        <label class="sd-field-lbl">${escHtml(tr(lang, 'agent.provider'))}</label>
+        <select id="ag-http-prov" class="sd-input">${httpMeta.map(([id, name, nk]) => `<option value="${id}" ${activeHttp === id ? 'selected' : ''}>${escHtml(name)}${nk && this.credStatuses[id] ? escHtml(tr(lang, 'agent.saved')) : ''}</option>`).join('')}</select>
+        <label class="sd-field-lbl">${escHtml(tr(lang, 'agent.model'))}</label>
         <input id="ag-http-model" list="ag-model-presets" class="sd-input" value="${escHtml(isHttp ? resolveActiveModel(activeHttp, cfg.model) : (activeHttp === 'ollama' && this.ollamaModels[0] ? this.ollamaModels[0] : DEFAULT_MODELS[activeHttp]))}" />
         <datalist id="ag-model-presets">${(activeHttp === 'ollama' && this.ollamaModels.length ? Array.from(new Set([...this.ollamaModels, ...(MODEL_PRESETS.ollama || [])])) : (MODEL_PRESETS[activeHttp] || [])).map((m) => `<option value="${escHtml(m)}"></option>`).join('')}</datalist>
-        ${activeHttp === 'openai_compat' || activeHttp === 'ollama' ? `<label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.baseUrl')}</label><input id="ag-http-url" class="sd-input" value="${escHtml(activeHttp === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : (cfg.compatUrl || 'https://api.openai.com/v1'))}" />` : ''}
-        ${activeHttp !== 'ollama' ? `<label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.apiKey')}</label><input id="ag-http-key" type="password" class="sd-input" placeholder="${hasKey ? '••••••••' : 'sk-...'}" />` : ''}
-        <div class="sd-bulk-row" style="margin-top:6px">${activeHttp !== 'ollama' && hasKey ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-del-key">${tr(en ? 'en' : 'zh', 'agent.remove')}</button>` : ''}<button type="button" class="btn-primary sd-btn-sm" id="ag-save-http">${tr(en ? 'en' : 'zh', 'menuSave')}</button></div>
+        ${activeHttp === 'openai_compat' || activeHttp === 'ollama' ? `<label class="sd-field-lbl">${escHtml(tr(lang, 'agent.baseUrl'))}</label><input id="ag-http-url" class="sd-input" value="${escHtml(activeHttp === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : (cfg.compatUrl || 'https://api.openai.com/v1'))}" />` : ''}
+        ${activeHttp !== 'ollama' ? `<label class="sd-field-lbl">${escHtml(tr(lang, 'agent.apiKey'))}</label><input id="ag-http-key" type="password" class="sd-input" placeholder="${hasKey ? '••••••••' : 'sk-...'}" />` : ''}
+        <div class="sd-bulk-row" style="margin-top:6px">${activeHttp !== 'ollama' && hasKey ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-del-key">${escHtml(tr(lang, 'agent.remove'))}</button>` : ''}<button type="button" class="btn-primary sd-btn-sm" id="ag-save-http">${escHtml(tr(lang, 'setSave'))}</button></div>
       </div></section>`;
 
     if (window.__TEXLINE_STORE__) body.querySelector<HTMLElement>('#ag-refresh-cli')!.closest('section')!.hidden = true;
@@ -378,13 +713,13 @@ export class AgentDrawerController {
     body.querySelectorAll<HTMLButtonElement>('[data-cli-copy]').forEach((b) => {
       b.onclick = () => {
         const cmd = CLI_INSTALL_CMDS[b.dataset.cliCopy as 'codex' | 'claude' | 'gemini'];
-        if (cmd) void navigator.clipboard.writeText(cmd).then(() => this.host.showToast(tr(en ? 'en' : 'zh', 'agent.installCommandCopied'))).catch(() => {});
+        if (cmd) void navigator.clipboard.writeText(cmd).then(() => this.host.showToast(tr(lang, 'agent.installCommandCopied'))).catch(() => {});
       };
     });
     body.querySelectorAll<HTMLButtonElement>('[data-cli-login]').forEach((b) => {
       b.onclick = async () => {
         const r = await bridge.invoke<{ ok: boolean; error?: string }>('agent.openCliLogin', { cliId: b.dataset.cliLogin! }).catch((e) => ({ ok: false, error: String(e) }));
-        this.host.showToast(r.ok ? (tr(en ? 'en' : 'zh', 'agent.openedOfficialLoginWindow')) : (r.error || 'Login launch failed'));
+        this.host.showToast(r.ok ? tr(lang, 'agent.openedOfficialLoginWindow') : (r.error || 'Login launch failed'));
       };
     });
     body.querySelectorAll<HTMLButtonElement>('[data-use-backend]').forEach((b) => {
@@ -397,22 +732,26 @@ export class AgentDrawerController {
           agentEffort: cap?.defaultEffort || '',
           agentServiceTier: cap?.defaultServiceTier === 'fast' ? 'fast' : 'standard',
         });
-        this.view = 'assist'; this.render();
+        this.view = 'assist';
+        this.render();
       };
     });
     const provSel = body.querySelector<HTMLSelectElement>('#ag-http-prov')!;
     provSel.onchange = () => { const next = provSel.value as AgentBackendId; this.host.saveBackendConfig({ agentBackend: next, agentModel: DEFAULT_MODELS[next] }); this.render(); };
     body.querySelector<HTMLElement>('#ag-del-key')?.addEventListener('click', async () => {
       const r = await bridge.invoke<{ ok: boolean }>('agent.credDelete', { profileId: activeHttp }).catch(() => ({ ok: false }));
-      if (!r?.ok) { this.host.showToast(tr(en ? 'en' : 'zh', 'agent.failedRemovingCredential')); return; }
-      this.credStatuses[activeHttp] = false; this.host.showToast(tr(en ? 'en' : 'zh', 'agent.credentialRemoved')); this.render();
+      if (!r?.ok) { this.host.showToast(tr(lang, 'agent.failedRemovingCredential')); return; }
+      this.credStatuses[activeHttp] = false;
+      this.host.showToast(tr(lang, 'agent.credentialRemoved'));
+      this.render();
     });
     body.querySelector<HTMLElement>('#ag-save-http')!.onclick = async () => {
       const prov = provSel.value as AgentBackendId, model = body.querySelector<HTMLInputElement>('#ag-http-model')!.value.trim() || DEFAULT_MODELS[prov];
       const urlInp = body.querySelector<HTMLInputElement>('#ag-http-url'), keyInp = body.querySelector<HTMLInputElement>('#ag-http-key');
       const nextUrl = urlInp?.value.trim() || '', rawKey = keyInp?.value.trim() || '';
       if (prov === 'openai_compat' && nextUrl && nextUrl !== (cfg.compatUrl || '') && !rawKey && this.credStatuses.openai_compat) {
-        await bridge.invoke('agent.credDelete', { profileId: 'openai_compat' }).catch(() => {}); this.credStatuses.openai_compat = false;
+        await bridge.invoke('agent.credDelete', { profileId: 'openai_compat' }).catch(() => {});
+        this.credStatuses.openai_compat = false;
       }
       if (rawKey) {
         const sr = await bridge.invoke<{ ok: boolean; error?: string }>('agent.credSet', { profileId: prov, secret: rawKey, origin: canonicalOrigin(prov, nextUrl || cfg.compatUrl || '') }).catch((e) => ({ ok: false, error: String(e) }));
@@ -420,8 +759,9 @@ export class AgentDrawerController {
         this.credStatuses[prov] = true;
       }
       this.host.saveBackendConfig({ agentBackend: prov, agentModel: model, ...(prov === 'ollama' && urlInp ? { agentOllamaUrl: nextUrl } : {}), ...(prov === 'openai_compat' && urlInp ? { agentCompatUrl: nextUrl } : {}) });
-      this.view = 'assist'; this.render();
-      this.host.showToast(tr(en ? 'en' : 'zh', 'agent.switchedTo', { v0: BACKEND_LABELS[prov] }));
+      this.view = 'assist';
+      this.render();
+      this.host.showToast(tr(lang, 'agent.switchedTo', { v0: BACKEND_LABELS[prov] }));
     };
   }
 }

@@ -36,8 +36,8 @@ bool readFileBytesFastW(const std::wstring& path, std::string& out, size_t maxBy
 std::wstring resolveBuildCacheDirW(const std::wstring& workDir, const std::wstring& userDataDir, bool isolateLocalCache);
 std::wstring resolveSyncHistoryDirW(const std::wstring& workDir, const std::wstring& userDataDir);
 bool copyFileAtomicWithRetry(const std::wstring& srcPath, const std::wstring& dstPath, std::string* outError = nullptr);
-Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int line, int col, const std::wstring& pdfPath);
-Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y, const std::wstring& fallbackDocDir = L"");
+Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int line, int col, const std::wstring& pdfPath, const std::wstring& userDataDir = L"");
+Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y, const std::wstring& fallbackDocDir = L"", const std::wstring& userDataDir = L"");
 Json readAuxGroupTexts(const std::wstring& pdfPath, const std::wstring& docDir, const std::wstring& userDataDir);
 
 class PreviewManager {
