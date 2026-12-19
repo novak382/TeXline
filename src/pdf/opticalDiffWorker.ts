@@ -95,7 +95,8 @@ export function paintOnion(
   opts: OnionOptions = {}
 ): void {
   const lut = opts.nightMode ? darkPalette : lightPalette;
-  const cutoff = 1000 * Math.max(0, opts.lumaThreshold ?? 24);
+  const rawLuma = opts.lumaThreshold !== undefined && Number.isFinite(opts.lumaThreshold) ? opts.lumaThreshold : 24;
+  const cutoff = 1000 * Math.max(0, rawLuma);
 
   const dst = words(out);
   const old = words(a);

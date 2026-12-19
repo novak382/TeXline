@@ -880,7 +880,13 @@ export class PdfViewerController {
     this.currentPath = ''; this.pageCache.clear();
     this.doc?.destroy(); this.doc = null; this.pages = [];
     this.zoomStageEl = null;
-    this.scrollEl.innerHTML = `<div class="pdf-empty"><span>${emptyMessage}</span></div>`;
+    this.scrollEl.innerHTML = '';
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'pdf-empty';
+    const emptySpan = document.createElement('span');
+    emptySpan.textContent = emptyMessage;
+    emptyEl.appendChild(emptySpan);
+    this.scrollEl.appendChild(emptyEl);
     this.callbacks.onStatusChange(0, 0, Math.round(this.activeScale * 100));
   }
 

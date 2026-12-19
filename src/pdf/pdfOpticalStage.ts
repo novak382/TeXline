@@ -76,15 +76,17 @@ export function analyzeRgbaDiff(
     };
   }
 
-  const cutoff = 1000 * Math.max(0, opts.lumaThreshold ?? 24);
-  const min = Math.max(
-    1,
-    opts.minChangedPixelsPerRow ?? Math.max(3, Math.floor(width * 0.004))
-  );
-  const gap = Math.max(
-    0,
-    opts.mergeGapRows ?? Math.max(4, Math.round(height * 0.012))
-  );
+  const rawLuma = opts.lumaThreshold !== undefined && Number.isFinite(opts.lumaThreshold) ? opts.lumaThreshold : 24;
+  const rawMin = opts.minChangedPixelsPerRow !== undefined && Number.isFinite(opts.minChangedPixelsPerRow)
+    ? opts.minChangedPixelsPerRow
+    : Math.max(3, Math.floor(width * 0.004));
+  const rawGap = opts.mergeGapRows !== undefined && Number.isFinite(opts.mergeGapRows)
+    ? opts.mergeGapRows
+    : Math.max(4, Math.round(height * 0.012));
+
+  const cutoff = 1000 * Math.max(0, rawLuma);
+  const min = Math.max(1, rawMin);
+  const gap = Math.max(0, rawGap);
   const pad = Math.max(1, Math.round(width * 0.006));
 
   const boxes: Box[] = [];
@@ -1160,6 +1162,7 @@ export class PdfOpticalStage {
   }
 
   setSplitRatio(ratio: number): void {
+    if (!Number.isFinite(ratio)) return;
     const next = Math.max(0.04, Math.min(0.96, ratio));
     this.splitRatio = next;
     if (!this.split) return;

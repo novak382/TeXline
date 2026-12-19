@@ -480,10 +480,18 @@ async function testOpticalWorkerAndStage() {
   });
   assert.equal(badReq.response.type, 'onionError');
 
-  // Backward-compatible analyzeRgbaDiff check
+  // Backward-compatible analyzeRgbaDiff check + NaN option guards (#68)
   const diffReport = analyzeRgbaDiff(oldData, newData, w, h, { minChangedPixelsPerRow: 2 });
   assert.equal(diffReport.hasChanges, true);
   assert.ok(diffReport.changedBands.length >= 1);
+
+  const identicalNanDiff = analyzeRgbaDiff(oldData, oldData, w, h, { lumaThreshold: Number.NaN, minChangedPixelsPerRow: Number.NaN, mergeGapRows: Number.NaN });
+  assert.equal(identicalNanDiff.hasChanges, false, 'Identical images with NaN lumaThreshold must report hasChanges=false');
+  assert.equal(identicalNanDiff.changedRatio, 0);
+
+  const onionDefault = buildOnionDiffRgba(oldData, newData, w, h, { nightMode: false });
+  const onionNan = buildOnionDiffRgba(oldData, newData, w, h, { nightMode: false, lumaThreshold: Number.NaN });
+  assert.deepEqual(onionNan, onionDefault, 'NaN lumaThreshold in paintOnion must safely fall back to default 24');
 
   // 1b. Async Web Worker flow: transferable buffers, immediate mount, stale-generation drop, destroy terminate
   const { win, doc } = createFakeEnvironment();
@@ -585,6 +593,12 @@ async function testOpticalWorkerAndStage() {
   const syncOverlay = wrap1.querySelector('.pdf-onion-overlay');
   assert.ok(syncOverlay, 'Sync fallback must mount onion overlay immediately');
   assert.deepEqual(syncOverlay._pixels, buildOnionDiffRgba(oldData, newData, w, h, { nightMode: false }));
+  // setSplitRatio(NaN) must not poison splitRatio (#68)
+  syncStage.setSplitRatio(0.62);
+  assert.equal(syncStage.getSplitRatio(), 0.62);
+  syncStage.setSplitRatio(Number.NaN);
+  syncStage.setSplitRatio(Number.POSITIVE_INFINITY);
+  assert.equal(syncStage.getSplitRatio(), 0.62, 'Non-finite setSplitRatio must be ignored');
   syncStage.destroy();
 
   // 1d. Automatic synchronous fallback on asynchronous Worker error (e.g., WKWebView scheme/CSP failure)
@@ -1155,9 +1169,11 @@ async function testPdfViewerLifecycle() {
   win._flushTimers(); // commits Stage 2 -> arms 480ms HUD fade timer
   assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), true);
   assert.deepEqual(win._pendingTimers(), [{ ms: viewerMod.PDF_ZOOM_HUD_FADE_MS }]);
-  viewer.clear('Empty');
+  viewer.clear('<img src=x onerror=alert(1)>');
   assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), false, 'clear() must hide HUD immediately');
   assert.equal(win._pendingTimerCount(), 0, 'clear() must cancel pending HUD fade timer');
+  assert.equal(scrollEl.querySelector('img'), null, 'clear(emptyMessage) must escape HTML via textContent (no raw img injection)');
+  assert.equal(scrollEl.querySelector('.pdf-empty')?.children[0]?.textContent, '<img src=x onerror=alert(1)>');
 
   // Re-load once to test destroy() cleanup with active HUD + zoom + scroll rAF
   await viewer.loadPdf('/tmp/paper_c.pdf');
