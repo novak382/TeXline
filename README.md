@@ -80,8 +80,7 @@ The frontend uses TypeScript, CodeMirror 6, KaTeX and PDF.js. The C++20 host use
 npm ci
 npm run build
 python build_native.py
-curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip
-python tools/package_windows.py --node-zip release/node-win-x64.zip
+python tools/package_windows.py
 ```
 
 Run `release/TeXline-v2.exe` to test the build. The last command writes the installer and its SHA-256 checksum to `release/packages/2.0.1/`. To keep earlier packages, pass a fresh output directory as an argument.

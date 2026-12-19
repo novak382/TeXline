@@ -32,9 +32,9 @@ def main() -> int:
         "-Wno-unused-parameter -Wno-unknown-pragmas -Wno-missing-field-initializers -Wno-cast-function-type "
         "-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DNTDDI_VERSION=0x0A000005 "
         "-Ivendor/webview2 -Isrc "
-        "src/main.cpp src/tex_engine.cpp src/extra_ops.cpp src/credential_store.cpp src/agent_engine.cpp src/lsp_client.cpp app.res "
+        "src/main.cpp src/companion_server.cpp src/tex_engine.cpp src/extra_ops.cpp src/credential_store.cpp src/agent_engine.cpp src/lsp_client.cpp app.res "
         "-mwindows -municode -Wl,--gc-sections "
-        "-lole32 -lshlwapi -lshell32 -ldwmapi -lwinhttp -lcrypt32 -luuid -luser32 -lgdi32 -liphlpapi "
+        "-lole32 -lshlwapi -lshell32 -ldwmapi -lwinhttp -lcrypt32 -luuid -luser32 -lgdi32 -liphlpapi -lws2_32 -lbcrypt -ladvapi32 "
         "-o TeXline-v2.exe\n"
         "ls -lh TeXline-v2.exe\n"
     )
@@ -61,10 +61,12 @@ def main() -> int:
         f.write(cat.stdout)
     loader_src = os.path.join(NATIVE_DIR, "vendor", "webview2", "WebView2Loader.dll")
     shutil.copy2(loader_src, os.path.join(RELEASE_DIR, "WebView2Loader.dll"))
-    companion = os.path.join("apple", "companion")
-    os.makedirs(os.path.join(RELEASE_DIR, companion), exist_ok=True)
-    for name in ("server.mjs", "windows.mjs"):
-        shutil.copy2(os.path.join(ROOT, companion, name), os.path.join(RELEASE_DIR, companion, name))
+    for relative in ("runtime", os.path.join("apple", "companion")):
+        stale = os.path.join(RELEASE_DIR, relative)
+        if os.path.isdir(stale):
+            if os.path.realpath(stale) != os.path.join(os.path.realpath(RELEASE_DIR), relative):
+                raise ValueError(f"Refusing redirected release directory: {stale}")
+            shutil.rmtree(stale)
     dist_src = os.path.join(ROOT, "dist")
     dist_dst = os.path.join(RELEASE_DIR, "dist")
     if os.path.isdir(dist_src):

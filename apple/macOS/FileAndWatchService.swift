@@ -607,7 +607,7 @@ public final class FileAndWatchService: @unchecked Sendable {
 }
 
 /// Watch the file for in-place writes and its parent for atomic replacements.
-private final class DirectoryFileWatcher: @unchecked Sendable {
+final class DirectoryFileWatcher: @unchecked Sendable {
     private let targetPath: String
     private let onChanged: @Sendable (String) -> Void
     private let queue = DispatchQueue(label: "dev.texline.fs-watch")

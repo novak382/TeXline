@@ -31,9 +31,6 @@ targets:
       - path: Resources/LICENSE
         buildPhase: resources
       - path: macOS
-      - path: companion
-        type: folder
-        buildPhase: resources
       - path: Resources/dist
         type: folder
         buildPhase: resources

@@ -11,7 +11,7 @@
 
 ## Troubleshooting
 
-Start with a copy of [the example project](sample). Check that the chosen main file compiles locally, Node.js 24 or later is available on the computer, both devices are on the same trusted network and local network access is allowed. If an iPhone cannot find the PDF, share the finished PDF directly. Use the pairing link if the camera is unavailable. Avoid closing an unsaved iPad editing session while reconnecting.
+Start with a copy of [the example project](sample). Check that the chosen main file compiles locally, both devices are on the same trusted network and local network access is allowed. If an iPhone cannot find the PDF, share the finished PDF directly. Use the pairing link if the camera is unavailable. Avoid closing an unsaved iPad editing session while reconnecting.
 
 ## 反馈问题
 

@@ -4,7 +4,6 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
-from zipfile import ZipFile
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -12,19 +11,6 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "release"
 VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
-NODE = "node-v24.24.0-win-x64"
-NODE_SHA256 = "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
-
-
-def runtime(path: Path) -> dict[str, bytes]:
-    # Read and verify the same archive, without installing Node or unpacking npm.
-    with path.open("rb") as stream:
-        if sha256(stream.read()).hexdigest() != NODE_SHA256:
-            raise ValueError(f"Expected the official {NODE}.zip")
-        stream.seek(0)
-        with ZipFile(stream) as archive:
-            return {f"runtime/{name}": archive.read(f"{NODE}/{name}")
-                    for name in ("node.exe", "LICENSE")}
 
 
 def collect_files() -> dict[str, bytes]:
@@ -35,8 +21,6 @@ def collect_files() -> dict[str, bytes]:
         "WebView2Loader.dll": (BUILD / "WebView2Loader.dll").read_bytes(),
     }
     files["iPad-Remote.md"] = (ROOT / "docs" / "IPAD_REMOTE.md").read_bytes()
-    for name in ("apple/companion/server.mjs", "apple/companion/windows.mjs"):
-        files[name] = (BUILD / name).read_bytes()
     for path in sorted((BUILD / "dist").rglob("*")):
         if path.is_file():
             files[path.relative_to(BUILD).as_posix()] = path.read_bytes()
@@ -44,9 +28,8 @@ def collect_files() -> dict[str, bytes]:
     return files
 
 
-def package(output: Path, node_zip: Path, makensis: str) -> None:
+def package(output: Path, makensis: str) -> None:
     files = collect_files()
-    files.update(runtime(node_zip))
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     target = output / f"TeXline-{VERSION}-Setup-x64.exe"
@@ -87,7 +70,6 @@ def package(output: Path, node_zip: Path, makensis: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, nargs="?", default=BUILD / "packages" / VERSION)
-    parser.add_argument("--node-zip", type=Path, required=True, help=f"Official {NODE}.zip")
     parser.add_argument("--makensis", default="makensis.exe", help="Path to NSIS 3 makensis.exe")
     args = parser.parse_args()
-    package(args.output, args.node_zip, args.makensis)
+    package(args.output, args.makensis)

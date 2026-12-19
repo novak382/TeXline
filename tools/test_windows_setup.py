@@ -75,31 +75,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("scratch", type=Path)
-    parser.add_argument("--node-zip", type=Path, required=True)
     args = parser.parse_args()
     setup, scratch = args.exe.resolve(strict=True), args.scratch.resolve()
     scratch.mkdir(parents=True, exist_ok=False)
     dest = scratch / "安装 + TeXline"
     before = integration()
     files = package.collect_files()
-    files.update(package.runtime(args.node_zip))
     assert run(setup, f"/D={dest}") == 0
     for name, data in files.items():
         assert (dest / name).read_bytes() == data, name
     assert integration() == before
     assert (dest / "Uninstall.exe").is_file()
-    version = subprocess.check_output([str(dest / "runtime/node.exe"), "--version"],
-                                      creationflags=subprocess.CREATE_NO_WINDOW).decode().strip()
-    assert version == "v24.24.0"
-    print("PASS install", len(files), "exact files, Node", version, flush=True)
+    assert not (dest / "runtime").exists()
+    assert not (dest / "apple" / "companion").exists()
+    print("PASS install", len(files), "exact files, native companion", flush=True)
     notes = dest / "paper.tex"
     notes.write_bytes(b"private fixture")
     prefs = dest / ".webview2-data" / "fixture"
     prefs.parent.mkdir()
     prefs.write_bytes(b"local data")
+    # Simulate a legacy installation with inert placeholder files.
+    for relative in ("runtime/node.exe", "runtime/LICENSE", "apple/companion/server.mjs", "apple/companion/windows.mjs"):
+        item = dest / relative
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_bytes(b"obsolete")
     (dest / "LICENSE").write_bytes(b"repair this")
     assert run(setup, f"/D={dest}") == 0
     assert (dest / "LICENSE").read_bytes() == files["LICENSE"]
+    assert not (dest / "runtime").exists()
+    assert not (dest / "apple" / "companion").exists()
     assert notes.read_bytes() == b"private fixture" and prefs.read_bytes() == b"local data"
     print("PASS repair and user-file preservation", flush=True)
     assert run(dest / "Uninstall.exe", "", uninstall=True) == 0

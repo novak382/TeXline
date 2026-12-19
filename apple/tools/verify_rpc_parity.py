@@ -3,7 +3,8 @@
 Mechanically verifies:
   1. RPC name coverage between Windows `native/src/main.cpp` and macOS `apple/macOS/RpcDispatcher.swift`
   2. Balanced delimiters (braces, parentheses, brackets) across every Swift file in `apple/`
-  3. Zero Chinese periods (`。`) in Apple UI Swift strings
+  3. Native companion method literals against the JS protocol baseline
+  4. Zero Chinese periods (`。`) in Apple UI Swift strings
 """
 
 from __future__ import annotations
@@ -135,6 +136,18 @@ def main() -> int:
         print("FAIL: unexpected desktop process control surface")
         return 1
     print("Local-only RPCs:", sorted(local_only))
+    remote = set(re.findall(r"case '([a-zA-Z.]+)':", server.partition("async function handleRpc")[2]))
+    if not {"app.init", "tex.compile", "file.watch"} <= remote:
+        print("FAIL: could not read reference companion dispatch table")
+        return 1
+    for path in (CPP_MAIN.with_name("companion_server.cpp"), SWIFT_DISPATCHER.with_name("NativeCompanionServer.swift")):
+        literals = set(re.findall(r'"([a-zA-Z.]+)"', path.read_text(encoding="utf-8")))
+        missing_remote = remote - literals
+        exposed = local_only & literals
+        if missing_remote or exposed:
+            print(f"FAIL: {path.name} missing {sorted(missing_remote)}, local-only {sorted(exposed)}")
+            return 1
+        print(f"{path.name}: {len(remote)} companion method literals present")
     shared = cpp_rpcs
     missing = sorted(shared - swift_rpcs)
     extra = sorted(swift_rpcs - cpp_rpcs)

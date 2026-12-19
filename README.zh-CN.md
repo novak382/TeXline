@@ -80,8 +80,7 @@ Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
 npm ci
 npm run build
 python build_native.py
-curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip
-python tools/package_windows.py --node-zip release/node-win-x64.zip
+python tools/package_windows.py
 ```
 
 构建后可运行 `release/TeXline-v2.exe`。最后一条命令会把安装程序和校验文件写入 `release/packages/2.0.1/`。再次打包时可传入新的输出目录，保留原先的包。

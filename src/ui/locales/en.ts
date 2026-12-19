@@ -1305,7 +1305,7 @@ export const en: Record<MessageKey, string> = {
   "pdfPane.selectTool": "Select Tool",
   "pdfPane.handTool": "Hand Tool",
   "ipad.allowAccessToThe": "Allow access to the project folder",
-  "ipad.installNodeJs24": "Install Node.js 24 or later",
+  "ipad.installNodeJs24": "Could not start sharing",
   "ipad.reinstallTexlineToRestore": "Reinstall TeXline to restore the pairing runtime",
   "ipad.checkTheAppS": "Check the app’s apple/companion folder",
   "ipad.chooseAnAvailableAddress": "Choose an available address under More Options",

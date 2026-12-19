@@ -14,7 +14,10 @@ public final class TexEngineService: @unchecked Sendable {
     private var lastPublishedSnapshots: [String: JSONValue] = [:]
     private let fileService: FileAndWatchService
 
-    public init(fileService: FileAndWatchService) {
+    private let companionRoot: String?
+
+    public init(fileService: FileAndWatchService, companionRoot: String? = nil) {
+        self.companionRoot = companionRoot
         self.fileService = fileService
     }
 
@@ -69,6 +72,7 @@ public final class TexEngineService: @unchecked Sendable {
         }
         for dir in searchPaths() {
             let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
+            if let root = companionRoot, !dir.hasPrefix("/") || FileAndWatchService.isPathInsideRoot(candidate, root: root) { continue }
             if FileManager.default.isExecutableFile(atPath: candidate) {
                 return candidate
             }
@@ -109,7 +113,7 @@ public final class TexEngineService: @unchecked Sendable {
 
     public func cacheDir(for docPath: String, isSync: Bool) -> URL {
         let docUrl = URL(fileURLWithPath: docPath)
-        if isSync {
+        if isSync && companionRoot == nil {
             let hash = FileAndWatchService.sha256Hex(Data(docUrl.standardizedFileURL.path.utf8)).prefix(16)
             return fileService.supportDirectory
                 .appendingPathComponent("build-cache", isDirectory: true)
@@ -278,7 +282,7 @@ public final class TexEngineService: @unchecked Sendable {
         let accepted = lock.withLock {
             guard !compiling else { return false }
             compiling = true
-            activeCancelled = false
+            activeCancelled = companionRoot != nil && Task.isCancelled
             return true
         }
         guard accepted else { return .object(["started": .bool(false)]) }
@@ -459,6 +463,8 @@ public final class TexEngineService: @unchecked Sendable {
         var bestUrl: URL?
         var bestMtime: Date = .distantPast
         for c in candidates {
+            if let root = companionRoot, c.resolvingSymlinksInPath().path != c.path ||
+                !FileAndWatchService.isPathInsideRoot(c.path, root: root) { continue }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: c.path, isDirectory: &isDir), !isDir.boolValue else { continue }
             if let attrs = try? FileManager.default.attributesOfItem(atPath: c.path),
@@ -521,8 +527,13 @@ public final class TexEngineService: @unchecked Sendable {
         let stem = pdfUrl.deletingPathExtension().lastPathComponent
         guard !stem.isEmpty else { return false }
         let fm = FileManager.default
-        return fm.fileExists(atPath: dir.appendingPathComponent("\(stem).synctex.gz").path)
-            || fm.fileExists(atPath: dir.appendingPathComponent("\(stem).synctex").path)
+        for suffix in [".synctex.gz", ".synctex"] {
+            let file = dir.appendingPathComponent(stem + suffix)
+            if let root = companionRoot, file.resolvingSymlinksInPath().path != file.path ||
+                !FileAndWatchService.isPathInsideRoot(file.path, root: root) { continue }
+            if fm.fileExists(atPath: file.path) { return true }
+        }
+        return false
     }
 
     private func resolveEffectiveSynctexPdf(requestedPdfPath: String, fallbackDocDir: String = "") -> URL {
@@ -554,6 +565,7 @@ public final class TexEngineService: @unchecked Sendable {
         }
         let texDir = URL(fileURLWithPath: texPath).deletingLastPathComponent().path
         let effectivePdf = resolveEffectiveSynctexPdf(requestedPdfPath: pdfPath, fallbackDocDir: texDir)
+        if companionRoot != nil && !hasSynctexAdjacent(to: effectivePdf) { return .object(["ok": .bool(false)]) }
         let res = await runCapturedProcess(
             exe: exe,
             args: ["view", "-i", "\(line):\(col):\(texPath)", "-o", effectivePdf.path],
@@ -588,6 +600,7 @@ public final class TexEngineService: @unchecked Sendable {
         }
         let fallback = params.string("fallbackDocDir")
         let effectivePdf = resolveEffectiveSynctexPdf(requestedPdfPath: pdfPath, fallbackDocDir: fallback)
+        if companionRoot != nil && !hasSynctexAdjacent(to: effectivePdf) { return .object(["ok": .bool(false)]) }
         let res = await runCapturedProcess(
             exe: exe,
             args: ["edit", "-o", "\(page):\(x):\(y):\(effectivePdf.path)"],
@@ -605,7 +618,6 @@ public final class TexEngineService: @unchecked Sendable {
         guard !file.isEmpty, line > 0 else {
             return .object(["ok": .bool(false), "error": .string("no synctex inverse match")])
         }
-        let fallback = params.string("fallbackDocDir")
         let dir = fallback.isEmpty ? URL(fileURLWithPath: pdfPath).deletingLastPathComponent() : URL(fileURLWithPath: fallback, isDirectory: true)
         file = URL(fileURLWithPath: file, relativeTo: dir).standardizedFileURL.path
         guard (try? URL(fileURLWithPath: file).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
@@ -887,6 +899,7 @@ public final class TexEngineService: @unchecked Sendable {
 
     private func processEnv() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
+        if companionRoot != nil { env["openout_any"] = "p" }
         env["PATH"] = searchPaths().joined(separator: ":")
         return env
     }

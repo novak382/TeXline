@@ -62,7 +62,8 @@ public:
                       const std::wstring& userDataDir, bool isolateLocalCache, bool includeSynctex,
                       std::function<void(const std::string& chunk)> onLogChunk, std::function<void(const CompileResult& result)> onDone,
                       std::function<void(const CompilePhaseEvent& phase)> onPhase = nullptr,
-                      std::function<bool(const std::wstring& workDir)> checkSyncDir = nullptr);
+                      std::function<bool(const std::wstring& workDir)> checkSyncDir = nullptr,
+                      bool companion = false);
     void stopCompile();
     bool isRunning() const { return m_running.load(); }
 private:

@@ -2,17 +2,16 @@
 #include <iphlpapi.h>
 #include <dpapi.h>
 
-// Owned by the editor UI thread. The pipe reader only queues messages.
-// Only this session's Node/TeX process tree is in the kill-on-close job.
+#include "companion_server.h"
+
+// Only drain() on the editor thread touches UI or persists a credential.
 static constexpr UINT WM_APP_IPAD = WM_APP + 3;
 class IpadCompanion {
-    HANDLE job = nullptr, process = nullptr, input = nullptr;
-    std::thread reader;
+    texline::NativeCompanionServer server;
     std::mutex mutex;
     std::queue<Json> pending;
     Json state = Json::object();
     std::string uri, presented;
-    static void release(HANDLE& h) { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); h = nullptr; }
     // Never auto-pick WSL or a disconnected virtual interface over routed Wi-Fi.
     static Json addresses() {
         Json list = Json::array();
@@ -84,104 +83,10 @@ class IpadCompanion {
         wipe(token);
         if (!bArg(&state, "saved")) state["saveFailed"] = true;
     }
-    static fs::path nodePath() {
-        // The offline build pins its own runtime, even if Program Files has an older Node.
-        const auto bundled = fs::path(g_app.exeDir) / L"runtime" / L"node.exe";
-        std::error_code ec;
-        if (fs::is_regular_file(bundled, ec)) return bundled;
-        wchar_t folder[MAX_PATH]{};
-        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, folder))) {
-            auto node = fs::path(folder) / L"nodejs" / L"node.exe";
-            if (fs::is_regular_file(node, ec)) return node;
-        }
-        // Never search the shared project, current directory or a shell.
-        return bundled;
-    }
-    bool write(const Json& command) {
-        auto line = command.dump() + "\n";
-        DWORD sent = 0;
-        bool ok = input && line.size() <= 16384 && WriteFile(input, line.data(), (DWORD)line.size(), &sent, nullptr) && sent == line.size();
-        wipe(line);
-        return ok;
-    }
-    void readPipe(HWND hwnd, HANDLE stream) {
-        auto post = [&](Json msg) {
-            std::lock_guard lock(mutex);
-            if (pending.size() >= 512) {
-                pending = {};
-                msg = Json::object(); msg["event"] = "exit";
-            }
-            pending.push(std::move(msg));
-            PostMessageW(hwnd, WM_APP_IPAD, 0, 0);
-            return true;
-        };
-        std::string buffer;
-        char chunk[4096];
-        DWORD count;
-        while (ReadFile(stream, chunk, sizeof(chunk), &count, nullptr) && count) {
-            buffer.append(chunk, count);
-            for (size_t end; (end = buffer.find('\n')) != std::string::npos;) {
-                Json msg;
-                if (Json::parse(buffer.substr(0, end), msg) && !post(std::move(msg))) break;
-                buffer.erase(0, end + 1);
-            }
-            if (buffer.size() > 65536) break;
-        }
-        release(stream);
-        Json end = Json::object(); end["event"] = "exit"; post(end);
-    }
-    std::string launch() {
-        auto node = nodePath();
-        auto script = fs::path(g_app.exeDir) / L"apple" / L"companion" / L"windows.mjs";
-        std::error_code ec;
-        if (!fs::is_regular_file(node, ec)) return "node";
-        if (!fs::is_regular_file(script, ec)) return "missing";
-        job = CreateJobObjectW(nullptr, nullptr);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return "failed";
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE in = nullptr, out = nullptr, stream = nullptr;
-        HANDLE err = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
-        STARTUPINFOEXW si{};
-        si.StartupInfo.cb = sizeof(si);
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        PROCESS_INFORMATION pi{};
-        SIZE_T bytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-        std::vector<BYTE> buf(bytes);
-        si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buf.data());
-        if (err != INVALID_HANDLE_VALUE && CreatePipe(&in, &input, &sa, 32768) &&
-            CreatePipe(&stream, &out, &sa, 32768) && SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) &&
-            SetHandleInformation(stream, HANDLE_FLAG_INHERIT, 0) &&
-            InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes)) {
-            HANDLE handles[] = {in, out, err};
-            si.StartupInfo.hStdInput = in; si.StartupInfo.hStdOutput = out; si.StartupInfo.hStdError = err;
-            auto cmd = L"\"" + node.wstring() + L"\" \"" + script.wstring() + L"\"";
-            if (UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), nullptr, nullptr))
-                CreateProcessW(node.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                    CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr,
-                    g_app.exeDir.c_str(), &si.StartupInfo, &pi);
-            DeleteProcThreadAttributeList(si.lpAttributeList);
-        }
-        release(in); release(out); release(err);
-        process = pi.hProcess;
-        if (!process || !AssignProcessToJobObject(job, process) || ResumeThread(pi.hThread) == (DWORD)-1) {
-            if (process) TerminateProcess(process, 1);
-            release(pi.hThread); release(stream);
-            return "failed";
-        }
-        release(pi.hThread);
-        reader = std::thread(&IpadCompanion::readPipe, this, g_app.editorWin.hwnd, stream);
-        return {};
-    }
 public:
     ~IpadCompanion() { stop(); }
     void stop() {
-        release(input);
-        if (process) WaitForSingleObject(process, 350);
-        release(job); release(process);
-        if (reader.joinable()) reader.join();
+        server.stop();
         std::lock_guard lock(mutex);
         pending = {};
         wipe(uri); presented.clear(); state = Json::object();
@@ -191,7 +96,7 @@ public:
             ShowWindow(g_app.editorWin.hwnd, SW_RESTORE);
         presented.clear();
         state["pdf"] = "";
-        if (process) emitEvent(g_app.editorWin, "ipad.state", state);
+        if (server) emitEvent(g_app.editorWin, "ipad.state", state);
     }
     Json control(const Json* p) {
         auto op = sArg(p, "op");
@@ -211,7 +116,7 @@ public:
             fs::remove(pairPath(), ec);
             if (ec) state["error"] = "forget";
         }
-        if (op == "start" && !process) {
+        if (op == "start" && !server) {
             if (!g_app.verifyDir.empty() && sArg(p, "host") != "127.0.0.1") return Json::object();
             state = Json::object();
             state["file"] = sArg(p, "file"); state["host"] = sArg(p, "host");
@@ -223,15 +128,28 @@ public:
                 stop(); state["error"] = "expired"; return state;
             }
             state["saved"] = resume;
-            Json cmd = state; cmd["op"] = "start";
-            if (resume) cmd["token"] = token;
+            texline::NativeCompanionServer::Options options;
+            options.host = sArg(p, "host");
+            options.file = sArg(p, "file");
+            options.display = bArg(p, "display");
+            options.remember = bArg(p, "remember");
+            options.distDir = wideToUtf8((fs::path(g_app.exeDir) / L"dist").wstring());
+            if (resume) options.token = token;
             wipe(token);
-            auto fail = launch();
-            if (!fail.empty() || !write(cmd)) { stop(); state["error"] = fail.empty() ? "failed" : fail; }
-            if (resume) wipe(cmd["token"].str);
+            auto fail = server.start(options, [this, hwnd = g_app.editorWin.hwnd](Json msg) {
+                std::lock_guard lock(mutex);
+                if (pending.size() >= 512) {
+                    pending = {};
+                    msg = Json::object(); msg["event"] = "exit";
+                }
+                pending.push(std::move(msg));
+                PostMessageW(hwnd, WM_APP_IPAD, 0, 0);
+            });
+            if (options.token) wipe(*options.token);
+            if (!fail.empty()) { stop(); state["error"] = fail; }
         }
         Json r = state;
-        if (!process) {
+        if (!server) {
             r["hosts"] = addresses();
             if (!g_app.verifyDir.empty()) {
                 auto& hosts = r["hosts"];
@@ -252,8 +170,7 @@ public:
     bool inverse(const Json* p) {
         if (presented.empty() || presented != sArg(p, "pdfPath") || presented != g_app.activePdfPath ||
             iArg(&state, "clients") <= 0) return false;
-        Json cmd = *p; cmd["op"] = "inverse";
-        return write(cmd);
+        return server.inverse(*p);
     }
     void drain() {
         for (;;) {
@@ -265,7 +182,7 @@ public:
             }
             auto event = sArg(&msg, "event");
             if (event == "ready") {
-                uri = sArg(&msg, "uri"); state["phase"] = "ready"; state["port"] = iArg(&msg, "port");
+                uri = std::move(msg["uri"].str); state["phase"] = "ready"; state["port"] = iArg(&msg, "port");
             } else if (event == "clients") {
                 state["clients"] = iArg(&msg, "count");
                 if (!iArg(&state, "clients")) { presented.clear(); state["pdf"] = ""; }

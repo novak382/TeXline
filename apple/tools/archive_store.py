@@ -38,7 +38,7 @@ verify_dist(APPLE.parent/"dist")
 output.mkdir(parents=True)
 with tempfile.TemporaryDirectory(prefix="texline-archive-") as tmp:
     work = Path(tmp)
-    for name in ("macOS","iPadOS","Shared","Resources","companion"):
+    for name in ("macOS","iPadOS","Shared","Resources"):
         shutil.copytree(APPLE/name,work/name)
     shutil.copy2(APPLE/"project.yml",work)
     def run(*cmd):
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="texline-archive-") as tmp:
             raise RuntimeError("Missing ITSAppUsesNonExemptEncryption = false declaration")
         if not filecmp.cmp(APPLE.parent/"LICENSE", res/"LICENSE", shallow=False):
             raise RuntimeError("Missing or stale research license")
-        if mac and (base/"Helpers/TeXlineRuntime").exists():
+        if mac and ((base/"Helpers/TeXlineRuntime").exists() or (res/"companion").exists()):
             raise RuntimeError("Direct runtime in Store build")
         if not (res/"Assets.car").is_file() or not (res/"ThirdPartyNotices.txt").is_file():
             raise RuntimeError("Missing icon catalog or third-party notices")

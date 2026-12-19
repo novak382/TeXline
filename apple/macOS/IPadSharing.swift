@@ -46,8 +46,7 @@ private struct DesktopPair: Codable {
 final class IPadSharing {
     typealias Fields = [String: JSONValue]
     private weak var owner: TeXlineMacController?
-    private var process: Process?
-    private var writer: FileHandle?
+    private var server: NativeCompanionServer?
     private var state: Fields = [:]
     private var uri = ""
     private var session = UUID()
@@ -97,7 +96,7 @@ final class IPadSharing {
             owner.editorSlot?.window.miniaturize(nil)
             tucked = true
         }
-        if process != nil { return .object(state) }
+        if server != nil { return .object(state) }
         let file = p.string("file"), host = p.string("host")
         let hosts = Self.addresses()
         let previous = DesktopPair.read()
@@ -113,7 +112,7 @@ final class IPadSharing {
             #if TEXLINE_STORE
             guard owner?.projectAccess.ensureFolder(for: file) == true else { return failure("access") }
             #endif
-            guard process == nil else { return .object(state) }
+            guard server == nil else { return .object(state) }
             state = ["phase": .string("starting"), "host": .string(host), "file": .string(file),
                      "saved": .bool(resume), "remember": .bool(p.bool("remember")),
                      "display": .bool(file.lowercased().hasSuffix(".tex"))]
@@ -127,54 +126,23 @@ final class IPadSharing {
     }
 
     private func start(token: String?) -> JSONValue {
-        let fm = FileManager.default
-        guard let script = Bundle.main.resourceURL?.appendingPathComponent("companion/windows.mjs"),
-              fm.fileExists(atPath: script.path) else { return failure("missing") }
-        #if TEXLINE_DIRECT
-        let node = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TeXlineRuntime").path
-        guard fm.isExecutableFile(atPath: node) else { return failure("missing") }
-        #else
-        guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: fm.isExecutableFile) else {
-            return failure("node")
-        }
-        #endif
-        let proc = Process(), input = Pipe(), output = Pipe()
-        proc.executableURL = URL(fileURLWithPath: node)
-        proc.arguments = ["--jitless", script.path]
-        proc.currentDirectoryURL = script.deletingLastPathComponent()
-        proc.environment = ["PATH": "/Library/TeX/texbin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
-                            "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8"]
-        proc.standardInput = input
-        proc.standardOutput = output
-        proc.standardError = FileHandle.nullDevice
         let id = UUID()
         session = id
-        do { try proc.run() } catch { return failure("node") }
-        process = proc
-        writer = input.fileHandleForWriting
-        let reader = output.fileHandleForReading
-        Task { [weak self] in
-            do {
-                for try await line in reader.bytes.lines {
-                    guard let self, self.session == id else { return }
-                    if let msg = JSONValue.parse(string: line)?.objectValue { self.receive(msg) }
-                }
-            } catch {}
-            if let self, self.session == id { _ = self.failure("failed"); self.emit() }
-        }
-        var command = state
-        command["op"] = .string("start")
-        if let token { command["token"] = .string(token) }
-        if !send(command) { return failure("failed") }
-        return .object(state)
-    }
-
-    private func send(_ values: Fields) -> Bool {
-        guard let writer, process?.isRunning == true else { return false }
         do {
-            try writer.write(contentsOf: Data((JSONValue.object(values).toJSONString() + "\n").utf8))
-            return true
-        } catch { return false }
+            let listener = try NativeCompanionServer(host: state.string("host"), port: 17921,
+                file: state.string("file"), token: token, remember: state.bool("remember"),
+                display: state.bool("display")) { [weak self] message in
+                    Task { @MainActor in
+                        guard let self, self.session == id else { return }
+                        self.receive(message)
+                    }
+                }
+            server = listener
+            listener.start()
+            return .object(state)
+        } catch let error as NativeCompanionServer.Failure {
+            return failure(error.rawValue)
+        } catch { return failure("failed") }
     }
 
     private func failure(_ code: String) -> JSONValue {
@@ -187,9 +155,11 @@ final class IPadSharing {
         switch msg.string("event") {
         case "ready":
             uri = msg.string("uri")
+            state["port"] = msg["port"]
             state["phase"] = .string("ready")
         case "clients":
             state["clients"] = msg["count"]
+            if msg.int("count") == 0 { state.removeValue(forKey: "pdf") }
             if msg.int("count") > 0 && state.bool("remember") && !state.bool("saved"),
                let token = URLComponents(string: uri)?.queryItems?.first(where: { $0.name == "token" })?.value {
                 let saved = DesktopPair.store(.init(file: state.string("file"), host: state.string("host"), token: token))
@@ -225,9 +195,9 @@ final class IPadSharing {
     func inverse(_ p: Fields) -> Bool {
         guard state.int("clients") > 0, let pdf = state["pdf"]?.stringValue,
               pdf == p.string("pdfPath"), pdf == owner?.presentedPDF else { return false }
-        var command = p
-        command["op"] = .string("inverse")
-        return send(command)
+        guard let server else { return false }
+        server.inverse(p)
+        return true
     }
 
     func pdfClosed() {
@@ -237,15 +207,8 @@ final class IPadSharing {
 
     func stop() {
         session = UUID()
-        try? writer?.close()
-        writer = nil
-        if let child = process {
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                if child.isRunning { child.terminate() }
-            }
-        }
-        process = nil
+        server?.stop()
+        server = nil
         uri = ""
         state = [:]
         pdfClosed()

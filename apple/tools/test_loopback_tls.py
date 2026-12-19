@@ -5,6 +5,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -14,8 +15,11 @@ NAME = "writer.example.ts.net"
 LOCAL = "127.0.0.1"
 
 async def test(app, folder):
-    helper = app / "Contents/Helpers/TeXlineRuntime"
-    entry = app / "Contents/Resources/companion/windows.mjs"
+    # TeXline uses Swift Network.framework in-process. Exercise the proxy
+    # contract with the repository protocol baseline. MacSmoke covers the app.
+    assert not (app / "Contents/Helpers/TeXlineRuntime").exists()
+    assert not (app / "Contents/Resources/companion").exists()
+    entry = Path(__file__).resolve().parents[1] / "companion/windows.mjs"
     doc = folder / "paper.tex"
     doc.write_text("Synthetic fixture")
     (folder / "paper.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
@@ -28,7 +32,7 @@ async def test(app, folder):
     server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server.load_cert_chain(tls / "cert.pem", tls / "key.pem")
     client = ssl.create_default_context(cafile=str(tls / "cert.pem"))
-    proc = await asyncio.create_subprocess_exec(helper, "--jitless", entry, cwd=folder,
+    proc = await asyncio.create_subprocess_exec(shutil.which("node") or "node", "--jitless", entry, cwd=folder,
         env={"PATH":"/usr/bin:/bin","HOME":str(folder.parent)}, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
@@ -102,7 +106,7 @@ async def test(app, folder):
         writer.close()
         raise AssertionError("Still listening after stop")
     except ConnectionRefusedError:
-        print("PASS private channel close stopped the packaged listener")
+        print("PASS private channel close stopped the reference listener")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

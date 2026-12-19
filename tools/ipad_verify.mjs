@@ -38,6 +38,9 @@ export async function runVerificationSuite(app, dir) {
     await until(async () => (await control('status')).phase === 'ready', 'ready');
     const {uri} = await control('pair');
     if (!uri.startsWith('texline://pair?host=127.0.0.1&port=17921&token=')) throw Error('pair');
+    if (report.ports.length < 2) {
+      await rpc('debug.writeText', {path:path('pair_uri.txt'), text:uri});
+    }
     report.ports.push(17921);
     return uri;
   };

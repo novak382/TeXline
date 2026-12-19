@@ -145,7 +145,7 @@
 
         <section class="doc-section">
           <h2>Build for Windows</h2>
-          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_windows.py --node-zip release/node-win-x64.zip</div>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_windows.py</div>
           <p>Requires NSIS 3, Node.js 20+ for the TypeScript + Vite frontend and WSL Ubuntu with MXE <code>x86_64-w64-mingw32.static-g++</code> for the native Win32 C++20 host. Output lands in <code>release/</code>.</p>
         </section>
 
@@ -178,7 +178,7 @@
 
         <section class="doc-section">
           <h2>构建 Windows 版</h2>
-          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>curl.exe -fL https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip -o release/node-win-x64.zip<br>python tools/package_windows.py --node-zip release/node-win-x64.zip</div>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_windows.py</div>
           <p>制作安装程序需 NSIS 3，前端需 Node.js 20+，原生宿主需 WSL Ubuntu 与 MXE <code>x86_64-w64-mingw32.static-g++</code>，产物输出至 <code>release/</code> 目录。</p>
         </section>
 

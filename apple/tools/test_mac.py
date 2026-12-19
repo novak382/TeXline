@@ -13,7 +13,7 @@ APPLE = Path(__file__).resolve().parents[1]
 SAMPLE = APPLE / "sample"
 
 
-def run(root, mode, cache=None):
+def run(root, mode):
     build = root / "source"
     for sub in ("Shared", "macOS", "tools"):
         shutil.copytree(APPLE / sub, build / sub)
@@ -36,7 +36,6 @@ def run(root, mode, cache=None):
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     shutil.copytree(APPLE / "Resources/dist", contents / "Resources/dist")
-    shutil.copytree(APPLE / "companion", contents / "Resources/companion")
     shutil.copytree(SAMPLE, root / "TeXline 测试 + 1")
     main = root / "TeXline 测试 + 1/main.tex"
     main.write_text(main.read_text().replace(r"\end{document}",
@@ -51,9 +50,7 @@ def run(root, mode, cache=None):
         shutil.copytree(main.parent, contents / "Resources/Sample")
         swift += ["-D", "TEXLINE_STORE"]
     if mode == "direct":
-        from direct_runtime import install
         swift += ["-D", "TEXLINE_DIRECT"]
-        install(contents, cache)
     subprocess.run(swift + ["-D", "TEXLINE_SMOKE", *files, "tools/MacSmoke.swift", "-o", binary],
                    cwd=build, check=True)
     if mode == "sandbox":
@@ -76,12 +73,9 @@ def run(root, mode, cache=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["services", "smoke", "sandbox", "direct", "bundle"], default="services", nargs="?")
-    parser.add_argument("--runtime-cache", type=Path)
     args = parser.parse_args()
-    if args.mode == "direct" and not args.runtime_cache:
-        parser.error("direct requires --runtime-cache")
     if args.mode == "bundle":
         run(Path(tempfile.mkdtemp(prefix="texline-webkit-")), args.mode)
     else:
         with tempfile.TemporaryDirectory(prefix="texline-mac-") as directory:
-            run(Path(directory).resolve(), args.mode, args.runtime_cache)
+            run(Path(directory).resolve(), args.mode)

@@ -189,11 +189,8 @@ struct MacSmoke {
             try await w.evaluateJavaScript("document.querySelector('#onboarding-backdrop') === null") as? Bool == true
         }
 
-        // Run the actual packaged Node service over private pipes, on loopback
-        // only. The test target substitutes memory for the user's Keychain.
-        if FileManager.default.isExecutableFile(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TeXlineRuntime").path) ||
-           FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/node") ||
-           FileManager.default.isExecutableFile(atPath: "/usr/local/bin/node") {
+        // Native loopback listener with in-memory pairing in all smoke variants.
+        do {
             try invokeMenu("ipadRemote")
             try await expect("Mac iPad command opens sharing panel") {
                 try await w.evaluateJavaScript("document.querySelector('#ipr-start')?.disabled === false") as? Bool == true
@@ -254,7 +251,7 @@ struct MacSmoke {
             }
             _ = try await w.evaluateJavaScript("document.querySelector('.ipad-remote-dialog [data-close]').click()")
             try await Task.sleep(for: .milliseconds(300))
-        } else { record("SKIP Mac iPad command requires Node.js 24+") }
+        }
         try invokeMenu("engine")
         let menus = editor.bridge.menuPresenter
         try await expect("keyboard opens native engine menu with checked state") {

@@ -5,6 +5,7 @@ from ctypes import wintypes
 from pathlib import Path
 import shutil
 import socket
+import subprocess
 import time
 import sys
 
@@ -17,11 +18,7 @@ build = out / 'app'
 build.mkdir()
 for name in ('TeXline-v2.exe', 'WebView2Loader.dll'):
     shutil.copy2(tools.parent / 'release' / name, build / name)
-for name in ('dist', 'apple/companion'):
-    shutil.copytree(tools.parent / 'release' / name, build / name)
-runtime = tools.parent / 'release' / 'runtime'
-if runtime.is_dir():
-    shutil.copytree(runtime, build / 'runtime')
+shutil.copytree(tools.parent / 'release/dist', build / 'dist')
 marker = tools.parent / 'release' / '.texline-installed'
 if marker.is_file():
     shutil.copy2(marker, build / marker.name)
@@ -33,19 +30,10 @@ fixture.write_text(r"""\documentclass{article}
 Hello from Windows
 \end{document}
 """, encoding='utf8')
-# Exercise the real WebView command, Node server and RPCs. Pass the pairing
-# secret only in memory to a simulated tablet. The listener stays on loopback.
-wrapper = build / 'apple/companion/windows.mjs'
-code = wrapper.read_text(encoding='utf8')
-marker = 'const { port, token } = await server.start();'
-assert marker in code
-code = code.replace(marker, marker + """
-  if (host !== '127.0.0.1') throw Error('network');
-  import('./ipad_peer.mjs').then(m => m.test(host, port, token, file))
-    .catch(() => fs.writeFileSync(path.join(root, 'failed'), 'failed'));
-""")
-wrapper.write_text(code, encoding='utf8')
-shutil.copy2(tools / 'ipad_peer.mjs', wrapper.parent)
+# Only the verification WebView publishes credentials. Keep the secret out
+# of process arguments, environment variables, logs and the release copy.
+pair_uri = project / 'pair_uri.txt'
+peers = []
 assets = build / 'dist/assets'
 suite, = assets.glob('verifySuite-*.js')
 shutil.copyfile(tools / 'ipad_verify.mjs', suite)
@@ -71,6 +59,18 @@ def probe(desktop, pid):
         return True
 
     for _ in range(800):
+        if pair_uri.is_file():
+            try:
+                uri = pair_uri.read_text(encoding='utf8')
+                if uri.endswith('&tls=0'):
+                    pair_uri.unlink()
+                    peer = subprocess.Popen(['node', str(tools / 'ipad_peer.mjs'), str(fixture)],
+                                            stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+                    peers.append(peer)
+                    peer.stdin.write(uri.encode('ascii'))
+                    peer.stdin.close()
+            except PermissionError:
+                pass  # WebView may still be flushing the file
         if (project / 'result.json').exists():
             return
         if (project / 'inverse').exists():
@@ -86,6 +86,14 @@ try:
     rc = launch_in_hidden_desktop(build / 'TeXline-v2.exe', fixture, project, out / 'profile', build, 85, probe=probe)
 finally:
     kernel.CloseHandle(wintypes.HANDLE(handle))
+    pair_uri.unlink(missing_ok=True)
+    for peer in peers:
+        try:
+            peer.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            peer.kill()
+            peer.wait()
+assert len(peers) == 2 and all(peer.returncode == 0 for peer in peers)
 report = json.loads((project / 'result.json').read_text(encoding='utf8'))
 print(rc, report, sorted(p.name for p in project.iterdir()))
 assert (project / 'lockProtected').exists() and locked.read_bytes() == b'locked'

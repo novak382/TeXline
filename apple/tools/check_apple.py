@@ -23,7 +23,7 @@ def main() -> int:
         return 1
     with tempfile.TemporaryDirectory(prefix="texline-check-") as tmp:
         root = Path(tmp)
-        for folder in ("Shared", "macOS", "iPadOS", "Resources", "companion"):
+        for folder in ("Shared", "macOS", "iPadOS", "Resources"):
             shutil.copytree(APPLE / folder, root / folder)
         shutil.copy2(APPLE / "project.yml", root)
 

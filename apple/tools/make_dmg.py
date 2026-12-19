@@ -18,15 +18,14 @@ def expected_arches(arch):
 
 
 def verify(app, arch="arm64"):
+    for legacy in ("Helpers/TeXlineRuntime", "Resources/companion", "Resources/Node-LICENSE.txt"):
+        if os.path.lexists(app / "Contents" / legacy):
+            raise ValueError(f"Obsolete companion payload: {legacy}")
     run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
     want = expected_arches(arch)
-    exes = ["MacOS/TeXline"]
-    if (app / "Contents/Helpers/TeXlineRuntime").exists():
-        exes.append("Helpers/TeXlineRuntime")
-    for exe in exes:
-        arches = subprocess.check_output(["lipo", "-archs", app / "Contents" / exe], text=True)
-        if set(arches.split()) != want:
-            raise ValueError(f"Expected {sorted(want)} executable for {exe}, got {arches.strip()}")
+    arches = subprocess.check_output(["lipo", "-archs", app / "Contents/MacOS/TeXline"], text=True)
+    if set(arches.split()) != want:
+        raise ValueError(f"Expected {sorted(want)} executable for TeXline, got {arches.strip()}")
     rights = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", ":-", app]))
     if rights != {"com.apple.security.app-sandbox": False}:
         raise ValueError("Expected DirectRelease entitlements")
@@ -35,19 +34,15 @@ def verify(app, arch="arm64"):
 def thin_app_if_needed(copy, arch):
     if arch == "universal":
         return
-    exes = [copy / "Contents/MacOS/TeXline"]
-    runtime = copy / "Contents/Helpers/TeXlineRuntime"
-    if runtime.exists():
-        exes.append(runtime)
-    for exe in exes:
-        arches = set(subprocess.check_output(["lipo", "-archs", exe], text=True).split())
-        if arches == {arch}:
-            continue
-        if arch not in arches:
-            raise ValueError(f"Requested arch {arch} missing from {exe} ({sorted(arches)})")
-        thinned = exe.with_suffix(".thin")
-        run("lipo", "-thin", arch, exe, "-output", thinned)
-        thinned.replace(exe)
+    exe = copy / "Contents/MacOS/TeXline"
+    arches = set(subprocess.check_output(["lipo", "-archs", exe], text=True).split())
+    if arches == {arch}:
+        return
+    if arch not in arches:
+        raise ValueError(f"Requested arch {arch} missing from {exe} ({sorted(arches)})")
+    thinned = exe.with_suffix(".thin")
+    run("lipo", "-thin", arch, exe, "-output", thinned)
+    thinned.replace(exe)
     # Re-apply ad-hoc signature when thinning unsigned/preview builds; Developer ID builds must be pre-signed per arch.
     run("codesign", "--force", "--deep", "--sign", "-", copy)
 
@@ -78,13 +73,9 @@ def package(app, out, identity, profile, arch="arm64"):
             thin_app_if_needed(copy, arch)
         verify(copy, arch)
         if identity:
-            items = [copy]
-            if (copy / "Contents/Helpers/TeXlineRuntime").exists():
-                items.insert(0, copy / "Contents/Helpers/TeXlineRuntime")
-            for item in items:
-                result = subprocess.check_output(["codesign", "-dvv", item], stderr=subprocess.STDOUT, text=True)
-                if "Authority=" + identity + "\n" not in result or "Timestamp=" not in result or "runtime" not in result:
-                    raise ValueError("Rebuild with the specified Developer ID and timestamp")
+            result = subprocess.check_output(["codesign", "-dvv", copy], stderr=subprocess.STDOUT, text=True)
+            if "Authority=" + identity + "\n" not in result or "Timestamp=" not in result or "runtime" not in result:
+                raise ValueError("Rebuild with the specified Developer ID and timestamp")
             pack(copy, root / "submit.zip")
             notarize(root / "submit.zip", profile)
             staple(copy)

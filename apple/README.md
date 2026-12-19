@@ -36,7 +36,7 @@ codesign --verify --strict release/macOS/TeXline.app
 lipo -archs release/macOS/TeXline.app/Contents/MacOS/TeXline
 ```
 
-Omit `--test` for a build without the MacTeX integration tests. Tests use loopback services, disposable projects and a hidden WebKit window. The build stages the shared [web sources](../src) and the desktop [Companion](companion) in a temporary directory, then runs TypeScript, Vite, XcodeGen and Xcode. Only the resulting app goes into the output folder. Windows sources and build outputs stay in place.
+Omit `--test` for a build without the MacTeX integration tests. Tests use loopback services, disposable projects and a hidden WebKit window. The build stages the shared [web sources](../src) and the desktop [Companion](macOS/NativeCompanionServer.swift) in a temporary directory, then runs TypeScript, Vite, XcodeGen and Xcode. Only the resulting app goes into the output folder. Windows sources and build outputs stay in place.
 
 - [macOS](macOS) contains the window controller, project permissions, file watches, safe saves, TeX and SyncTeX services, network client and Keychain integration.
 - [Shared](Shared) contains the WebKit bridge, RPC types, menus, privacy information and [third-party notices](Shared/ThirdPartyNotices.txt).
@@ -90,9 +90,9 @@ open apple/TeXlineApple.xcodeproj
 
 Select the TeXlineiPad scheme, your iPhone or iPad and a development team in Signing & Capabilities. Use your own unique bundle identifier if needed. Run in Xcode. Generated projects and signing data stay local. To test with a temporary simulator, run `python3 apple/tools/test_ipad.py` with the iPadOS 18.1 runtime and MacTeX installed.
 
-Direct build 10 includes Node. For the Mac sandbox only, install Node.js 24 or newer at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. The macOS sandbox uses read-only exceptions for MacTeX, Node and Homebrew libraries. Open a saved document and press ⌘⌥I. Choose Pair & Remember, scan on iPhone or iPad and verify the address. Sharing permits read/write access and TeX compilation in the document folder. Use trusted projects on a trusted LAN. Closing the editor or choosing Stop Sharing closes the listener.
+Both Mac configurations use the native sharing service. Open a saved document and press ⌘⌥I. Choose Pair & Remember, scan on iPhone or iPad and verify the address. Sharing permits read/write access and TeX compilation in the document folder. Use trusted projects on a trusted LAN. Closing the editor or choosing Stop Sharing closes the listener.
 
-在 Xcode 中选择 TeXlineiPad、自己的开发团队和设备，运行即可。iPad 支持本机 PDF 阅读和手写批注。Mac 直发版已内置运行时，沙盒版需先安装 Node.js 24 或更新版本，打开文稿后按 ⌘⌥I 启动共享。详见[三端联动说明](../docs/IPAD_REMOTE.md)。
+在 Xcode 中选择 TeXlineiPad、自己的开发团队和设备，运行即可。iPad 支持本机 PDF 阅读和手写批注。Mac 直发版和沙盒版均内置原生共享服务，打开文稿后按 ⌘⌥I 启动共享。详见[三端联动说明](../docs/IPAD_REMOTE.md)。
 
 ## Check the builds
 

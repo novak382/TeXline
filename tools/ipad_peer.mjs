@@ -62,3 +62,10 @@ export async function test(host, port, token, file) {
   mark('uploaded');
   assert.equal((await rpc('display.forward',{path:pdf,...pos})).delivered,1);
 }
+
+if (import.meta.main) {
+  const pair = new URL(fs.readFileSync(0, 'utf8')).searchParams;
+  assert.equal(pair.get('host'), '127.0.0.1');
+  assert.equal(pair.get('port'), '17921');
+  await test(pair.get('host'), Number(pair.get('port')), pair.get('token'), process.argv[2]);
+}

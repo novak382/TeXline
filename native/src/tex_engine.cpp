@@ -1379,21 +1379,29 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                                   std::function<void(const std::string&)> onLogChunk,
                                   std::function<void(const CompileResult&)> onDone,
                                   std::function<void(const CompilePhaseEvent&)> onPhase,
-                                  std::function<bool(const std::wstring&)> checkSyncDir) {
+                                  std::function<bool(const std::wstring&)> checkSyncDir, bool companion) {
     if (m_running.exchange(true)) return false;
     m_cancelRequested.store(false);
     if (m_worker.joinable()) m_worker.join();
 
     m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, userDataDir, isolateLocalCache, includeSynctex,
                             onLogChunk = std::move(onLogChunk), onDone = std::move(onDone), onPhase = std::move(onPhase),
-                            checkSyncDir = std::move(checkSyncDir)]() {
+                            companion, checkSyncDir = std::move(checkSyncDir)]() {
         auto t0 = std::chrono::steady_clock::now();
         CompileResult res;
         std::wstring rootFile; std::string engine;
-        detectRootAndEngine(activeFile, requestedEngine, rootFile, engine);
+        // Remote requests have already validated an explicit root and engine.
+        // Do not let a magic comment redirect compilation outside that root.
+        if (companion) { rootFile = activeFile; engine = requestedEngine; }
+        else detectRootAndEngine(activeFile, requestedEngine, rootFile, engine);
         res.engine = engine; res.rootPath = wideToUtf8(rootFile);
         std::wstring exe = (engine == "xelatex") ? tc.xelatex : (engine == "lualatex") ? tc.lualatex : (engine == "latexmk") ? tc.latexmk : tc.pdflatex;
         if (exe.empty()) {
+            if (companion) {
+                if (onPhase) onPhase({"pass1", "tex1", engine, engine, 1});
+                res.exitCode = 127; res.passes = 0;
+                res.cacheDir = wideToUtf8((fs::path(rootFile).parent_path() / L".texline-cache").wstring());
+            }
             res.log = "TeX compiler executable not found for engine: " + engine + "\n";
             res.diagnostics.push_back({res.rootPath, 0, "error", res.log});
             m_running.store(false); if (onDone) onDone(res); return;
@@ -1445,7 +1453,8 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         res.syncPdfPath = wideToUtf8(targetPdf.wstring());
         std::wstring cacheArg = cacheDir.wstring();
         std::replace(cacheArg.begin(), cacheArg.end(), L'\\', L'/');
-        std::wstring texCmd = quoteArg(exe) + (engine == "latexmk" ? L" -pdf" : L"") +
+        std::wstring texCmd = quoteArg(exe) + (engine == "latexmk" ? (companion ? L" -norc -pdf" : L" -pdf") : L"") +
+            (companion ? L" -no-shell-escape" : L"") +
             L" -synctex=1 -interaction=nonstopmode -file-line-error " +
             (engine == "latexmk" ? L"-outdir=" : L"-output-directory=") + quoteArg(cacheArg) + L" " + quoteArg(rootP.filename().wstring());
 
@@ -1495,11 +1504,13 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                 }
             };
         }
-        bool stepOk = runStep(texCmd, workDir.wstring(), nullptr, pass1Log, exitCode, onLogChunk, latexmkWatcher);
+        const auto restrictedEnv = companion ? buildEnvBlockPrepend({}, true) : std::vector<wchar_t>{};
+        const auto* texEnv = companion ? &restrictedEnv : nullptr;
+        bool stepOk = runStep(texCmd, workDir.wstring(), texEnv, pass1Log, exitCode, onLogChunk, latexmkWatcher);
         res.log.append(pass1Log);
         lastTexLog = std::move(pass1Log);
 
-        if (stepOk && engine != "latexmk" && !hasFatalTexError(lastTexLog, exitCode, builtPdf)) {
+        if (stepOk && (!companion || !exitCode) && engine != "latexmk" && !hasFatalTexError(lastTexLog, exitCode, builtPdf)) {
             bool bibRan = false;
             BibNeedInfo bib = inspectBibNeed(workDir, cacheDir, stem, lastTexLog, minBcfTime);
             fs::path bibSigPath = cacheDir / (stem + L".texline-bib.sig");
@@ -1535,7 +1546,11 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                         bibOk = runStep(bCmd, cacheDir.wstring(), &envBlock, bibLog, bibExit, onLogChunk);
                     }
                     res.log.append(bibLog);
-                    if (!bibOk && m_cancelRequested.load()) stepOk = false;
+                    if (companion && (!bibOk || bibExit != 0)) {
+                        stepOk = false;
+                        exitCode = bibExit ? bibExit : 1;
+                        lastTexLog = bibLog;
+                    } else if (!bibOk && m_cancelRequested.load()) stepOk = false;
                     else {
                         if (bibExit == 0) writeTextFileSimple(bibSigPath, bib.sig);
                         else if ((bib.kind == BibKind::Biber && bibExit != 0) || (bib.kind == BibKind::Bibtex && bibExit >= 2)) {
@@ -1555,7 +1570,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                 emitPhase({"pass2", "tex" + std::to_string(texPasses), engine, engine, texPasses});
                 emitHeader("TeXline Smart Compile · Pass " + std::to_string(texPasses));
                 std::string nextLog;
-                if (!runStep(texCmd, workDir.wstring(), nullptr, nextLog, exitCode, onLogChunk)) { res.log.append(nextLog); break; }
+                if (!runStep(texCmd, workDir.wstring(), texEnv, nextLog, exitCode, onLogChunk)) { res.log.append(nextLog); break; }
                 res.log.append(nextLog);
                 lastTexLog = std::move(nextLog);
                 if (hasFatalTexError(lastTexLog, exitCode, builtPdf)) break;
@@ -1568,7 +1583,8 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         res.exitCode = (int)exitCode; res.cancelled = m_cancelRequested.load();
         res.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         uint64_t curPdfTime = 0, curPdfSize = 0;
-        if (!res.cancelled && statRegularFileW(builtPdf.wstring(), curPdfTime, curPdfSize, false)) {
+        const bool publishable = !companion || (!exitCode && res.log.find("No pages of output.") == std::string::npos);
+        if (!res.cancelled && publishable && statRegularFileW(builtPdf.wstring(), curPdfTime, curPdfSize, false)) {
             bool freshPdf = (exitCode == 0) || !hadPriorBuiltPdf || (curPdfTime != priorPdfTime);
             if (freshPdf) {
                 res.localPdfPath = wideToUtf8(builtPdf.wstring());
@@ -1592,7 +1608,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                         // Save durable last-published snapshot outside disposable build-cache
                         fs::path histDir(resolveSyncHistoryDirW(workDir.wstring(), userDataDir));
                         fs::path snapDir = histDir / L"last-published";
-                        if (!isRedirectingReparsePointW(histDir.wstring()) && !isRedirectingReparsePointW(snapDir.wstring())) {
+                        if (!companion && !isRedirectingReparsePointW(histDir.wstring()) && !isRedirectingReparsePointW(snapDir.wstring())) {
                             fs::create_directories(snapDir, ec);
                             fs::path snapTex = snapDir / (stem + L".tex");
                             copyFileAtomicWithRetry(snapshot.wstring(), snapTex.wstring());

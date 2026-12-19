@@ -91,8 +91,38 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+Function removeLegacyCompanion
+  ; Only migrate known payload files in a marked install. Never recurse or
+  ; traverse a redirected parent, and leave all other user files in place.
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\runtime") i.r0'
+  IntOp $0 $0 & 0x400
+  ${If} $0 == 0
+  ${AndIf} ${FileExists} "$INSTDIR\runtime\node.exe"
+    Delete "$INSTDIR\runtime\node.exe"
+    Delete "$INSTDIR\runtime\LICENSE"
+    RMDir "$INSTDIR\runtime"
+  ${EndIf}
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\apple") i.r0'
+  IntOp $0 $0 & 0x400
+  ${If} $0 == 0
+    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\apple\companion") i.r0'
+    IntOp $0 $0 & 0x400
+    ${If} $0 == 0
+      Delete "$INSTDIR\apple\companion\server.mjs"
+      Delete "$INSTDIR\apple\companion\windows.mjs"
+      RMDir "$INSTDIR\apple\companion"
+      RMDir "$INSTDIR\apple"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+FunctionEnd
+
 Section "TeXline"
   SetOutPath "$INSTDIR"
+  ${If} ${FileExists} "$INSTDIR\.texline-installed"
+  ${AndIf} ${FileExists} "$INSTDIR\TeXline.exe"
+    Call removeLegacyCompanion
+  ${EndIf}
   SetOverwrite on
   File /r "${PAYLOAD}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"

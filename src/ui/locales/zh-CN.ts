@@ -1305,7 +1305,7 @@ export const zhCN = {
   "pdfPane.selectTool": "选择工具",
   "pdfPane.handTool": "抓手工具",
   "ipad.allowAccessToThe": "请授权文稿所在的项目文件夹",
-  "ipad.installNodeJs24": "请安装 Node.js 24 或更高版本",
+  "ipad.installNodeJs24": "无法启动共享服务",
   "ipad.reinstallTexlineToRestore": "联动运行时不可用，请重新安装 TeXline",
   "ipad.checkTheAppS": "缺少联动组件，请检查 apple/companion 目录",
   "ipad.chooseAnAvailableAddress": "网络已变化，请在更多选项中选择地址",
