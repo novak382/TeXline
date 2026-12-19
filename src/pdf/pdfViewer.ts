@@ -12,6 +12,47 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 export const PDF_MIN_ZOOM_SCALE = 0.4;
 export const PDF_MAX_ZOOM_SCALE = 3.5;
 export const PDF_ZOOM_COMMIT_IDLE_MS = 140;
+export const PDF_ZOOM_HUD_FADE_MS = 480;
+export const MAX_PAGE_CANVAS_PIXELS = 6_500_000;
+
+export type ScrollDirection = 1 | -1;
+
+export function computeCappedRenderDpr(
+  cssW: number,
+  cssH: number,
+  dpr: number,
+  maxPixels = MAX_PAGE_CANVAS_PIXELS
+): number {
+  const safeDpr = Math.max(1, Number.isFinite(dpr) ? dpr : 1);
+  const safeW = Math.max(1, Number.isFinite(cssW) ? cssW : 1);
+  const safeH = Math.max(1, Number.isFinite(cssH) ? cssH : 1);
+  const budgetDpr = Math.sqrt(Math.max(1, maxPixels) / (safeW * safeH));
+  return Math.max(0.25, Math.min(safeDpr, budgetDpr));
+}
+
+export function buildPredictivePageOrder(
+  minPage: number,
+  maxPage: number,
+  curPage: number,
+  dir: ScrollDirection
+): number[] {
+  const order: number[] = [];
+  if (maxPage < minPage) return order;
+  const cur = Math.max(minPage, Math.min(maxPage, Math.trunc(curPage)));
+  for (let p = minPage; p <= maxPage; p++) order.push(p);
+
+  const rank = (p: number): number => {
+    const d = (p - cur) * dir;
+    if (d === 0) return 0;
+    if (d === 1) return 1;
+    if (d === 2) return 2;
+    if (d > 2) return 2 * d - 2;
+    return 2 * (-d) + 1;
+  };
+
+  order.sort((a, b) => rank(a) - rank(b) || a - b);
+  return order;
+}
 
 export function clampPdfZoomScale(scale: number): number {
   if (!Number.isFinite(scale)) return 1.0;
@@ -122,10 +163,14 @@ export function openAuthenticPdfTask(filePath: string): pdfjsLib.PDFDocumentLoad
 }
 
 export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: number): Promise<HTMLCanvasElement> {
-  const dpr = Math.max(1, window.devicePixelRatio || 1), vp = page.getViewport({ scale: scale * dpr });
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const cssVp = page.getViewport({ scale });
+  const renderDpr = computeCappedRenderDpr(cssVp.width, cssVp.height, dpr);
+  const vp = page.getViewport({ scale: scale * renderDpr });
   const cv = document.createElement('canvas');
-  cv.width = Math.max(1, Math.round(vp.width)); cv.height = Math.max(1, Math.round(vp.height));
-  cv.style.width = `${Math.round(vp.width / dpr)}px`; cv.style.height = `${Math.round(vp.height / dpr)}px`;
+  cv.width = renderDpr < dpr ? Math.max(1, Math.floor(vp.width)) : Math.max(1, Math.round(vp.width));
+  cv.height = renderDpr < dpr ? Math.max(1, Math.floor(vp.height)) : Math.max(1, Math.round(vp.height));
+  cv.style.width = `${Math.round(cssVp.width)}px`; cv.style.height = `${Math.round(cssVp.height)}px`;
   const ctx = cv.getContext('2d', { alpha: false })!;
   ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cv.width, cv.height);
   await page.render({ canvasContext: ctx, viewport: vp, canvas: cv } as any).promise;
@@ -169,7 +214,11 @@ export class PdfViewerController {
   private loadToken = 0;
   private pageUseSeq = 0;
   private zoomStageEl: HTMLDivElement | null = null;
+  private zoomHudEl: HTMLDivElement | null = null;
+  private zoomHudTimer: number | null = null;
   private scrollRaf: number | null = null;
+  private scrollDir: ScrollDirection = 1;
+  private lastScrollTop = 0;
   private zoomRaf: number | null = null;
   private zoomCommitTimer: number | null = null;
   private zoomGesture: ActiveZoomGesture | null = null;
@@ -222,6 +271,12 @@ export class PdfViewerController {
       this.scrollRaf = window.requestAnimationFrame(() => {
         this.scrollRaf = null;
         if (this.destroyed) return;
+        const top = this.scrollEl.scrollTop;
+        const dy = top - this.lastScrollTop;
+        if (Math.abs(dy) >= 2) {
+          this.scrollDir = dy > 0 ? 1 : -1;
+          this.lastScrollTop = top;
+        }
         this.reportCurrentPage();
         this.scheduleHydrateWindow();
         this.opticalStage.syncActiveOverlays(this.pages);
@@ -267,7 +322,8 @@ export class PdfViewerController {
 
   destroy(): void {
     this.destroyed = true; this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.cancelLoupe();
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, true);
+    this.hideZoomHudNow(true);
     if (this.scrollRaf !== null) { window.cancelAnimationFrame(this.scrollRaf); this.scrollRaf = null; }
     this.opticalStage.destroy();
     this.blinkActive = false; this.onionDiffActive = false; this.splitCompareActive = false;
@@ -296,7 +352,48 @@ export class PdfViewerController {
     return wrap.offsetTop;
   }
 
-  private cancelPendingZoomGesture(clearTransform = true): void {
+  private showZoomHud(scale: number): void {
+    if (this.destroyed) return;
+    if (this.zoomHudTimer !== null) {
+      window.clearTimeout(this.zoomHudTimer);
+      this.zoomHudTimer = null;
+    }
+    if (!this.zoomHudEl || !this.zoomHudEl.isConnected) {
+      const hud = document.createElement('div');
+      hud.className = 'pdf-zoom-hud';
+      hud.setAttribute('aria-hidden', 'true');
+      this.container.appendChild(hud);
+      this.zoomHudEl = hud;
+    }
+    const label = `${Math.round(scale * 100)}%`;
+    if (this.zoomHudEl.textContent !== label) this.zoomHudEl.textContent = label;
+    this.zoomHudEl.classList.add('visible');
+  }
+
+  private scheduleZoomHudHide(): void {
+    if (this.destroyed) return;
+    if (this.zoomHudTimer !== null) {
+      window.clearTimeout(this.zoomHudTimer);
+    }
+    this.zoomHudTimer = window.setTimeout(() => {
+      this.zoomHudTimer = null;
+      this.zoomHudEl?.classList.remove('visible');
+    }, PDF_ZOOM_HUD_FADE_MS);
+  }
+
+  private hideZoomHudNow(removeNode = false): void {
+    if (this.zoomHudTimer !== null) {
+      window.clearTimeout(this.zoomHudTimer);
+      this.zoomHudTimer = null;
+    }
+    this.zoomHudEl?.classList.remove('visible');
+    if (removeNode && this.zoomHudEl) {
+      this.zoomHudEl.remove();
+      this.zoomHudEl = null;
+    }
+  }
+
+  private cancelPendingZoomGesture(clearTransform = true, hideHud = false): void {
     if (this.zoomCommitTimer !== null) {
       window.clearTimeout(this.zoomCommitTimer);
       this.zoomCommitTimer = null;
@@ -312,6 +409,9 @@ export class PdfViewerController {
       this.zoomStageEl.style.transformOrigin = '';
       this.zoomStageEl.style.transition = '';
     }
+    if (hideHud) {
+      this.hideZoomHudNow(false);
+    }
   }
 
   private applyZoomStageTransformNow(): void {
@@ -325,6 +425,7 @@ export class PdfViewerController {
       this.zoomStageEl.style.transition = 'none';
     }
     this.zoomStageEl.style.transform = `translate3d(${g.tx.toFixed(3)}px, ${g.ty.toFixed(3)}px, 0) scale(${g.ratio.toFixed(6)})`;
+    this.showZoomHud(g.targetScale);
     this.callbacks.onStatusChange(
       this.pages.length ? this.getCurrentPageNumber() : 0,
       this.pages.length,
@@ -413,6 +514,7 @@ export class PdfViewerController {
     g.lastClientX = ev.clientX;
     g.lastClientY = ev.clientY;
 
+    this.showZoomHud(g.targetScale);
     this.scheduleZoomStagePaint();
     this.scheduleZoomCommit();
   }
@@ -476,13 +578,17 @@ export class PdfViewerController {
     const anchor = this.captureZoomAnchor(g.lastClientX, g.lastClientY);
     const scaleChanged = Math.abs(targetScale - this.activeScale) >= 1e-4;
 
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, false);
 
     if (!scaleChanged || !this.doc || this.destroyed) {
+      this.showZoomHud(this.activeScale);
+      this.scheduleZoomHudHide();
       this.reportCurrentPage();
       return;
     }
 
+    this.showZoomHud(targetScale);
+    this.scheduleZoomHudHide();
     void this.setZoom(targetScale, anchor || undefined);
   }
 
@@ -518,7 +624,7 @@ export class PdfViewerController {
     const doc = this.doc;
     const meta = this.pages.find((p) => p.pageNum === dest.pageNum);
     if (!doc || !meta) return;
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, true);
     const token = this.renderToken;
     this.linkPopover.hideNow();
     this.pushHistory();
@@ -582,7 +688,16 @@ export class PdfViewerController {
   getNumPages(): number { return this.pages.length; }
   getCurrentPath(): string { return this.currentPath; }
   getScrollTop(): number { return this.scrollEl.scrollTop; }
-  setScrollTop(top: number): void { if (this.zoomGesture) this.cancelPendingZoomGesture(true); this.scrollEl.scrollTop = Math.max(0, Math.min(Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight), top)); this.reportCurrentPage(); this.scheduleHydrateWindow(); }
+  setScrollTop(top: number): void {
+    if (this.zoomGesture) this.cancelPendingZoomGesture(true, true);
+    const clamped = Math.max(0, Math.min(Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight), top));
+    const dy = clamped - this.lastScrollTop;
+    if (Math.abs(dy) >= 2) this.scrollDir = dy > 0 ? 1 : -1;
+    this.lastScrollTop = clamped;
+    this.scrollEl.scrollTop = clamped;
+    this.reportCurrentPage();
+    this.scheduleHydrateWindow();
+  }
   getPerfStats(): { totalPages: number; hydratedPages: number; maxHydratedCap: number; activeCanvases: number } {
     let hydratedPages = 0, activeCanvases = 0;
     for (const p of this.pages) {
@@ -591,8 +706,8 @@ export class PdfViewerController {
     }
     return { totalPages: this.pages.length, hydratedPages, maxHydratedCap: PdfViewerController.MAX_HYDRATED_PAGES, activeCanvases };
   }
-  async setFitMode(mode: PdfFitMode): Promise<void> { this.cancelPendingZoomGesture(true); if (mode === 'actual' && this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = mode; if (mode === 'actual') this.manualScale = 1.0; if (this.doc) await this.renderAllPages(true, false); }
-  async setZoom(scale: number, anchor?: ZoomAnchorPoint): Promise<void> { this.cancelPendingZoomGesture(true); if (this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = 'actual'; this.manualScale = clampPdfZoomScale(scale); if (this.doc) await this.renderAllPages(true, false, false, anchor); }
+  async setFitMode(mode: PdfFitMode): Promise<void> { if (this.zoomGesture) this.cancelPendingZoomGesture(true, true); if (mode === 'actual' && this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = mode; if (mode === 'actual') this.manualScale = 1.0; if (this.doc) await this.renderAllPages(true, false); }
+  async setZoom(scale: number, anchor?: ZoomAnchorPoint): Promise<void> { if (this.zoomGesture) this.cancelPendingZoomGesture(true, true); if (this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = 'actual'; this.manualScale = clampPdfZoomScale(scale); if (this.doc) await this.renderAllPages(true, false, false, anchor); }
   zoomIn(): void { void this.setZoom(this.activeScale * 1.15); }
   zoomOut(): void { void this.setZoom(this.activeScale / 1.15); }
 
@@ -609,19 +724,22 @@ export class PdfViewerController {
   }
   goBack(): boolean {
     if (!this.historyStack.length) return false;
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, true);
     this.scrollEl.scrollTo({ top: this.historyStack.pop()!, behavior: this.scrollBehavior() });
     this.callbacks.onHistoryChange?.(this.historyStack.length > 0);
     return true;
   }
   goToPage(pageNum: number, instant = false): void {
     if (!this.pages.length) return;
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, true);
     this.pushHistory();
     const meta = this.pages[Math.max(1, Math.min(pageNum, this.pages.length)) - 1];
     if (meta) {
       const targetTop = Math.max(0, this.getPageOffsetTop(meta.wrap) - 16);
       if (instant) {
+        const dy = targetTop - this.lastScrollTop;
+        if (Math.abs(dy) >= 2) this.scrollDir = dy > 0 ? 1 : -1;
+        this.lastScrollTop = targetTop;
         this.scrollEl.scrollTop = targetTop;
         this.reportCurrentPage();
       } else {
@@ -745,7 +863,9 @@ export class PdfViewerController {
 
   clear(emptyMessage = ''): void {
     this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.findGen++; this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, true);
+    this.hideZoomHudNow(false);
+    this.scrollDir = 1; this.lastScrollTop = 0;
     if (this.scrollRaf !== null) { window.cancelAnimationFrame(this.scrollRaf); this.scrollRaf = null; }
     this.opticalStage.clear();
     this.blinkActive = false; this.onionDiffActive = false; this.splitCompareActive = false;
@@ -763,7 +883,7 @@ export class PdfViewerController {
 
   async loadPdf(filePath: string, opts?: { opticalReveal?: boolean }): Promise<boolean> {
     if (!filePath) { this.clear(); return false; }
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, true);
     const loadId = ++this.loadToken, prevScrollTop = this.scrollEl.scrollTop;
     const isReload = filePath.toLowerCase() === this.currentPath.toLowerCase() && this.pages.length > 0;
     const prevPagesCount = this.pages.length;
@@ -771,7 +891,7 @@ export class PdfViewerController {
     this.findGen++;
     this.findCache = { query: '', pages: [], idx: -1 };
     this.activeFindQuery = ''; this.activeFindPage = 0;
-    if (!isReload) { this.historyStack = []; this.callbacks.onHistoryChange?.(false); }
+    if (!isReload) { this.scrollDir = 1; this.lastScrollTop = 0; this.historyStack = []; this.callbacks.onHistoryChange?.(false); }
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
       loadingTask = pdfjsLib.getDocument({
@@ -782,7 +902,7 @@ export class PdfViewerController {
       });
       const nextDoc = await loadingTask.promise;
       if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
-      this.cancelPendingZoomGesture(true);
+      this.cancelPendingZoomGesture(true, true);
       const wantOptical = isReload && opts?.opticalReveal !== false;
       if (wantOptical) {
         this.opticalStage.capturePreviousBuild(filePath, this.pages, prevPagesCount);
@@ -883,10 +1003,12 @@ export class PdfViewerController {
   }
 
   private async renderPageToOffscreen(page: pdfjsLib.PDFPageProxy, cssW: number, cssH: number, scale: number, dpr: number): Promise<HTMLCanvasElement> {
+    const renderDpr = computeCappedRenderDpr(cssW, cssH, dpr);
     const off = document.createElement('canvas');
-    off.width = Math.max(1, Math.round(cssW * dpr)); off.height = Math.max(1, Math.round(cssH * dpr));
+    off.width = renderDpr < dpr ? Math.max(1, Math.floor(cssW * renderDpr)) : Math.max(1, Math.round(cssW * renderDpr));
+    off.height = renderDpr < dpr ? Math.max(1, Math.floor(cssH * renderDpr)) : Math.max(1, Math.round(cssH * renderDpr));
     const ctx = off.getContext('2d', { alpha: false });
-    if (ctx) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, off.width, off.height); await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: scale * dpr }), canvas: off } as any).promise; }
+    if (ctx) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, off.width, off.height); await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: scale * renderDpr }), canvas: off } as any).promise; }
     return off;
   }
 
@@ -958,9 +1080,8 @@ export class PdfViewerController {
     }
     const minP = Math.max(1, firstVis - bufferPages), maxP = Math.min(n, lastVis + bufferPages);
     const keepSet = new Set<number>();
-    const order: number[] = [];
-    for (let p = minP; p <= maxP; p++) { keepSet.add(p); order.push(p); }
-    order.sort((a, b) => Math.abs(a - cur) - Math.abs(b - cur) || a - b);
+    for (let p = minP; p <= maxP; p++) keepSet.add(p);
+    const order = buildPredictivePageOrder(minP, maxP, cur, this.scrollDir);
     return { order, keepSet };
   }
 
@@ -1092,7 +1213,7 @@ export class PdfViewerController {
     zoomAnchor?: ZoomAnchorPoint
   ): Promise<void> {
     const doc = this.doc; if (!doc || this.destroyed) return;
-    this.cancelPendingZoomGesture(true);
+    if (this.zoomGesture) this.cancelPendingZoomGesture(true, true);
     const token = ++this.renderToken, prevTop = this.scrollEl.scrollTop, numPages = doc.numPages;
     this.pendingOpticalToken = opticalReveal ? token : -1;
     if (!opticalReveal) this.opticalStage.cancelTransientAnimations();
@@ -1221,7 +1342,7 @@ export class PdfViewerController {
     const doc = this.doc;
     const meta = this.pages.find((p) => p.pageNum === pageNum);
     if (!doc || !meta) return;
-    this.cancelPendingZoomGesture(true);
+    this.cancelPendingZoomGesture(true, true);
     const token = this.renderToken;
     this.pushHistory();
     void (async () => {

@@ -361,6 +361,7 @@ function createFakeEnvironment() {
       for (const [, t] of entries) t.fn();
       return entries.length;
     },
+    _pendingTimers: () => [...timers.values()].map((t) => ({ ms: t.ms })),
     _pendingRafCount: () => rafQueue.size,
     _pendingTimerCount: () => timers.size,
   };
@@ -722,13 +723,14 @@ async function testPdfViewerLifecycle() {
 
   let getDocumentCalls = 0;
   let pageRenderCalls = 0;
+  const renderedPageOrder = [];
   const fakePdfDoc = {
     numPages: 12,
     async getPage(p) {
       return {
         pageNumber: p,
         getViewport({ scale }) { return { width: 595 * scale, height: 842 * scale }; },
-        render() { pageRenderCalls++; return { promise: Promise.resolve(), cancel() {} }; },
+        render() { pageRenderCalls++; renderedPageOrder.push(p); return { promise: Promise.resolve(), cancel() {} }; },
         streamTextContent() { return {}; },
         getAnnotations: async () => [],
       };
@@ -881,12 +883,18 @@ async function testPdfViewerLifecycle() {
   assert.equal(stageEl.classList.contains('is-zooming'), true, 'Ctrl+wheel in fitWidth must enter Stage 1');
   assert.equal(win._pendingTimerCount(), 1, 'Starting zoom gesture must clear prior resizeTimer leaving only zoomCommitTimer');
 
+  // Verify transient optical zoom HUD is visible during Stage 1
+  const zoomHudEl = container.querySelector('.pdf-zoom-hud');
+  assert.ok(zoomHudEl, 'Stage 1 must mount .pdf-zoom-hud inside container');
+  assert.equal(zoomHudEl.getAttribute('aria-hidden'), 'true');
+  assert.equal(zoomHudEl.classList.contains('visible'), true);
+
   // Case (ii): Scrollbar appearance fires ResizeObserver at t=10ms during Stage 1
   win._flushRaf();
   activeRo.trigger();
   assert.equal(win._pendingTimerCount(), 1, 'ResizeObserver during active Stage 1 must NOT schedule a 130ms resizeTimer');
 
-  // Flush timers (140ms idle) -> Stage 2 MUST commit new scale & switch to actual mode!
+  // Flush Stage-2 commit timer (140ms) -> Stage 2 MUST commit new scale & switch to actual mode!
   win._flushTimers();
   await new Promise((r) => setTimeout(r, 20));
   win._flushRaf();
@@ -895,6 +903,14 @@ async function testPdfViewerLifecycle() {
   assert.equal(stageEl.classList.contains('is-zooming'), false);
   assert.equal(viewer.getFitMode(), 'actual', 'Stage 2 commit must switch fitMode to actual');
   assert.ok(viewer.getActiveScale() > fitScaleBefore * 1.08, `Stage 2 must commit zoomed scale (before=${fitScaleBefore}, after=${viewer.getActiveScale()})`);
+
+  // Verify HUD stays visible immediately after Stage-2 commit with 480ms fade timer, then fades out!
+  assert.equal(zoomHudEl.classList.contains('visible'), true, 'HUD must stay visible for 480ms after Stage-2 commit');
+  assert.equal(zoomHudEl.textContent, `${Math.round(viewer.getActiveScale() * 100)}%`);
+  assert.deepEqual(win._pendingTimers(), [{ ms: viewerMod.PDF_ZOOM_HUD_FADE_MS }]);
+  win._flushTimers();
+  assert.equal(zoomHudEl.classList.contains('visible'), false, 'HUD must fade out after 480ms timer');
+  assert.equal(container.querySelectorAll('.pdf-zoom-hud').length, 1, 'HUD DOM node must be reused, never duplicated');
 
   // Reset to fitWidth for the remaining cursor-anchor tests
   await viewer.setFitMode('fitWidth');
@@ -1009,6 +1025,7 @@ async function testPdfViewerLifecycle() {
   });
   assert.equal(stageEl.classList.contains('is-zooming'), true);
   assert.ok(win._pendingTimerCount() > 0);
+  const prevMockGetDoc = globalThis.__mockGetDocument;
   let resolveNextDoc;
   globalThis.__mockGetDocument = () => ({
     promise: new Promise((res) => { resolveNextDoc = res; }),
@@ -1019,6 +1036,7 @@ async function testPdfViewerLifecycle() {
   assert.equal(win._pendingTimerCount(), 0, 'loadPdf must clear pending zoom timer before async PDF load resolves');
   resolveNextDoc(fakePdfDoc);
   await loadNextPromise;
+  globalThis.__mockGetDocument = prevMockGetDoc;
   const stageEl2 = scrollEl.querySelector('.pdf-zoom-stage');
   assert.ok(stageEl2, 'New PDF load must mount fresh .pdf-zoom-stage');
 
@@ -1031,14 +1049,123 @@ async function testPdfViewerLifecycle() {
   win._flushRaf();
   assert.equal(stageEl2.style.transition, 'none', 'reduce-motion must force transition: none');
 
-  // 3h. Edge case: destroy() mid-zoom + pending scroll rAF cancels all timers & rAFs cleanly
+  // 3g2. Wave 2: Direction-aware predictive pre-hydration order (pure + live scroll)
+  assert.deepEqual(viewerMod.buildPredictivePageOrder(8, 12, 10, 1), [10, 11, 12, 9, 8]);
+  assert.deepEqual(viewerMod.buildPredictivePageOrder(8, 12, 10, -1), [10, 9, 8, 11, 12]);
+  assert.deepEqual(viewerMod.buildPredictivePageOrder(1, 3, 1, -1), [1, 2, 3]);
+  assert.deepEqual(viewerMod.buildPredictivePageOrder(10, 12, 12, 1), [12, 11, 10]);
+  assert.deepEqual(viewerMod.buildPredictivePageOrder(7, 14, 10, 1), [10, 11, 12, 9, 13, 8, 14, 7]);
+
+  // Re-wire layout geometry for stageEl2 after paper_b load & verify live direction bias
+  const wraps2 = stageEl2.querySelectorAll('.pdf-page-wrap');
+  const layoutGeometry2 = () => {
+    let y = 0;
+    for (const wEl of wraps2) {
+      const wh = parseFloat(wEl.style.height) || 842;
+      wEl.offsetTop = PAD_Y + y;
+      wEl.offsetHeight = wh;
+      y += wh + GAP;
+    }
+    scrollEl.scrollHeight = PAD_Y + y + 86;
+  };
+  await viewer.setZoom(1.0);
+  layoutGeometry2();
+
+  // Scroll DOWN to page 7 -> pages ahead (7, 8, 9) must hydrate before page behind (6)
+  for (let p = 1; p <= 12; p++) {
+    const m = viewer.getPageMeta(p);
+    if (m) { m.hydrated = false; m.stale = true; }
+  }
+  renderedPageOrder.length = 0;
+  scrollEl.scrollTop = 0;
+  viewer.lastScrollTop = 0;
+  scrollEl.scrollTop = wraps2[6].offsetTop + 10; // page 7 (index 6)
+  scrollEl.dispatchEvent({ type: 'scroll' });
+  win._flushRaf(); // runs onScroll rAF -> sets scrollDir = +1 & schedules hydrateRaf
+  win._flushRaf(); // runs hydrateRaf
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(renderedPageOrder.length >= 4, `Expected >=4 hydrated pages scrolling down, got ${renderedPageOrder}`);
+  assert.equal(renderedPageOrder[0], 7);
+  assert.ok(renderedPageOrder.indexOf(8) < renderedPageOrder.indexOf(6), `Downward scroll must hydrate p8 before p6: ${renderedPageOrder}`);
+  assert.ok(renderedPageOrder.indexOf(9) < renderedPageOrder.indexOf(6), `Downward scroll must hydrate p9 before p6: ${renderedPageOrder}`);
+
+  // Scroll UP to page 5 -> pages ahead upward (5, 4, 3) must hydrate before page behind (6)
+  for (let p = 1; p <= 12; p++) {
+    const m = viewer.getPageMeta(p);
+    if (m) { m.hydrated = false; m.stale = true; }
+  }
+  renderedPageOrder.length = 0;
+  scrollEl.scrollTop = wraps2[4].offsetTop + 10; // page 5 (index 4), < page 7 scrollTop -> dir = -1
+  scrollEl.dispatchEvent({ type: 'scroll' });
+  win._flushRaf(); // runs onScroll rAF -> sets scrollDir = -1 & schedules hydrateRaf
+  win._flushRaf(); // runs hydrateRaf
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(renderedPageOrder.length >= 4, `Expected >=4 hydrated pages scrolling up, got ${renderedPageOrder}`);
+  assert.equal(renderedPageOrder[0], 5);
+  assert.ok(renderedPageOrder.indexOf(4) < renderedPageOrder.indexOf(6), `Upward scroll must hydrate p4 before p6: ${renderedPageOrder}`);
+  assert.ok(renderedPageOrder.indexOf(3) < renderedPageOrder.indexOf(6), `Upward scroll must hydrate p3 before p6: ${renderedPageOrder}`);
+
+  // 3g3. Wave 2: High-Zoom GPU Canvas Pixel Budget Cap (MAX_PAGE_CANVAS_PIXELS = 6_500_000)
+  assert.equal(viewerMod.MAX_PAGE_CANVAS_PIXELS, 6_500_000);
+  assert.equal(viewerMod.computeCappedRenderDpr(595, 842, 2), 2, '100% A4 @ 2x must stay full Retina 2x');
+  assert.equal(viewerMod.computeCappedRenderDpr(893, 1263, 2), 2, '150% A4 @ 2x must stay full Retina 2x');
+  const dpr250 = viewerMod.computeCappedRenderDpr(1488, 2105, 2);
+  assert.ok(dpr250 < 2 && dpr250 > 1.3, `250% A4 @ 2x should clamp cleanly: ${dpr250}`);
+  assert.ok(Math.floor(1488 * dpr250) * Math.floor(2105 * dpr250) <= 6_500_000);
+  const dpr350 = viewerMod.computeCappedRenderDpr(2083, 2947, 3);
+  assert.ok(Math.floor(2083 * dpr350) * Math.floor(2947 * dpr350) <= 6_500_000);
+
+  // Live hydratePage at 350% zoom on a 2x HiDPI display must cap canvas pixels <= 6_500_000
+  win.devicePixelRatio = 2;
+  await viewer.setZoom(3.5);
+  layoutGeometry2();
+  await viewer.ensureVisibleWindowHydrated();
+  const hiZoomMeta = viewer.getPageMeta(viewer.getCurrentPageNumber() || 1);
+  assert.ok(hiZoomMeta && hiZoomMeta.canvas.width > 0 && hiZoomMeta.canvas.height > 0);
+  const hiZoomPixels = hiZoomMeta.canvas.width * hiZoomMeta.canvas.height;
+  assert.ok(hiZoomPixels <= 6_500_000, `High-zoom backing pixels exceeded budget: ${hiZoomPixels}`);
+  assert.ok(hiZoomPixels >= 5_500_000, `High-zoom backing pixels over-clamped: ${hiZoomPixels}`);
+  assert.equal(hiZoomMeta.canvas.style.width, `${Math.round(595 * 3.5)}px`);
+  assert.equal(hiZoomMeta.canvas.style.height, `${Math.round(842 * 3.5)}px`);
+
+  // Standalone renderPdfPageToCanvas helper must also obey the pixel budget cap
+  const standaloneCanvas = await viewerMod.renderPdfPageToCanvas(await fakePdfDoc.getPage(1), 3.5);
+  assert.ok(standaloneCanvas.width * standaloneCanvas.height <= 6_500_000, 'renderPdfPageToCanvas must enforce pixel budget cap');
+  win.devicePixelRatio = 1;
+
+  // 3g4. Wave 2: clear() cancels pending HUD timer and hides HUD immediately
+  win._flushTimers();
+  assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), false);
+  scrollEl.dispatchEvent({
+    type: 'wheel', ctrlKey: true, deltaY: 100, deltaMode: 0,
+    clientX: anchorClientX, clientY: anchorClientY, preventDefault() {},
+  });
+  assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), true);
+  win._flushTimers(); // commits Stage 2 -> arms 480ms HUD fade timer
+  assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), true);
+  assert.deepEqual(win._pendingTimers(), [{ ms: viewerMod.PDF_ZOOM_HUD_FADE_MS }]);
+  viewer.clear('Empty');
+  assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), false, 'clear() must hide HUD immediately');
+  assert.equal(win._pendingTimerCount(), 0, 'clear() must cancel pending HUD fade timer');
+
+  // Re-load once to test destroy() cleanup with active HUD + zoom + scroll rAF
+  await viewer.loadPdf('/tmp/paper_c.pdf');
+  const stageEl3 = scrollEl.querySelector('.pdf-zoom-stage');
+  scrollEl.dispatchEvent({
+    type: 'wheel', ctrlKey: true, deltaY: 100, deltaMode: 0,
+    clientX: anchorClientX, clientY: anchorClientY, preventDefault() {},
+  });
+  assert.equal(container.querySelector('.pdf-zoom-hud')?.classList.contains('visible'), true);
+
+  // 3h. Edge case: destroy() mid-zoom + active HUD + pending scroll rAF cancels all timers & rAFs cleanly
   scrollEl.dispatchEvent({ type: 'scroll' });
   assert.ok(win._pendingTimerCount() > 0 || win._pendingRafCount() > 0);
   viewer.destroy();
-  assert.equal(win._pendingTimerCount(), 0, 'destroy() must clear pending zoom commit timer');
+  assert.equal(win._pendingTimerCount(), 0, 'destroy() must clear pending zoom commit & HUD timers');
   assert.equal(win._pendingRafCount(), 0, 'destroy() must cancel pending scroll/zoom/hydrate rAFs');
-  assert.equal(stageEl2.classList.contains('is-zooming'), false);
-  assert.equal(stageEl2.style.transform, '');
+  assert.equal(stageEl3.classList.contains('is-zooming'), false);
+  assert.equal(stageEl3.style.transform, '');
+  assert.equal(container.querySelector('.pdf-zoom-hud'), null, 'destroy() must remove .pdf-zoom-hud element');
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,7 +1189,7 @@ async function main() {
   await testOpticalWorkerAndStage();
   await testPdfViewerLifecycle();
   testHardInvariants();
-  console.log('PASS test_pdf_perf_v21: worker onion parity + transferables + stale-drop + sync fallback + 2-stage cursor-anchored zoom + rAF scroll coalescing + destroy cleanup');
+  console.log('PASS test_pdf_perf_v21: worker onion parity + transferables + stale-drop + sync fallback + 2-stage cursor-anchored zoom + zoom HUD (480ms) + predictive pre-hydration + 6.5M pixel cap + rAF scroll coalescing + destroy cleanup');
 }
 
 main().catch((err) => {
