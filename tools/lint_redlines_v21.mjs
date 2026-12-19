@@ -363,10 +363,33 @@ function checkReducedMotionCoverage() {
     record('PASS', 'reduced-motion-class', 'src/styles/theme.css', 'Full .reduce-motion class parity verified for v2.1 animations');
   }
 
-  // Optional check on ipad.css
+  // Optional check on ipad.css (balanced braces + reduced-motion parity)
   const ipadPath = path.join(ROOT, 'src/styles/ipad.css');
   if (fs.existsSync(ipadPath)) {
     const ipadCss = stripCssCommentsPreserveLines(fs.readFileSync(ipadPath, 'utf8'));
+    let ipadDepth = 0;
+    let ipadQuote = null;
+    let ipadErr = null;
+    for (let i = 0; i < ipadCss.length; i++) {
+      const c = ipadCss[i];
+      if (ipadQuote) {
+        if (c === '\\') { i++; continue; }
+        if (c === ipadQuote) ipadQuote = null;
+        continue;
+      }
+      if (c === '"' || c === "'") { ipadQuote = c; continue; }
+      if (c === '{') ipadDepth++;
+      else if (c === '}') {
+        ipadDepth--;
+        if (ipadDepth < 0) { ipadErr = `Unexpected '}' at src/styles/ipad.css:${offsetToLine(ipadCss, i)}`; break; }
+      }
+    }
+    if (ipadErr || ipadDepth !== 0) {
+      record('FAIL', 'css-syntax-ipad', 'src/styles/ipad.css', ipadErr || `Unbalanced braces (depth=${ipadDepth})`);
+    } else {
+      record('PASS', 'css-syntax-ipad', 'src/styles/ipad.css', 'Balanced CSS braces and strings verified');
+    }
+
     if (ipadCss.includes('prefers-reduced-motion') || ipadCss.includes('reduce-motion')) {
       record('PASS', 'reduced-motion-ipad', 'src/styles/ipad.css', 'ipad.css includes reduced-motion rules');
     } else {
@@ -666,24 +689,45 @@ function findUnsafeInnerHtmlVars(expr) {
 }
 
 function checkInnerHtmlSafety() {
-  // Brand-new / upgraded v2.1 modules where any unescaped user text in innerHTML is a hard FAIL.
+  // Brand-new / hardened v2.1 Wave 1–3 modules where any unescaped user text in innerHTML is a hard FAIL.
   const V21_STRICT_MODULES = new Set([
     'src/ui/diagQuickFix.ts',
+    'src/ui/liquidGlass.ts',
+    'src/ui/findBar.ts',
+    'src/ui/welcomeView.ts',
     'src/editor/ghostLabels.ts',
     'src/editor/envRenameSync.ts',
+    'src/editor/manuscriptDecorations.ts',
     'src/editor/mathCraft.ts',
     'src/editor/hoverPeek.ts',
+    'src/editor/delimiterCycle.ts',
+    'src/editor/macroExtractor.ts',
+    'src/features/completion/completionEngine.ts',
     'src/features/collaboration/bibLookup.ts',
+    'src/features/collaboration/bibModal.ts',
     'src/features/collaboration/workspaceMemory.ts',
+    'src/features/collaboration/draftRecovery.ts',
+    'src/features/collaboration/templatesModal.ts',
+    'src/features/collaboration/latexdiffModal.ts',
+    'src/features/collaboration/collabDrawer.ts',
+    'src/features/annotations/annotationManager.ts',
+    'src/features/extensions/labelRefactor.ts',
+    'src/features/extensions/wordCount.ts',
+    'src/features/extensions/submissionBundle.ts',
+    'src/features/lsp/latexFormatter.ts',
+    'src/features/beamer/beamerParser.ts',
+    'src/features/beamer/beamerMode.ts',
+    'src/features/article/preflightAnalyzer.ts',
+    'src/features/article/preflightModal.ts',
+    'src/features/article/pinnedRefPanel.ts',
+    'src/features/visual/tableEditor.ts',
+    'src/features/visual/tikzWorkbench.ts',
     'src/pdf/opticalDiffWorker.ts',
     'src/pdf/pdfOpticalStage.ts',
     'src/pdf/pointToCite.ts',
     'src/pdf/pointToCiteUi.ts',
     'src/pdf/pdfLinkPreview.ts',
-    'src/ui/liquidGlass.ts',
-    'src/features/article/preflightModal.ts',
-    'src/features/article/pinnedRefPanel.ts',
-    'src/features/visual/tableEditor.ts',
+    'src/pdf/pdfViewer.ts',
   ]);
 
   const files = walkFiles(path.join(ROOT, 'src'), ['.ts']);

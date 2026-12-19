@@ -243,8 +243,24 @@ const pdfViewer = await importPdfViewerStubbed();
 const mathCraft = await importTs('src/editor/mathCraft.ts');
 const hoverPeek = await importTs('src/editor/hoverPeek.ts');
 const workspaceMemory = await importTs('src/features/collaboration/workspaceMemory.ts');
+const latexFormatter = await importTs('src/features/lsp/latexFormatter.ts');
+const wordCount = await importTs('src/features/extensions/wordCount.ts');
+const labelRefactor = await importTs('src/features/extensions/labelRefactor.ts');
+const submissionBundle = await importTs('src/features/extensions/submissionBundle.ts');
+const draftRecovery = await importTs('src/features/collaboration/draftRecovery.ts');
+const annotationManager = await importTs('src/features/annotations/annotationManager.ts');
+const beamerParser = await importTs('src/features/beamer/beamerParser.ts');
+const completionEngine = await importTs('src/features/completion/completionEngine.ts');
+const macroExtractor = await importTs('src/editor/macroExtractor.ts');
+const delimiterCycle = await importTs('src/editor/delimiterCycle.ts');
 
-console.log(`Loaded Wave 1 modules cleanly. Auto-detected optional modules: mathCraft=${Boolean(mathCraft)}, hoverPeek=${Boolean(hoverPeek)}, workspaceMemory=${Boolean(workspaceMemory)}\n`);
+console.log(
+  `Loaded Wave 1–3 modules cleanly (mathCraft=${Boolean(mathCraft)}, hoverPeek=${Boolean(hoverPeek)}, ` +
+  `formatter=${Boolean(latexFormatter)}, wordCount=${Boolean(wordCount)}, labelRefactor=${Boolean(labelRefactor)}, ` +
+  `submissionBundle=${Boolean(submissionBundle)}, draftRecovery=${Boolean(draftRecovery)}, ` +
+  `annotationManager=${Boolean(annotationManager)}, beamerParser=${Boolean(beamerParser)}, ` +
+  `completionEngine=${Boolean(completionEngine)}).\n`,
+);
 
 // ---------------------------------------------------------------------------
 // SUITE A: 100,000-line Synthetic Book with 5,000 \label/\eqref + Nested Envs
@@ -1155,6 +1171,563 @@ if (workspaceMemory) {
 }
 
 // ---------------------------------------------------------------------------
+// SUITE I–S: Wave 3 Platform, Academic, Formatting & Craft Adversarial Suites
+// ---------------------------------------------------------------------------
+
+if (latexFormatter) {
+  await test('Suite I [Wave 3]: latexFormatter alignment, verbatim/CRLF preservation, CJK widths, & strict idempotency', () => {
+    const crlfDoc = [
+      '\\documentclass{article}',
+      '\\begin{document}',
+      '% \\begin{verbatim}',
+      '\\begin{equation}x=1\\end{equation}',
+      '\\begin{align*}',
+      'a &= 1 \\\\[4pt]',
+      '\\text{定理一} &= 2 + 3 % trailing comment',
+      '&= 5',
+      '\\end{align*}',
+      '\\begin{tabular}{lll}',
+      '\\multicolumn{2}{c}{Header} & Val \\\\',
+      '\\verb|a&b| & x \\& y & 10 \\\\',
+      '\\end{tabular}',
+      '\\begin{verbatim*}',
+      '    keep   exact\tspaces & % \\begin{align}',
+      '\\end{verbatim*}',
+      '\\begin{minted}{python}',
+      '    def f(x):  return x & 1',
+      '\\end{minted}',
+      '\\end{document}',
+    ].join('\r\n') + '\r\n';
+
+    const out1 = latexFormatter.formatLatexBuiltin(crlfDoc, { indentWidth: 2, alignColumns: true });
+    const out2 = latexFormatter.formatLatexBuiltin(out1, { indentWidth: 2, alignColumns: true });
+    assert.equal(out1, out2, 'Formatter must be strictly idempotent');
+    assert.ok(out1.includes('\r\n') && !/(?<!\r)\n/.test(out1), 'CRLF line endings must be preserved');
+    assert.ok(out1.endsWith('\r\n'), 'Trailing newline must be preserved');
+    assert.ok(out1.includes('    keep   exact\tspaces & % \\begin{align}'), 'verbatim* body must stay byte-for-byte intact');
+    assert.ok(out1.includes('    def f(x):  return x & 1'), 'minted body must stay byte-for-byte intact');
+    assert.ok(out1.includes('\\begin{document}\r\n'), '\\begin{document} must remain at indent 0');
+    assert.ok(out1.includes('  \\verb|a&b|'), '\\verb|a&b| must not be split on inner &');
+
+    // Unclosed verbatim at EOF, empty input, and NaN/Infinity indentWidth must never throw
+    assert.equal(latexFormatter.formatLatexBuiltin(''), '');
+    const unclosed = '\\begin{verbatim}\n  raw   text\n';
+    assert.equal(latexFormatter.formatLatexBuiltin(unclosed, { indentWidth: NaN }), unclosed);
+    assert.equal(latexFormatter.formatLatexBuiltin('\\begin{equation}\nx=1\n\\end{equation}', { indentWidth: Infinity }), '\\begin{equation}\n  x=1\n\\end{equation}');
+  });
+}
+
+if (wordCount) {
+  await test('Suite J [Wave 3]: wordCount prose/caption/math separation, comment/verbatim traps & incremental parity', () => {
+    const doc = [
+      '% !TEX program = xelatex',
+      '% \\begin{document}',
+      '\\documentclass{article}',
+      '\\newcommand{\\ignored}{preamble words not counted}',
+      '\\begin{document}',
+      '% \\begin{verbatim}',
+      '\\section{Spectral Bounds}',
+      'Here are \\textbf{four} prose-words and 中文测试，。\\label{sec:one} \\eqref{eq:one} \\cite{Vaswani2017}.',
+      'Inline math $x + y = z$ and \\(a^2\\) plus \\verb|%| and \\href{https://example.com}{two words}.',
+      '\\begin{equation}',
+      '  E = mc^2',
+      '\\end{equation}',
+      '\\begin{subequations}',
+      '  \\begin{align}',
+      '    a &= b \\\\ c &= d',
+      '  \\end{align}',
+      '\\end{subequations}',
+      '\\begin{figure}[htbp]',
+      '  \\caption[Short ignored]{Caption has three words and 标题}',
+      '\\end{figure}',
+      '\\begin{verbatim}',
+      '  verbatim words must not be counted',
+      '\\end{verbatim}',
+      '\\end{document}',
+      'Trailing text after end document must be ignored.',
+    ].join('\r\n');
+
+    const res = wordCount.computeLatexWordCount(doc);
+    assert.equal(res.prose.cjkChars, 4, 'Must count 4 CJK Han chars and exclude CJK punctuation ，。');
+    assert.equal(res.captions.words, 5, 'Must count caption prose words while ignoring [Short ignored]');
+    assert.equal(res.captions.cjkChars, 2, 'Must count caption CJK chars');
+    assert.equal(res.math.inline, 2, 'Must count $...$ and \\(...\\) inline math');
+    assert.equal(res.math.display, 2, 'Must count equation + align without double-counting subequations');
+
+    // Empty file safety
+    const empty = wordCount.computeLatexWordCount('');
+    assert.equal(empty.totalUnits, 0);
+
+    // Incremental cache parity on 2,000-line doc across mid-doc edits and verbatim insertions
+    const baseLines = ['\\begin{document}'];
+    for (let i = 0; i < 2000; i++) baseLines.push(`Line ${i} has prose words $x_${i}$ and \\label{eq:w${i}}.`);
+    baseLines.push('\\end{document}');
+    const baseText = baseLines.join('\n');
+    const c1 = wordCount.computeLatexWordCount(baseText);
+    const editedLines = baseLines.slice();
+    editedLines[1000] = 'Edited line with extra words 中文 and \\begin{verbatim} hidden \\end{verbatim}.';
+    const editedText = editedLines.join('\n');
+    const inc = wordCount.computeLatexWordCount(editedText);
+    // Bust incremental cache with a different doc, then re-scan cold to verify bit-for-bit equality
+    wordCount.computeLatexWordCount('\\begin{document}\nreset\n\\end{document}');
+    const cold = wordCount.computeLatexWordCount(editedText);
+    assert.deepEqual(inc, cold, 'Incremental wordCount must match cold full scan bit-for-bit');
+    assert.notEqual(inc.prose.cjkChars, c1.prose.cjkChars);
+  });
+}
+
+if (labelRefactor) {
+  await test('Suite K [Wave 3]: labelRefactor multi-key \\cref, CJK/regex keys, verbatim/comment shields & overlap guard', () => {
+    const src = [
+      '\\label{eq:a+b.(1)}',
+      'See \\cref{x, eq:a+b.(1), eq:a+b.(1)_2, y} and \\crefrange{eq:a+b.(1)}{eq:end}.',
+      'Also \\hyperref[eq:a+b.(1)]{Theorem} and 100\\% \\eqref{eq:a+b.(1)}.',
+      'Use \\verb|%| \\eqref{eq:a+b.(1)} and \\verb|\\ref{eq:a+b.(1)}|.',
+      '% \\ref{eq:a+b.(1)}',
+      '\\lstinline{\\ref{eq:a+b.(1)}} \\mintinline{tex}{\\ref{eq:a+b.(1)}}',
+      '\\begin{verbatim}',
+      '\\label{eq:a+b.(1)} \\ref{eq:a+b.(1)}',
+      '\\end{verbatim}',
+    ].join('\r\n');
+
+    assert.equal(labelRefactor.isValidLabelKey('eq:a+b.(1)'), true);
+    assert.equal(labelRefactor.isValidLabelKey('eq:定理1'), true);
+    assert.equal(labelRefactor.isValidLabelKey('bad key'), false);
+    assert.equal(labelRefactor.isValidLabelKey('bad,key'), false);
+
+    const hits = labelRefactor.findLabelOccurrencesInText(src, 'eq:a+b.(1)', 'p.tex', 'p.tex');
+    assert.equal(hits.length, 6, `Expected 6 valid occurrences (excluding partial prefix, comment, verbatim, lstinline, mintinline), got ${hits.length}`);
+
+    const updated = labelRefactor.applyOccurrencesToText(src, hits, 'eq:renamed');
+    assert.ok(updated.includes('\\cref{x, eq:renamed, eq:a+b.(1)_2, y}'), 'Must preserve whitespace and never touch partial prefix');
+    assert.ok(updated.includes('\\crefrange{eq:renamed}{eq:end}'));
+    assert.ok(updated.includes('\\hyperref[eq:renamed]{Theorem}'));
+    assert.ok(updated.includes('Use \\verb|%| \\eqref{eq:renamed} and \\verb|\\ref{eq:a+b.(1)}|.'));
+    assert.ok(updated.includes('% \\ref{eq:a+b.(1)}'));
+    assert.ok(updated.includes('\\begin{verbatim}\r\n\\label{eq:a+b.(1)} \\ref{eq:a+b.(1)}\r\n\\end{verbatim}'));
+
+    // Overlapping spans must be safely rejected (returns null without corrupting text)
+    const overlapSafe = labelRefactor.applyOccurrencesToText('abcdef', [
+      { filePath: 'a', relPath: 'a', line: 1, from: 1, to: 4, cmd: 'ref', lineText: '' },
+      { filePath: 'a', relPath: 'a', line: 1, from: 2, to: 5, cmd: 'ref', lineText: '' },
+    ], 'X');
+    assert.equal(overlapSafe, null, 'Overlapping spans must be rejected with null');
+  });
+}
+
+if (submissionBundle) {
+  await test('Suite L [Wave 3]: submissionBundle comment stripping, cyclic \\input termination & arXiv hazards', async () => {
+    const tex = [
+      '% !TEX program = xelatex',
+      '% Pure comment line',
+      '% \\begin{verbatim}',
+      '100\\% kept and \\verb|100%| % strip me',
+      'Line continuation% keep bare percent',
+      'URL \\url{https://example.com/a%20b} % strip trailing',
+      '\\begin{verbatim}',
+      '  % preserve comment inside verbatim',
+      '\\end{verbatim}',
+    ].join('\r\n');
+
+    const stripped = submissionBundle.stripLatexCommentsSafe(tex);
+    assert.ok(stripped.includes('% !TEX program = xelatex'), 'Magic % !TEX comment must be preserved');
+    assert.equal(stripped.includes('Pure comment line'), false);
+    assert.ok(stripped.includes('100\\% kept and \\verb|100%|\r\n'));
+    assert.ok(stripped.includes('Line continuation%\r\n'), 'Bare % line continuation must be retained');
+    assert.ok(stripped.includes('\\url{https://example.com/a%20b}\r\n'));
+    assert.ok(stripped.includes('  % preserve comment inside verbatim'));
+
+    // Cyclic \input + \graphicspath + absolute/traversal/missing/shell-escape hazards via mock FS
+    const files = new Map([
+      ['/proj/main.tex', [
+        '\\documentclass{article}',
+        '\\usepackage{minted}',
+        '\\graphicspath{{figs/}}',
+        '\\begin{document}',
+        '\\input{a}',
+        '\\input{../outside}',
+        '\\includegraphics{exp_v2.1}',
+        '\\includegraphics{C:\\Users\\me\\abs.png}',
+        '\\includegraphics{/etc/passwd.png}',
+        '\\includegraphics{missing_fig}',
+        '\\bibliography{refs}',
+        '\\end{document}',
+      ].join('\n')],
+      ['/proj/a.tex', '\\input{b}\n'],
+      ['/proj/b.tex', '\\input{a}\n'], // cycle back to a.tex!
+      ['/proj/figs/exp_v2.1.png', 'PNG'],
+      ['/proj/refs.bib', '@article{k, title={T}}'],
+    ]);
+    const normKey = (p) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
+    const fsAdapter = {
+      exists: async (abs) => files.has(normKey(abs)),
+      readText: async (abs) => files.get(normKey(abs)) ?? null,
+    };
+
+    const report = await submissionBundle.analyzeSubmissionBundle(
+      '/proj/main.tex',
+      files.get('/proj/main.tex'),
+      { fs: fsAdapter, lang: 'en' },
+    );
+    const rels = new Set(report.entries.map((e) => e.relPath));
+    assert.ok(rels.has('main.tex') && rels.has('a.tex') && rels.has('b.tex'), 'Cyclic inputs must resolve once without infinite loop');
+    assert.ok(rels.has('figs/exp_v2.1.png'), 'Dotted-stem extensionless graphic must resolve via \\graphicspath');
+
+    const hazardKinds = new Set(report.hazards.map((h) => h.kind));
+    assert.ok(hazardKinds.has('absolute-path'), 'Must flag Windows & POSIX absolute image paths');
+    assert.ok(hazardKinds.has('parent-traversal'), 'Must flag ../ parent traversal');
+    assert.ok(hazardKinds.has('missing-file'), 'Must flag missing_fig');
+    assert.ok(hazardKinds.has('missing-bbl'), 'Must flag missing .bbl when \\bibliography present');
+    assert.ok(hazardKinds.has('shell-escape'), 'Must flag minted shell-escape hazard');
+  });
+}
+
+if (draftRecovery) {
+  await test('Suite M [Wave 3]: draftRecovery traversal sanitization, corrupt JSON/NDJSON salvage, dedup & ring cap', async () => {
+    assert.equal(draftRecovery.sanitizeDraftName('C:\\Users\\evil\\..\\secret.tex'), 'secret.tex');
+    assert.equal(draftRecovery.sanitizeDraftName('../../etc/passwd'), 'passwd');
+    assert.equal(draftRecovery.sanitizeDraftName('\x00\x01\x1f'), 'Untitled.tex');
+
+    // Corrupt primary text recovers automatically from verified history snapshot
+    const goodHist = { text: 'verified body', time: 1000, hash: draftRecovery.computeDraftHash('verified body') };
+    const tampered = { key: 'k1', name: 'a.tex', text: 'TAMPERED', time: 2000, hash: 'v1:9:deadbeef00000000', history: [goodHist] };
+    const parsed = draftRecovery.parseDraftRecord(tampered);
+    assert.equal(parsed.corrupted, true);
+    assert.equal(parsed.recoveredFromHistory, true);
+    assert.equal(parsed.draft?.text, 'verified body');
+
+    // Empty-string draft preserved cleanly
+    const emptyDraft = { key: 'k-empty', name: 'empty.tex', text: '', time: 500, hash: draftRecovery.computeDraftHash('') };
+    const parsedEmpty = draftRecovery.parseDraftRecord(emptyDraft);
+    assert.equal(parsedEmpty.corrupted, false);
+    assert.equal(parsedEmpty.draft?.text, '');
+
+    // NDJSON salvage mixed with truncated lines
+    const nd = `${JSON.stringify(emptyDraft)}\n{truncated\n${JSON.stringify(tampered)}`;
+    const salvaged = draftRecovery.parseDraftSnapshotJson(nd);
+    assert.equal(salvaged.drafts.length, 2);
+    assert.equal(salvaged.recoveredCount, 1);
+    assert.equal(salvaged.corruptedCount, 2);
+
+    // DraftRecovery dedup & bounded ring buffer via in-memory adapter
+    const store = new Map();
+    let batchWrites = 0;
+    const adapter = {
+      async getAll() { return Array.from(store.values()); },
+      async applyBatch(ops, pruneKeys = []) {
+        batchWrites++;
+        for (const k of pruneKeys) store.delete(k);
+        for (const op of ops) {
+          if (op.kind === 'put') store.set(op.record.key, op.record);
+          else store.delete(op.key);
+        }
+      },
+    };
+    let fakeNow = 10_000;
+    const dr = new draftRecovery.DraftRecovery(() => {}, { maxDrafts: 4, storage: adapter, now: () => (fakeNow += 100) });
+    try {
+      const docA = Text.of(['Hello LaTeX']);
+      dr.stage('docA', 'a.tex', docA);
+      await dr.flush();
+      assert.equal(batchWrites, 1);
+      // Identical content must be deduplicated (0 extra writes!)
+      dr.stage('docA', 'a.tex', Text.of(['Hello LaTeX']));
+      await dr.flush();
+      assert.equal(batchWrites, 1, 'Content-hash dedup must skip identical write');
+      // Exceed maxDrafts=4 -> store size stays bounded <= 4
+      for (let i = 0; i < 6; i++) {
+        dr.stage(`doc_${i}`, `f${i}.tex`, Text.of([`Content ${i}`]));
+        await dr.flush();
+      }
+      assert.ok(store.size <= 4, `Ring buffer must bound stored drafts <= 4, got ${store.size}`);
+    } finally {
+      dr.dispose();
+    }
+  });
+}
+
+if (annotationManager) {
+  await test('Suite N [Wave 3]: annotationManager LaTeX injection guard, corrupt storage & anchor reconciliation', () => {
+    const hostile = '\\write18{calc.exe}\0 \\immediate\\input{/etc/passwd} \\directlua{os.exit()} \\begin{document} ok';
+    const clean = annotationManager.sanitizeAnnotationLatex(hostile);
+    assert.equal(clean.includes('\0'), false);
+    assert.equal(/\\(?:write18|immediate|input|directlua|begin\{document\})/i.test(clean), false);
+
+    assert.equal(annotationManager.sanitizeStoredAnnotation(null), null);
+    assert.equal(annotationManager.sanitizeStoredAnnotation({ id: NaN, page: 1, xPt: 0, yPt: 0, wPt: 1, hPt: 1, comment: 'x' }), null);
+    assert.equal(annotationManager.sanitizeStoredAnnotation({ id: 1, page: 0, xPt: 0, yPt: 0, wPt: 1, hPt: 1, comment: 'x' }), null);
+    const okAnn = annotationManager.sanitizeStoredAnnotation({ id: 2, page: 1, xPt: 10, yPt: 20, wPt: -5, hPt: -3, comment: ' check ', anchorText: 'a'.repeat(500) });
+    assert.ok(okAnn && okAnn.wPt === 0 && okAnn.hPt === 0 && okAnn.anchorText.length <= 240);
+
+    // Line remap & NaN safety
+    assert.equal(annotationManager.remapAnnotationLine(10, 5, 2, 5), 13);
+    assert.equal(annotationManager.remapAnnotationLine(3, 5, 2, 5), 3);
+    assert.equal(annotationManager.remapAnnotationLine(10, NaN, 1, 2), 10);
+    assert.equal(annotationManager.remapAnnotationLine(-1, 1, 1, 2), 0);
+
+    // Anchor reconciliation clamped inside document body (ignoring commented % \begin{document})
+    const lines = [
+      '% \\begin{document}',
+      '\\documentclass{article}',
+      '\\begin{document}',
+      'Intro paragraph one.',
+      'Inserted paragraph.',
+      'The spectral gap satisfies a sharp uniform bound.',
+      '\\end{document}',
+    ];
+    const resolved = annotationManager.reconcileAnnotationLine(lines, {
+      sourceLine: 4,
+      excerpt: '',
+      anchorText: 'spectral gap satisfies sharp uniform bound',
+    });
+    assert.equal(resolved, 6);
+  });
+}
+
+if (beamerParser) {
+  await test('Suite O [Wave 3]: beamerParser multi-line fragile headers, verbatim traps, lossless CRLF reorder & section guard', () => {
+    const deck = [
+      '\\documentclass{beamer}',
+      '\\begin{document}',
+      '\\section{Intro {Part 1}}',
+      '% \\begin{frame}{Commented fake}',
+      '\\begin{frame}<1->[',
+      '  fragile, % comment inside options',
+      '  label=thm-slide',
+      ']{First Slide}',
+      '  \\begin{verbatim}',
+      '    \\end{frame}',
+      '  \\end{verbatim}',
+      '  Use \\verb|100%| text',
+      '\\end{frame}',
+      '',
+      '% Leading note attached to Slide 2',
+      '\\begin{frame}{Second Slide}',
+      '  Body two',
+      '\\end{frame}',
+      '\\section{Results}',
+      '\\againframe{thm-slide}',
+      '\\end{document}',
+    ].join('\r\n') + '\r\n';
+
+    const frames = beamerParser.parseBeamerFrames(deck);
+    assert.equal(frames.length, 3);
+    assert.equal(frames[0].title, 'First Slide');
+    assert.equal(frames[0].isFragile, true);
+    assert.equal(frames[0].frameLabel, 'thm-slide');
+    assert.equal(frames[0].sectionTitle, 'Intro {Part 1}');
+    assert.equal(frames[2].isAgainFrame, true);
+    assert.equal(frames[2].againTarget, 'thm-slide');
+
+    // Lossless down -> up round-trip preserves exact CRLF bytes & comments
+    const movedDown = beamerParser.moveBeamerFrameInSource(deck, 0, 1);
+    assert.equal(movedDown.ok, true);
+    assert.ok(movedDown.text.includes('\r\n') && !/(?<!\r)\n/.test(movedDown.text));
+    const movedBack = beamerParser.moveBeamerFrameInSource(movedDown.text, 1, -1);
+    assert.equal(movedBack.ok, true);
+    assert.equal(movedBack.text, deck, 'Move down then up must round-trip bit-for-bit');
+
+    // Cross-section reorder must be blocked cleanly (move frame 1 across \section{Results} onto frame 2)
+    const crossSec = beamerParser.moveBeamerFrameInSource(deck, 1, 1);
+    assert.equal(crossSec.ok, false);
+    assert.equal(crossSec.reason, 'cross-section');
+    const crossSec2 = beamerParser.reorderBeamerFrameInSource(deck, 1, 3);
+    assert.equal(crossSec2.ok, false);
+    assert.equal(crossSec2.reason, 'cross-section');
+  });
+}
+
+await test('Suite P [Wave 3]: tableEditor RFC-4180 CSV/TSV/HTML paste, hostile entities, currency vs math & siunitx booktabs', () => {
+  // RFC-4180 quoted CSV with embedded comma, doubled quotes, and missing placeholder
+  const csv = 'Method,"Acc, Top-1 (%)",Latency\n"Ours ""v2""",95.4,1.20\nBaseline_1,--,2.45';
+  const parsed = tableEditor.parseDelimitedTable(csv);
+  assert.ok(parsed && parsed.rows.length === 3);
+  assert.equal(parsed.rows[0][1], 'Acc, Top-1 (%)');
+  assert.equal(parsed.rows[1][0], 'Ours "v2"');
+  assert.equal(parsed.hasHeader, true);
+  assert.equal(parsed.numericColumns[1], true);
+  assert.equal(parsed.numericColumns[2], true);
+
+  // Hostile HTML entity &#x99999999; in Excel clipboard must never crash
+  const htmlParsed = tableEditor.parseDelimitedTable('', '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>&#x99999999;</td><td>3.14</td></tr></tbody></table>');
+  assert.ok(htmlParsed && htmlParsed.rows.length === 2);
+
+  // Single-line prose must NOT be hijacked as a table
+  assert.equal(tableEditor.parseDelimitedTable('Just a regular sentence, with a comma.'), null);
+
+  // Math preserved vs currency escaped without double-escaping
+  assert.equal(tableEditor.escapeLatexCell('Cost $100-$200 for $\\alpha_1$ & 50%'), 'Cost \\$100-\\$200 for $\\alpha_1$ \\& 50\\%');
+
+  // Booktabs + siunitx formatting braces header cells
+  const latex = tableEditor.formatBooktabsLatex({
+    rows: [['Method', 'Score'], ['Ours', '95.4'], ['Base', '--']],
+    aligns: ['l', 'S'],
+    hasHeader: true,
+    booktabs: true,
+    siunitx: true,
+    escapeCells: true,
+  });
+  assert.ok(latex.includes('\\toprule') && latex.includes('\\midrule') && latex.includes('\\bottomrule'));
+  assert.ok(latex.includes('{Score}'), 'siunitx S column header must be braced');
+});
+
+await test('Suite Q [Wave 3]: preflightAnalyzer arXiv/journal readiness (.aux, .bib, .log, drafts, abs paths, verbatim)', () => {
+  const tex = [
+    '\\documentclass{article}',
+    '\\begin{document}',
+    'Use \\verb|100%| \\label{eq:local} \\eqref{eq:local} \\eqref{eq:from_aux} \\ref{eq:missing_ref}.',
+    'Cite \\cite{known2024, missing2025} and \\nocite{*}.',
+    'Draft \\todo{finish proof} and \\textcolor{red}{check this}.',
+    '% TODO: verify constant',
+    '\\begin{verbatim}',
+    '\\todo{not a real todo} \\includegraphics{C:\\ignored.png}',
+    '\\end{verbatim}',
+    '\\includegraphics{C:\\Users\\me\\plot.pdf}',
+    '\\includegraphics{/Users/me/other.png}',
+    '\\includegraphics{figures/used.png}',
+    '\\end{document}',
+  ].join('\n');
+
+  const log = [
+    'Overfull \\hbox (14.5pt too wide) in paragraph at lines 3--4',
+    'Overfull \\hbox (4.2pt too wide) in paragraph at lines 5--5',
+    'Missing character: There is no 𝕏 (U+1D54F) in font cmr10!',
+    'Missing character: There is no ? (U+99999999) in font cmr10!',
+  ].join('\n');
+
+  const bibKeys = preflightAnalyzer.parseBibKeys('@article{known2024, title={Known}}');
+  const aux = preflightAnalyzer.parseAuxDefinedLabels('\\newlabel{eq:from_aux}{{1.1}{1}{}{equation.1.1}{}}');
+  const report = preflightAnalyzer.analyzeManuscriptPreflight({
+    texSource: tex,
+    bibKeys,
+    hasBibFile: true,
+    auxLabels: aux.labels,
+    compileLog: log,
+    overfullPtThreshold: 10,
+    projectFigures: ['figures/used.png', 'figures/unused.png'],
+  });
+
+  const titles = report.issues.map((i) => i.title);
+  assert.ok(titles.some((t) => t.includes('eq:missing_ref')), 'Must catch unresolved \\ref{eq:missing_ref}');
+  assert.equal(titles.some((t) => t.includes('eq:from_aux')), false, 'Must resolve eq:from_aux from .aux');
+  assert.equal(titles.some((t) => t.includes('eq:local')), false, 'Must resolve eq:local after \\verb|100%|');
+  assert.ok(titles.some((t) => t.includes('missing2025')), 'Must catch unresolved citation');
+  assert.equal(titles.some((t) => t.includes('known2024')), false);
+  assert.ok(report.issues.some((i) => i.category === 'log' && i.line === 3), 'Must flag >10pt overfull hbox on line 3');
+  assert.equal(report.issues.some((i) => i.category === 'log' && i.line === 5), false, 'Must skip <=10pt overfull hbox');
+  assert.ok(report.issues.some((i) => i.category === 'draft'), 'Must catch draft leftovers');
+  assert.equal(report.issues.filter((i) => i.category === 'figure' && i.severity === 'error').length >= 2, true, 'Must flag Windows & POSIX absolute image paths');
+  assert.ok(titles.some((t) => t.includes('unused.png')), 'Must flag unreferenced figures/unused.png');
+  assert.equal(titles.some((t) => t.includes('ignored.png')), false, 'Must ignore verbatim block contents');
+});
+
+await test('Suite R [Wave 3]: pointToCite smart multi-cite merge, mid-key safety, chain dedup & snippet sanitization', () => {
+  // Merge inside \cite{a|} -> \cite{a, b}
+  const m1 = pointToCite.buildCiteInsertion({ key: 'b', kind: 'other', textBeforeCursor: '\\cite{a', textAfterCursor: '}' });
+  assert.equal(m1.merged, true);
+  assert.equal(pointToCite.applyCiteInsertionToText('\\cite{a}', '\\cite{a'.length, m1).text, '\\cite{a, b}');
+
+  // Compact comma preservation inside \citep[p.~1]{a,b|} -> \citep[p.~1]{a,b,c}
+  const m2 = pointToCite.buildCiteInsertion({ key: 'c', kind: 'other', textBeforeCursor: '\\citep[p.~1]{a,b', textAfterCursor: '}' });
+  assert.equal(pointToCite.applyCiteInsertionToText('\\citep[p.~1]{a,b}', '\\citep[p.~1]{a,b'.length, m2).text, '\\citep[p.~1]{a,b,c}');
+
+  // Immediately adjacent after closing brace: \cref{thm:1}| -> \cref{thm:1,thm:2}
+  const m3 = pointToCite.buildCiteInsertion({ key: 'thm:2', kind: 'theorem', hasCleveref: true, textBeforeCursor: '\\cref{thm:1}', textAfterCursor: '' });
+  assert.equal(m3.merged, true);
+  assert.equal(pointToCite.applyCiteInsertionToText('\\cref{thm:1}', '\\cref{thm:1}'.length, m3).text, '\\cref{thm:1,thm:2}');
+
+  // amsmath \eqref stays paired & detects chain-wide duplicates
+  const m4 = pointToCite.buildCiteInsertion({ key: 'eq:2', kind: 'equation', textBeforeCursor: '\\eqref{eq:1', textAfterCursor: '}' });
+  assert.equal(pointToCite.applyCiteInsertionToText('\\eqref{eq:1}', '\\eqref{eq:1'.length, m4).text, '\\eqref{eq:1}, \\eqref{eq:2}');
+  const dupChain = pointToCite.buildCiteInsertion({ key: 'eq:1', kind: 'equation', textBeforeCursor: '\\eqref{eq:1}, \\eqref{eq:2', textAfterCursor: '}' });
+  assert.equal(dupChain.duplicate, true);
+  assert.equal(dupChain.insertText, '');
+
+  // Mid-key safety: \cite{alp|ha} must NOT split 'alpha'
+  const mid = pointToCite.buildCiteInsertion({ key: 'beta', kind: 'other', textBeforeCursor: '\\cite{alp', textAfterCursor: 'ha}' });
+  assert.equal(pointToCite.applyCiteInsertionToText('\\cite{alpha}', '\\cite{alp'.length, mid).text, '\\cite{alpha, beta}');
+
+  // Escaped \\cite{a}| must NOT merge as a citation command
+  const esc = pointToCite.buildCiteInsertion({ key: 'b', kind: 'other', textBeforeCursor: '\\\\cite{a}', textAfterCursor: '' });
+  assert.equal(esc.merged, false);
+
+  // Snippet sanitization
+  assert.ok(typeof pointToCite.sanitizePreviewSnippet('  E = mc^2  \\label{eq:e}  ') === 'string');
+});
+
+if (completionEngine && macroExtractor && delimiterCycle) {
+  await test('Suite S [Wave 3]: macroExtractor signatures, completionEngine ranking, delimiterCycle & Smart URL Paste & hoverPeek LRU', () => {
+    const src = [
+      '\\newcommand*{\\R}{\\mathbb{R}}',
+      '\\newcommand{\\ip}[2]{\\langle #1, #2 \\rangle}',
+      '\\newcommand{\\prob}[2][\\mathbb{P}]{#1(#2)}',
+      '\\DeclareMathOperator*{\\argmin}{arg\\,min}',
+      '\\def\\mydef#1#2{#1+#2}',
+    ].join('\n');
+    const sigs = macroExtractor.extractMacroSignatures(src);
+    const byCmd = new Map(sigs.map((s) => [s.cmd, s]));
+    assert.equal(byCmd.get('\\ip')?.args, 2);
+    assert.equal(byCmd.get('\\prob')?.optionalDefault, '\\mathbb{P}');
+    assert.equal(byCmd.get('\\argmin')?.kind, 'operator');
+    assert.equal(byCmd.get('\\mydef')?.args, 2);
+    assert.equal(macroExtractor.buildMacroSnippet(byCmd.get('\\ip')).insertText, '\\ip{${1}}{${2}}$0');
+
+    // Ranking: eqref boosts eq: labels, MRU tracker boosts recent key above alphabetical peers
+    const tracker = { counts: new Map([['label:eq:zeta', 3]]), recent: new Map([['label:eq:zeta', 10]]), seq: 10 };
+    const rankedLabels = completionEngine.rankLabelCandidates(['thm:alpha', 'eq:alpha', 'eq:zeta'], '', 'eqref', tracker);
+    assert.equal(rankedLabels[0].label, 'eq:zeta');
+    assert.equal(rankedLabels[1].label, 'eq:alpha');
+
+    // Command ranking: document macros rank ahead of builtins and deduplicate
+    const rankedCmds = completionEngine.rankCommandCandidates('\\', sigs, []);
+    assert.equal(rankedCmds[0].kind, 'macro');
+
+    // Delimiter cycle syncs \middle| and skips invisible \left. / \right.
+    const pair = delimiterCycle.findEnclosingDelimiterPair('\\left( x \\middle| y \\right)', 12);
+    assert.ok(pair && pair.tierIdx === 5 && pair.middles.length === 1);
+    const invis = delimiterCycle.findEnclosingDelimiterPair('\\left. x \\right|', 8);
+    assert.equal(invis, null, 'Asymmetric invisible \\left. pair must be skipped');
+
+    // Smart URL Paste
+    if (mathCraft && typeof mathCraft.computeSmartUrlPaste === 'function') {
+      const doc = Text.of(['See paper here and $x+y$.']);
+      const ok = mathCraft.computeSmartUrlPaste(doc, 4, 9, 'https://arxiv.org/abs/2401.12345#a%20b');
+      assert.equal(ok?.insert, '\\href{https://arxiv.org/abs/2401.12345\\#a\\%20b}{paper}');
+      assert.equal(mathCraft.computeSmartUrlPaste(doc, 4, 9, 'https://evil.com/a}b'), null, 'URL containing brace must be rejected');
+      assert.equal(mathCraft.computeSmartUrlPaste(doc, 20, 23, 'https://arxiv.org/abs/2401.12345'), null, 'Inside math must be skipped');
+    }
+
+    // Optional Wave 4 Smart Math Surround & Context-Aware \label{} Prefix Completion
+    if (mathCraft && typeof mathCraft.computeSmartMathSurround === 'function') {
+      const mdoc = Text.of(['Let alpha + beta be positive. % comment x']);
+      const wrapped = mathCraft.computeSmartMathSurround(mdoc, 4, 16);
+      assert.ok(wrapped && wrapped.insert.includes('$alpha + beta$'));
+      assert.equal(mathCraft.computeSmartMathSurround(mdoc, 32, 39), null, 'Comment selection must not surround with $');
+    }
+    if (typeof completionEngine.detectLabelContext === 'function' && typeof completionEngine.suggestLabelPrefixesForContext === 'function') {
+      const eqDoc = Text.of(['\\begin{equation}', '  x = 1 \\label{}', '\\end{equation}']);
+      const pos = eqDoc.line(2).from + 15;
+      const ctx = completionEngine.detectLabelContext(eqDoc, pos);
+      assert.ok(ctx && ctx.prefix === 'eq:');
+      const sug = completionEngine.suggestLabelPrefixesForContext(eqDoc, pos, '', []);
+      assert.ok(Array.isArray(sug) && sug.length > 0 && sug[0].insertText.startsWith('eq:'));
+    }
+
+    // HoverPeek bounded LRU cache
+    if (hoverPeek && typeof hoverPeek.KatexHtmlLruCache === 'function') {
+      const lru = new hoverPeek.KatexHtmlLruCache(2);
+      lru.set('k1', '<span>1</span>');
+      lru.set('k2', '<span>2</span>');
+      assert.equal(lru.get('k1'), '<span>1</span>'); // promotes k1
+      lru.set('k3', '<span>3</span>'); // evicts k2
+      assert.equal(lru.size, 2);
+      assert.equal(lru.get('k2'), undefined);
+      assert.equal(lru.get('k1'), '<span>1</span>');
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // SUITE H: Live Bug Probes (Diagnostic Telemetry — verified minimal repros)
 // ---------------------------------------------------------------------------
 
@@ -1280,6 +1853,71 @@ if (mathCraft && typeof mathCraft.findEnclosingMathLinebreakEnv === 'function') 
       detail: broken
         ? `\\begin{align} inside verbatim leaked onto stack after \\end{verbatim} (got env=${env.name})`
         : 'Verbatim blocks properly shield inner \\begin{align} tags',
+    };
+  });
+}
+
+if (macroExtractor && typeof macroExtractor.extractMacroSignatures === 'function') {
+  probeBug('BUG-9', '@editor-craft', 'src/editor/macroExtractor.ts:56,74-83', () => {
+    const src = '% \\begin{verbatim}\n\\newcommand{\\R}{\\mathbb{R}}\n\\DeclareMathOperator{\\Tr}{Tr}\n\\begin{verbatim}\n\\newcommand{\\fake}{x}\n\\end{verbatim}\n';
+    const sigs = macroExtractor.extractMacroSignatures(src);
+    const macros = macroExtractor.extractLatexMacros(src);
+    const broken = sigs.length < 2 || !('\\R' in macros);
+    return {
+      reproduced: broken,
+      detail: broken
+        ? `Commented "% \\begin{verbatim}" swallowed all macros before later \\end{verbatim} (sigs=${sigs.length}, macros=${Object.keys(macros).length})`
+        : 'Commented % \\begin{verbatim} ignored when extracting macros',
+    };
+  });
+}
+
+if (hoverPeek && typeof hoverPeek.resolveLabelInText === 'function') {
+  probeBug('BUG-10', '@editor-craft', 'src/editor/hoverPeek.ts resolveLabelInText', () => {
+    const target = hoverPeek.resolveLabelInText('Use \\verb|100%| \\label{eq:v}\n', 'eq:v', 'a.tex');
+    const broken = target === null;
+    return {
+      reproduced: broken,
+      detail: broken
+        ? '"%" inside \\verb|100%| falsely marked trailing \\label{eq:v} as commented in resolveLabelInText'
+        : 'resolveLabelInText ignores "%" inside \\verb|100%| cleanly',
+    };
+  });
+}
+
+if (latexFormatter && typeof latexFormatter.formatLatexBuiltin === 'function') {
+  probeBug('BUG-11', '@format-craft', 'src/features/lsp/latexFormatter.ts:803-808,999', () => {
+    const mkMathAlign = (blocks) => {
+      const lines = ['\\documentclass{article}', '\\begin{document}'];
+      for (let i = 0; i < blocks; i++) {
+        lines.push(
+          '\\begin{align*}',
+          `  x_${i} &= \\frac{1}{2} y_${i} \\label{eq:b${i}} \\\\`,
+          `  z_${i} &= \\alpha_${i} + \\beta_${i}`,
+          '\\end{align*}',
+          `Text paragraph line ${i} with enough body text to make total file length realistic for scanning.`,
+        );
+      }
+      lines.push('\\end{document}');
+      return lines.join('\n') + '\n';
+    };
+    const small = mkMathAlign(400);  // ~2,000 lines
+    const large = mkMathAlign(2400); // ~12,000 lines (6x size -> ~6x linear vs ~36x quadratic)
+    latexFormatter.formatLatexBuiltin(small, { indentWidth: 2, alignColumns: true });
+    latexFormatter.formatLatexBuiltin(large, { indentWidth: 2, alignColumns: true });
+    const t0 = performance.now();
+    latexFormatter.formatLatexBuiltin(small, { indentWidth: 2, alignColumns: true });
+    const smallMs = Math.max(0.2, performance.now() - t0);
+    const t1 = performance.now();
+    latexFormatter.formatLatexBuiltin(large, { indentWidth: 2, alignColumns: true });
+    const largeMs = performance.now() - t1;
+    const ratio = largeMs / smallMs;
+    const quadratic = largeMs > 25 && ratio > 12;
+    return {
+      reproduced: quadratic,
+      detail: quadratic
+        ? `O(N^2) unbounded text.indexOf inside pushSimpleAlignRowDirect: 2k=${smallMs.toFixed(1)}ms -> 12k=${largeMs.toFixed(1)}ms (${ratio.toFixed(1)}x for 6x size)`
+        : `Linear scaling on interior-backslash align* rows: 2k=${smallMs.toFixed(1)}ms -> 12k=${largeMs.toFixed(1)}ms (${ratio.toFixed(1)}x)`,
     };
   });
 }
