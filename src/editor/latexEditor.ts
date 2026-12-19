@@ -47,7 +47,7 @@ export interface LabelAnchor { name: string; line: number; }
 export interface CursorStats { line: number; totalLines: number; col: number; selectedChars: number; selectedLines: number; }
 export interface EditorBufferSnapshot { state: EditorState; currentVersion: number; savedDoc: Text | null; scrollTop: number; scopeRange: { fromLine: number; toLine: number } | null; }
 export interface EditorCallbacks {
-  onDocChange: (dirty: boolean) => void;
+  onDocChange: (dirty: boolean, edit?: { from: number; to: number }) => void;
   onSavePointChange: (dirty: boolean) => void;
   onCursorStats: (stats: CursorStats) => void;
   onOutlineChange: (headings: OutlineHeading[], labels: LabelAnchor[], activeHeading: OutlineHeading | null) => void;
@@ -710,7 +710,9 @@ export class LatexEditorController {
     const updateListener = EditorView.updateListener.of((u) => {
       if (u.docChanged) {
         this.currentVersion++;
-        this.callbacks.onDocChange(this.isDirty());
+        let from = u.state.doc.length, to = 0;
+        u.changes.iterChangedRanges((_a, _b, start, end) => { from = Math.min(from, start); to = Math.max(to, end); });
+        this.callbacks.onDocChange(this.isDirty(), { from, to });
         this.scheduleOutlineUpdate();
       }
       if (this.completion) {

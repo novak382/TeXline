@@ -159,3 +159,12 @@ public func rpcOk(_ extra: [String: JSONValue] = [:]) -> JSONValue {
     if out["ok"] == nil { out["ok"] = .bool(true) }
     return .object(out)
 }
+
+public enum TexPreviewRPC: String, Sendable {
+    case prepare = "tex.preview.prepare"
+    case request = "tex.preview.request"
+    case cancel = "tex.preview.cancel"
+    case release = "tex.preview.release"
+    case ready = "tex.preview.ready"
+    case done = "tex.preview.done"
+}

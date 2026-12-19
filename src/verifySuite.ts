@@ -1119,7 +1119,7 @@ async function verifyOpticalAndPointToCite(app: TeXlineAppInstance, verifyDir: s
     const blinkOverlays = document.querySelectorAll('#emb-pdf-stage .pdf-lighttable-overlay').length;
     const blinkBadge = document.getElementById('emb-lt-badge')?.textContent || '';
     results.details.blinkBadge = blinkBadge;
-    results.checks.singleBlinkOk = Boolean(blinkOn && emb.isBlinkActive() && blinkOverlays >= 1 && blinkBadge.includes('上一版') && !blinkBadge.includes('。'));
+    results.checks.singleBlinkOk = Boolean(blinkOn && emb.isBlinkActive() && blinkOverlays >= 1 && blinkBadge.includes('上一版') && !blinkBadge.includes('\u3002'));
     await capture('01_single_blink_zh.png', 'editor', 120);
     emb.setBlinkMode(false);
 
@@ -1129,7 +1129,7 @@ async function verifyOpticalAndPointToCite(app: TeXlineAppInstance, verifyDir: s
     const onionOverlays = document.querySelectorAll('#emb-pdf-stage .pdf-onion-overlay').length;
     const onionBadge = document.getElementById('emb-lt-badge')?.textContent || '';
     results.details.onionBadge = onionBadge;
-    results.checks.singleOnionLightOk = Boolean(onionOn && emb.isOnionDiffActive() && onionOverlays >= 1 && onionBadge.includes('叠影') && onionBadge.includes('卷帘') && !onionBadge.includes('。'));
+    results.checks.singleOnionLightOk = Boolean(onionOn && emb.isOnionDiffActive() && onionOverlays >= 1 && onionBadge.includes('叠影') && onionBadge.includes('卷帘') && !onionBadge.includes('\u3002'));
     await capture('02_single_onion_light_zh.png', 'editor', 120);
 
     // Switch to 0ms Optical Split Curtain via segmented glass capsule
@@ -1192,7 +1192,7 @@ async function verifyOpticalAndPointToCite(app: TeXlineAppInstance, verifyDir: s
     emb.setPointToCiteArmed(true);
     await sleep(120);
     const armedBadge = document.getElementById('emb-lt-badge')?.textContent || '';
-    results.checks.singleCiteArmedOk = Boolean(emb.isPointToCiteArmed() && armedBadge.includes('指向引用') && !armedBadge.includes('。'));
+    results.checks.singleCiteArmedOk = Boolean(emb.isPointToCiteArmed() && armedBadge.includes('指向引用') && !armedBadge.includes('\u3002'));
     await capture('04_single_cite_armed_zh.png', 'editor', 100);
 
     const pageMeta = (emb as any).viewer.getPageMeta(fwdEq.page || 1);
@@ -1781,7 +1781,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       clickableRows: pfRows,
     };
     results.checks.preflightReadinessOk = Boolean(
-      pfBadgeEl && !pfBadgeEl.hidden && pfRows >= 1 && !pfText.includes('。')
+      pfBadgeEl && !pfBadgeEl.hidden && pfRows >= 1 && !pfText.includes('\u3002')
     );
     await capture('v21_w4_preflight.png', 'editor', 140);
     document.getElementById('pf-close')?.click();
@@ -1818,7 +1818,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     await sleep(160);
     results.checks.multiThemeApplied = Boolean(darkObsidianOk && paperSepiaOk);
 
-    // 5. Real compile error -> Sleek single-row .tl-diag-quickfix capsule (does NOT auto-pop #diag-drawer, zero 。)
+    // 5. Real compile error -> Sleek single-row .tl-diag-quickfix capsule (does NOT auto-pop #diag-drawer, zero \u3002)
     const brokenTex = sampleTex.replace(
       '\\det(I - u B)',
       '\\undefinedSpectralOp(I - u B)',
@@ -1855,7 +1855,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       diagTop: diagRect ? Math.round(diagRect.top) : null,
     };
     results.checks.singleRowQuickFixCapsule = Boolean(
-      cErr && !cErr.ok && qfEl && qfText.length > 4 && !qfText.includes('。')
+      cErr && !cErr.ok && qfEl && qfText.length > 4 && !qfText.includes('\u3002')
       && capsuleSleekHeightOk && drawerNotAutoPopped && logToggleAndClearanceOk
     );
 
@@ -1949,7 +1949,64 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
   }
 }
 
+async function verifyV22Preview(app: TeXlineAppInstance, dir: string): Promise<void> {
+  const results: Record<string, any> = { checks: {}, allPassed: false };
+  const file = joinWinPath(dir, 'preview-' + Date.now() + '.tex');
+  const read = () => bridge.invoke('file.read', { path: file });
+  const off = bridge.on('tex.preview.done', ev => { results.fragment = ev; });
+  const ready = bridge.on('tex.preview.ready', ev => { results.ready = ev; });
+  try {
+    const text = [
+      '\\documentclass{article}', '\\usepackage{amsmath}', '\\begin{document}',
+      '\\section{Spectral estimates}', 'For a real symmetric matrix we have',
+      '\\begin{equation}', '\\lVert A \\rVert_2 = x', '\\end{equation}', '\\end{document}', '',
+    ].join('\n');
+    await bridge.invoke('file.write', { path: file, content: text, expectedSha256: '__ABSENT__' });
+    const original = await read();
+    app.verifyLivePreview = true;
+    app.settings.liveTexPreview = true;
+    app.settings.preferredEngine = 'pdflatex';
+    app.settings.autoCompileMode = 'manual';
+    if (!await app.openFileByPath(file)) throw new Error('Opening verification fixture failed');
+    const until = async (check: () => boolean, ms: number) => {
+      const start = Date.now();
+      while (!check() && Date.now() - start < ms) await sleep(50);
+      return check();
+    };
+    results.checks.prepared = await until(() => Boolean(results.ready), 45000);
+    const view = app.editor.view;
+    const from = view.state.doc.toString().indexOf('= x') + 2;
+    const insert = '\\max_{1\\leq i\\leq n}|\\lambda_i(A)|';
+    view.dispatch({ changes: { from, to: from + 1, insert }, selection: { anchor: from + insert.length },
+      annotations: Transaction.userEvent.of('input.type'), scrollIntoView: true });
+    const lens = () => document.querySelector<HTMLCanvasElement>('.tex-preview-lens:not([hidden]) canvas');
+    if (!await until(() => !!lens(), 20000)) throw new Error('Preview did not appear');
+    const canvas = lens()!;
+    const { width, height } = canvas;
+    const pixels = canvas.getContext('2d')!.getImageData(0, 0, width, height).data;
+    results.checks.realPageTwo = results.fragment?.outcome === 'ok' && results.fragment.previewPage === 2 && canvas.dataset.page === '2';
+    results.checks.croppedInk = canvas.getBoundingClientRect().height > 0 && height < Number(canvas.dataset.fullHeight)
+      && pixels.some((value, index) => index % 4 === 0 && value < 128 && pixels[index + 3] > 0);
+    const after = await read();
+    results.checks.unsaved = app.editor.isDirty() && after.sha256 === original.sha256 && after.content === original.content
+      && after.stat.mtimeMs === original.stat.mtimeMs;
+    results.shot = await bridge.invoke('debug.capturePng', {
+      target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_preview.png'),
+    });
+    const done = await app.compileCurrentFile(false);
+    results.checks.dismissed = !!done?.ok && !!done.pdfPath && !lens();
+    results.allPassed = Object.values(results.checks).every(v => v === true);
+  } catch (error) { results.error = String(error); }
+  finally {
+    off(); ready();
+    await bridge.invoke('debug.writeText', { path: joinWinPath(dir, 'v22_preview_report.json'), text: JSON.stringify(results, null, 2) });
+    await bridge.invoke('window.close');
+  }
+}
+
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const v22Preview = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V22_PREVIEW_MODE.json') }).catch(() => null);
+  if (v22Preview?.content) return verifyV22Preview(app, verifyDir);
   const v21Visual = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V21_VISUAL_MODE.json') }).catch(() => null);
   if (v21Visual?.content) return verifyV21VisualSuite(app, verifyDir);
   const gifDemo = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GIF_DEMO_MODE.json') }).catch(() => null);
@@ -1988,7 +2045,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   wv.show(app.lang, sampleRecent, true);
   await capture('v2_welcome.png', 'editor', 220);
   const welcomeDemoMissing = !document.getElementById('w-open-demo');
-  const kbdCapCount = document.querySelectorAll('.kbd-cap').length;
+  const kbdCapCount = document.querySelectorAll('[class~="kbd-cap"]').length;
   wv.hide();
 
   // 1. Pure Uniform Code Mode
@@ -2286,7 +2343,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   // 5c. 2,000-line benchmark
   {
     const saved = app.editor.getText();
-    app.editor.setText('\\section{基准测试章节}\n\\begin{theorem}[测试]\\label{thm:bench}\n设 $x > 0$，参考 \\cite{a2024}：\n\\begin{align}\n  f(x) = x^2 + 1.\n\\end{align}\n\\end{theorem}\n\\begin{proof}\n由定义得证。\n\\end{proof}\n\n'.repeat(185), false, false);
+    app.editor.setText('\\section{基准测试章节}\n\\begin{theorem}[测试]\\label{thm:bench}\n设 $x > 0$，参考 \\cite{a2024}：\n\\begin{align}\n  f(x) = x^2 + 1.\n\\end{align}\n\\end{theorem}\n\\begin{proof}\n由定义得证\u3002\n\\end{proof}\n\n'.repeat(185), false, false);
     const full2kMs = Math.round(getLastManuscriptBuildMs(app.editor.view) * 100) / 100;
     app.editor.view.dispatch({ changes: { from: 25, to: 25, insert: 'a' } });
     report.tests.manuscriptPerf2k = { lines: app.editor.view.state.doc.lines, fullBuildMs: full2kMs, editMs: Math.round(getLastManuscriptBuildMs(app.editor.view) * 100) / 100 };
@@ -2343,7 +2400,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   await capModal(() => app.openPreflightCheck(), 'v2_preflight_modal.png', '#pf-close', 320);
   await capModal(() => app.openLatexDiff(), 'v2_latexdiff_modal.png', '#ld-close', 280);
   const { openExternalMergeModal } = await import('./features/collaboration/gitModal');
-  await capModal(() => openExternalMergeModal({ fileName: 'sample.tex', currentText: '\\section{收敛性分析}\n设学习率 $\\eta_k = c / k$。\n其余推导保持不变。', diskText: '\\section{收敛性分析}\n设学习率 $\\eta_k = c / \\sqrt{k}$ 满足 Robbins--Monro 条件。\n补充引理~\\ref{lem:step}。\n其余推导保持不变。', mode: 'review-synced', onApplyMerged: () => {} }), 'v2_external_diff_modal.png', '#em-cancel', 240);
+  await capModal(() => openExternalMergeModal({ fileName: 'sample.tex', currentText: '\\section{收敛性分析}\n设学习率 $\\eta_k = c / k$\u3002\n其余推导保持不变\u3002', diskText: '\\section{收敛性分析}\n设学习率 $\\eta_k = c / \\sqrt{k}$ 满足 Robbins--Monro 条件\u3002\n补充引理~\\ref{lem:step}\u3002\n其余推导保持不变\u3002', mode: 'review-synced', onApplyMerged: () => {} }), 'v2_external_diff_modal.png', '#em-cancel', 240);
 
   // 9. Env Diagnostics
   const envDiag = await bridge.invoke<any>('tex.diagnoseEnv').catch(() => null);
@@ -2417,7 +2474,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   for (let i = 0; i < 6; i++) {
     guide.setStep(i); await sleep(340);
     const t = (document.getElementById('ob-title')?.textContent || '') + (document.getElementById('ob-body')?.textContent || '');
-    if (t.includes('。')) obAllZhNoPeriod = false;
+    if (t.includes('\u3002')) obAllZhNoPeriod = false;
     const activeMedia = document.querySelector<HTMLVideoElement | HTMLImageElement>('.ob-media-layer.active .ob-img');
     const mediaReady = activeMedia instanceof HTMLVideoElement
       ? Boolean(activeMedia.getAttribute('src') && activeMedia.poster && !activeMedia.error)
@@ -2435,7 +2492,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   const setupCopyHidden = getComputedStyle(document.getElementById('ob-copy')!).display === 'none';
   const obNoBodyEl = !document.getElementById('ob-body');
   const setupTitleZh = (document.getElementById('ob-title')?.textContent || '');
-  if (setupTitleZh.includes('。')) obAllZhNoPeriod = false;
+  if (setupTitleZh.includes('\u3002')) obAllZhNoPeriod = false;
   const obSetupCardsCount = document.querySelectorAll('.ob-choice-card').length;
   await capture('v2_onboarding_setup_light.png', 'editor', 180);
   // Test live Dark Mode toggle inside Step 7 and restore
@@ -2477,7 +2534,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   const beforeRevText = app.editor.getText();
   const { extractVerifiedAgentEdits } = await import('./features/agent/agentProtocol');
   const { reviewStateField } = await import('./editor/reviewExtension');
-  const mockOut = `建议补充说明。\n\`\`\`texline-edits\n${JSON.stringify({ edits: [{ old: 'Ihara--Bass 恒等式', replacement: '经典 Ihara--Bass 行列式恒等式', note: '补充术语' }, { old: 'o_{\\mathbb{P}}(1)', replacement: 'O_{\\mathbb{P}}(n^{-1/3})', note: '紧致收敛阶' }] })}\n\`\`\``;
+  const mockOut = `建议补充说明\u3002\n\`\`\`texline-edits\n${JSON.stringify({ edits: [{ old: 'Ihara--Bass 恒等式', replacement: '经典 Ihara--Bass 行列式恒等式', note: '补充术语' }, { old: 'o_{\\mathbb{P}}(1)', replacement: 'O_{\\mathbb{P}}(n^{-1/3})', note: '紧致收敛阶' }] })}\n\`\`\``;
   const collab = await app.ensureCollabDrawer();
   const parsedAgent = extractVerifiedAgentEdits(mockOut, beforeRevText, 0, beforeRevText.length);
   await collab.addBatchSuggestions(parsedAgent.patches, 'agent', { id: 'agent', display: 'Codex CLI' });
@@ -2574,7 +2631,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   const tabsEl = document.getElementById('buffer-tabs');
   const singleFileTabHidden = Boolean(tabsEl && getComputedStyle(tabsEl).display === 'none' && app.openBuffers.length === 1);
   const extraTexPath = joinWinPath(verifyDir, 'sections_extra.tex');
-  await bridge.invoke('debug.writeText', { path: extraTexPath, text: '% !TEX root = main.tex\n\\section{补充引理与数值细节}\n\\begin{lemma}[集中界]\\label{lem:conc}\n对于稀疏随机图，定义特征值扰动界 $\\delta_n = n^{-1/3}$。\n\\end{lemma}\n参见引理~\\ref{lem:conc}。\n' });
+  await bridge.invoke('debug.writeText', { path: extraTexPath, text: '% !TEX root = main.tex\n\\section{补充引理与数值细节}\n\\begin{lemma}[集中界]\\label{lem:conc}\n对于稀疏随机图，定义特征值扰动界 $\\delta_n = n^{-1/3}$\u3002\n\\end{lemma}\n参见引理~\\ref{lem:conc}\u3002\n' });
   const buf1Orig = app.editor.getText(), buf1Marker = '% unsaved-buffer-1-marker\n';
   app.editor.replaceRangeAtomic(0, 0, buf1Marker);
   const buf1Id = app.activeBufferId;

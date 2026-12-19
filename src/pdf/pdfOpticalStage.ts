@@ -351,10 +351,11 @@ export class PdfOpticalStage {
   capturePreviousBuild(
     pdfPath: string,
     pages: Page[],
-    prevNumPages: number
+    prevNumPages: number,
+    logicalDocId?: string
   ): void {
     this.buildGen++;
-    const normPath = pdfPath.toLowerCase();
+    const normPath = (logicalDocId || pdfPath).toLowerCase();
 
     // Never associate outgoing document bitmaps with a different PDF.
     if (this.path !== null && this.path !== normPath) {

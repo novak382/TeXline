@@ -1,9 +1,9 @@
 {
-  "version": "2.0.1",
-  "releaseDate": "2026-12-15",
+  "version": "2.1.0",
+  "releaseDate": "2026-12-20",
   "platform": "Windows 10 / 11 x64",
   "runtimeFootprint": "126.16 MB",
-  "exeSizeBytes": 5970972,
+  "exeSizeBytes": 5969123,
   "exeSizeLabel": "5.97 MB",
   "githubRepo": "https://github.com/novak382/TeXline",
   "releasesUrl": "https://github.com/novak382/TeXline/releases",
@@ -12,19 +12,19 @@
     "windows": {
       "labelEn": "Windows installer",
       "labelZh": "Windows 安装程序",
-      "filename": "TeXline-2.0.1-Setup-x64.exe",
-      "url": "/downloads/TeXline-2.0.1-Setup-x64.exe",
-      "size": "48.62 MB",
-      "sha256": "21E68393D681042488798F39C1A51739831DDCF063B8BE682EAF4E2F67DF52D3",
+      "filename": "TeXline-2.1.0-Setup-x64.exe",
+      "url": "/downloads/TeXline-2.1.0-Setup-x64.exe",
+      "size": "48.71 MB",
+      "sha256": "EEF367B00A3B9479A77AB7CCA7EE69B9C9DD28772B336F12B4EA01D461B42896",
       "quickConnect": true,
-      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.1.0-setup/TeXline-2.1.0-Setup-x64.exe",
       "bundledNode": "24.24.0",
       "signed": false
     },
     "coreBinary": {
-      "filename": "TeXline.exe (v2.0.1 native host)",
-      "size": "5,970,972 bytes",
-      "sha256": "75714E11F528CEA51EF31C020297C6C6C86F0B3AD52C14878859EDB9EE336A9A"
+      "filename": "TeXline.exe (v2.1.0 native host)",
+      "size": "5,969,123 bytes",
+      "sha256": "667C3137288B5C815DBBA461FA00C3BB340B1DEB2561D08131EDE3B988754EC0"
     },
     "mac": {
       "labelEn": "macOS DMG preview",

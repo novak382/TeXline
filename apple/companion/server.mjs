@@ -392,6 +392,16 @@ export function createCompanionServer(options = {}) {
   let activeCompileChild = null;
   let compileCancelled = false;
   let compileOwner = null;
+  let preview;
+  function stopPreview(release = true) {
+    if (!preview) return;
+    preview.child?.kill();
+    preview.child = null;
+    if (release) {
+      for (const dir of preview.retained) fs.rmSync(dir, { recursive: true, force: true });
+      preview = null;
+    }
+  }
 
   function assertAllowedPath(rawPath) {
     if (typeof rawPath !== 'string' || !rawPath) throw new Error('missing path');
@@ -624,8 +634,8 @@ export function createCompanionServer(options = {}) {
     if (requested && requested !== 'auto') return requested;
     try {
       const txt = fs.readFileSync(texPath, 'utf8');
-      if (/\b(?:ctex|xeCJK|fontspec)\b/.test(txt)) return 'xelatex';
-      if (/\b(?:luatex|luacode)\b/.test(txt)) return 'lualatex';
+      if (/\b(?:luatex|luatexja|luacode|directlua|lualatex)\b/.test(txt)) return 'lualatex';
+      if (/\b(?:ctex\w*|xeCJK|fontspec)\b/.test(txt)) return 'xelatex';
     } catch { /* ignore */ }
     return 'pdflatex';
   }
@@ -991,6 +1001,78 @@ export function createCompanionServer(options = {}) {
           }),
         };
 
+      case 'tex.preview.prepare': {
+        if (compileOwner || client.display || (preview && preview.owner !== client)) return { ok: false };
+        const root = mutablePath(params.filePath);
+        const { preamble, generation, slides } = params;
+        if (!/\.tex$/i.test(root) || !fs.statSync(root).isFile() || typeof preamble !== 'string' ||
+            !preamble || preamble.length > 524288 || !Number.isSafeInteger(generation)) return { ok: false };
+        const engine = detectAutoEngine(params.engine, root);
+        if (!['pdflatex', 'xelatex', 'lualatex'].includes(engine)) return { ok: false };
+        const exe = commandExists(engine);
+        if (!exe) return { ok: false };
+        const hash = sha256Hex(Buffer.from(['v22', exe, preamble].join('\0')));
+        if (preview?.hash !== hash || preview?.root !== root || preview?.generation !== generation) {
+          stopPreview();
+          preview = { owner: client, root, preamble, slides, generation, hash, exe, retained: [], revision: -1 };
+        }
+        const info = { ok: true, preambleHash: hash, generation, ready: false };
+        emit('tex.preview.ready', info);
+        return info;
+      }
+      case 'tex.preview.cancel':
+      case 'tex.preview.release':
+        if (preview?.owner === client) stopPreview(method.endsWith('release'));
+        return { ok: true };
+
+      case 'tex.preview.request': {
+        const ctx = preview;
+        const { generation, revision, preambleHash, source } = params;
+        if (compileOwner || !ctx || ctx.owner !== client || generation !== ctx.generation || preambleHash !== ctx.hash ||
+            !Number.isSafeInteger(revision) || revision <= ctx.revision || typeof source !== 'string' ||
+            !source || source.length > 262144) return { ok: false };
+        stopPreview(false);
+        ctx.revision = revision;
+        const parent = path.dirname(ctx.root);
+        const dir = mutablePath(path.join(parent, '.texline-cache', 'v22', 'previews', crypto.randomUUID()));
+        fs.mkdirSync(dir, { recursive: true });
+        let body = ctx.slides ? '\\begin{frame}\n$x^2$\n\\end{frame}\n' : '\\pagestyle{empty}$x^2$\n';
+        body += '\\clearpage\n';
+        for (const [name, value] of Object.entries(params.counters || {})) {
+          if (/^[a-zA-Z]{1,32}$/.test(name) && Number.isInteger(value) && value >= 0 && value < 10000000)
+            body += '\\ifcsname c@' + name + '\\endcsname\\setcounter{' + name + '}{' + value + '}\\fi\n';
+        }
+        fs.writeFileSync(path.join(dir, 'driver.tex'), ctx.preamble + '\n\\begin{document}\n' + body +
+          source + '\n\\par\\clearpage\n\\end{document}\n', { flag: 'wx' });
+        const start = Date.now();
+        const child = spawn(ctx.exe, ['-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', '-synctex=0', 'driver.tex'],
+          { cwd: dir, env: { ...process.env, openout_any: 'p', TEXINPUTS: ['.', parent, ''].join(path.delimiter) },
+            windowsHide: true, stdio: 'ignore' });
+        ctx.child = child;
+        const timer = setTimeout(() => child.kill(), 15000);
+        child.on('error', () => {}); // close follows both spawn errors and normal termination
+        child.once('close', code => {
+          clearTimeout(timer);
+          const dispose = () => fs.rmSync(dir, { recursive: true, force: true });
+          if (preview !== ctx || child !== ctx.child) return dispose();
+          ctx.child = null;
+          const pdfPath = path.join(dir, 'driver.pdf');
+          let ok = false;
+          try {
+            const pdf = fs.readFileSync(assertAllowedPath(pdfPath));
+            ok = code === 0 && pdf.subarray(0, 5).toString() === '%PDF-' && pdf.subarray(-64).includes('%%EOF');
+          } catch { /* no complete PDF */ }
+          if (ok) {
+            ctx.retained.push(dir);
+            if (ctx.retained.length > 32) fs.rmSync(ctx.retained.shift(), { recursive: true, force: true });
+          } else dispose();
+          emit('tex.preview.done', { generation, revision, preambleHash, outcome: ok ? 'ok' : 'miss',
+            pdfPath: ok ? pdfPath : '', previewPage: 2, readyHit: false, workerReadyMs: 0,
+            executionMs: Date.now() - start, finalTailMs: 0 });
+        });
+        return { ok: true };
+      }
+
       case 'tex.stop': {
         if (compileOwner !== client) return { ok: false };
         compileCancelled = true;
@@ -1026,6 +1108,7 @@ export function createCompanionServer(options = {}) {
         fs.mkdirSync(cacheDir, { recursive: true });
         const startMs = Date.now();
         compileCancelled = false;
+        stopPreview();
         compileOwner = client;
         let emittedIdle = false;
         const emitCompilePeers = (evName, payload) => {
@@ -1506,7 +1589,7 @@ export function createCompanionServer(options = {}) {
           ws.sendJson({ id, error: err instanceof Error ? err.message : String(err) });
         }
       },
-      (ws) => { clients.delete(ws); if (activeEditor === ws) activeEditor = null; connectionChanged(); }
+      (ws) => { if (preview?.owner === ws) stopPreview(); clients.delete(ws); if (activeEditor === ws) activeEditor = null; connectionChanged(); }
     );
     clients.add(client);
     connectionChanged();

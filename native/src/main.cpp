@@ -238,7 +238,7 @@ struct AppState {
     std::atomic<int> activeRpcWorkers{0};
     std::atomic<bool> pdfWatcherTargetsEditor{false};
     HANDLE singleInstanceMutex = nullptr;
-    TexToolchain texTools; CompileManager compiler;
+    TexToolchain texTools; CompileManager compiler; PreviewManager previews;
     std::future<PreloadData> preloadFuture; PreloadData preloadCached;
 } g_app;
 
@@ -1244,6 +1244,16 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return ok();
     }
 
+    if (m == "tex.preview.release") { g_app.previews.cancel(true); return ok(); }
+    if (m == "tex.preview.cancel") { g_app.previews.cancel(false); return ok(); }
+    if (m == "tex.preview.prepare" || m == "tex.preview.request") {
+        if (!p || slot.role != "editor" || g_app.compiler.isRunning()) return sendError(slot, id, "Preview unavailable");
+        if (m == "tex.preview.request") return reply(g_app.previews.request(*p));
+        const auto root = wArg(p, "filePath");
+        const bool isolated = bArg(p, "isolateCache", false) || isSyncDirFromSettings(fs::path(root).parent_path().wstring());
+        return reply(g_app.previews.prepare(snapshotTexTools(), root, g_app.userDataDir, isolated, *p,
+            [](const std::string& event, const Json& payload) { emitEvent(g_app.editorWin, event, payload); }));
+    }
     if (m == "tex.compile") {
         std::string fp = sArg(p, "filePath"); if (fp.empty()) return sendError(slot, id, "Please save the file before compiling");
         std::wstring fpW = utf8ToWide(fp);
@@ -1268,6 +1278,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         TexToolchain tc = snapshotTexTools();
         bool isoCache = bArg(p, "isolateCache", false) || isSyncDirFromSettings(fs::path(fpW).parent_path().wstring());
         bool incSync = p && p->get("includeSynctex") ? bArg(p, "includeSynctex", true) : !isoCache;
+        g_app.previews.cancel(true);
         bool started = g_app.compiler.startCompile(tc, fpW, sArg(p, "engine", "auto"), bArg(p, "writeBack", true),
             g_app.userDataDir, isoCache, incSync,
             [](const std::string& ch) { Json ev = Json::object(); ev["chunk"] = ch; emitEvent(g_app.editorWin, "compile.log", ev); },
@@ -1304,7 +1315,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         Json res = Json::object(); res["started"] = started; return reply(res);
     }
     if (m == "tex.stop") { g_app.compiler.stopCompile(); stopRemoteCompileSsh(); return ok(); }
-    if (m == "tex.cleanCache") return reply(cleanTexCache(wArg(p, "docDir"), g_app.userDataDir));
+    if (m == "tex.cleanCache") { g_app.previews.cancel(true); return reply(cleanTexCache(wArg(p, "docDir"), g_app.userDataDir)); }
     if (m == "tex.publishPdf") return runAsyncRpc(slot, id, [lp = wArg(p, "localPdfPath"), rt = wArg(p, "rootTexPath"), ud = g_app.userDataDir, inc = bArg(p, "includeSynctex", false), iso = bArg(p, "isolateCache", true)]() {
         return publishLocalPdfToSyncDir(lp, rt, ud, inc, iso);
     });
@@ -1415,7 +1426,13 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "debug.capturePng") {
         WindowSlot& cs = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
         if (!g_app.allowCapture || !cs.webview) return sendError(slot, id, "Capture unavailable");
-        std::string outPath = sArg(p, "path"); std::wstring wOut = utf8ToWide(outPath); std::error_code ec; fs::create_directories(fs::path(wOut).parent_path(), ec);
+        std::string outPath = sArg(p, "path");
+        if (!g_app.verifyDir.empty() && bArg(p, "previewShot", false)) {
+            wchar_t folder[32768]{};
+            DWORD len = GetEnvironmentVariableW(L"TEXLINE_VERIFY_SHOT_DIR", folder, 32768);
+            if (len && len < 32768) outPath = wideToUtf8((fs::path(folder) / L"v22_preview.png").wstring());
+        }
+        std::wstring wOut = utf8ToWide(outPath); std::error_code ec; fs::create_directories(fs::path(wOut).parent_path(), ec);
         IStream* stream = nullptr;
         if (FAILED(SHCreateStreamOnFileEx(wOut.c_str(), STGM_WRITE | STGM_CREATE | STGM_SHARE_DENY_WRITE, FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream)) || !stream) return sendError(slot, id, "Failed to create output PNG stream");
         WindowSlot* sp = &slot;
@@ -1502,7 +1519,13 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                     bool isPdfHost = uri.rfind("https://texline.pdf/", 0) == 0;
                     std::wstring mime;
                     if (hasNul || wf.find(L'\0') != std::wstring::npos) mime.clear();
-                    else if (ext == L".pdf") mime = L"application/pdf";
+                    else if (ext == L".pdf") {
+                        auto normal = fs::path(wf).lexically_normal().wstring();
+                        std::transform(normal.begin(), normal.end(), normal.begin(), ::towlower);
+                        const bool preview = uri.starts_with("https://texline.pdf/preview?") ||
+                            (normal.find(L"\\v22\\") != std::wstring::npos && normal.find(L"\\previews\\") != std::wstring::npos);
+                        if (!preview || (isPdfHost && g_app.previews.allowsPdf(wf))) mime = L"application/pdf";
+                    }
                     else if (!isPdfHost && ext == L".png") mime = L"image/png";
                     else if (!isPdfHost && (ext == L".jpg" || ext == L".jpeg")) mime = L"image/jpeg";
                     else if (!isPdfHost && ext == L".svg") mime = L"image/svg+xml";
@@ -1720,7 +1743,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_app.shuttingDown.store(true);
                 g_ipad.stop();
                 if (g_app.ipcHwnd) { DestroyWindow(g_app.ipcHwnd); g_app.ipcHwnd = nullptr; }
-                g_app.fileWatcher.stop(); g_app.pdfWatcher.stop(); g_app.compiler.stopCompile(); stopRemoteCompileSsh();
+                g_app.fileWatcher.stop(); g_app.pdfWatcher.stop(); g_app.previews.cancel(true); g_app.compiler.stopCompile(); stopRemoteCompileSsh();
             }
             {
                 std::lock_guard<std::mutex> hlk(g_app.slotHwndMu);

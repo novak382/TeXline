@@ -295,6 +295,8 @@ const PAIRS = {
   setFitActual: ['实际大小', 'Actual Size'],
   setSecCompile: ['编译', 'Typeset'],
   setDefaultEngine: ['默认引擎', 'Default Engine'],
+  liveTexPreview: ['实时 TeX 预览', 'Live TeX Preview'],
+  previewLens: ['局部预览', 'Preview'],
   setAutoCompileMode: ['自动编译', 'Auto Typeset'],
   setAutoCompManual: ['手动', 'Manual'],
   setAutoCompSave: ['保存时自动编译', 'On Save'],

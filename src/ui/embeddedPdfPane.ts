@@ -828,7 +828,8 @@ export class EmbeddedPdfPaneController {
   public async loadPdf(path: string, opts?: { syncMeta?: PdfSyncMetaPayload | null; restore?: EmbeddedPdfReadingState | null; isRevisionDiff?: boolean }): Promise<boolean> {
     const seq = ++this.loadSeq;
     this.annViewSeq++;
-    const isPathChange = !this.loadedPdfPath || !path || this.loadedPdfPath.toLowerCase() !== path.toLowerCase();
+    const logicalDocId = opts?.syncMeta?.logicalDocId;
+    const isPathChange = !this.loadedPdfPath || !path || !this.viewer.isSameDocument(path, logicalDocId);
     if (isPathChange) {
       this.annManager.closeComposerPopover(true);
       this.cancelMarquee();
@@ -860,7 +861,7 @@ export class EmbeddedPdfPaneController {
       this.displayedPdfPath = '';
       return false;
     }
-    const ok = await this.viewer.loadPdf(path);
+    const ok = await this.viewer.loadPdf(path, { logicalDocId });
     if (seq !== this.loadSeq) return false;
     if (!ok) {
       if (isPathChange) {
@@ -879,7 +880,7 @@ export class EmbeddedPdfPaneController {
     await this.annManager.loadForPdf(path);
     if (seq !== this.loadSeq) return false;
     this.syncAnnotationUi();
-    if (opts?.restore) await this.applySavedReadingState(opts.restore);
+    if (isPathChange && opts?.restore) await this.applySavedReadingState(opts.restore);
     this.syncEmptyVisibility();
     this.syncStatusChip();
     return true;

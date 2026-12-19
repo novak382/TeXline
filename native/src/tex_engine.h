@@ -1,5 +1,6 @@
 #pragma once
 #include "json.h"
+#include <memory>
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -38,6 +39,21 @@ bool copyFileAtomicWithRetry(const std::wstring& srcPath, const std::wstring& ds
 Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int line, int col, const std::wstring& pdfPath);
 Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y, const std::wstring& fallbackDocDir = L"");
 Json readAuxGroupTexts(const std::wstring& pdfPath, const std::wstring& docDir, const std::wstring& userDataDir);
+
+class PreviewManager {
+public:
+    using Emit = std::function<void(const std::string&, const Json&)>;
+    PreviewManager();
+    ~PreviewManager();
+    Json prepare(const TexToolchain&, const std::wstring& root, const std::wstring& userDataDir,
+                 bool isolated, const Json& params, Emit emit);
+    Json request(const Json& params);
+    void cancel(bool release);
+    bool allowsPdf(const std::wstring& path);
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
 
 class CompileManager {
 public:

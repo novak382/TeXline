@@ -343,25 +343,26 @@ public final class TexEngineService: @unchecked Sendable {
             exitCode = pass1.exitCode
             passes = 1
 
-            let bcfUrl = outDir.appendingPathComponent("\(stem).bcf")
-            let auxUrl = outDir.appendingPathComponent("\(stem).aux")
-            let auxText = (try? String(contentsOf: auxUrl, encoding: .utf8)) ?? ""
-
             if exitCode == 0 && !isCancelled() {
-                if FileManager.default.fileExists(atPath: bcfUrl.path), let biber = resolveExecutable("biber") {
-                    bibToolUsed = "biber"
-                    Self.emitCompilePhase(rawPhase: "biber", pass: 1, engine: engine, rootPath: rootPath, emit: emit)
-                    let bibRes = await runStreamingProcess(exe: biber, args: ["--input-directory", outDir.path, "--output-directory", outDir.path, stem], cwd: docDir, emit: emit)
-                    combinedLog += bibRes.output
-                    if bibRes.exitCode != 0 { diagnosticLog = bibRes.output }
-                    exitCode = bibRes.exitCode
-                } else if auxText.contains("\\bibdata{"), let bibtex = resolveExecutable("bibtex") {
-                    bibToolUsed = "bibtex"
-                    Self.emitCompilePhase(rawPhase: "bibtex", pass: 1, engine: engine, rootPath: rootPath, emit: emit)
-                    let bibRes = await runStreamingProcess(exe: bibtex, args: [stem], cwd: outDir, bibliographyRoot: docDir, emit: emit)
-                    combinedLog += bibRes.output
-                    if bibRes.exitCode != 0 { diagnosticLog = bibRes.output }
-                    exitCode = bibRes.exitCode
+                if let (tool, signature) = bibliographySignature(outDir, docDir, stem, startTime, pass1.output),
+                   let binary = resolveExecutable(tool) {
+                    let stamp = outDir.appendingPathComponent("\(stem).bib-signature")
+                    let bbl = outDir.appendingPathComponent("\(stem).bbl")
+                    let previous = try? String(contentsOf: stamp, encoding: .utf8)
+                    let explicitRequest = pass1.output.contains("Please (re)run Biber") || pass1.output.contains("Please (re)run BibTeX")
+                    if previous != signature || explicitRequest || ((try? bbl.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) == 0 {
+                        bibToolUsed = tool
+                        Self.emitCompilePhase(rawPhase: tool, pass: 1, engine: engine, rootPath: rootPath, emit: emit)
+                        let biber = tool == "biber"
+                        let args = biber ? ["--input-directory", outDir.path, "--output-directory", outDir.path, stem] : [stem]
+                        try? FileManager.default.removeItem(at: stamp)
+                        let result = await runStreamingProcess(exe: binary, args: args, cwd: biber ? docDir : outDir,
+                                                               bibliographyRoot: docDir, emit: emit)
+                        combinedLog += result.output
+                        exitCode = result.exitCode
+                        if exitCode != 0 { diagnosticLog = result.output }
+                        else if !isCancelled() { try? Data(signature.utf8).write(to: stamp, options: .atomic) }
+                    }
                 }
 
                 let needsRerun = !bibToolUsed.isEmpty
@@ -781,14 +782,68 @@ public final class TexEngineService: @unchecked Sendable {
         return v
     }
 
-    private func resolveEngine(requested: String, texPath: String) -> String {
+    // Only bibliography inputs participate. Page numbers and ordinary label churn are irrelevant.
+    private func bibliographySignature(_ cache: URL, _ project: URL, _ stem: String, _ started: Date,
+                                       _ log: String) -> (String, String)? {
+        var inputs = [String]()
+        func stamp(_ name: String, _ ext: String) {
+            let file = project.appendingPathComponent(name.hasSuffix(ext) ? name : name + ext)
+            let stat = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            inputs.append("\(file.path):\(stat?.fileSize ?? -1):\(stat?.contentModificationDate?.timeIntervalSince1970 ?? 0)")
+        }
+        let bcf = cache.appendingPathComponent("\(stem).bcf")
+        let date = try? bcf.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        let tool: String
+        if (date ?? .distantPast) >= started.addingTimeInterval(-2) || log.contains("biblatex") || log.contains("Biber"),
+           let xml = try? String(contentsOf: bcf, encoding: .utf8), xml.contains("<bcf:controlfile"),
+           xml.contains("<bcf:citekey") || xml.contains("<bcf:datasource") {
+            tool = "biber"
+            inputs.append(xml)
+            for part in xml.components(separatedBy: "<bcf:datasource").dropFirst() {
+                guard let start = part.firstIndex(of: ">"), let end = part.range(of: "</bcf:datasource>"),
+                      start < end.lowerBound else { continue }
+                stamp(String(part[part.index(after: start)..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines), ".bib")
+            }
+        } else {
+            tool = "bibtex"
+            var seen = Set<String>()
+            var hasData = false
+            func scan(_ url: URL) {
+                let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+                guard seen.count < 512, path.hasPrefix(cache.resolvingSymlinksInPath().path + "/"),
+                      seen.insert(path).inserted, let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+                for line in text.components(separatedBy: .newlines) {
+                    let row = line.trimmingCharacters(in: .whitespaces)
+                    guard let open = row.firstIndex(of: "{"), let close = row.firstIndex(of: "}"), open < close else { continue }
+                    let arg = String(row[row.index(after: open)..<close])
+                    switch String(row[..<open]) {
+                    case "\\@input":
+                        if arg.hasSuffix(".aux") { scan(cache.appendingPathComponent(arg)) }
+                        continue
+                    case "\\bibdata":
+                        hasData = true
+                        for name in arg.components(separatedBy: ",") { stamp(name.trimmingCharacters(in: .whitespaces), ".bib") }
+                    case "\\bibstyle": stamp(arg, ".bst")
+                    case "\\citation": break
+                    default: continue
+                    }
+                    inputs.append(row)
+                }
+            }
+            scan(cache.appendingPathComponent("\(stem).aux"))
+            if !hasData { return nil }
+        }
+        return (tool, FileAndWatchService.sha256Hex(Data(([tool] + inputs).joined(separator: "\0").utf8)))
+    }
+
+    fileprivate func resolveEngine(requested: String, texPath: String) -> String {
         if requested != "auto" && !requested.isEmpty { return requested }
         if !texPath.isEmpty, let text = try? String(contentsOfFile: texPath, encoding: .utf8) {
+            if ["luacode", "luatexja", "directlua", "lualatex", "luatex"].contains(where: { text.contains($0) }) {
+                return "lualatex"
+            }
             if text.contains("ctex") || text.contains("xeCJK") || text.contains("fontspec") {
                 return "xelatex"
-            }
-            if text.contains("luatex") || text.contains("luacode") {
-                return "lualatex"
             }
         }
         return "pdflatex"
@@ -908,5 +963,126 @@ public final class TexEngineService: @unchecked Sendable {
             "cacheDir": .string(cacheDir),
             "wroteBack": .bool(wroteBack),
         ])
+    }
+}
+
+/// Non-Windows clients use a disposable single-shot fragment. No shared compile process or log.
+actor TexPreviewCoordinator {
+    typealias Emit = @Sendable (String, JSONValue) -> Void
+    private var context: (hash: String, generation: Int, preamble: String, slides: Bool, exe: String, root: URL, cache: URL)?
+    private var child: Process?
+    private var deadline: Task<Void, Never>?
+    private var retained = [URL]()
+    private var latest = -1
+
+    func cancel(release: Bool) -> JSONValue {
+        deadline?.cancel()
+        if let process = child, process.isRunning { process.terminate() }
+        child = nil
+        if release {
+            context = nil
+            latest = -1
+            for dir in retained { try? FileManager.default.removeItem(at: dir) }
+            retained.removeAll()
+        }
+        return rpcOk()
+    }
+
+    func prepare(_ p: [String: JSONValue], tex: TexEngineService, emit: Emit) -> JSONValue {
+        let path = p.string("filePath")
+        let preamble = p.string("preamble")
+        let engine = tex.resolveEngine(requested: p.string("engine"), texPath: path)
+        guard path.lowercased().hasSuffix(".tex"), !preamble.isEmpty, preamble.utf8.count <= 524288,
+              ["pdflatex", "xelatex", "lualatex"].contains(engine), let exe = tex.resolveExecutable(engine) else {
+            return .object(["ok": .bool(false)])
+        }
+        let root = URL(fileURLWithPath: path)
+        let cache = tex.cacheDir(for: path, isSync: p.bool("isolateCache"))
+        let hash = FileAndWatchService.sha256Hex(Data(("v22\0" + exe + "\0" + preamble).utf8))
+        let generation = p.int("generation")
+        if context?.generation != generation || context?.hash != hash || context?.root != root {
+            _ = cancel(release: true)
+        }
+        context = (hash, generation, preamble, p.bool("slides"), exe, root, cache)
+        let info = rpcOk(["preambleHash": .string(hash), "generation": .number(Double(generation)), "ready": .bool(false)])
+        emit(TexPreviewRPC.ready.rawValue, info)
+        return info
+    }
+
+    func request(_ p: [String: JSONValue], tex: TexEngineService, emit: @escaping Emit) -> JSONValue {
+        let revision = p.int("revision")
+        guard let c = context, c.hash == p.string("preambleHash"), c.generation == p.int("generation"),
+              revision > latest, !p.string("source").isEmpty, p.string("source").utf8.count <= 262144 else {
+            return .object(["ok": .bool(false)])
+        }
+        _ = cancel(release: false)
+        latest = revision
+        let start = Date()
+        let dir = c.cache.appendingPathComponent("v22/previews/\(UUID().uuidString)", isDirectory: true)
+        let proc = Process()
+        do {
+            let fm = FileManager.default
+            guard dir.resolvingSymlinksInPath().path == dir.standardizedFileURL.path else { throw CocoaError(.fileWriteNoPermission) }
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for ext in ["aux", "bbl"] {
+                let file = c.cache.appendingPathComponent(c.root.deletingPathExtension().lastPathComponent + "." + ext)
+                if let data = try? Data(contentsOf: file) {
+                    try data.write(to: dir.appendingPathComponent("driver." + ext), options: .atomic)
+                }
+            }
+            var body = c.slides ? "\\begin{frame}\n$x^2$\n\\end{frame}\n" : "\\pagestyle{empty}$x^2$\n"
+            body += "\\clearpage\n"
+            for (name, number) in p["counters"]?.objectValue ?? [:] {
+                guard name.range(of: "^[a-zA-Z]{1,32}$", options: .regularExpression) != nil,
+                      case let .number(value) = number, value >= 0, value < 10000000 else { continue }
+                body += "\\ifcsname c@\(name)\\endcsname\\setcounter{\(name)}{\(Int(value))}\\fi\n"
+            }
+            let driver = c.preamble + "\n\\begin{document}\n" + body + p.string("source") + "\n\\par\\clearpage\n\\end{document}\n"
+            try Data(driver.utf8).write(to: dir.appendingPathComponent("driver.tex"), options: .atomic)
+            proc.currentDirectoryURL = dir
+            proc.executableURL = URL(fileURLWithPath: c.exe)
+            proc.arguments = ["-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "-synctex=0", "driver.tex"]
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = tex.searchPaths().joined(separator: ":")
+            env["TEXINPUTS"] = ".:" + c.root.deletingLastPathComponent().path + ":"
+            env["openout_any"] = "p"
+            proc.environment = env
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            proc.terminationHandler = { process in
+                Task { await self.finished(process, dir: dir, revision: revision, start: start, emit: emit) }
+            }
+            try proc.run()
+            child = proc
+            deadline = Task {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if !Task.isCancelled && proc.isRunning { proc.terminate() }
+            }
+            return rpcOk()
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            return .object(["ok": .bool(false)])
+        }
+    }
+
+    private func finished(_ proc: Process, dir: URL, revision: Int, start: Date, emit: Emit) {
+        guard proc === child, let c = context else { try? FileManager.default.removeItem(at: dir); return }
+        child = nil
+        deadline?.cancel()
+        let pdf = dir.appendingPathComponent("driver.pdf")
+        let data = (try? Data(contentsOf: pdf, options: .mappedIfSafe)) ?? Data()
+        let valid = proc.terminationStatus == 0 && data.starts(with: "%PDF-".utf8)
+            && data.suffix(64).range(of: Data("%%EOF".utf8)) != nil
+        if valid {
+            retained.append(dir)
+            if retained.count > 32 { try? FileManager.default.removeItem(at: retained.removeFirst()) }
+        } else { try? FileManager.default.removeItem(at: dir) }
+        emit(TexPreviewRPC.done.rawValue, .object([
+            "revision": .number(Double(revision)), "generation": .number(Double(c.generation)),
+            "preambleHash": .string(c.hash), "outcome": .string(valid ? "ok" : "miss"),
+            "pdfPath": .string(valid ? pdf.path : ""), "previewPage": .number(2), "readyHit": .bool(false),
+            "executionMs": .number(Date().timeIntervalSince(start) * 1000), "workerReadyMs": .number(0), "finalTailMs": .number(0)
+        ]))
     }
 }

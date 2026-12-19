@@ -1,3 +1,6 @@
+import { previewRpc, type PreviewDone } from './bridge/nativeBridge';
+import { estimateCounters, extractPreamble, extractPreviewBlock, FragmentCache } from './features/preview/liveTexPreview';
+import { PdfPreviewLens } from './pdf/pdfPreviewLens';
 import {
   bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS,
   CompileDoneEvent, Diagnostic, PreloadedDoc, ProjectEntry, SyncFolderInfo, SyncProjectPolicy, WindowBounds, WindowLayoutMode,
@@ -154,7 +157,7 @@ function fitFocusName(slot: HTMLElement | null): void {
   const chars: string[] = _graphemeSeg ? Array.from(_graphemeSeg.segment(name), (p: any) => p.segment) : Array.from(name);
   let lo = 0, hi = chars.length;
   while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (fits(chars.slice(0, mid).join('') + '…')) lo = mid; else hi = mid - 1; }
-  el.textContent = (chars.slice(0, lo).join('').replace(/[.…。\s]+$/u, '') || chars[0] || '') + '…';
+  el.textContent = (chars.slice(0, lo).join('').replace(/[.…\u3002\s]+$/u, '') || chars[0] || '') + '…';
 }
 
 interface CommandItem { id: string; label: string; detail?: string; shortcut?: string; keywords: string; run: () => void; }
@@ -422,7 +425,8 @@ class TeXEditorApp {
         this.updateDirtyUi(dirty);
         this.stageDraft(dirty);
       },
-      onDocChange: (dirty) => {
+      onDocChange: (dirty, edit) => {
+        if (edit) this.scheduleLivePreview(edit);
         this.stageDraft(dirty);
         if (this.welcomeView?.isVisible() && this.editor.getDocLength() > 0) this.hideWelcome();
         if (!this.dirtySinceCompile && this.currentPdfPath) {
@@ -512,6 +516,15 @@ class TeXEditorApp {
     this.startupMetrics.nativeBootMs = Math.round(init?.bootElapsedMs || 0);
     const coldBufId = initialBuf.id, coldGen = this.docGeneration;
     this.bindNativeEvents();
+    this.previewOff = bridge.on(previewRpc.done, (ev: PreviewDone) => {
+      const pending = this.previewPending;
+      if (!pending || ev.generation !== this.docGeneration || ev.revision !== this.previewRevision ||
+          pending.hash !== ev.preambleHash || !this.previewAllowed()) return;
+      this.previewPending = null;
+      if (ev.outcome !== 'ok' || ev.previewPage !== 2 || !ev.pdfPath) return;
+      this.previewCache.set(pending.key, ev.pdfPath);
+      void this.paintPreview(ev.pdfPath, pending.frame);
+    });
     const priorDrafts = this.recovery?.list();
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       this.startupMetrics.firstEditorPaintMs = Math.round(performance.now());
@@ -716,6 +729,10 @@ class TeXEditorApp {
       const langChanged = next.language && next.language !== this.settings.language;
       const prevLayout = this.settings.windowLayoutMode || 'dual';
       this.settings = { ...this.settings, ...next };
+      if ('liveTexPreview' in next || 'preferredEngine' in next || 'pdfPaperColor' in next) {
+        this.dismissPreview(true);
+        this.scheduleLivePreview();
+      }
       if (isPdfPaperColorValue(next.pdfPaperColor) && this.currentFilePath && this.settings.rememberWorkspaceLayout && this.workspaceMemory) {
         this.workspaceMemory.patch(this.currentFilePath, { pdfPaperColor: next.pdfPaperColor });
       }
@@ -800,7 +817,7 @@ class TeXEditorApp {
         getSelection: () => { const s = this.editor.view.state.selection.main; return { from: s.from, to: s.to, text: this.editor.view.state.doc.sliceString(s.from, s.to) }; },
         getPreferredEngine: () => this.settings.preferredEngine, jumpToOffset: (f, t) => this.editor.jumpToOffset(f, t),
         setReviewDecorations: (sug, cmt, act) => this.editor.setReviewItems(sug, cmt, act),
-        setSuggestingMode: (en) => this.editor.setSuggestingMode(en), isSuggestingMode: () => this.editor.isSuggestingMode(),
+        setSuggestingMode: (en) => { this.editor.setSuggestingMode(en); if (en) this.dismissPreview(true); else this.scheduleLivePreview(); }, isSuggestingMode: () => this.editor.isSuggestingMode(),
         acceptSuggestion: (id) => this.editor.acceptSuggestion(id),
         acceptAllSuggestions: () => this.editor.acceptAllSuggestions(), rejectSuggestions: (ids) => this.editor.rejectAllSuggestions(ids),
         restoreFileAtomic: (c) => this.editor.replaceRangeAtomic(0, this.editor.getText().length, c),
@@ -1252,6 +1269,7 @@ class TeXEditorApp {
     // active strictly when pending review hunks exist (never hijacking typing, IME, or delimiter cycling).
     window.addEventListener('keydown', (ev) => {
       if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || this.editor.view.composing) return;
+      if (ev.key === 'Escape' && (this.previewPending || this.previewTimer || this.previewVisible)) this.dismissPreview(false);
       if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
       if (this.focusMode) return;
       if (document.querySelector('body > .modal-backdrop.visible') || this.paletteBackdrop.classList.contains('visible')) return;
@@ -1521,6 +1539,8 @@ class TeXEditorApp {
 
   public setFocusMode(enable: boolean): void {
     this.focusMode = enable; this.closePopovers();
+    if (enable) this.dismissPreview(true);
+    else this.scheduleLivePreview();
     if (enable) { this.collabDrawer?.close(); this.agentDrawer?.close(); }
     this.diagQuickFix?.setFocusMode(enable);
     this.editor?.setReviewPresentationVisible(!enable);
@@ -1849,6 +1869,7 @@ class TeXEditorApp {
     this.closePopovers();
     this.diagQuickFix?.hide();
     this.applyAuxLabelsToEditor(null);
+    this.dismissPreview(true);
     const gen = ++this.docGeneration;
     this.activeBufferId = target.id;
     const docDir = target.filePath ? target.filePath.replace(/[\\/][^\\/]+$/, '') : '';
@@ -1884,6 +1905,7 @@ class TeXEditorApp {
       this.updateSidebarVisibility();
     }
     if (target.stateSnap) { this.editor.restoreBufferState(target.stateSnap); target.stateSnap = null; } else this.editor.resetDocument('', false);
+    this.scheduleLivePreview();
     const savedTabState = !this.verifyMode && this.settings.rememberWorkspaceLayout && this.currentFilePath
       ? this.workspaceMemory?.get(this.currentFilePath) ?? null
       : null;
@@ -2034,6 +2056,7 @@ class TeXEditorApp {
     if (this.beamerCtrl?.isActive()) await this.setBeamerMode(false);
     if (!showWelcome) { this.syncActiveBufferMeta(true); const next = this.createEmptyBufferEntry(); this.openBuffers.push(next); this.activeBufferId = next.id; }
     else if (curBuf) { if (!(await this.confirmDiscardDirtyIfNeeded())) return; curBuf.filePath = ''; curBuf.stateSnap = null; curBuf.recoveredName = undefined; }
+    this.dismissPreview(true);
     this.docGeneration++;
     if (bridge.isNative) bridge.invoke('file.watch', { path: '' }).catch(() => {});
     Object.assign(this, {
@@ -2134,6 +2157,7 @@ class TeXEditorApp {
     if (gen !== this.docGeneration) return;
     this.projectEntries = projEntries;
     this.isDropboxDoc = Boolean(dbx?.isSync ?? dbx?.isDropbox);
+    this.scheduleLivePreview();
     this.syncProvider = dbx?.provider || '';
     const policy = this.loadSyncPolicyForDir(docDir);
     this.dropboxWriteBack = this.isDropboxDoc ? (policy.mode === 'auto-writeback') : false;
@@ -2221,6 +2245,7 @@ class TeXEditorApp {
       if (existing.id !== this.activeBufferId) return false;
     }
     const reloadDoc = this.editor.view.state.doc;
+    this.dismissPreview(true);
     const gen = ++this.docGeneration;
     this.cancelScheduledArticleAnalysis();
     try {
@@ -2242,7 +2267,7 @@ class TeXEditorApp {
       const wasWelcome = Boolean(this.welcomeView?.isVisible());
       this.hideWelcome();
       this.animateEditorEntrance();
-      this.currentFilePath = res.path; this.currentPdfPath = res.existingPdf || ''; this.lastKnownMtime = 0; this.lastKnownSha256 = ''; this.lastKnownHasBom = false; this.applyDiskMeta(res);
+      this.lastCompileRootPath = ''; this.currentFilePath = res.path; this.currentPdfPath = res.existingPdf || ''; this.lastKnownMtime = 0; this.lastKnownSha256 = ''; this.lastKnownHasBom = false; this.applyDiskMeta(res);
       this.snippetPackSyncSeq++;
       this.editor.completion.setPackSnippets([]);
       this.diagnostics = []; this.lspDiagnostics = []; this.lastCompileResult = null; this.lastExternalSyncSnapshot = null;
@@ -2363,6 +2388,7 @@ class TeXEditorApp {
         if (wr?.conflict) this.showToast(this.lang === 'en' ? 'Destination file changed during Save As — try again' : '另存为期间目标文件发生变化，请重试');
         return false;
       }
+      this.dismissPreview(true);
       this.currentFilePath = picked.path; this.currentPdfPath = ''; this.localBuiltPdfPath = ''; this.syncedPdfPath = '';
       this.embeddedPdf?.clear();
       this.pendingPublish = false; this.lastCompileRootPath = ''; this.fullCompileLog = ''; this.dirtyExtState = null;
@@ -2384,6 +2410,7 @@ class TeXEditorApp {
       if (this.isExtEnabled('snippetPacks')) void this.syncSnippetPacksForActiveDoc();
       this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility();
       this.syncActiveBufferMeta(false);
+      this.scheduleLivePreview();
       void this.texlab?.didOpen(picked.path, snapshot);
       bridge.invoke('file.watch', { path: picked.path, isSync: this.isDropboxDoc }).catch(() => {});
       if (this.isDropboxDoc) void this.checkConflictCopiesForActiveDoc();
@@ -2488,6 +2515,88 @@ class TeXEditorApp {
     });
   }
 
+  private previewLens?: PdfPreviewLens;
+  private previewOff?: () => void;
+  private previewTimer = 0;
+  private previewRevision = 0;
+  private previewVisible = false;
+  private previewPrepared = false;
+  private previewPending: { hash: string; key: string; frame: boolean } | null = null;
+  private readonly previewCache = new FragmentCache();
+  public verifyLivePreview = false;
+
+  private previewAllowed(): boolean {
+    return bridge.isNative && this.settings.liveTexPreview && (!this.verifyMode || this.verifyLivePreview)
+      && /\.tex$/i.test(this.currentFilePath) && !this.isCompiling && !this.focusMode
+      && !this.editor.view.composing && !this.editor.isSuggestingMode()
+      && !this.dirtyExtState && !this.activeConflictBanner && !this.externalBannerEl.classList.contains('visible');
+  }
+
+  private dismissPreview(release: boolean): void {
+    ++this.previewRevision;
+    window.clearTimeout(this.previewTimer);
+    this.previewTimer = 0;
+    this.previewPending = null;
+    this.previewVisible = false;
+    this.previewLens?.hide();
+    if (release) this.previewCache.clear();
+    if (this.previewPrepared) void bridge.invoke(release ? previewRpc.release : previewRpc.cancel).catch(() => {});
+    if (release) this.previewPrepared = false;
+  }
+
+  private async paintPreview(path: string, frame: boolean): Promise<void> {
+    const revision = this.previewRevision;
+    this.previewLens ??= new PdfPreviewLens(() => this.dismissPreview(false));
+    this.previewVisible = true;
+    const shown = await this.previewLens.show(path, frame, this.lang, this.settings.pdfPaperColor);
+    if (revision !== this.previewRevision) return;
+    if (!shown) this.previewCache.clear();
+    if (!this.previewAllowed()) this.dismissPreview(false);
+    else this.previewVisible = shown;
+  }
+
+  private scheduleLivePreview(edit?: { from: number; to: number }): void {
+    window.clearTimeout(this.previewTimer);
+    const revision = ++this.previewRevision;
+    this.previewPending = null;
+    this.previewVisible = false;
+    this.previewLens?.hide();
+    this.previewTimer = 0;
+    if (!this.previewAllowed()) return;
+    this.previewTimer = window.setTimeout(() => {
+      void this.runLivePreview(revision, edit).finally(() => {
+        if (revision === this.previewRevision) this.previewTimer = 0;
+      });
+    }, edit ? 120 : 0);
+  }
+
+  private async runLivePreview(revision: number, edit?: { from: number; to: number }): Promise<void> {
+    if (revision !== this.previewRevision || !this.previewAllowed()) return;
+    const text = this.editor.getText(), header = extractPreamble(text);
+    if (!header) { this.dismissPreview(true); return; }
+    const preambleEdit = !edit || edit.from < header.bodyStart;
+    const cursor = this.editor.view.state.selection.main.head;
+    const block = preambleEdit ? null : extractPreviewBlock(text, cursor, header);
+    if (!preambleEdit && (!block || edit.from < block.from || edit.to > block.to)) return;
+    const generation = this.docGeneration;
+    this.previewPrepared = true;
+    const prepared = await bridge.invoke<{ ok: boolean; preambleHash: string }>(previewRpc.prepare, {
+      generation, filePath: this.currentFilePath, engine: this.settings.preferredEngine, isolateCache: this.isDropboxDoc,
+      preamble: header.preamble, slides: header.slides,
+    }).catch(() => null);
+    if (!prepared?.ok || !block || generation !== this.docGeneration || revision !== this.previewRevision || !this.previewAllowed()) return;
+    const hash = prepared.preambleHash;
+    const counters = estimateCounters(text.slice(0, block.from), this.currentAuxLabels);
+    const key = JSON.stringify([hash, counters, block.source]);
+    const hit = this.previewCache.get(key);
+    if (hit) { void this.paintPreview(hit, block.kind === 'frame'); return; }
+    this.previewPending = { hash, key, frame: block.kind === 'frame' };
+    const res = await bridge.invoke<{ ok: boolean }>(previewRpc.request, {
+      generation, revision, preambleHash: hash, source: block.source, counters,
+    }).catch(() => null);
+    if (!res?.ok && revision === this.previewRevision) this.previewPending = null;
+  }
+
   private schedulePauseAutoCompile(): void {
     if (this.pauseCompileTimer) { window.clearTimeout(this.pauseCompileTimer); this.pauseCompileTimer = null; }
     if (this.settings.autoCompileMode !== 'onPause' || !this.currentFilePath || this.verifyMode) return;
@@ -2526,9 +2635,10 @@ class TeXEditorApp {
     if (flush) await this.workspaceMemory.flush();
   }
 
-  private buildCurrentPdfSyncMeta(): { isSyncDoc: boolean; localPdfPath: string; syncPdfPath: string; activeSource: 'local' | 'sync'; pendingPublish: boolean; synctexPdfPath: string; docDir: string } {
+  private buildCurrentPdfSyncMeta(): { logicalDocId: string; isSyncDoc: boolean; localPdfPath: string; syncPdfPath: string; activeSource: 'local' | 'sync'; pendingPublish: boolean; synctexPdfPath: string; docDir: string } {
     const activeSource: 'local' | 'sync' = (this.syncedPdfPath && this.currentPdfPath && this.currentPdfPath.toLowerCase() === this.syncedPdfPath.toLowerCase()) ? 'sync' : 'local';
     return {
+      logicalDocId: this.lastCompileRootPath || this.currentFilePath,
       isSyncDoc: this.isDropboxDoc,
       localPdfPath: this.localBuiltPdfPath,
       syncPdfPath: this.syncedPdfPath,
@@ -3161,6 +3271,7 @@ class TeXEditorApp {
     if (savedDual && (savedDual.pdfPage || savedDual.pdfScrollTop || savedDual.pdfScale || savedDual.pdfPaperColor)) {
       bridge.invoke('window.pdfRestoreState', {
         pdfPath: this.currentPdfPath,
+        onlyOnOpen: true,
         pdfPage: savedDual.pdfPage,
         pdfScrollTop: savedDual.pdfScrollTop,
         pdfFitMode: savedDual.pdfFitMode,
@@ -3171,6 +3282,7 @@ class TeXEditorApp {
   }
 
   private renderExternalBanner(): void {
+    if (this.dirtyExtState || this.activeConflictBanner) this.dismissPreview(true);
     const l = this.lang;
     const textEl = document.getElementById('ext-banner-text');
     const mergeBtn = document.getElementById('btn-ext-merge');
@@ -3432,6 +3544,7 @@ class TeXEditorApp {
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none';
     this.setStatus((l) => l === 'en' ? `Remote SSH (${cfg.host})…` : `远程编译 (${cfg.host})…`);
     try {
+      this.dismissPreview(true);
       const ev = await bridge.invoke<CompileDoneEvent>('tex.remoteCompile', {
         filePath: saveRes.filePath,
         host: cfg.host,
@@ -3607,7 +3720,13 @@ class TeXEditorApp {
       return null;
     }
     const res = await donePromise;
-    if (!IS_IPADOS && res.ok && res.pdfPath && openPdfAfter && this.docGeneration === saveRes.docGen && this.currentFilePath === saveRes.filePath) await this.openSeparatePdfWindow(false);
+    if (!IS_IPADOS && res.ok && res.pdfPath && this.docGeneration === saveRes.docGen && this.currentFilePath === saveRes.filePath) {
+      if (openPdfAfter && !this.isSingleWindowSplitVisible()) await this.openSeparatePdfWindow(false);
+      else if (!openPdfAfter && this.settings.windowLayoutMode !== 'single') {
+        // A generation change can bypass the existing PDF's file watcher.
+        void bridge.invoke('window.syncPdfMeta', { ...this.buildCurrentPdfSyncMeta(), reloadPath: this.currentPdfPath }).catch(() => {});
+      }
+    }
     return res;
   }
   stopCompile(): void { if (bridge.isNative) bridge.invoke('tex.stop').catch(() => {}); }
@@ -3623,6 +3742,8 @@ class TeXEditorApp {
   private handleCompileDone(ev: CompileDoneEvent): void {
     const { activeCompileGen: cGen, activeCompileBufId: cBufId, activeCompilePath: cPath, activeCompileVersion: cVer } = this;
     this.isCompiling = false; this.setCompileUi(false);
+    this.dismissPreview(true);
+    this.scheduleLivePreview();
     if (ev.cancelled) this.setCompilePhase('');
     else if (ev.ok && ev.pdfPath) this.setCompilePhase('success', 650);
     else this.setCompilePhase('error', 1400);
@@ -4190,6 +4311,10 @@ class TeXEditorApp {
           }
           const { enabledExtensions: _ext, ...restPatch } = patch;
           Object.assign(this.settings, restPatch);
+          if ('liveTexPreview' in patch || 'preferredEngine' in patch || 'pdfPaperColor' in patch) {
+            this.dismissPreview(true);
+            this.scheduleLivePreview();
+          }
           this.applySettingsToDom();
           this.syncEditorSettings();
           if (this.settings.language !== prevLang) this.applyLanguageUi();
@@ -4490,6 +4615,10 @@ class TeXEditorApp {
 
   // ---- Lazy Advanced Features ----
   private disposeAppObservers(): void {
+    this.dismissPreview(true);
+    this.previewOff?.();
+    this.previewLens?.destroy();
+    this.previewLens = undefined;
     this.focusNameObserver?.disconnect();
     this.focusNameObserver = null;
   }

@@ -4,6 +4,7 @@ import Foundation
 /// Mechanically verified by `apple/tools/verify_rpc_parity.py`.
 @MainActor
 public final class RpcDispatcher {
+    private let previews = TexPreviewCoordinator()
     private unowned let controller: TeXlineMacController
 
     public init(controller: TeXlineMacController) {
@@ -24,7 +25,7 @@ public final class RpcDispatcher {
         }
 
         #if TEXLINE_STORE
-        if req.method == "file.write" || req.method == "tex.compile" {
+        if req.method == "file.write" || req.method == "tex.compile" || req.method == TexPreviewRPC.prepare.rawValue {
             let path = p.string(req.method == "file.write" ? "path" : "filePath")
             if !path.isEmpty && !controller.projectAccess.ensureFolder(for: path) {
                 throw RpcError.runtime("请在文件菜单授权包含文稿的项目文件夹")
@@ -121,7 +122,16 @@ public final class RpcDispatcher {
             return result
 
         // MARK: - TeX Engine & SyncTeX (15)
+        case "tex.preview.prepare":
+            return await previews.prepare(p, tex: tex, emit: emitEditor)
+        case "tex.preview.request":
+            return await previews.request(p, tex: tex, emit: emitEditor)
+        case "tex.preview.cancel":
+            return await previews.cancel(release: false)
+        case "tex.preview.release":
+            return await previews.cancel(release: true)
         case "tex.compile":
+            _ = await previews.cancel(release: true)
             return await tex.compile(params: p) { event, data in
                 emitEditor(event, data)
                 if event == "compile.state" || event == "compile.phase" { emitPdf(event, data) }

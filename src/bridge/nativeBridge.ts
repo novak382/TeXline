@@ -1,5 +1,16 @@
 import { applyPlatformDomClasses, getRemoteCompanionConfig } from './platform';
 
+export const previewRpc = {
+  prepare: 'tex.preview.prepare', request: 'tex.preview.request',
+  cancel: 'tex.preview.cancel', release: 'tex.preview.release',
+  ready: 'tex.preview.ready', done: 'tex.preview.done',
+} as const;
+export interface PreviewDone {
+  revision: number; generation: number; preambleHash: string; outcome: 'ok' | 'miss';
+  pdfPath: string; previewPage: 2; readyHit: boolean;
+  workerReadyMs: number; executionMs: number; finalTailMs: number; fallbackReason?: string;
+}
+
 export interface TexTools { pdflatex: boolean; xelatex: boolean; lualatex: boolean; latexmk: boolean; synctex: boolean; }
 export interface FileStat { exists: boolean; mtimeMs?: number; size?: number; }
 export interface ProjectEntry { name: string; relPath: string; fullPath: string; isDir: boolean; depth: number; }
@@ -30,6 +41,8 @@ export interface RemoteCompileConfig {
 }
 export interface ConflictCopyEntry { name: string; path: string; mtimeMs: number; size: number; }
 export interface PdfSyncMetaPayload {
+  logicalDocId?: string;
+  reloadPath?: string;
   isSyncDoc: boolean;
   localPdfPath: string;
   syncPdfPath: string;
@@ -131,6 +144,7 @@ export interface AppSettings {
   sidebarTab: 'sections' | 'theorems' | 'files' | 'labels';
   preferredEngine: 'auto' | 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
   autoCompileMode: AutoCompileMode;
+  liveTexPreview: boolean;
   rememberWorkspaceLayout: boolean;
   autoHideOutput: boolean;
   enabledExtensions: Record<string, boolean>;
@@ -154,7 +168,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoFoldPreamble: false, completionMode: 'off',
   pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
   windowLayoutMode: 'dual', singleWindowSplitRatio: 0.50, singleWindowPdfVisible: true,
-  showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual',
+  showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual', liveTexPreview: true,
   rememberWorkspaceLayout: true, autoHideOutput: true,
   enabledExtensions: {}, customCommands: [],
   syncCustomDirs: [], syncProjectPolicies: {}, syncIncludeSynctexDefault: false,

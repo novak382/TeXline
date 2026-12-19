@@ -135,7 +135,7 @@ export function normalizePathForCompare(filePath: string): string {
   return filePath.replace(/\\/g, '/').toLowerCase();
 }
 
-export function buildPdfResourceUrl(filePath: string): string {
+export function buildPdfResourceUrl(filePath: string, preview = false): string {
   const ts = Date.now();
   const remote = getRemoteCompanionConfig();
   if (remote) {
@@ -146,7 +146,7 @@ export function buildPdfResourceUrl(filePath: string): string {
   if (IS_APPLE && typeof window !== 'undefined' && window.webkit?.messageHandlers?.texline) {
     return `texline-pdf://file?path=${encodeURIComponent(filePath)}&t=${ts}`;
   }
-  return `https://texline.pdf/file?path=${encodeURIComponent(filePath)}&t=${ts}`;
+  return `https://texline.pdf/${preview ? 'preview' : 'file'}?path=${encodeURIComponent(filePath)}&t=${ts}`;
 }
 
 export function getMaxHydratedPdfPages(platform: TeXlinePlatform = CURRENT_PLATFORM): number {

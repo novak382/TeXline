@@ -147,23 +147,26 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
   to { opacity: 1; transform: translateY(0); }
 }
 .buffer-tabs {
-  display: none; flex: 0 0 35px; height: 35px; align-items: stretch; overflow-x: auto; overflow-y: hidden;
-  background: var(--bg-chrome); border-bottom: 1px solid var(--border); padding: 0; gap: 0; scrollbar-width: none;
-  position: relative; z-index: 20;
+  display: none; flex: 0 0 34px; height: 34px; align-items: center; overflow-x: auto; overflow-y: hidden;
+  background: transparent; border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  padding: 0 8px; gap: 4px; scrollbar-width: none; position: relative; z-index: 20;
 }
 .buffer-tabs::-webkit-scrollbar { height: 0; display: none; }
 .buffer-tabs.visible { display: flex; animation: tabBarReveal 0.18s var(--ease-out); }
 .shell.focus-mode .buffer-tabs { display: none !important; }
+.shell:has(.buffer-tabs.visible) #btn-file-tree { padding: 0 6px; gap: 2px; }
+.shell:has(.buffer-tabs.visible) #btn-file-tree .title-file-name,
+.shell:has(.buffer-tabs.visible) #btn-file-tree .title-dirty { display: none; }
 .buffer-tab {
-  position: relative; flex: 0 0 auto; max-width: 214px; min-width: 96px; height: 100%; padding: 0 8px 0 13px;
-  border: none; border-right: 1px solid var(--border); border-radius: 0; background: transparent;
+  position: relative; flex: 0 0 auto; max-width: 214px; min-width: 84px; height: 26px; padding: 0 7px 0 10px;
+  border: none; border-radius: 7px; background: transparent;
   color: var(--ink-secondary); display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
-  font-size: 12px; font-weight: 450; white-space: nowrap; transition: background-color 0.12s ease, color 0.12s ease;
+  font-size: 12px; font-weight: 450; white-space: nowrap; transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
 }
-.buffer-tab:hover { background: rgba(15, 23, 42, 0.032); color: var(--ink-primary); }
+.buffer-tab:hover { background: rgba(15, 23, 42, 0.04); color: var(--ink-primary); }
 .buffer-tab.active {
-  background: var(--bg-canvas); color: var(--ink-primary); font-weight: 550;
-  box-shadow: inset 0 2px 0 var(--accent-cool), 0 1px 0 var(--bg-canvas);
+  background: var(--bg-subtle); color: var(--ink-primary); font-weight: 550;
+  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.09);
 }
 .buffer-tab-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .buffer-tab-dir { color: var(--ink-muted); font-weight: 400; margin-right: 1px; }
@@ -564,7 +567,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   background: rgba(184, 50, 39, 0.055); text-decoration: underline wavy rgba(184, 50, 39, 0.55) 1.2px;
   text-underline-offset: 3px;
 }
-#editor-host .cm-line.cm-diag-warn-line { text-decoration: underline wavy rgba(154, 96, 36, 0.45) 1.1px; text-underline-offset: 3px; }
+#editor-host .cm-line.cm-diag-warn-line { text-decoration: none; }
 .tl-diag-tooltip {
   max-width: 420px; padding: 8px 11px; border-radius: 6px; background: var(--bg-floating);
   box-shadow: var(--rim), var(--shadow-popover); font-family: var(--font-ui);
@@ -784,6 +787,10 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   flex: 1 1 auto; overflow: auto; padding: 66px 32px 86px; display: flex; flex-direction: column;
   align-items: center; gap: 28px; position: relative;
 }
+.pdf-scroll.pdf-fit-width { overflow-x: hidden; }
+.pdf-scroll::-webkit-scrollbar:horizontal { height: 5px; background: transparent; }
+.pdf-scroll::-webkit-scrollbar-thumb:horizontal { background: rgba(15, 23, 42, 0.16); border-radius: 999px; }
+:root.theme-dark .pdf-scroll::-webkit-scrollbar-thumb:horizontal { background: rgba(255, 255, 255, 0.18); }
 .pdf-scroll.grab-mode { cursor: grab; }
 .pdf-scroll.grab-mode:active { cursor: grabbing; }
 .pdf-empty { margin: auto; text-align: center; color: var(--ink-muted); font-size: 13px; }
@@ -1823,13 +1830,13 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .pf-issue-scroll { background: transparent; }
 .hunk-card { background: rgba(255, 255, 255, 0.86); border-radius: 11px; border-color: rgba(15, 23, 42, 0.07); }
 #btn-compile-main.compile-pill-btn {
-  width: 34px; height: 28px; border-radius: 14px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(246, 249, 253, 0.44) 100%); border: 0;
-  box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.14), inset 0 1.5px 1px rgba(255, 255, 255, 0.98), inset 0 -1px 1.5px rgba(15, 23, 42, 0.10), inset 0 0 0 1px rgba(15, 23, 42, 0.11);
+  width: 28px; height: 28px; border-radius: 8px;
+  background: rgba(15, 23, 42, 0.055); border: 0;
+  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.09);
 }
 #btn-compile-main.compile-pill-btn:hover {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(244, 248, 255, 0.70) 100%);
-  box-shadow: 0 3px 12px -2px rgba(15, 23, 42, 0.18), inset 0 1.5px 1px #ffffff, inset 0 -1px 1.5px rgba(15, 23, 42, 0.12), inset 0 0 0 1px rgba(15, 23, 42, 0.16);
+  background: rgba(15, 23, 42, 0.095);
+  box-shadow: inset 0 0 0 0.5px rgba(15, 23, 42, 0.14);
 }
 .toast {
   border-radius: 15px; padding: 7px 14px;
@@ -2564,17 +2571,21 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 }
 :root.theme-dark #btn-compile-main.compile-pill-btn {
-  background: linear-gradient(180deg, rgba(44, 52, 66, 0.92) 0%, rgba(28, 34, 45, 0.86) 100%);
+  background: rgba(255, 255, 255, 0.085);
   color: #eef2f8;
-  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
 }
 :root.theme-dark #btn-compile-main.compile-pill-btn:hover {
-  background: linear-gradient(180deg, rgba(56, 66, 84, 0.96) 0%, rgba(36, 43, 56, 0.90) 100%);
-  box-shadow: 0 3px 12px -2px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.13);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18);
 }
-:root.theme-dark #btn-compile-main.compile-pill-btn:active { background: #262e3d; }
+:root.theme-dark #btn-compile-main.compile-pill-btn:active { background: rgba(255, 255, 255, 0.16); }
 :root.theme-dark .tb-btn.active, :root.theme-dark #btn-sidebar.active { background: rgba(255, 255, 255, 0.11); color: var(--ink-primary); }
-:root.theme-dark .buffer-tab:hover { background: rgba(255, 255, 255, 0.045); }
+:root.theme-dark .buffer-tab:hover { background: rgba(255, 255, 255, 0.055); }
+:root.theme-dark .buffer-tab.active {
+  background: rgba(255, 255, 255, 0.085); color: var(--ink-primary);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+}
 :root.theme-dark .menu-item:hover, :root.theme-dark .project-file-item:hover, :root.theme-dark .completion-row.selected, :root.theme-dark .completion-row:hover, :root.theme-dark .palette-row.selected, :root.theme-dark .palette-row:hover {
   background: rgba(255, 255, 255, 0.085);
 }
@@ -2753,7 +2764,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .shell.single-window-mode:not(.focus-mode) #editor-host .cm-content { padding-top: 14px; }
 .shell.single-window-mode:not(.focus-mode) .editor-pane > .buffer-tabs {
   margin-top: 0;
-  background: color-mix(in srgb, var(--bg-chrome) 52%, var(--bg-canvas));
+  background: transparent;
 }
 .shell.single-window-mode:not(.focus-mode) .external-banner.visible,
 .shell.single-window-mode:not(.focus-mode) .scope-banner.visible {
@@ -2858,8 +2869,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   padding-right: 16px;
 }
 .shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window {
-  background: rgba(255, 255, 255, 0.78); color: var(--ink-primary);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+  background: rgba(37, 99, 235, 0.09); color: var(--accent-cool); border-radius: 8px;
+  box-shadow: inset 0 0 0 0.5px rgba(37, 99, 235, 0.16);
 }
 .shell.single-window-mode.single-pdf-open .side-drawer {
   top: 44px; right: 10px; bottom: 30px; width: clamp(360px, 44vw, 460px); border-radius: 14px;
@@ -2992,8 +3003,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   background: rgba(255, 255, 255, 0.09);
 }
 :root.theme-dark .shell.single-window-mode.single-pdf-open:not(.focus-mode) #btn-pdf-window {
-  background: rgba(255, 255, 255, 0.11); color: var(--ink-primary);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  background: rgba(96, 165, 250, 0.14); color: #93c5fd; border-radius: 8px;
+  box-shadow: inset 0 0 0 0.5px rgba(147, 197, 253, 0.18);
 }
 :root.theme-dark .split-resizer::after { background: rgba(255, 255, 255, 0.24); }
 :root.theme-dark .emb-empty-sheet-card {
@@ -3984,6 +3995,25 @@ body.focus-mode #editor-host .cm-lintRange-info {
 :root.theme-dark.palette-nord-frost .pdf-zoom-hud { background: rgba(33, 40, 54, 0.93); }
 :root.theme-dark.palette-slate-ink .pdf-zoom-hud { background: rgba(26, 32, 45, 0.93); }
 :root.theme-dark.palette-forest-night .pdf-zoom-hud { background: rgba(23, 32, 29, 0.93); }
+/* Suppress redundant floating zoom capsule when bottom dock already displays live zoom % */
+.emb-pdf-stage:has(.emb-pdf-dock:not(.emb-dock-hidden)) .pdf-zoom-hud,
+.pdf-window-body:has(.pdf-float-dock:not(.hidden)) .pdf-zoom-hud {
+  display: none !important;
+}
+.pdf-dock-zoom {
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+.pdf-dock-zoom.is-zoom-active {
+  color: var(--accent-cool);
+  background: color-mix(in srgb, var(--accent-cool) 11%, transparent);
+  border-radius: 999px;
+}
+:root.theme-dark .pdf-dock-zoom.is-zoom-active,
+.pdf-window-body.tint-night .pdf-dock-zoom.is-zoom-active,
+.emb-pdf-stage.pdf-night-mode .pdf-dock-zoom.is-zoom-active {
+  color: #93c5fd;
+  background: rgba(96, 165, 250, 0.16);
+}
 
 /* === WAVE 3 MICRO-UI: HOVER PEEK AUX BADGE, POINT-TO-CITE SNIPPETS, REVIEW HUNK NAV, GIT PICKER & POWER TOOLS === */
 
@@ -4413,7 +4443,26 @@ body.focus-mode #editor-host .cm-lintRange-info {
 .shell.reduce-motion .pdf-zoom-hud {
   transform: translateX(-50%) !important;
 }
+/* Real TeX fragment on the selected PDF paper, independent of the chrome theme. */
+.tex-preview-lens {
+  position: fixed; z-index: 75; inset: auto 24px 46px auto;
+  width: max-content; min-width: 116px; max-width: min(640px, calc(100vw - 48px));
+  background: #fff; color: #555b63; border-radius: 7px; overflow: hidden;
+  box-shadow: var(--pdf-paper-shadow, 0 6px 26px #11182720, 0 0 0 1px #11182710);
+}
+.tex-preview-lens[hidden], body:has(.shell.focus-mode) .tex-preview-lens { display: none; }
+.tex-preview-lens header { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 16px; font-size: 12px; }
+.tex-preview-lens button { background: transparent; border: 0; color: inherit; font: 18px/26px sans-serif; width: 26px; padding: 0; cursor: pointer; }
+.tex-preview-lens canvas { display: block; margin: auto; max-width: 100%; max-height: 48vh; height: auto; object-fit: contain; mix-blend-mode: multiply; }
+.tex-preview-lens[data-paper="warm"] { background: #fcf8ee; color: #675c50; }
+.tex-preview-lens[data-paper="cool"] { background: #eef1f5; }
+.tex-preview-lens[data-paper="sage"] { background: #e2f0e2; }
+.tex-preview-lens[data-paper="night"] { background: #161a23; color: #c6cbd5; }
+.tex-preview-lens[data-paper="night"] canvas { filter: invert(0.89) hue-rotate(180deg) contrast(0.96); mix-blend-mode: lighten; }
+.reduce-motion .tex-preview-lens, .reduce-motion .tex-preview-lens * { transition: none; animation: none; }
+
 @media (prefers-reduced-motion: reduce) {
+  .tex-preview-lens, .tex-preview-lens * { transition: none; animation: none; }
   :root[data-compile-phase="pass1"] .shell:not(.focus-mode) > .chrome-top::after,
   :root[data-compile-phase="bib"] .shell:not(.focus-mode) > .chrome-top::after,
   :root[data-compile-phase="pass2"] .shell:not(.focus-mode) > .chrome-top::after,

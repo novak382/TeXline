@@ -16,7 +16,7 @@ const TAB_RESET_KEYS: Partial<Record<SettingsTabId, (keyof AppSettings)[]>> = {
   writing: ['editorFontFamily', 'editorFontSize', 'editorLineHeight', 'showLineNumbers', 'wordWrap', 'autoIndent', 'indentWidth', 'autoFoldPreamble', 'highlightCurrentLine', 'focusShowLineNumbers', 'focusPaperWarm', 'spotlightEnabled', 'typewriterMode', 'autoWrapBrackets', 'liveMathMode', 'mathPreviewEnabled', 'completionMode'],
   extensions: ['darkTheme', 'mathPreviewEnabled', 'contextChipsEnabled', 'editorHoverPeekEnabled', 'pdfHoverPreviewEnabled', 'autoDetectSlides', 'texlabEnabled', 'showStatusReview', 'showStatusAi', 'enabledExtensions'],
   pdf: ['pdfPaperColor', 'pdfFitMode'],
-  compile: ['preferredEngine', 'autoCompileMode', 'autoHideOutput'],
+  compile: ['preferredEngine', 'autoCompileMode', 'liveTexPreview', 'autoHideOutput'],
 };
 const FONT_VARS: Record<EditorFontStyle, string> = {
   'editorial-sans': 'var(--font-editorial-sans)', 'editorial-serif': 'var(--font-editorial-serif)',
@@ -388,6 +388,7 @@ export class SettingsModalController {
       selectRow(compSec.card, 'auto compile 自动编译 保存 停顿 manual onSave onPause', tr(l, 'setAutoCompileMode'), 236, this.draft.autoCompileMode || 'manual',
         [['manual', tr(l, 'setAutoCompManual')], ['onSave', tr(l, 'setAutoCompSave')], ['onPause', tr(l, 'setAutoCompPause')]],
         (v) => (this.draft.autoCompileMode = v as AppSettings['autoCompileMode']));
+      toggle(compSec.card, tr(l, 'liveTexPreview'), this.draft.liveTexPreview, (v) => (this.draft.liveTexPreview = v));
       toggle(compSec.card, tr(l, 'setAutoHideLog'), this.draft.autoHideOutput, (v) => (this.draft.autoHideOutput = v));
       compSec.commit();
     }

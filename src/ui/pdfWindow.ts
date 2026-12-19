@@ -158,8 +158,9 @@ export class PdfWindowApp {
         await this.loadPdf(ev.pdfPath, ev.title);
       }
     });
-    bridge.on('pdf.restoreState', async (st: PdfSavedReadingState & { pdfPath?: string }) => {
-      if (!st) return;
+    bridge.on('pdf.restoreState', async (st: PdfSavedReadingState & { pdfPath?: string; onlyOnOpen?: boolean }) => {
+      if (!st || (st.onlyOnOpen && this.loadedPdfPath && st.pdfPath &&
+          this.viewer.isSameDocument(st.pdfPath, this.syncMeta?.logicalDocId))) return;
       if (!this.loadedPdfPath || this.viewer.getNumPages() === 0 || (st.pdfPath && st.pdfPath.toLowerCase() !== this.loadedPdfPath.toLowerCase())) {
         this.pendingRestoreState = st;
         return;
@@ -181,6 +182,12 @@ export class PdfWindowApp {
       if (!meta) return;
       // Only accept metadata matching the currently displayed PDF so switching editor tabs cannot hijack viewer actions
       const curLow = this.currentPdfPath.toLowerCase();
+      if (meta.reloadPath && meta.logicalDocId && curLow && meta.reloadPath.toLowerCase() !== curLow &&
+          this.viewer.isSameDocument(meta.reloadPath, meta.logicalDocId)) {
+        this.syncMeta = meta;
+        void this.loadPdf(meta.reloadPath);
+        return;
+      }
       const matchesCur = !curLow || !meta.isSyncDoc
         || (meta.localPdfPath && meta.localPdfPath.toLowerCase() === curLow)
         || (meta.syncPdfPath && meta.syncPdfPath.toLowerCase() === curLow);
@@ -1035,7 +1042,8 @@ export class PdfWindowApp {
 
   private async loadPdf(path: string, title?: string): Promise<void> {
     const seq = ++this.loadSeq;
-    const isPathChange = !this.loadedPdfPath || this.loadedPdfPath.toLowerCase() !== path.toLowerCase();
+    const logicalDocId = this.syncMeta?.logicalDocId;
+    const isPathChange = !this.loadedPdfPath || !path || !this.viewer.isSameDocument(path, logicalDocId);
     if (isPathChange) {
       this.annManager?.closeComposerPopover(true);
       this.hideSelectionPill();
@@ -1064,7 +1072,7 @@ export class PdfWindowApp {
     const base = title || path.split(/[\\/]/).pop() || 'PDF';
     this.titleNameEl.textContent = base;
     bridge.invoke('window.setTitle', { title: `${base} — TeXline` }).catch(() => {});
-    const ok = await this.viewer.loadPdf(path);
+    const ok = await this.viewer.loadPdf(path, { logicalDocId });
     if (seq !== this.loadSeq) return;
     if (!ok) {
       if (isPathChange) { this.currentPdfPath = ''; this.loadedPdfPath = ''; this.displayedPdfPath = ''; }

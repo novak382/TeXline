@@ -1,0 +1,281 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import ts from 'typescript';
+
+const read = file => fs.readFileSync(file, 'utf8');
+// Compile in memory to avoid requiring esbuild's service pipe in restricted Windows sessions.
+function load(file, deps = {}) {
+  const { outputText } = ts.transpileModule(read(file), { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  } });
+  const exports = {};
+  Function('exports', 'require', outputText.replaceAll('import.meta.url', JSON.stringify(import.meta.url)))(exports, name => {
+    assert.ok(Object.hasOwn(deps, name), 'Missing test dependency ' + name);
+    return deps[name];
+  });
+  return exports;
+}
+
+const { extractPreviewBlock, extractPreamble, estimateCounters, FragmentCache } = load('src/features/preview/liveTexPreview.ts');
+const { computeInkedCropBounds: crop } = load('src/pdf/pdfPreviewLens.ts', { '../ui/i18n': {} });
+const tex = String.raw;
+const pre = tex`% \begin{document}
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\numberwithin{equation}{section}
+\begin{document}
+`;
+const parse = (body, header = pre) => {
+  const text = header + body + '\n\\end{document}';
+  const pos = text.indexOf('|');
+  assert.ok(pos >= 0);
+  return extractPreviewBlock(text.replace('|', ''), pos);
+};
+const header = extractPreamble(pre);
+assert.equal(header.bodyStart, pre.lastIndexOf('\n'));
+assert.equal(header.preamble, pre.slice(pre.indexOf('\\documentclass'), pre.lastIndexOf('\\begin')).trim());
+assert.equal(extractPreamble('%\\documentclass{article}\n\\begin{document}'), null);
+assert.equal(extractPreviewBlock(pre, 5), null);
+assert.equal(extractPreamble(tex`\documentclass{article}\catcode` + 'x' + tex`\begin{document}`)?.slides, false);
+for (const base of ['equation', 'align', 'gather', 'multline', 'flalign', 'alignat']) {
+  for (const name of [base, base + '*']) {
+    const body = '\\begin{' + name + '}' + (base === 'alignat' ? '{2}' : '') + '[a,|b]\\end{' + name + '}';
+    assert.equal(parse(body)?.kind, 'math', body);
+    assert.equal(parse(body)?.source, body.replace('|', ''));
+  }
+}
+for (const name of ['theorem', 'lemma', 'proposition', 'corollary', 'definition', 'remark', 'proof', 'example']) {
+  const body = '\\begin{' + name + '}[Title]Claim \\[x|\\]\\end{' + name + '}';
+  assert.equal(parse(body)?.kind, 'theorem', name);
+}
+assert.equal(parse(tex`\[a|+b\]`)?.kind, 'math');
+assert.equal(parse(tex`$$x|$$`)?.kind, 'math');
+assert.equal(parse(tex`\begin{equation}50\%|x\end{equation}`)?.kind, 'math');
+assert.equal(parse(tex`\begin{tikzpicture}[scale=2]\draw (0,0)--(1,|2);\end{tikzpicture}`)?.kind, 'tikz');
+const frame = tex`\begin{frame}<1-3>[fragile]{Topic}
+\only<2>{\[x|+y\]}
+\end{frame}`;
+const slides = pre.replace('{article}', '{beamer}');
+assert.equal(extractPreamble(slides).slides, true);
+assert.equal(parse(frame, slides)?.source, frame.replace('|', ''));
+assert.equal(parse(frame, slides)?.kind, 'frame');
+for (const body of [
+  tex`\begin{alignat}{2}|\end{alignat}`,
+  tex`\begin{alignat*}{2}\label{e}| % empty
+  \end{alignat*}`,
+  tex`\begin{equation}|\label{eq:x}\end{equation}`,
+  tex`\begin{equation}| % only comments
+  \end{equation}`,
+  tex`\begin{align}x|`, tex`\begin{lemma}\begin{proof}x|\end{lemma}\end{proof}`,
+  tex`\begin{equation}x|\end{align}`, tex`\begin{equation}{x|\end{equation}`,
+  tex`\begin{verbatim}\[x|\]\end{verbatim}`, tex`\begin{minted}{tex}$$x|$$\end{minted}`,
+  tex`\begin{lstlisting}\[x|\]\end{lstlisting}`, tex`\verb+\[x|\]+`,
+  tex`\begin{tikzpicture}[remember picture]\draw |x;\end{tikzpicture}`,
+  tex`\begin{tikzpicture}[overlay]\draw |x;\end{tikzpicture}`,
+  tex`\begin{frame}[fragile]|\end{frame}`, tex`\begin{proof}[Proof]|\end{proof}`,
+  tex`\catcode32=12 \[|x\]`, tex`\begin{equation}x% |oops
+  \end{equation}`,
+  tex`% $$x|$$`, tex`\begin{equation}x| %\end{equation}`, tex`\[|\]`, tex`$$ | $$`,
+]) assert.equal(parse(body), null, body);
+assert.equal(extractPreamble(pre.replace('{amsmath}', '{amsmath}\\catcode32=12 ')), null);
+assert.equal(parse(tex`% \begin{align} fake
+\[x|\]`)?.kind, 'math');
+const prefix = pre + tex`\section{A}\subsection{A1}
+\begin{lemma}One\end{lemma}\begin{theorem}Two\end{theorem}
+\begin{equation}x\end{equation}
+\begin{align}a\\b\notag\\c\end{align}
+\begin{equation*}x\end{equation*}
+% \section{comment}
+\begin{frame}Text\end{frame}`;
+assert.deepEqual(estimateCounters(prefix), { section: 1, subsection: 1, subsubsection: 0, equation: 3, theorem: 2, framenumber: 1 });
+assert.equal(estimateCounters(prefix + tex`\section{B}`).equation, 0);
+assert.equal(estimateCounters(prefix + tex`\section{B}`).theorem, 0);
+assert.equal(estimateCounters(prefix + tex`\setcounter{equation}{17}\addtocounter{equation}{-2}`).equation, 15);
+assert.equal(estimateCounters(pre + tex`\begin{equation}\label{x}z\end{equation}`,
+  new Map([['x', { numberText: '2.11', hyperAnchor: 'equation.2.11' }]])).equation, 11);
+const cache = new FragmentCache();
+for (let i = 0; i < 32; i++) cache.set(String(i), i + '.pdf');
+assert.equal(cache.get('0'), '0.pdf');
+cache.set('32', '32.pdf');
+assert.equal(cache.size, 32);
+assert.equal(cache.get('1'), undefined);
+assert.ok(cache.get('0'));
+cache.clear();
+assert.equal(cache.size, 0);
+const rgba = new Uint8ClampedArray(100 * 80 * 4).fill(255);
+const dot = (x, y, ...color) => rgba.set(color, (y * 100 + x) * 4);
+dot(1, 1, 0, 0, 0, 0);
+dot(0, 1, 251, 251, 251, 255);
+assert.equal(crop(rgba, 100, 80), null);
+assert.equal(crop(rgba, 100, 80, { beamer: true }), null);
+dot(20, 30, 0, 0, 0, 255);
+dot(67, 42, 250, 0, 255, 255);
+assert.deepEqual(crop(rgba, 100, 80), { x: 2, y: 12, width: 84, height: 49 });
+assert.deepEqual(crop(rgba, 100, 80, { beamer: true }), { x: 0, y: 0, width: 100, height: 80 });
+dot(99, 79, 1, 2, 3, 255);
+assert.deepEqual(crop(rgba, 100, 80, { padding: 3 }), { x: 17, y: 27, width: 83, height: 53 });
+assert.equal(crop(rgba, 101, 80), null);
+console.log('PASS blocks, exclusions, prefix/aux counters, LRU, RGBA crop');
+
+async function testReload() {
+  const optical = load('src/pdf/pdfOpticalStage.ts', { './opticalDiffWorker': {} });
+  const pdfjs = { GlobalWorkerOptions: {} };
+  const { PdfViewerController } = load('src/pdf/pdfViewer.ts', {
+    'pdfjs-dist': pdfjs, 'pdfjs-dist/build/pdf.worker.min.mjs?url': {}, './pdfLinkPreview': {},
+    './pdfOpticalStage': optical, '../bridge/platform': { getMaxHydratedPdfPages: () => 12, buildPdfResourceUrl: f => f },
+  });
+  globalThis.window = { location: { href: 'https://texline.app/' }, devicePixelRatio: 1 };
+  globalThis.document = { createElement: () => ({ appendChild() {}, getContext: () => ({ drawImage() {} }), remove() {} }) };
+  const stage = new optical.PdfOpticalStage();
+  const node = n => ({
+    wrap: { offsetTop: (n - 1) * 820, replaceChild() {} }, scale: 1, pageNum: n,
+    canvas: { ownerDocument: document, width: 600, height: 800, getBoundingClientRect: () => ({}), style: {} },
+  });
+  const viewer = Object.create(PdfViewerController.prototype);
+  let swaps = 0, replaced = 0, opt = 0;
+  stage.onPageReloaded = (_meta, _canvas, reveal) => { if (reveal) opt++; };
+  Object.assign(viewer, {
+    scrollEl: { scrollTop: 930, clientHeight: 500, replaceChildren() { swaps++; } },
+    currentPath: '/000041/main.pdf', logicalDocId: '/src/main.tex', pages: [node(1), node(2), node(3)],
+    callbacks: {}, loadToken: 0, renderToken: 0, pageUseSeq: 0, pageCache: new Map(), opticalStage: stage,
+    cancelPendingZoomGesture() {}, cancelLoupe() {}, linkPopover: { hideNow() {} }, cancelAllTextLayers() {},
+    scheduleHydrateWindow() {}, async attachInteractiveLayers() {}, reportCurrentPage() {},
+    computeScale: () => 1, createPageNode: node,
+  });
+  assert.equal(viewer.isSameDocument('/000042/main.pdf', '/other/main.tex'), false);
+  let count = 4;
+  pdfjs.getDocument = opts => {
+    assert.equal(opts.useSystemFonts, false); assert.equal(opts.disableFontFace, false);
+    assert.equal(opts.cMapPacked, true); assert.equal(opts.isEvalSupported, false);
+    return { promise: Promise.resolve({
+      numPages: count, getPage: async () => ({ getViewport: () => ({ width: 600, height: 800 }) }),
+      async destroy() { replaced++; },
+    }) };
+  };
+  for (const [next, pages] of [['/000042/main.pdf', 4], ['/000043/main.pdf', 2]]) {
+    count = pages;
+    const previous = viewer.pages;
+    const before = swaps;
+    let release;
+    const gate = new Promise(r => { release = r; });
+    viewer.renderPageToOffscreen = () => gate;
+    const result = viewer.load(next, { logicalDocId: '/src/main.tex' });
+    await new Promise(r => setImmediate(r));
+    assert.equal(viewer.pages, previous);
+    assert.equal(swaps, before);
+    assert.equal(previous[1].canvas.width, 600);
+    release(node(1).canvas);
+    assert.equal(await result, true);
+    assert.equal(swaps, before + 1);
+    assert.equal(viewer.pages.length, pages);
+    assert.equal(viewer.scrollEl.scrollTop, 930);
+    assert.equal(viewer.pages[1].hydrated, true);
+    assert.equal(stage.getBuildDelta().hasPrevBuild, true);
+  }
+  assert.equal(replaced, 1);
+  assert.ok(opt >= 2);
+  console.log('PASS logical ID, insertion/deletion staging, scroll anchor, optical snapshots');
+}
+await testReload();
+
+for (const file of ['src/main.ts', 'src/editor/latexEditor.ts', 'src/ui/i18n.ts', 'src/ui/settingsModal.ts',
+  'src/ui/pdfWindow.ts', 'src/ui/embeddedPdfPane.ts', 'src/verifySuite.ts', 'src/bridge/nativeBridge.ts',
+  'src/bridge/platform.ts', 'src/pdf/pdfViewer.ts', 'src/pdf/pdfOpticalStage.ts', 'src/pdf/pdfPreviewLens.ts',
+  'src/features/preview/liveTexPreview.ts', 'src/styles/theme.css', 'apple/macOS/TexEngineService.swift',
+  'apple/Shared/RpcProtocol.swift', 'apple/macOS/RpcDispatcher.swift', 'apple/companion/server.mjs',
+  'native/src/tex_engine.cpp', 'native/src/tex_engine.h', 'native/src/main.cpp', 'tools/v22_live_test.py', 'tools/test_v22_preview.mjs']) {
+  assert.doesNotMatch(read(file), /\u3002|[.]kbd-cap/, file);
+}
+assert.equal((read('src/styles/theme.css').match(/(?:-webkit-)?backdrop-filter\s*:/g) || []).length, 17);
+const main = read('src/main.ts');
+assert.doesNotMatch(main.slice(main.indexOf('private scheduleLivePreview'), main.indexOf('private schedulePauseAutoCompile')),
+  /saveCurrentFile|file\.write|handleCompileDone/);
+console.log('PASS preview redlines and source isolation');
+
+// Exercise the actual editor scheduling methods without booting a WebView or a project.
+async function testScheduler() {
+  const methods = main.slice(main.indexOf('  private previewLens?'), main.indexOf('  private schedulePauseAutoCompile'));
+  assert.ok(methods.includes('runLivePreview'));
+  const ctor = ts.transpileModule('class App {\n' + methods + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const calls = [], timers = new Map();
+  let serial = 0, suggesting = false, suspend;
+  const mock = {
+    isNative: true,
+    async invoke(name, payload) {
+      calls.push({ name, payload });
+      if (suspend) await suspend;
+      return { ok: true, preambleHash: 'sha' };
+    },
+  };
+  const rpc = { prepare: 'prepare', request: 'request', cancel: 'cancel', release: 'release' };
+  const App = Function('window', 'bridge', 'previewRpc', 'FragmentCache', 'extractPreamble', 'extractPreviewBlock',
+    'estimateCounters', ctor + '\nreturn App;')({
+    setTimeout(fn, ms) { timers.set(++serial, { fn, ms }); return serial; },
+    clearTimeout(id) { timers.delete(id); },
+  }, mock, rpc, FragmentCache, extractPreamble, extractPreviewBlock, estimateCounters);
+  const text = pre + '\\[u+v\\]\n\\end{document}';
+  const from = text.indexOf('u+v'), edit = { from, to: from + 1 };
+  const view = { composing: false, state: { selection: { main: { head: from + 1 } } } };
+  const app = Object.assign(new App(), {
+    currentFilePath: 'paper.tex', docGeneration: 5, settings: { liveTexPreview: true, preferredEngine: 'auto' },
+    editor: { view, isSuggestingMode: () => suggesting, getText: () => text },
+    externalBannerEl: { classList: { contains: () => false } },
+  });
+  const fire = async ms => {
+    assert.equal(timers.size, 1);
+    const entry = timers.get(serial);
+    assert.equal(entry.ms, ms);
+    timers.clear(); entry.fn();
+    await new Promise(r => setImmediate(r));
+  };
+  app.scheduleLivePreview();
+  await fire(0);
+  assert.deepEqual(calls.map(c => c.name), ['prepare']);
+  app.scheduleLivePreview({ from: 0, to: 2 });
+  await fire(120);
+  assert.equal(calls.at(-1).name, 'prepare');
+  for (const key of ['focusMode', 'isCompiling', 'dirtyExtState', 'activeConflictBanner']) {
+    app[key] = true; app.scheduleLivePreview(edit); app[key] = false;
+    assert.equal(timers.size, 0, key);
+  }
+  view.composing = true; app.scheduleLivePreview(edit); view.composing = false;
+  assert.equal(timers.size, 0);
+  suggesting = true; app.scheduleLivePreview(edit); suggesting = false;
+  assert.equal(timers.size, 0);
+  app.settings.liveTexPreview = false; app.scheduleLivePreview(edit); app.settings.liveTexPreview = true;
+  assert.equal(timers.size, 0);
+  for (let i = 0; i < 8; i++) app.scheduleLivePreview(edit);
+  await fire(120);
+  assert.equal(calls.filter(c => c.name === 'request').length, 1);
+  assert.equal(calls.at(-1).payload.source, '\\[u+v\\]');
+  assert.equal(calls.at(-1).payload.generation, 5);
+  let resume;
+  suspend = new Promise(r => { resume = r; });
+  app.scheduleLivePreview(edit);
+  await fire(120);
+  app.dismissPreview(true);
+  resume();
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.at(-1).name, 'release');
+  assert.equal(app.previewPending, null);
+  assert.equal(calls.filter(c => c.name === 'request').length, 1);
+  console.log('PASS scheduler debounce, guards, release during prepare');
+}
+await testScheduler();
+
+const scratch = path.resolve('.tmp-v22');
+const created = !fs.existsSync(scratch);
+fs.mkdirSync(scratch, { recursive: true });
+try {
+  const run = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-B', '-u', 'tools/v22_live_test.py'],
+    { stdio: 'inherit', windowsHide: true, env: { ...process.env, TMP: scratch, TEMP: scratch, TMPDIR: scratch } });
+  assert.equal(run.status, 0, String(run.error || 'live engine tests failed'));
+} finally {
+  if (created && !fs.readdirSync(scratch).length) fs.rmdirSync(scratch);
+}

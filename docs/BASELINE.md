@@ -1,5 +1,11 @@
 # 最近版本与验证基线
 
+## 2026-12-20 · Windows / 跨端 2.1.0 正式发布版（含亚秒真 TeX 局部预览与视觉精修，已安装并打包）
+
+- **亚秒真 TeX 局部预览引擎与底座升级**：基于 `d74ea10` 落地预出第 1 页的一次性预热原生 TeX 进程池（Win32 C++20 `PreviewManager` + macOS `TexPreviewCoordinator` + 102/102 RPC 对齐）、独立 `tex.preview.*` 未保存预览通道、PDF.js 逻辑文档 ID 与增删页离屏两阶段无闪白重载、自动紧裁切真 PDF 局部预览纸片，以及 macOS 文献签名去重与自动引擎检测修正。本机 TeX Live 2023 协议实测 `pdflatex` 文章 `80.6 ms`、Beamer `52.7 ms`、中文 `lualatex` `235.7 ms`（Job 零残留）；隔离隐藏桌面 `V22_PREVIEW_MODE` 5/5 通过（WebView2 端到端实测 `finalTailMs = 74.5 ms`，原稿未改动）。
+- **顶栏、缩放与视觉噪音精修**：多标签打开时收起顶栏重复文件名并改用柔和胶囊标签、统一顶栏右侧三键扁平视觉层级、以底部浮条内联数字高亮取代重复悬浮缩放胶囊、去除整行铺满的诊断警告波浪线并消除适应宽度及未超宽缩放下的多余水平滚动条。`lint_redlines_v21.mjs` 保持 `PASS=14 / WARN=0 / FAIL=0`，`V21_VISUAL_MODE` 15/15、`V22_PREVIEW_MODE` 5/5 与 `test_website_v21.mjs` 全通过。
+- **安装与发布产物**：`release/TeXline-v2.exe` 为 `5,969,123` 字节（SHA-256 `667C3137288B5C815DBBA461FA00C3BB340B1DEB2561D08131EDE3B988754EC0`，343 份 `dist/`），已原子安装至 `D:\TeXworks-Research\`（回退备份 `validation\v210-final-20261220-032244\installed-before`）；NSIS 3.11 打包 `TeXline-2.1.0-Setup-x64.exe`（`48,714,977` 字节，SHA-256 `EEF367B00A3B9479A77AB7CCA7EE69B9C9DD28772B336F12B4EA01D461B42896`）。
+
 ## 2026-12-20 · Windows / 跨端 2.1.0 正式版（Wave 1–4 全栈本地集成，已原子安装）
 
 - [发布说明](V2.1_RELEASE_NOTES.md) · 基于 `a8fb739` 在本地分支 `v2.1-integration` 依次完成 Wave 1（`226d13d`）、Wave 2（`1d254d2`）、Wave 3（`ebfb6f1`，11 路合并 `ac2f960`）与 Wave 4 全部 6 条收官分支无冲突合并：`work-editor-craft`（`d0b96f8`）、`work-aesthetics`（`7d7273d`）、`work-workflow-ux`（`a9bfacd`）、`work-power-tools`（`f4d484b`）、`work-format-craft`（`7c9cfad`）、`work-qa-lab`（`96cbfc0`）。全程坚守独立源码窗与独立 PDF 窗架构、零轮询文件监听、100% 原始 TeX PDF 渲染（`useSystemFonts: false`、纯白默认纸面、无画布染色）及全应用 UI 零中文句号红线。
