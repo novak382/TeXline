@@ -252,12 +252,12 @@ export class PdfViewerController {
     window.addEventListener('mouseup', this.onWinMouseUp);
 
     this.ro = new ResizeObserver(() => {
-      if (this.destroyed || this.fitMode === 'actual' || !this.doc) return;
+      if (this.destroyed || this.fitMode === 'actual' || this.zoomGesture || !this.doc) return;
       if (this.scrollEl.clientWidth < 120 || this.scrollEl.clientHeight < 120) return;
-      if (this.resizeTimer) window.clearTimeout(this.resizeTimer);
+      if (this.resizeTimer !== null) window.clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
-        if (!this.destroyed && this.scrollEl.clientWidth >= 120) {
-          this.cancelPendingZoomGesture(true);
+        this.resizeTimer = null;
+        if (!this.destroyed && this.fitMode !== 'actual' && !this.zoomGesture && this.scrollEl.clientWidth >= 120) {
           void this.renderAllPages(true, false);
         }
       }, 130);
@@ -365,6 +365,10 @@ export class PdfViewerController {
     if (!g) {
       const initialNext = clampPdfZoomScale(this.activeScale * factor);
       if (Math.abs(initialNext - this.activeScale) < 1e-4) return;
+      if (this.resizeTimer !== null) {
+        window.clearTimeout(this.resizeTimer);
+        this.resizeTimer = null;
+      }
       const stageRect = this.zoomStageEl.getBoundingClientRect();
       const stageOffsetX = (stageRect.left - scrollRect.left) + this.scrollEl.scrollLeft;
       const stageOffsetY = (stageRect.top - scrollRect.top) + this.scrollEl.scrollTop;
@@ -587,8 +591,8 @@ export class PdfViewerController {
     }
     return { totalPages: this.pages.length, hydratedPages, maxHydratedCap: PdfViewerController.MAX_HYDRATED_PAGES, activeCanvases };
   }
-  async setFitMode(mode: PdfFitMode): Promise<void> { this.cancelPendingZoomGesture(true); this.fitMode = mode; if (mode === 'actual') this.manualScale = 1.0; if (this.doc) await this.renderAllPages(true, false); }
-  async setZoom(scale: number, anchor?: ZoomAnchorPoint): Promise<void> { this.cancelPendingZoomGesture(true); this.fitMode = 'actual'; this.manualScale = clampPdfZoomScale(scale); if (this.doc) await this.renderAllPages(true, false, false, anchor); }
+  async setFitMode(mode: PdfFitMode): Promise<void> { this.cancelPendingZoomGesture(true); if (mode === 'actual' && this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = mode; if (mode === 'actual') this.manualScale = 1.0; if (this.doc) await this.renderAllPages(true, false); }
+  async setZoom(scale: number, anchor?: ZoomAnchorPoint): Promise<void> { this.cancelPendingZoomGesture(true); if (this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = 'actual'; this.manualScale = clampPdfZoomScale(scale); if (this.doc) await this.renderAllPages(true, false, false, anchor); }
   zoomIn(): void { void this.setZoom(this.activeScale * 1.15); }
   zoomOut(): void { void this.setZoom(this.activeScale / 1.15); }
 

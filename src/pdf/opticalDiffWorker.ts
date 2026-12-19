@@ -174,10 +174,9 @@ export function processOpticalOnionRequest(
     };
   }
 
-  paintOnion(before, after, after, {
-    nightMode: req.nightMode,
-    lumaThreshold: req.lumaThreshold,
-  });
+  const onionOpts: OnionOptions = { nightMode: req.nightMode };
+  if (req.lumaThreshold !== undefined) onionOpts.lumaThreshold = req.lumaThreshold;
+  paintOnion(before, after, after, onionOpts);
 
   return {
     response: {

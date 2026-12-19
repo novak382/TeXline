@@ -366,13 +366,15 @@ function createFakeEnvironment() {
   };
   doc.defaultView = win;
 
+  const resizeObservers = [];
   class FakeResizeObserver {
-    constructor(cb) { this.cb = cb; this.disconnected = false; }
+    constructor(cb) { this.cb = cb; this.disconnected = false; resizeObservers.push(this); }
     observe() {}
     disconnect() { this.disconnected = true; }
+    trigger() { if (!this.disconnected) this.cb([], this); }
   }
 
-  return { win, doc, FakeResizeObserver };
+  return { win, doc, FakeResizeObserver, resizeObservers };
 }
 
 function makeTestRgbaPair(width, height) {
@@ -712,7 +714,7 @@ async function testZoomMath(viewerMod) {
 // Test 3: End-to-End PdfViewerController Zoom Lifecycle + rAF Scroll Coalescing
 // ---------------------------------------------------------------------------
 async function testPdfViewerLifecycle() {
-  const { win, doc, FakeResizeObserver } = createFakeEnvironment();
+  const { win, doc, FakeResizeObserver, resizeObservers } = createFakeEnvironment();
   globalThis.window = win;
   globalThis.document = doc;
   globalThis.ResizeObserver = FakeResizeObserver;
@@ -858,6 +860,45 @@ async function testPdfViewerLifecycle() {
   win._flushRaf();
   assert.equal(statusLog.length, 1, '15 scroll events in 1 frame must coalesce to 1 reportCurrentPage');
   assert.equal(overlaySyncCount, 1, '15 scroll events in 1 frame must coalesce to 1 syncActiveOverlays');
+
+  // 3b-0. Regression: ResizeObserver firing in fitWidth mode during Stage 1 (scrollbar appearance)
+  // and an earlier armed resizeTimer must NEVER cancel Stage 1 or revert Stage 2 commit!
+  await viewer.setFitMode('fitWidth');
+  layoutGeometry();
+  assert.equal(viewer.getFitMode(), 'fitWidth');
+  const fitScaleBefore = viewer.getActiveScale();
+  const activeRo = resizeObservers.at(-1);
+  assert.ok(activeRo, 'PdfViewerController must construct a ResizeObserver');
+
+  // Case (i): Pre-existing resizeTimer armed right before Ctrl+wheel starts
+  activeRo.trigger();
+  assert.equal(win._pendingTimerCount(), 1, 'ResizeObserver should arm 130ms resizeTimer while idle in fitWidth');
+
+  scrollEl.dispatchEvent({
+    type: 'wheel', ctrlKey: true, deltaY: -120, deltaMode: 0,
+    clientX: 400, clientY: 250, preventDefault() {},
+  });
+  assert.equal(stageEl.classList.contains('is-zooming'), true, 'Ctrl+wheel in fitWidth must enter Stage 1');
+  assert.equal(win._pendingTimerCount(), 1, 'Starting zoom gesture must clear prior resizeTimer leaving only zoomCommitTimer');
+
+  // Case (ii): Scrollbar appearance fires ResizeObserver at t=10ms during Stage 1
+  win._flushRaf();
+  activeRo.trigger();
+  assert.equal(win._pendingTimerCount(), 1, 'ResizeObserver during active Stage 1 must NOT schedule a 130ms resizeTimer');
+
+  // Flush timers (140ms idle) -> Stage 2 MUST commit new scale & switch to actual mode!
+  win._flushTimers();
+  await new Promise((r) => setTimeout(r, 20));
+  win._flushRaf();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(stageEl.classList.contains('is-zooming'), false);
+  assert.equal(viewer.getFitMode(), 'actual', 'Stage 2 commit must switch fitMode to actual');
+  assert.ok(viewer.getActiveScale() > fitScaleBefore * 1.08, `Stage 2 must commit zoomed scale (before=${fitScaleBefore}, after=${viewer.getActiveScale()})`);
+
+  // Reset to fitWidth for the remaining cursor-anchor tests
+  await viewer.setFitMode('fitWidth');
+  layoutGeometry();
 
   // 3b. Two-Stage GPU Cursor-Anchored Zoom: 8 rapid Ctrl+wheel ticks
   scrollEl.scrollTop = 120;
