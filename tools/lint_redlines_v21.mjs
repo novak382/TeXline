@@ -1,0 +1,782 @@
+#!/usr/bin/env node
+/**
+ * TeXline v2.1 Static Redline & Runtime Hazard Gate
+ *
+ * Enforces non-negotiable product, aesthetic, fidelity, and runtime safety invariants:
+ *   1. Zero Chinese periods (。) in src/ui/i18n.ts, CSS, and UI/feature modules
+ *   2. Zero forbidden `.kbd-cap` plastic keycap classes in CSS/UI
+ *   3. Pruned `backdrop-filter` count in src/styles/theme.css (<= 20) & zero blur on static chrome
+ *   4. `prefers-reduced-motion` + `.reduce-motion` parity for v2.1 animations
+ *   5. 100% authentic TeX PDF font fidelity (`useSystemFonts: false`) in src/pdf/pdfViewer.ts
+ *   6. Runtime hazard scan across src/:
+ *      - Unbounded caches (Map/Set caches missing eviction/clear/cap)
+ *      - Leaked `setInterval` (missing clearInterval) or `MutationObserver`/`ResizeObserver` (missing disconnect)
+ *      - Raw unescaped `innerHTML` interpolations (FAIL in v2.1 modules, WARN in legacy modules)
+ *
+ * Exits non-zero on any hard FAIL; prints exact file:line citations for every WARN and FAIL.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
+
+// ---------------------------------------------------------------------------
+// Reporting helpers
+// ---------------------------------------------------------------------------
+
+const findings = [];
+let passCount = 0;
+let warnCount = 0;
+let failCount = 0;
+
+function record(level, check, location, detail) {
+  findings.push({ level, check, location, detail });
+  if (level === 'PASS') passCount++;
+  else if (level === 'WARN') warnCount++;
+  else if (level === 'FAIL') failCount++;
+}
+
+function relPath(absPath) {
+  return path.relative(ROOT, absPath).replace(/\\/g, '/');
+}
+
+function walkFiles(dir, exts) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full, exts));
+    } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out.sort();
+}
+
+function offsetToLine(src, offset) {
+  let line = 1;
+  for (let i = 0; i < offset && i < src.length; i++) {
+    if (src.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
+/**
+ * Strips JS/TS comments while preserving exact line count so line numbers match source files.
+ */
+function stripJsCommentsPreserveLines(src) {
+  let out = '';
+  let i = 0;
+  let mode = 'code'; // code | single | double | template | lineComment | blockComment
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (mode === 'lineComment') {
+      if (ch === '\n') {
+        out += '\n';
+        mode = 'code';
+      } else {
+        out += ' ';
+      }
+      i++;
+      continue;
+    }
+    if (mode === 'blockComment') {
+      if (ch === '*' && next === '/') {
+        out += '  ';
+        i += 2;
+        mode = 'code';
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    if (mode === 'single' || mode === 'double' || mode === 'template') {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if ((mode === 'single' && ch === "'") || (mode === 'double' && ch === '"') || (mode === 'template' && ch === '`')) {
+        mode = 'code';
+      }
+      i++;
+      continue;
+    }
+    // code mode
+    if (ch === '/' && next === '/') {
+      out += '  ';
+      i += 2;
+      mode = 'lineComment';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      mode = 'blockComment';
+      continue;
+    }
+    if (ch === "'") { mode = 'single'; out += ch; i++; continue; }
+    if (ch === '"') { mode = 'double'; out += ch; i++; continue; }
+    if (ch === '`') { mode = 'template'; out += ch; i++; continue; }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Strips CSS block comments while preserving exact line count.
+ */
+function stripCssCommentsPreserveLines(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+}
+
+// ---------------------------------------------------------------------------
+// 1. Forbidden Chinese period (。) gate
+// ---------------------------------------------------------------------------
+
+function checkChinesePeriods() {
+  // 1a. Hard gate on src/ui/i18n.ts
+  const i18nPath = path.join(ROOT, 'src/ui/i18n.ts');
+  const i18nRaw = fs.readFileSync(i18nPath, 'utf8');
+  const i18nNoComments = stripJsCommentsPreserveLines(i18nRaw);
+  const i18nLines = i18nNoComments.split('\n');
+  let i18nViolations = 0;
+  for (let i = 0; i < i18nLines.length; i++) {
+    if (i18nLines[i].includes('。')) {
+      i18nViolations++;
+      record('FAIL', 'i18n-no-zh-period', `src/ui/i18n.ts:${i + 1}`, `Forbidden Chinese period "。" in UI string: ${i18nLines[i].trim().slice(0, 90)}`);
+    }
+  }
+  if (i18nViolations === 0) {
+    record('PASS', 'i18n-no-zh-period', 'src/ui/i18n.ts', 'Zero forbidden Chinese periods (。) in i18n dictionary and hints');
+  }
+
+  // 1b. Scan all src/**/*.ts and src/styles/*.css (excluding known .tex prose templates & verifySuite fixtures)
+  const TEX_PROSE_EXEMPT = new Set([
+    'src/features/collaboration/templatesModal.ts',
+    'src/features/beamer/beamerParser.ts',
+    'src/verifySuite.ts',
+  ]);
+  const allSrcFiles = walkFiles(path.join(ROOT, 'src'), ['.ts', '.css']);
+  let otherViolations = 0;
+
+  for (const abs of allSrcFiles) {
+    const rel = relPath(abs);
+    if (rel === 'src/ui/i18n.ts' || TEX_PROSE_EXEMPT.has(rel)) continue;
+    const raw = fs.readFileSync(abs, 'utf8');
+    const clean = rel.endsWith('.css') ? stripCssCommentsPreserveLines(raw) : stripJsCommentsPreserveLines(raw);
+    const lines = clean.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      // Allow explicit regex sanitizer literals matching '。' (e.g. /。+/g or /[.…。\s]+$/u)
+      const sanitizedLine = lines[i].replace(/\/(?:\\.|[^/\n\\])*。+(?:\\.|[^/\n\\])*\/[gimsuyd]*/g, '');
+      if (sanitizedLine.includes('。')) {
+        otherViolations++;
+        record('FAIL', 'ui-no-zh-period', `${rel}:${i + 1}`, `Forbidden Chinese period "。" in UI/source code: ${lines[i].trim().slice(0, 90)}`);
+      }
+    }
+  }
+  if (otherViolations === 0) {
+    record('PASS', 'ui-no-zh-period', 'src/**/*.{ts,css}', `Zero forbidden Chinese periods (。) across ${allSrcFiles.length - TEX_PROSE_EXEMPT.size - 1} checked files`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Forbidden .kbd-cap plastic keycap gate
+// ---------------------------------------------------------------------------
+
+function checkForbiddenKbdCap() {
+  const files = walkFiles(path.join(ROOT, 'src'), ['.css', '.ts']);
+  let hits = 0;
+  for (const abs of files) {
+    const rel = relPath(abs);
+    if (rel === 'src/verifySuite.ts') continue; // verifySuite asserts kbdCapCount === 0
+    const raw = fs.readFileSync(abs, 'utf8');
+    const clean = rel.endsWith('.css') ? stripCssCommentsPreserveLines(raw) : stripJsCommentsPreserveLines(raw);
+    const lines = clean.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (/\bkbd-cap\b/.test(lines[i])) {
+        hits++;
+        record('FAIL', 'no-kbd-cap', `${rel}:${i + 1}`, `Forbidden ".kbd-cap" usage: ${lines[i].trim().slice(0, 90)}`);
+      }
+    }
+  }
+  if (hits === 0) {
+    record('PASS', 'no-kbd-cap', 'src/**/*.{css,ts}', 'Zero forbidden .kbd-cap plastic keycap usages found');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. theme.css backdrop-filter budget (<= 20) & static chrome purity
+// ---------------------------------------------------------------------------
+
+function checkBackdropFilterBudget() {
+  const themePath = path.join(ROOT, 'src/styles/theme.css');
+  const raw = fs.readFileSync(themePath, 'utf8');
+  const clean = stripCssCommentsPreserveLines(raw);
+
+  // Verify balanced braces in theme.css
+  let braceDepth = 0;
+  let quote = null;
+  let syntaxErr = null;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
+    if (quote) {
+      if (c === '\\') { i++; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '{') braceDepth++;
+    else if (c === '}') {
+      braceDepth--;
+      if (braceDepth < 0) { syntaxErr = `Unexpected '}' at src/styles/theme.css:${offsetToLine(clean, i)}`; break; }
+    }
+  }
+  if (syntaxErr || braceDepth !== 0) {
+    record('FAIL', 'css-syntax', 'src/styles/theme.css', syntaxErr || `Unbalanced braces (depth=${braceDepth})`);
+  } else {
+    record('PASS', 'css-syntax', 'src/styles/theme.css', 'Balanced CSS braces and strings verified');
+  }
+
+  const re = /(?:-webkit-)?backdrop-filter\s*:[^;{}]+/gi;
+  const matches = [];
+  let m;
+  while ((m = re.exec(clean)) !== null) {
+    matches.push({ text: m[0].trim(), line: offsetToLine(clean, m.index) });
+  }
+
+  const MAX_BACKDROP = 20;
+  if (matches.length > MAX_BACKDROP) {
+    const last = matches[matches.length - 1];
+    record('FAIL', 'backdrop-filter-budget', `src/styles/theme.css:${last.line}`, `Found ${matches.length} backdrop-filter declarations (hard limit <= ${MAX_BACKDROP})`);
+  } else {
+    record('PASS', 'backdrop-filter-budget', 'src/styles/theme.css', `${matches.length} backdrop-filter declarations (budget <= ${MAX_BACKDROP})`);
+  }
+
+  // Ensure static chrome surfaces never carry backdrop-filter
+  const bannedStaticSelectors = ['.chrome-top', '.sidebar:not(.hidden)', '.pdf-split-handle'];
+  let staticViolations = 0;
+  for (const selToken of bannedStaticSelectors) {
+    let idx = 0;
+    while ((idx = clean.indexOf(selToken, idx)) !== -1) {
+      const open = clean.indexOf('{', idx);
+      if (open === -1) break;
+      const selStart = Math.max(clean.lastIndexOf('}', idx), clean.lastIndexOf('{', idx)) + 1;
+      const fullSel = clean.slice(selStart, open).trim();
+      let depth = 1;
+      let p = open + 1;
+      while (p < clean.length && depth > 0) {
+        if (clean[p] === '{') depth++;
+        else if (clean[p] === '}') depth--;
+        p++;
+      }
+      const body = clean.slice(open + 1, p - 1);
+      if (/backdrop-filter\s*:(?!\s*none)/i.test(body)) {
+        staticViolations++;
+        record('FAIL', 'static-chrome-no-blur', `src/styles/theme.css:${offsetToLine(clean, open)}`, `Static selector "${fullSel}" must not use backdrop-filter`);
+      }
+      idx = p;
+    }
+  }
+  if (staticViolations === 0) {
+    record('PASS', 'static-chrome-no-blur', 'src/styles/theme.css', 'Zero backdrop-filter rules on static chrome (.chrome-top, .sidebar, .pdf-split-handle)');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. prefers-reduced-motion & .reduce-motion coverage
+// ---------------------------------------------------------------------------
+
+function checkReducedMotionCoverage() {
+  const themePath = path.join(ROOT, 'src/styles/theme.css');
+  const raw = fs.readFileSync(themePath, 'utf8');
+  const clean = stripCssCommentsPreserveLines(raw);
+
+  const mediaRe = /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{/g;
+  const mediaBlocks = [];
+  let m;
+  while ((m = mediaRe.exec(clean)) !== null) {
+    const open = m.index + m[0].length - 1;
+    let depth = 1;
+    let p = open + 1;
+    while (p < clean.length && depth > 0) {
+      if (clean[p] === '{') depth++;
+      else if (clean[p] === '}') depth--;
+      p++;
+    }
+    mediaBlocks.push(clean.slice(open + 1, p - 1));
+  }
+
+  if (mediaBlocks.length === 0) {
+    record('FAIL', 'reduced-motion-media', 'src/styles/theme.css:1', 'Missing @media (prefers-reduced-motion: reduce) block');
+    return;
+  }
+
+  const allMediaText = mediaBlocks.join('\n');
+  const requiredMediaTokens = [
+    'data-compile-phase="pass1"',
+    'data-compile-phase="bib"',
+    'data-compile-phase="pass2"',
+    'data-compile-phase="success"',
+    'data-compile-phase="error"',
+    '.tl-ghost-label',
+    '.cm-focus-para-active',
+    '.cm-focus-para-dim',
+    '.tl-diag-quickfix',
+    '.pdf-zoom-stage',
+  ];
+
+  let missingMedia = 0;
+  for (const tok of requiredMediaTokens) {
+    if (!allMediaText.includes(tok)) {
+      missingMedia++;
+      record('FAIL', 'reduced-motion-media', 'src/styles/theme.css', `@media (prefers-reduced-motion: reduce) missing guard for "${tok}"`);
+    }
+  }
+  if (missingMedia === 0) {
+    record('PASS', 'reduced-motion-media', 'src/styles/theme.css', `@media (prefers-reduced-motion: reduce) covers all ${requiredMediaTokens.length} required v2.1 motion surfaces (${mediaBlocks.length} blocks)`);
+  }
+
+  const requiredClassTokens = [
+    ':root.reduce-motion[data-compile-phase="pass1"]',
+    ':root.reduce-motion .tl-diag-quickfix',
+    ':root.reduce-motion .pdf-zoom-stage',
+    '.reduce-motion',
+  ];
+  let missingClass = 0;
+  for (const tok of requiredClassTokens) {
+    if (!clean.includes(tok)) {
+      missingClass++;
+      record('FAIL', 'reduced-motion-class', 'src/styles/theme.css', `Missing .reduce-motion class guard for "${tok}"`);
+    }
+  }
+  if (missingClass === 0) {
+    record('PASS', 'reduced-motion-class', 'src/styles/theme.css', 'Full .reduce-motion class parity verified for v2.1 animations');
+  }
+
+  // Optional check on ipad.css
+  const ipadPath = path.join(ROOT, 'src/styles/ipad.css');
+  if (fs.existsSync(ipadPath)) {
+    const ipadCss = stripCssCommentsPreserveLines(fs.readFileSync(ipadPath, 'utf8'));
+    if (ipadCss.includes('prefers-reduced-motion') || ipadCss.includes('reduce-motion')) {
+      record('PASS', 'reduced-motion-ipad', 'src/styles/ipad.css', 'ipad.css includes reduced-motion rules');
+    } else {
+      record('WARN', 'reduced-motion-ipad', 'src/styles/ipad.css:1', 'ipad.css has no dedicated reduced-motion rules (relies on theme.css)');
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. PDF Authentic TeX Font Fidelity (useSystemFonts: false)
+// ---------------------------------------------------------------------------
+
+function checkPdfFidelityInvariant() {
+  const viewerPath = path.join(ROOT, 'src/pdf/pdfViewer.ts');
+  const raw = fs.readFileSync(viewerPath, 'utf8');
+  const clean = stripJsCommentsPreserveLines(raw);
+
+  // Ban useSystemFonts: true anywhere in src/
+  let badSysFont = 0;
+  for (const abs of walkFiles(path.join(ROOT, 'src'), ['.ts'])) {
+    const txt = stripJsCommentsPreserveLines(fs.readFileSync(abs, 'utf8'));
+    const reTrue = /useSystemFonts\s*:\s*true\b/g;
+    let tm;
+    while ((tm = reTrue.exec(txt)) !== null) {
+      badSysFont++;
+      record('FAIL', 'pdf-font-fidelity', `${relPath(abs)}:${offsetToLine(txt, tm.index)}`, 'Forbidden `useSystemFonts: true` breaks authentic TeX PDF font fidelity');
+    }
+  }
+
+  // Every pdfjsLib.getDocument(...) call in src/pdf/pdfViewer.ts MUST specify useSystemFonts: false
+  const getDocRe = /pdfjsLib\.getDocument\s*\(\s*\{/g;
+  let dm;
+  let checkedCalls = 0;
+  let missingInCalls = 0;
+  while ((dm = getDocRe.exec(clean)) !== null) {
+    checkedCalls++;
+    const open = dm.index + dm[0].length - 1;
+    let depth = 1;
+    let p = open + 1;
+    while (p < clean.length && depth > 0) {
+      if (clean[p] === '{') depth++;
+      else if (clean[p] === '}') depth--;
+      p++;
+    }
+    const body = clean.slice(open, p);
+    const lineNo = offsetToLine(clean, dm.index);
+    if (!/\buseSystemFonts\s*:\s*false\b/.test(body)) {
+      missingInCalls++;
+      record('FAIL', 'pdf-font-fidelity', `src/pdf/pdfViewer.ts:${lineNo}`, 'pdfjsLib.getDocument() call is missing `useSystemFonts: false`');
+    }
+    if (!/\bdisableFontFace\s*:\s*false\b/.test(body)) {
+      missingInCalls++;
+      record('FAIL', 'pdf-font-fidelity', `src/pdf/pdfViewer.ts:${lineNo}`, 'pdfjsLib.getDocument() call is missing `disableFontFace: false`');
+    }
+    if (!/\bcMapPacked\s*:\s*true\b/.test(body)) {
+      missingInCalls++;
+      record('FAIL', 'pdf-font-fidelity', `src/pdf/pdfViewer.ts:${lineNo}`, 'pdfjsLib.getDocument() call is missing `cMapPacked: true`');
+    }
+  }
+
+  if (checkedCalls === 0) {
+    record('FAIL', 'pdf-font-fidelity', 'src/pdf/pdfViewer.ts:1', 'No pdfjsLib.getDocument() calls found in pdfViewer.ts');
+  } else if (badSysFont === 0 && missingInCalls === 0) {
+    record('PASS', 'pdf-font-fidelity', 'src/pdf/pdfViewer.ts', `All ${checkedCalls} pdfjsLib.getDocument() calls enforce useSystemFonts: false, disableFontFace: false, cMapPacked: true`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Runtime Hazards: Unbounded Caches
+// ---------------------------------------------------------------------------
+
+function checkUnboundedCaches() {
+  const files = walkFiles(path.join(ROOT, 'src'), ['.ts']);
+  let unboundedFails = 0;
+  let checkedCaches = 0;
+
+  for (const abs of files) {
+    const rel = relPath(abs);
+    if (rel === 'src/verifySuite.ts') continue;
+    const raw = fs.readFileSync(abs, 'utf8');
+    const clean = stripJsCommentsPreserveLines(raw);
+
+    // Match module-level or class-field cache Map/Set declarations
+    const cacheRe = /\b(?:const|let|private|public|protected|readonly)\s+([A-Za-z0-9_]*[Cc]ache[A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*new\s+(Map|Set)\b/g;
+    let m;
+    while ((m = cacheRe.exec(clean)) !== null) {
+      checkedCaches++;
+      const name = m[1];
+      const kind = m[2];
+      const lineNo = offsetToLine(clean, m.index);
+      const writes = new RegExp(`\\b${name}\\.(?:set|add)\\s*\\(`).test(clean);
+      if (!writes) continue;
+
+      const hasDelete = new RegExp(`\\b${name}\\.delete\\s*\\(`).test(clean);
+      const hasClear = new RegExp(`\\b${name}\\.clear\\s*\\(`).test(clean);
+      const hasCap =
+        new RegExp(`\\b${name}\\.size\\s*(?:>=|>|<|<=)`).test(clean) ||
+        /\bMAX_[A-Z0-9_]*(?:CACHE|FILTER|ENTRIES|ITEMS|SIZE)\b/.test(clean) ||
+        /\b(?:maxCache|cacheLimit|maxEntries)\b/i.test(clean);
+
+      if (!hasDelete && !hasClear && !hasCap) {
+        unboundedFails++;
+        record('FAIL', 'unbounded-cache', `${rel}:${lineNo}`, `${kind} cache "${name}" is written to but has no eviction (.delete/.clear) or size cap`);
+      } else if (!hasCap && !hasDelete) {
+        record('WARN', 'unbounded-cache', `${rel}:${lineNo}`, `${kind} cache "${name}" has .clear() but no explicit upper size bound`);
+      }
+    }
+  }
+
+  if (unboundedFails === 0) {
+    record('PASS', 'unbounded-cache', 'src/**/*.ts', `All ${checkedCaches} detected Map/Set caches implement eviction/clear bounds`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Runtime Hazards: Leaked setInterval / MutationObserver / ResizeObserver
+// ---------------------------------------------------------------------------
+
+function checkObserverAndIntervalLeaks() {
+  const files = walkFiles(path.join(ROOT, 'src'), ['.ts']);
+  let leakFails = 0;
+
+  // Audited app-lifetime singletons that intentionally persist until window teardown.
+  const AUDITED_APP_SINGLETON_OBSERVERS = new Set([
+    'src/ui/liquidGlass.ts', // guarded by module singleton `initialized`
+    'src/main.ts',           // single root app shell lifecycle
+  ]);
+
+  for (const abs of files) {
+    const rel = relPath(abs);
+    if (rel === 'src/verifySuite.ts') continue;
+    const raw = fs.readFileSync(abs, 'utf8');
+    const clean = stripJsCommentsPreserveLines(raw);
+
+    // setInterval without clearInterval
+    const intervalRe = /\bsetInterval\s*\(/g;
+    let im;
+    while ((im = intervalRe.exec(clean)) !== null) {
+      if (!/\bclearInterval\s*\(/.test(clean)) {
+        leakFails++;
+        record('FAIL', 'leaked-interval', `${rel}:${offsetToLine(clean, im.index)}`, 'setInterval() called without a matching clearInterval() in this module');
+      }
+    }
+
+    // MutationObserver without disconnect()
+    const mutRe = /\bnew\s+MutationObserver\s*\(/g;
+    let mm;
+    while ((mm = mutRe.exec(clean)) !== null) {
+      if (!/\.disconnect\s*\(/.test(clean)) {
+        const lineNo = offsetToLine(clean, mm.index);
+        if (AUDITED_APP_SINGLETON_OBSERVERS.has(rel)) {
+          record('WARN', 'singleton-observer', `${rel}:${lineNo}`, 'App-lifetime singleton MutationObserver without explicit disconnect() (audited singleton)');
+        } else {
+          leakFails++;
+          record('FAIL', 'leaked-observer', `${rel}:${lineNo}`, 'MutationObserver created without disconnect()');
+        }
+      }
+    }
+
+    // ResizeObserver without disconnect()
+    const roRe = /\bnew\s+ResizeObserver\s*\(/g;
+    let rm;
+    while ((rm = roRe.exec(clean)) !== null) {
+      if (!/\.disconnect\s*\(/.test(clean)) {
+        const lineNo = offsetToLine(clean, rm.index);
+        if (AUDITED_APP_SINGLETON_OBSERVERS.has(rel)) {
+          record('WARN', 'singleton-observer', `${rel}:${lineNo}`, 'App-lifetime singleton ResizeObserver without explicit disconnect() (audited singleton)');
+        } else {
+          leakFails++;
+          record('FAIL', 'leaked-observer', `${rel}:${lineNo}`, 'ResizeObserver created without disconnect()');
+        }
+      }
+    }
+  }
+
+  if (leakFails === 0) {
+    record('PASS', 'observer-interval-hygiene', 'src/**/*.ts', 'Zero leaked setInterval / non-singleton MutationObserver / ResizeObserver instances');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Runtime Hazards: Unescaped innerHTML interpolations
+// ---------------------------------------------------------------------------
+
+/**
+ * Extracts balanced `${...}` expressions from a template literal body, handling
+ * nested objects, nested template literals, and strings cleanly.
+ */
+function extractTemplateInterpolations(tpl) {
+  const exprs = [];
+  let i = 0;
+  while (i < tpl.length) {
+    if (tpl[i] === '\\') { i += 2; continue; }
+    if (tpl[i] === '$' && tpl[i + 1] === '{') {
+      const start = i + 2;
+      let p = start;
+      let depth = 1;
+      let str = null;
+      while (p < tpl.length && depth > 0) {
+        const c = tpl[p];
+        if (str) {
+          if (c === '\\') { p += 2; continue; }
+          if (c === str) str = null;
+          p++;
+          continue;
+        }
+        if (c === "'" || c === '"' || c === '`') { str = c; p++; continue; }
+        if (c === '{') depth++;
+        else if (c === '}') depth--;
+        p++;
+      }
+      exprs.push(tpl.slice(start, p - 1).trim());
+      i = p;
+      continue;
+    }
+    i++;
+  }
+  return exprs;
+}
+
+/**
+ * Splits a top-level ternary expression `cond ? thenBranch : elseBranch` so we inspect
+ * only output branches rather than boolean guards like `res.title ? \`${escHtml(res.title)}\` : ''`.
+ */
+function extractOutputExpressions(expr) {
+  let depthParen = 0;
+  let depthBrace = 0;
+  let depthBracket = 0;
+  let quote = null;
+  let qPos = -1;
+  let colonPos = -1;
+  let nestedTernary = 0;
+
+  for (let i = 0; i < expr.length; i++) {
+    const c = expr[i];
+    if (quote) {
+      if (c === '\\') { i++; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    if (c === '(') depthParen++;
+    else if (c === ')') depthParen--;
+    else if (c === '{') depthBrace++;
+    else if (c === '}') depthBrace--;
+    else if (c === '[') depthBracket++;
+    else if (c === ']') depthBracket--;
+    else if (depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+      if (c === '?' && expr[i + 1] !== '.' && expr[i + 1] !== '?') {
+        if (qPos < 0) qPos = i;
+        else nestedTernary++;
+      } else if (c === ':' && qPos >= 0) {
+        if (nestedTernary === 0) { colonPos = i; break; }
+        nestedTernary--;
+      }
+    }
+  }
+
+  if (qPos >= 0 && colonPos > qPos) {
+    const thenBranch = expr.slice(qPos + 1, colonPos).trim();
+    const elseBranch = expr.slice(colonPos + 1).trim();
+    return [...extractOutputExpressions(thenBranch), ...extractOutputExpressions(elseBranch)];
+  }
+  return [expr];
+}
+
+/**
+ * Heuristic check for whether a template interpolation expression inside `.innerHTML = \`...\``
+ * directly interpolates raw unescaped user/external data.
+ */
+function findUnsafeInnerHtmlVars(expr) {
+  const hits = new Set();
+  const SUSPECT_DATA_RE = /\b(?:this\.info\.docClass|existing\.key|pa\.customDash|pa\.expr|diag\.message|diag\.file|info\.title|info\.hint|info\.rawMessage|res\.title|res\.bibtex|res\.authors|res\.error|cand\.key|cand\.displayLabel|entry\.key|entry\.title|e\.key|e\.fields\.[a-zA-Z]+|it\.title|it\.detail|it\.rawBib|opts\.fileName|rawMessage|userText|userInput|docClass|emptyMessage)\b/g;
+
+  for (const branch of extractOutputExpressions(expr)) {
+    // If branch is a nested template literal, recurse into its own `${...}` interpolations
+    if (branch.startsWith('`') && branch.endsWith('`')) {
+      for (const inner of extractTemplateInterpolations(branch.slice(1, -1))) {
+        for (const v of findUnsafeInnerHtmlVars(inner)) hits.add(v);
+      }
+      continue;
+    }
+
+    // Strip safe escaping calls (escHtml, encodeURIComponent, explicit .replace(/</g, ...))
+    const withoutEscaped = branch
+      .replace(/\bescHtml\s*\((?:[^()]|\([^()]*\))*\)/g, '""')
+      .replace(/\bencodeURIComponent\s*\((?:[^()]|\([^()]*\))*\)/g, '""')
+      .replace(/[A-Za-z0-9_$.]+\.replace\s*\(\s*\/<[^/]*\/[a-z]*[^)]*\)/g, '""');
+
+    let m;
+    SUSPECT_DATA_RE.lastIndex = 0;
+    while ((m = SUSPECT_DATA_RE.exec(withoutEscaped)) !== null) {
+      hits.add(m[0]);
+    }
+  }
+  return [...hits];
+}
+
+function checkInnerHtmlSafety() {
+  // Brand-new / upgraded v2.1 modules where any unescaped user text in innerHTML is a hard FAIL.
+  const V21_STRICT_MODULES = new Set([
+    'src/ui/diagQuickFix.ts',
+    'src/editor/ghostLabels.ts',
+    'src/editor/envRenameSync.ts',
+    'src/editor/mathCraft.ts',
+    'src/editor/hoverPeek.ts',
+    'src/features/collaboration/bibLookup.ts',
+    'src/features/collaboration/workspaceMemory.ts',
+    'src/pdf/opticalDiffWorker.ts',
+    'src/pdf/pdfOpticalStage.ts',
+    'src/pdf/pointToCite.ts',
+    'src/pdf/pointToCiteUi.ts',
+    'src/pdf/pdfLinkPreview.ts',
+    'src/ui/liquidGlass.ts',
+    'src/features/article/preflightModal.ts',
+    'src/features/article/pinnedRefPanel.ts',
+    'src/features/visual/tableEditor.ts',
+  ]);
+
+  const files = walkFiles(path.join(ROOT, 'src'), ['.ts']);
+  let v21Fails = 0;
+  let legacyWarns = 0;
+
+  for (const abs of files) {
+    const rel = relPath(abs);
+    if (rel === 'src/verifySuite.ts') continue;
+    const raw = fs.readFileSync(abs, 'utf8');
+    const clean = stripJsCommentsPreserveLines(raw);
+
+    // Locate `.innerHTML = ` assignments using template literals (supports nested backticks via scanner)
+    const assignRe = /\.innerHTML\s*=\s*`/g;
+    let m;
+    while ((m = assignRe.exec(clean)) !== null) {
+      const start = m.index + m[0].length;
+      let p = start;
+      let exprDepth = 0;
+      let inSubQuote = null;
+      while (p < clean.length) {
+        const c = clean[p];
+        if (c === '\\') { p += 2; continue; }
+        if (exprDepth > 0) {
+          if (inSubQuote) {
+            if (c === inSubQuote) inSubQuote = null;
+            p++;
+            continue;
+          }
+          if (c === "'" || c === '"' || c === '`') { inSubQuote = c; p++; continue; }
+          if (c === '{') exprDepth++;
+          else if (c === '}') exprDepth--;
+          p++;
+          continue;
+        }
+        if (c === '$' && clean[p + 1] === '{') {
+          exprDepth = 1;
+          p += 2;
+          continue;
+        }
+        if (c === '`') break;
+        p++;
+      }
+
+      const tplBody = clean.slice(start, p);
+      const lineNo = offsetToLine(clean, m.index);
+      const exprs = extractTemplateInterpolations(tplBody);
+      const unsafeVars = new Set();
+      for (const expr of exprs) {
+        for (const v of findUnsafeInnerHtmlVars(expr)) unsafeVars.add(v);
+      }
+
+      if (unsafeVars.size > 0) {
+        const varList = [...unsafeVars].join(', ');
+        if (V21_STRICT_MODULES.has(rel)) {
+          v21Fails++;
+          record('FAIL', 'innerhtml-xss-v21', `${rel}:${lineNo}`, `Unescaped dynamic text in v2.1 innerHTML: ${varList} (wrap with escHtml() or use textContent)`);
+        } else {
+          legacyWarns++;
+          record('WARN', 'innerhtml-xss-legacy', `${rel}:${lineNo}`, `Unescaped dynamic text in legacy innerHTML: ${varList} (recommend escHtml() or textContent)`);
+        }
+      }
+    }
+  }
+
+  if (v21Fails === 0) {
+    record('PASS', 'innerhtml-xss-v21', 'v2.1 modules', `Zero raw unescaped user text in innerHTML across all checked v2.1 modules (${legacyWarns} legacy WARN findings)`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Execute all gates and print report
+// ---------------------------------------------------------------------------
+
+console.log('=== TeXline v2.1 Static Redline & Quality Gate ===\n');
+
+checkChinesePeriods();
+checkForbiddenKbdCap();
+checkBackdropFilterBudget();
+checkReducedMotionCoverage();
+checkPdfFidelityInvariant();
+checkUnboundedCaches();
+checkObserverAndIntervalLeaks();
+checkInnerHtmlSafety();
+
+for (const f of findings) {
+  const tag = f.level.padEnd(4, ' ');
+  console.log(`  [${tag}] (${f.check}) ${f.location} — ${f.detail}`);
+}
+
+console.log(`\nSummary: PASS=${passCount}  WARN=${warnCount}  FAIL=${failCount}`);
+if (failCount > 0) {
+  console.error(`\nREDLINE GATE FAILED (${failCount} hard violation${failCount === 1 ? '' : 's'})`);
+  process.exit(1);
+}
+console.log('\nREDLINE GATE PASSED');
