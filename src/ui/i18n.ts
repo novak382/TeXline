@@ -331,14 +331,14 @@ export function tr(lang: Lang, key: I18nKey, vars?: Record<string, string | numb
 }
 
 const DIAG_HINTS: [RegExp, string, string][] = [
-  [/Missing \$ inserted/i, '正文里出现了未包裹的数学符号或上下标（_ / ^），请检查是否漏写了 $', 'Math symbol, subscript (_), or superscript (^) used outside math mode — wrap with $...$.'],
-  [/Undefined control sequence/i, '未定义的命令名：检查拼写是否正确，或在导言区补齐对应的 \\usepackage{...}', 'Unknown macro name — check spelling or load the required \\usepackage{...} in preamble.'],
-  [/Extra \}|Too many \}'s|Missing \} inserted/i, '花括号 { } 未成对闭合，请检查本行及上一行的括号配对', 'Unbalanced curly braces { } on or just above this line.'],
-  [/Environment .* undefined/i, '环境未定义：确认已在导言区声明 \\newtheorem 或引入 amsmath / amsthm 等宏包', 'Environment is not defined — check \\newtheorem or required packages (e.g. amsmath, amsthm).'],
-  [/File `.*' not found/i, '找不到引用的文件或宏包：检查图片/子文件相对路径，或通过环境诊断核实宏包', 'Referenced file or package could not be found — verify relative path or TeX Live installation.'],
-  [/Citation .* undefined/i, '文献键未在 .bib 中找到，或需要再编译一次以刷新参考文献', 'Citation key missing from .bib file or bibliography pass needed.'],
-  [/Reference .* undefined/i, '交叉引用标签尚未解析，检查 \\label 拼写或重新编译一次即可', 'Cross-reference label not found yet — verify \\label spelling or re-typeset.'],
-  [/Overfull \\hbox/i, '该行内容略微超出右页边距，可适当拆分长公式或微调措辞', 'Line overflows right margin — consider breaking long formula or adjusting wording.'],
+  [/Missing \$ inserted/i, '数学符号或 _ / ^ 未置于 $ 内', 'Math symbol, _, or ^ outside math mode'],
+  [/Undefined control sequence/i, '未定义命令：拼写有误或缺少 \\usepackage', 'Unknown macro — check spelling or \\usepackage'],
+  [/Extra \}|Too many \}'s|Missing \} inserted/i, '花括号 { } 未配对', 'Unbalanced braces { }'],
+  [/Environment .* undefined/i, '未定义环境：缺少 \\newtheorem 或宏包', 'Undefined environment — check \\newtheorem or packages'],
+  [/File `.*' not found/i, '找不到文件或宏包', 'Referenced file or package not found'],
+  [/Citation .* undefined/i, '文献键未找到，或需重编刷新引用', 'Citation key missing from .bib or pass needed'],
+  [/Reference .* undefined/i, '交叉引用未解析，核对 \\label 或重编', 'Unresolved reference — check \\label or re-typeset'],
+  [/Overfull \\hbox/i, '行宽超出页边距', 'Line overflows right margin'],
 ];
 
 export function explainTexDiagnostic(message: string, lang: Lang): string | null {

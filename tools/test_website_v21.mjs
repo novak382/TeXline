@@ -426,9 +426,9 @@ test('Multi-device ecosystem (Windows + macOS + iPad + iPhone reader) & v2.1 hig
   assert.ok(indexHtml.includes('class="phone"'), 'Missing iPhone .phone reader showcase in #devices');
   assert.ok(indexHtml.includes('class="phone-sheet"') && indexHtml.includes('class="phone-page"'));
 
-  // v2.1 subtle highlights in hero & hairline notes
+  // v2.1 subtle visual highlight in hero (no 3-column text feature-grid bloat on landing page)
   assert.ok(indexHtml.includes('class="ghost-num"'), 'Missing live ghost equation number in hero source');
-  assert.ok(indexHtml.includes('Cursor-anchored zoom') && indexHtml.includes('Live ghost numbers') && indexHtml.includes('One-line error quick-fix'));
+  assert.equal(indexHtml.includes('v21-notes'), false, 'Landing page should not include 3-column .v21-notes feature-grid bloat');
 
   // release.html keeps verified 2.0.1 checksums matching data/release.json
   assert.ok(releaseHtml.includes(releaseJson.downloads.windows.sha256), 'Windows SHA-256 mismatch in release.html');

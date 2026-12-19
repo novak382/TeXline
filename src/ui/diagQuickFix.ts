@@ -39,8 +39,8 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
             hint: 'Check macro spelling or load the required \\usepackage in the preamble',
           }
         : {
-            title: cmd ? `未定义的命令 ${cmd}` : '未定义的命令',
-            hint: '检查命令拼写，或在导言区补齐对应的 \\usepackage',
+            title: cmd ? `未定义命令 ${cmd}` : '未定义命令',
+            hint: '拼写错误或缺少 \\usepackage',
           };
     },
   },
@@ -55,7 +55,7 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
           }
         : {
             title: '缺少数学定界符 $',
-            hint: '正文中出现未包裹的数学符号或 _ / ^，请用 $…$ 包裹',
+            hint: '数学符号或 _ / ^ 未置于 $…$ 内',
           },
   },
   {
@@ -69,7 +69,7 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
           }
         : {
             title: '参数未闭合',
-            hint: '命令参数缺少右花括号 }，或意外跨越空行分段',
+            hint: '缺少右花括号 } 或参数内出现空行',
           },
   },
   {
@@ -84,8 +84,8 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
             hint: `\\begin{${b}} closed by \\end{${e}} — match both environment names`,
           }
         : {
-            title: '环境首尾不匹配',
-            hint: `\\begin{${b}} 与 \\end{${e}} 名称不一致，请核对成对标签`,
+            title: '环境不匹配',
+            hint: `\\begin{${b}} 与 \\end{${e}} 不一致`,
           };
     },
   },
@@ -104,8 +104,8 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
         : {
             title: '找不到文件或宏包',
             hint: file
-              ? `未找到 ${file}，请核实相对路径或本地宏包安装`
-              : '请核实引用的相对路径或本地宏包安装',
+              ? `未找到 ${file}`
+              : '路径无效或本地缺少宏包',
           };
     },
   },
@@ -119,8 +119,8 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
             hint: 'More & separators than declared columns, or missing \\\\ on previous row',
           }
         : {
-            title: '表格列数超出声明',
-            hint: '本行 & 数量超过列格式定义，或上一行末尾漏写 \\\\',
+            title: '表格列数越界',
+            hint: '& 数量超过列定义，或上一行漏写 \\\\',
           },
   },
   {
@@ -133,8 +133,8 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
             hint: 'Table rule (\\hline / \\toprule) must follow \\\\ or start a new row',
           }
         : {
-            title: '表线命令位置不当',
-            hint: '\\hline 或 \\toprule 前缺少换行 \\\\，或未置于表格行首',
+            title: '表线位置有误',
+            hint: '\\hline / \\toprule 前缺少 \\\\',
           },
   },
   {
@@ -180,7 +180,7 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
           }
         : {
             title: isSup ? '重复上标' : '重复下标',
-            hint: '连续使用多个 ^ 或 _，请用花括号分组如 a^{b^c}',
+            hint: '连续 ^ / _ 需用花括号分组，如 a^{b^c}',
           };
     },
   },
@@ -195,7 +195,7 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
           }
         : {
             title: '编译中止',
-            hint: '发生致命语法错误或缺少 \\end{document}，请优先排查首条报错',
+            hint: '语法错误或缺少 \\end{document}，先查首条报错',
           },
   },
   {
@@ -209,8 +209,8 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
             hint: 'Check \\newtheorem declarations or load amsmath / amsthm',
           }
         : {
-            title: env ? `未定义的环境 ${env}` : '环境未定义',
-            hint: '核实导言区 \\newtheorem 定义或 amsmath / amsthm 宏包',
+            title: env ? `未定义环境 ${env}` : '未定义环境',
+            hint: '缺少 \\newtheorem 或 amsmath / amsthm',
           };
     },
   },
@@ -252,8 +252,8 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
             hint: 'Pair every \\left with a matching \\right (use \\right. for an invisible delimiter)',
           }
         : {
-            title: '数学定界符不配对',
-            hint: '检查 \\left 与 \\right 是否成对闭合，空侧请用 \\right.',
+            title: '定界符不配对',
+            hint: '\\left 与 \\right 未闭合（空侧用 \\right.）',
           },
   },
   {

@@ -51,7 +51,7 @@ export function getBuiltinSnippetPacks(lang?: Lang): SnippetPack[] {
       id: 'builtin-physics-q',
       name: en ? 'Physics & Quantum Notation' : '物理与量子记号',
       description: en ? 'Dirac bra-ket, commutators, partial/total derivatives, and evaluation bars' : '狄拉克记号、对易子、偏导、全导与求值竖线',
-      enabledGlobal: true,
+      enabledGlobal: false,
       snippets: [
         { prefix: 'bra', body: '\\langle ${1:\\psi} |$0', description: en ? 'Bra vector' : '左矢 bra' },
         { prefix: 'ket', body: '| ${1:\\psi} \\rangle$0', description: en ? 'Ket vector' : '右矢 ket' },
@@ -79,7 +79,7 @@ export function getBuiltinSnippetPacks(lang?: Lang): SnippetPack[] {
       id: 'builtin-tikz-plots',
       name: en ? 'TikZ & PGFPlots' : 'TikZ 与绘图',
       description: en ? 'TikZ diagrams, commutative diagrams, PGFPlots axes, nodes, and arrows' : 'TikZ 图形、交换图、PGFPlots 坐标系与节点连线',
-      enabledGlobal: true,
+      enabledGlobal: false,
       snippets: [
         { prefix: 'tikz', body: '\\begin{tikzpicture}[>=stealth, thick]\n  $1\n\\end{tikzpicture}\n$0', description: en ? 'TikZ picture' : 'TikZ 画布' },
         { prefix: 'tikzcd', body: '\\begin{tikzcd}\n  ${1:A} \\arrow[r, "${2:f}"] \\arrow[d, "${3:g}"\'] & ${4:B} \\arrow[d, "${5:h}"] \\\\\n  ${6:C} \\arrow[r, "${7:k}"\'] & ${8:D}\n\\end{tikzcd}\n$0', description: en ? 'Commutative diagram (tikz-cd)' : 'tikz-cd 交换图' },

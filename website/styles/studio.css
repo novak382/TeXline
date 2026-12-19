@@ -236,18 +236,6 @@ html.theme-dark:not(.at-top) .nav-pill {
 .shot-stage.is-playing .shot-toggle .icon-play { display:none }
 .shot-stage.is-playing .shot-toggle .icon-pause { display:block }
 
-.v21-notes {
-  width:calc(100% - 88px); max-width:1160px;
-  margin:clamp(48px,5vw,76px) auto 0;
-  padding-top:clamp(28px,3vw,40px);
-  border-top:1px solid var(--border);
-  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0;
-}
-.v21-notes>div { padding:4px 24px 4px 0 }
-.v21-notes>div+div { padding-left:24px; border-left:1px solid var(--border) }
-.v21-notes h3 { margin:0 0 6px; font-size:16px; font-weight:600; letter-spacing:-.02em; color:var(--ink-primary) }
-.v21-notes p { margin:0; font-size:14px; line-height:1.55; color:var(--ink-secondary) }
-
 .example {aspect-ratio:16/9;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6%;container-type:inline-size;background:var(--bg-chrome);color:var(--ink-primary)}
 .example .formula {font:8.4cqw/1.5 var(--serif);white-space:nowrap}
 .paper-diff {--removed:#c83a50;--added:#135acb}
@@ -264,7 +252,7 @@ html.theme-dark:not(.at-top) .nav-pill {
 .options small {display:block;font-size:14px;color:var(--ink-secondary);margin:0 0 4px}
 @media(max-width:1000px) {
   .received .bar svg {display:none}
-  .desk,.strip,.v21-notes {width:calc(100% - 48px)}
+  .desk,.strip {width:calc(100% - 48px)}
   .duet,.appearance {width:calc(100% - 60px)}
   .bar,.tablet-bar {height:37px}
   .typeset {font-size:3vw}
@@ -288,7 +276,7 @@ html.theme-dark:not(.at-top) .nav-pill {
   .brand {font-size:16px}
   .nav-pill {gap:3px}
   .systems {margin:18px auto 36px;font-size:13px;gap:12px}
-  .desk,.strip,.v21-notes {width:calc(100% - 32px);max-width:495px}
+  .desk,.strip {width:calc(100% - 32px);max-width:495px}
   .desk {padding:0 6px 6px;border-radius:18px}
   .bar {font-size:12px;height:35px;padding:0 10px}
   .panes {grid-template-columns:1fr;gap:6px}
@@ -329,9 +317,6 @@ html.theme-dark:not(.at-top) .nav-pill {
   .pens span {width:11px;height:11px}
   .strip {grid-template-columns:1fr}
   .strip h2 {font-size:min(7vw,30px);margin-bottom:17px}
-  .v21-notes {grid-template-columns:1fr;padding-top:24px}
-  .v21-notes>div {padding:14px 0}
-  .v21-notes>div+div {padding-left:0;border-left:0;border-top:1px solid var(--border)}
   .options {display:block;margin-top:26px}
   .options>div {padding:20px 0}
   .options>div+div {border:0;border-top:1px solid var(--border)}

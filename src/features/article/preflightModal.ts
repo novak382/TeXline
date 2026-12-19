@@ -47,14 +47,13 @@ export function openPreflightModal(opts: PreflightModalOptions): void {
   let activeFilter: 'all' | 'error' | 'warning' | 'info' | 'todo' = 'all';
 
   const { box, close } = mountModal({
-    boxStyle: 'width:840px;height:590px',
-    html: `<div class="wb-header"><div style="display:flex;align-items:center;gap:10px;min-width:0"><strong class="wb-header-title">${en ? 'Manuscript Check' : '稿件检查'} · ${escHtml(opts.fileName)}</strong><span class="pf-readiness-badge" id="pf-readiness" hidden></span><span class="pf-elapsed" id="pf-elapsed"></span></div><div class="wb-toolbar"><button class="btn-subtle" id="pf-fix-all" style="display:none">${en ? 'Fix All' : '全部修复'}</button><button class="btn-subtle" id="pf-rerun">${en ? 'Re-check' : '重新检查'}</button></div></div>
+    boxStyle: 'width:820px;height:560px',
+    html: `<div class="wb-header"><div style="display:flex;align-items:center;gap:10px;min-width:0"><strong class="wb-header-title">${en ? 'Manuscript Check' : '稿件检查'} · ${escHtml(opts.fileName)}</strong><span class="pf-readiness-badge" id="pf-readiness" hidden></span></div><div class="wb-toolbar"><button class="btn-subtle" id="pf-fix-all" style="display:none">${en ? 'Fix All' : '全部修复'}</button><button class="btn-subtle" id="pf-rerun">${en ? 'Re-check' : '重新检查'}</button></div></div>
       <div class="pf-stats-strip" id="pf-stats-strip"></div><div class="pf-filter-bar" id="pf-filter-bar"></div>
       <div class="workbench-body pf-issue-scroll" id="pf-body"></div>
       <div class="workbench-foot" style="justify-content:flex-end"><button class="btn-subtle" id="pf-close">${en ? 'Close' : '关闭'}</button></div>`,
   });
 
-  const elapsedEl = qs(box, '#pf-elapsed');
   const readinessEl = qs(box, '#pf-readiness');
   const statsEl = qs(box, '#pf-stats-strip');
   const filterEl = qs(box, '#pf-filter-bar');
@@ -69,8 +68,7 @@ export function openPreflightModal(opts: PreflightModalOptions): void {
 
   const render = () => {
     if (!report) return;
-    const { stats, issues, todos, elapsedMs } = report;
-    elapsedEl.textContent = `${elapsedMs} ms`;
+    const { stats, issues, todos } = report;
     const errN = issues.filter((i) => i.severity === 'error').length;
     const warnN = issues.filter((i) => i.severity === 'warning').length;
     const infoN = issues.filter((i) => i.severity === 'info').length;
@@ -81,19 +79,22 @@ export function openPreflightModal(opts: PreflightModalOptions): void {
     readinessEl.hidden = false;
     readinessEl.className = `pf-readiness-badge ${errN > 0 ? 'is-blocked' : warnN > 0 ? 'is-warn' : 'is-ready'}`;
     readinessEl.textContent = errN > 0
-      ? (en ? `${errN} blockers` : `${errN} 项阻塞`)
+      ? (en ? `${errN} ${errN === 1 ? 'error' : 'errors'}` : `${errN} 个错误`)
       : warnN > 0
-        ? (en ? `${warnN} warnings` : `${warnN} 项警告`)
-        : (en ? 'Ready' : '可投稿');
+        ? (en ? `${warnN} ${warnN === 1 ? 'warning' : 'warnings'}` : `${warnN} 个警告`)
+        : (en ? 'No issues' : '无问题');
 
     const refTotal = stats.refs + stats.citations;
+    const wordSummary = en
+      ? `<strong>${stats.totalWords.toLocaleString()}</strong> words (${stats.cjkChars} CJK / ${stats.englishWords} EN)`
+      : `<strong>${stats.totalWords.toLocaleString()}</strong> 字（${stats.cjkChars} 中 / ${stats.englishWords} 英）`;
     statsEl.innerHTML = [
-      [stats.totalWords.toLocaleString(), en ? `Words (${stats.cjkChars} CJK / ${stats.englishWords} EN)` : `正文字词 (${stats.cjkChars} 中 / ${stats.englishWords} 英)`],
-      [String(stats.equations), en ? 'Display Math' : '行间公式'],
-      [String(stats.theorems), en ? 'Theorems' : '定理 / 引理'],
-      [`${stats.figures} / ${stats.tables}`, en ? 'Figures / Tables' : '插图 / 表格'],
-      [`${stats.labels} / ${refTotal}`, en ? 'Labels / Refs' : '标签 / 引用'],
-    ].map(([v, l]) => `<div class="pf-stat-card"><span class="pf-stat-val">${v}</span><span class="pf-stat-lbl">${l}</span></div>`).join('');
+      wordSummary,
+      en ? `<strong>${stats.equations}</strong> display math` : `<strong>${stats.equations}</strong> 公式`,
+      en ? `<strong>${stats.theorems}</strong> theorems` : `<strong>${stats.theorems}</strong> 定理`,
+      en ? `<strong>${stats.figures}</strong> fig / <strong>${stats.tables}</strong> tab` : `<strong>${stats.figures}</strong> 图 / <strong>${stats.tables}</strong> 表`,
+      en ? `<strong>${stats.labels}</strong> labels / <strong>${refTotal}</strong> refs` : `<strong>${stats.labels}</strong> 标签 / <strong>${refTotal}</strong> 引用`,
+    ].map((item) => `<span class="pf-stat-item">${item}</span>`).join('');
 
     filterEl.innerHTML = (['all', 'error', 'warning', 'info', 'todo'] as const).map((id, i) => {
       const lbls = en
