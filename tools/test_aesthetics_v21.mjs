@@ -24,10 +24,18 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const themeCssPath = path.join(ROOT, 'src', 'styles', 'theme.css');
 const ipadCssPath = path.join(ROOT, 'src', 'styles', 'ipad.css');
 const liquidGlassPath = path.join(ROOT, 'src', 'ui', 'liquidGlass.ts');
+const findBarPath = path.join(ROOT, 'src', 'ui', 'findBar.ts');
+const welcomeViewPath = path.join(ROOT, 'src', 'ui', 'welcomeView.ts');
+const embeddedPdfPanePath = path.join(ROOT, 'src', 'ui', 'embeddedPdfPane.ts');
+const pdfWindowPath = path.join(ROOT, 'src', 'ui', 'pdfWindow.ts');
 
 const themeCss = fs.readFileSync(themeCssPath, 'utf8');
 const ipadCss = fs.readFileSync(ipadCssPath, 'utf8');
 const liquidGlassSrc = fs.readFileSync(liquidGlassPath, 'utf8');
+const findBarSrc = fs.readFileSync(findBarPath, 'utf8');
+const welcomeViewSrc = fs.readFileSync(welcomeViewPath, 'utf8');
+const embeddedPdfPaneSrc = fs.readFileSync(embeddedPdfPanePath, 'utf8');
+const pdfWindowSrc = fs.readFileSync(pdfWindowPath, 'utf8');
 
 let passed = 0;
 function test(name, fn) {
@@ -118,11 +126,19 @@ test('theme.css and ipad.css have balanced braces, parens, brackets, strings, an
 });
 
 test('Zero Chinese periods (。) and zero .kbd-cap plastic keycaps in owned files', () => {
-  assert.equal(themeCss.includes('。'), false, 'theme.css must not contain Chinese period');
-  assert.equal(ipadCss.includes('。'), false, 'ipad.css must not contain Chinese period');
-  assert.equal(liquidGlassSrc.includes('。'), false, 'liquidGlass.ts must not contain Chinese period');
-  assert.equal(themeCss.includes('.kbd-cap'), false, 'theme.css must not regress .kbd-cap');
-  assert.equal(ipadCss.includes('.kbd-cap'), false, 'ipad.css must not regress .kbd-cap');
+  for (const [label, src] of [
+    ['theme.css', themeCss],
+    ['ipad.css', ipadCss],
+    ['liquidGlass.ts', liquidGlassSrc],
+    ['findBar.ts', findBarSrc],
+    ['welcomeView.ts', welcomeViewSrc],
+    ['embeddedPdfPane.ts', embeddedPdfPaneSrc],
+    ['pdfWindow.ts', pdfWindowSrc],
+  ]) {
+    assert.equal(src.includes('。'), false, `${label} must not contain Chinese period`);
+    assert.equal(src.includes('.kbd-cap'), false, `${label} must not regress .kbd-cap`);
+    assert.equal(src.includes('kbd-cap'), false, `${label} must not emit kbd-cap class`);
+  }
 });
 
 test('Core TeXline palette, Focus mode paper, uniform monospace, and submenu invariants intact', () => {
@@ -169,8 +185,8 @@ test('Pruned redundant backdrop-filter layers (<= 20 declarations, zero blur on 
 });
 
 // 3. v2.1 Visual Upgrades & Cross-Author Contracts
-test('1.5px Optical Compile Exposure Hairline covers all 5 phases with zero layout shift', () => {
-  for (const phase of ['pass1', 'bib', 'pass2', 'success', 'error']) {
+test('1.5px Optical Compile Exposure Hairline covers all phases (pass1/bib/pass2/sync/success/error) with zero layout shift', () => {
+  for (const phase of ['pass1', 'bib', 'pass2', 'sync', 'success', 'error']) {
     assert.ok(
       themeCss.includes(`:root[data-compile-phase="${phase}"] .shell:not(.focus-mode) > .chrome-top::after`),
       `Missing compile exposure rule for phase "${phase}"`,
@@ -324,14 +340,58 @@ test('Every new v2.1 animation/transition has both .reduce-motion and @media (pr
     '.tl-diag-quickfix.visible',
     '.pdf-zoom-stage',
     '.pdf-zoom-hud',
+    '.pdf-link-preview.visible',
+    '.split-resizer::after',
+    '.beamer-frame-row.is-reordered',
+    '.welcome-recent-row',
+    'data-compile-phase="sync"',
   ]) {
     assert.ok(reducedMediaSlice.includes(token), `@media (prefers-reduced-motion: reduce) missing guard for ${token}`);
   }
   assert.ok(themeCss.includes(':root.reduce-motion[data-compile-phase="pass1"]'), 'Missing :root.reduce-motion compile phase guard');
+  assert.ok(themeCss.includes(':root.reduce-motion[data-compile-phase="sync"]'), 'Missing :root.reduce-motion sync compile phase guard');
   assert.ok(themeCss.includes(':root.reduce-motion .tl-diag-quickfix.visible'), 'Missing :root.reduce-motion .tl-diag-quickfix.visible guard');
   assert.ok(themeCss.includes(':root.reduce-motion .pdf-zoom-stage'), 'Missing :root.reduce-motion .pdf-zoom-stage guard');
   assert.ok(themeCss.includes(':root.reduce-motion .pdf-zoom-hud'), 'Missing :root.reduce-motion .pdf-zoom-hud guard');
   assert.ok(themeCss.includes(':root.reduce-motion #editor-host .cm-line.cm-focus-para-active'), 'Missing :root.reduce-motion spotlight guard');
+  assert.ok(themeCss.includes(':root.reduce-motion .beamer-frame-row.is-reordered'), 'Missing :root.reduce-motion .beamer-frame-row.is-reordered guard');
+});
+
+test('Wave 3 safe CSS containment, Find Bar / Welcome / iPad polish, and cross-track contracts (#49/#50/#51/#53)', () => {
+  // Safe layout+style containment (never contain: paint on liquid-glass/tooltip parents)
+  for (const sel of ['.pdf-page-wrap', '.sidebar-item', '.beamer-frame-row', '.hunk-card', '.git-hunk-card', '.pf-row']) {
+    const rule = extractRuleBodies(themeCss, sel).find((r) => r.selector === sel);
+    assert.ok(rule, `Missing rule for ${sel}`);
+    assert.match(rule.body, /contain:\s*layout\s+style;/, `${sel} should apply safe contain: layout style;`);
+    assert.equal(/contain:\s*[^;]*paint/i.test(rule.body), false, `${sel} must not use paint containment that could clip overlays`);
+  }
+
+  // Wave 3 cross-author class contracts (#49 editor-craft, #50 pdf-engine, #51 workflow-ux, #53 power-tools)
+  for (const cls of [
+    '.tl-peek-head-main', '.tl-peek-aux-badge',
+    '.pdf-cite-picker-item.has-snippet', '.pdf-cite-picker-main', '.pdf-cite-picker-snippet',
+    '.pdf-lp-actions', '.pdf-lp-pin', '.pdf-lp-pin[hidden]',
+    '.sd-card.tl-review-hunk-active', '.sd-hunk-nav', '.sd-hunk-nav-pos',
+    '.ld-commit-filter-row', '.ld-commit-meta', '.ld-commit-quick-btn',
+    '.tb-paste-meta', '.tb-align-btn', '.tb-align-btn.is-siunitx',
+    '.beamer-frame-row.is-reordered',
+    '.pf-row.is-clickable', '.pf-cat-pill', '.pf-readiness-badge',
+    '.pf-readiness-badge.is-ready', '.pf-readiness-badge.is-warn', '.pf-readiness-badge.is-blocked',
+    '.pinned-ref-aux', '.pinned-ref-label', '.pinned-ref-actions',
+    '.tl-find-sep', '.tl-find-count.is-empty', '.pdf-find-status.is-empty',
+  ]) {
+    assert.ok(themeCss.includes(cls), `Missing Wave 3 class contract ${cls}`);
+  }
+
+  // Find bar tabular counter + glass resync + embeddedPdfPane/pdfWindow spaced counters + Pin callback forwarding
+  assert.ok(findBarSrc.includes('syncLiquidGlassElement'), 'findBar.ts should sync liquid glass on open/expand');
+  assert.ok(findBarSrc.includes('tl-find-sep'), 'findBar.ts should render vertical hairline divider');
+  assert.ok(findBarSrc.includes('is-empty'), 'findBar.ts should toggle is-empty on 0 matches');
+  assert.ok(embeddedPdfPaneSrc.includes('${r.currentIdx} / ${r.matches}'), 'embeddedPdfPane.ts should render spaced tabular match counter');
+  assert.ok(embeddedPdfPaneSrc.includes('onPinLinkDest'), 'embeddedPdfPane.ts should forward optional onPinLinkDest callback');
+  assert.ok(pdfWindowSrc.includes('${r.currentIdx} / ${r.matches}'), 'pdfWindow.ts should render spaced tabular match counter');
+  assert.ok(ipadCss.includes('.tl-find-icon-btn'), 'ipad.css should upgrade find bar touch targets');
+  assert.ok(ipadCss.includes('.pdf-lp-pin'), 'ipad.css should upgrade PDF link preview touch targets');
 });
 
 // 4. Liquid Glass static + live runtime behavioral audit

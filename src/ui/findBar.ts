@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view';
 import { SearchQuery, setSearchQuery, findNext, findPrevious, replaceNext, replaceAll } from '@codemirror/search';
 import { monoIcon } from './icons';
 import { Lang, tr } from './i18n';
+import { syncLiquidGlassElement } from './liquidGlass';
 
 export class CustomFindBarController {
   private el: HTMLElement;
@@ -34,13 +35,14 @@ export class CustomFindBarController {
   private renderDom(): void {
     const l = this.getLang();
     this.el.innerHTML = `<div class="tl-find-row">
-      <button type="button" class="tl-find-icon-btn${this.replaceExpanded ? ' expanded' : ''}" id="tl-find-toggle-rep" title="${tr(l, 'findToggleReplace')}">${monoIcon('chevronRight')}</button>
-      <div class="tl-find-input-wrap"><input class="tl-find-input" id="tl-find-input" placeholder="${tr(l, 'findPlaceholder')}" autocomplete="off" spellcheck="false" /><span class="tl-find-count" id="tl-find-count"></span></div>
+      <button type="button" class="tl-find-icon-btn${this.replaceExpanded ? ' expanded' : ''}" id="tl-find-toggle-rep" aria-expanded="${this.replaceExpanded}" title="${tr(l, 'findToggleReplace')}">${monoIcon('chevronRight')}</button>
+      <div class="tl-find-input-wrap"><input class="tl-find-input" id="tl-find-input" placeholder="${tr(l, 'findPlaceholder')}" autocomplete="off" spellcheck="false" /><span class="tl-find-count" id="tl-find-count" aria-live="polite"></span></div>
       <div class="tl-find-flags">
-        <button type="button" class="tl-find-flag${this.matchCase ? ' active' : ''}" id="tl-find-case" title="${tr(l, 'findMatchCase')}">Aa</button>
-        <button type="button" class="tl-find-flag${this.wholeWord ? ' active' : ''}" id="tl-find-word" title="${tr(l, 'findWholeWord')}">ab</button>
-        <button type="button" class="tl-find-flag${this.regexp ? ' active' : ''}" id="tl-find-regex" title="${tr(l, 'findRegex')}">.*</button>
+        <button type="button" class="tl-find-flag${this.matchCase ? ' active' : ''}" id="tl-find-case" aria-pressed="${this.matchCase}" title="${tr(l, 'findMatchCase')}">Aa</button>
+        <button type="button" class="tl-find-flag${this.wholeWord ? ' active' : ''}" id="tl-find-word" aria-pressed="${this.wholeWord}" title="${tr(l, 'findWholeWord')}">ab</button>
+        <button type="button" class="tl-find-flag${this.regexp ? ' active' : ''}" id="tl-find-regex" aria-pressed="${this.regexp}" title="${tr(l, 'findRegex')}">.*</button>
       </div>
+      <span class="tl-find-sep" aria-hidden="true"></span>
       <button type="button" class="tl-find-icon-btn" id="tl-find-prev" title="${tr(l, 'findPrev')}">${monoIcon('arrowUp')}</button>
       <button type="button" class="tl-find-icon-btn" id="tl-find-next" title="${tr(l, 'findNext')}">${monoIcon('arrowDown')}</button>
       <button type="button" class="tl-find-icon-btn" id="tl-find-close" title="${tr(l, 'findClose')}">${monoIcon('close')}</button>
@@ -70,10 +72,12 @@ export class CustomFindBarController {
       this.replaceExpanded = !this.replaceExpanded;
       this.replaceRow.classList.toggle('visible', this.replaceExpanded);
       this.btnToggleReplace.classList.toggle('expanded', this.replaceExpanded);
+      this.btnToggleReplace.setAttribute('aria-expanded', String(this.replaceExpanded));
+      syncLiquidGlassElement(this.el);
       if (this.replaceExpanded) this.replaceInput.focus();
     };
     const bindFlag = (sel: string, get: () => boolean, set: (v: boolean) => void) => {
-      const b = $<HTMLButtonElement>(sel); b.onclick = () => { const nv = !get(); set(nv); b.classList.toggle('active', nv); this.syncQuery(); };
+      const b = $<HTMLButtonElement>(sel); b.onclick = () => { const nv = !get(); set(nv); b.classList.toggle('active', nv); b.setAttribute('aria-pressed', String(nv)); this.syncQuery(); };
     };
     bindFlag('#tl-find-case', () => this.matchCase, (v) => (this.matchCase = v));
     bindFlag('#tl-find-word', () => this.wholeWord, (v) => (this.wholeWord = v));
@@ -87,18 +91,25 @@ export class CustomFindBarController {
 
   public open(withReplace = false): void {
     this.visible = true; this.el.classList.add('visible');
-    if (withReplace) { this.replaceExpanded = true; this.replaceRow.classList.add('visible'); this.btnToggleReplace.classList.add('expanded'); }
+    if (withReplace) {
+      this.replaceExpanded = true;
+      this.replaceRow.classList.add('visible');
+      this.btnToggleReplace.classList.add('expanded');
+      this.btnToggleReplace.setAttribute('aria-expanded', 'true');
+    }
     const sel = this.view.state.selection.main;
     if (!sel.empty && sel.to - sel.from <= 120) {
       const s = this.view.state.sliceDoc(sel.from, sel.to);
       if (!s.includes('\n')) this.findInput.value = s;
     }
-    this.syncQuery(); this.findInput.focus(); this.findInput.select();
+    this.syncQuery(); syncLiquidGlassElement(this.el); this.findInput.focus(); this.findInput.select();
   }
 
   public close(): void {
     this.visible = false; this.el.classList.remove('visible');
     if (this.countTimer !== null) { window.clearTimeout(this.countTimer); this.countTimer = null; }
+    this.countEl.classList.remove('is-empty', 'is-invalid');
+    this.findInput.classList.remove('is-no-match', 'is-invalid');
     this.view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: '' })) });
     this.view.focus();
   }
@@ -149,15 +160,32 @@ export class CustomFindBarController {
   }
 
   private updateCount(): void {
-    if (!this.findInput.value) { this.countEl.textContent = ''; return; }
+    if (!this.findInput.value) {
+      this.countEl.textContent = '';
+      this.countEl.classList.remove('is-empty', 'is-invalid');
+      this.findInput.classList.remove('is-no-match', 'is-invalid');
+      return;
+    }
     const q = this.buildQuery();
-    if (!q.valid) { this.countEl.textContent = '!'; return; }
+    if (!q.valid) {
+      this.countEl.textContent = '!';
+      this.countEl.classList.remove('is-empty');
+      this.countEl.classList.add('is-invalid');
+      this.findInput.classList.remove('is-no-match');
+      this.findInput.classList.add('is-invalid');
+      return;
+    }
     const cur = q.getCursor(this.view.state.doc), selFrom = this.view.state.selection.main.from;
     let total = 0, currentIdx = 0;
     for (let step = cur.next(); !step.done && total < 2000; step = cur.next()) {
       total++;
       if ((step.value.from <= selFrom && step.value.to >= selFrom) || (currentIdx === 0 && step.value.from > selFrom)) currentIdx = total;
     }
-    this.countEl.textContent = total === 0 ? tr(this.getLang(), 'findNoMatch') : `${currentIdx || 1} / ${total >= 2000 ? '2000+' : total}`;
+    const empty = total === 0;
+    this.countEl.classList.remove('is-invalid');
+    this.countEl.classList.toggle('is-empty', empty);
+    this.findInput.classList.remove('is-invalid');
+    this.findInput.classList.toggle('is-no-match', empty);
+    this.countEl.textContent = empty ? tr(this.getLang(), 'findNoMatch') : `${currentIdx || 1} / ${total >= 2000 ? '2000+' : total}`;
   }
 }

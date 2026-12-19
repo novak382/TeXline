@@ -1,5 +1,6 @@
 import { bridge, AppSettings, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { PdfViewerController } from '../pdf/pdfViewer';
+import type { PdfResolvedDest } from '../pdf/pdfLinkPreview';
 import {
   CiteClickRequest, PointToCitePayload, PointToCiteResult,
   showCiteTargetRipple, showCiteFeedbackPill, showCiteCandidatePicker, closeCiteCandidatePicker,
@@ -8,6 +9,13 @@ import {
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
 import { monoIcon, renderShortcutKeycaps } from './icons';
 import { Lang, tr } from './i18n';
+
+export interface EmbeddedPdfPinLinkRequest {
+  dest: PdfResolvedDest;
+  labelText: string;
+  previewWidth: number;
+  previewHeight: number;
+}
 
 export interface EmbeddedPdfReadingState {
   pdfPage?: number;
@@ -22,6 +30,7 @@ export interface EmbeddedPdfCallbacks {
   onPatchSettings: (patch: Partial<AppSettings>) => void;
   onInverseSync: (file: string, line: number, col: number) => void;
   onPointToCite?: (payload: PointToCitePayload) => Promise<PointToCiteResult>;
+  onPinLinkDest?: (req: EmbeddedPdfPinLinkRequest) => void;
   onRequestCompile: () => void;
   onRequestPublishPdf: () => void;
   onRequestPdfSource: (source: 'local' | 'sync') => void;
@@ -134,7 +143,7 @@ export class EmbeddedPdfPaneController {
 
   constructor(private hostEl: HTMLElement, private cb: EmbeddedPdfCallbacks) {
     this.mountDom();
-    this.viewer = new PdfViewerController(this.stageEl, this.scrollEl, {
+    const viewerCallbacks: ConstructorParameters<typeof PdfViewerController>[2] & { onPinLinkDest?: (req: EmbeddedPdfPinLinkRequest) => void } = {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
       onPointToCite: (req) => void this.triggerPointToCite(req),
       onOpticalDeltaChange: (delta, hasReflow) => {
@@ -162,7 +171,9 @@ export class EmbeddedPdfPaneController {
       getLang: () => this.lang,
       isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive || this.viewer.isPointToCiteArmed(),
       isHoverPreviewEnabled: () => this.settings.pdfHoverPreviewEnabled !== false,
-    });
+      ...(this.cb.onPinLinkDest ? { onPinLinkDest: (req) => this.cb.onPinLinkDest?.(req) } : {}),
+    };
+    this.viewer = new PdfViewerController(this.stageEl, this.scrollEl, viewerCallbacks);
     this.annManager = new PdfAnnotationManager(() => this.syncAnnotationUi());
     this.bindEvents();
     this.applySettings(this.settings);
@@ -193,7 +204,7 @@ export class EmbeddedPdfPaneController {
       </div>
       <div class="pdf-find-bar emb-pdf-find-bar" id="emb-pdf-find-bar">
         <input class="pdf-find-input" id="emb-pdf-find-input" placeholder="查找" autocomplete="off" spellcheck="false" />
-        <span class="pdf-find-status" id="emb-pdf-find-status"></span>
+        <span class="pdf-find-status" id="emb-pdf-find-status" aria-live="polite"></span>
         <button type="button" class="pdf-find-go" id="emb-pdf-find-go">查找</button>
         <button type="button" class="pdf-dock-btn" id="emb-pdf-find-close">${EMB_ICONS.close}</button>
       </div>
@@ -350,10 +361,13 @@ export class EmbeddedPdfPaneController {
     this.findToggleBtn.addEventListener('click', () => this.toggleFindBar(!this.findBarEl.classList.contains('visible')));
     this.hostEl.querySelector('#emb-pdf-find-close')!.addEventListener('click', () => this.toggleFindBar(false));
     const runFind = async (dir: 1 | -1 = 1) => {
+      const hasQuery = Boolean(this.findInputEl.value.trim());
       const r = await this.viewer.findText(this.findInputEl.value, dir);
+      const empty = hasQuery && r.matches === 0;
+      this.findStatusEl.classList.toggle('is-empty', empty);
       this.findStatusEl.textContent = r.matches > 0
-        ? (this.lang === 'en' ? `${r.currentIdx}/${r.matches} · p.${r.currentPage}` : `${r.currentIdx}/${r.matches} · 第 ${r.currentPage} 页`)
-        : (this.findInputEl.value.trim() ? tr(this.lang, 'findNoMatch') : '');
+        ? (this.lang === 'en' ? `${r.currentIdx} / ${r.matches} · p.${r.currentPage}` : `${r.currentIdx} / ${r.matches} · 第 ${r.currentPage} 页`)
+        : (empty ? tr(this.lang, 'findNoMatch') : '');
     };
     this.findGoBtn.addEventListener('click', () => void runFind(1));
     this.findInputEl.addEventListener('keydown', (ev) => {
@@ -1144,7 +1158,7 @@ export class EmbeddedPdfPaneController {
   private toggleFindBar(show: boolean): void {
     this.findBarEl.classList.toggle('visible', show);
     if (show) { this.findInputEl.focus(); this.findInputEl.select(); }
-    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; }
+    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; this.findStatusEl.classList.remove('is-empty'); }
   }
 
   private syncAnnotationUi(): void {

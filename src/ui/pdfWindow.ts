@@ -528,7 +528,7 @@ export class PdfWindowApp {
       </header>
       <div class="pdf-find-bar" id="pdf-find-bar">
         <input class="pdf-find-input" id="pdf-find-input" placeholder="在 PDF 中查找…" />
-        <span class="pdf-find-status" id="pdf-find-status"></span>
+        <span class="pdf-find-status" id="pdf-find-status" aria-live="polite"></span>
         <button class="pdf-find-go" id="pdf-find-go">查找</button>
         <button class="pdf-dock-btn" id="pdf-find-close">${PDF_ICONS.close}</button>
       </div>
@@ -935,10 +935,17 @@ export class PdfWindowApp {
     });
 
     const runFind = async (dir: 1 | -1 = 1) => {
-      const q = this.findInputEl.value; if (!q.trim()) { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; return; }
+      const q = this.findInputEl.value;
+      if (!q.trim()) {
+        this.viewer.clearFindHighlights();
+        this.findStatusEl.textContent = '';
+        this.findStatusEl.classList.remove('is-empty');
+        return;
+      }
       const r = await this.viewer.findText(q, dir);
+      this.findStatusEl.classList.toggle('is-empty', r.matches === 0);
       this.findStatusEl.textContent = r.matches > 0
-        ? (this.lang === 'en' ? `${r.currentIdx}/${r.matches} · p.${r.currentPage}` : `${r.currentIdx}/${r.matches} · 第 ${r.currentPage} 页`)
+        ? (this.lang === 'en' ? `${r.currentIdx} / ${r.matches} · p.${r.currentPage}` : `${r.currentIdx} / ${r.matches} · 第 ${r.currentPage} 页`)
         : tr(this.lang, 'findNoMatch');
     };
     on('pdf-find-go', 'click', () => void runFind(1));
@@ -1119,7 +1126,7 @@ export class PdfWindowApp {
   private toggleFindBar(show: boolean): void {
     this.findBarEl.classList.toggle('visible', show);
     if (show) { this.findInputEl.focus(); this.findInputEl.select(); }
-    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; }
+    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; this.findStatusEl.classList.remove('is-empty'); }
   }
   private closePopovers(): void { [this.viewPopover, this.morePopover].forEach((p) => p.classList.remove('visible')); this.activePopover = null; }
   private placePopover(pop: HTMLElement, anchor: HTMLElement, alignRight = false): void {
