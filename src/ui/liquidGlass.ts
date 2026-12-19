@@ -75,7 +75,10 @@ function evictOneFilter(): void {
     victim.filterEl.remove();
     mapCache.delete(victimKey);
     for (const el of trackedElements) {
-      if (elAppliedKey.get(el) === victim.filterId) elAppliedKey.delete(el);
+      if (elAppliedKey.get(el) === victim.filterId) {
+        elAppliedKey.delete(el);
+        el.style.removeProperty('--lg-lens-url');
+      }
     }
   }
 }

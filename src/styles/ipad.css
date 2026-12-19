@@ -54,6 +54,8 @@
 /* v2.1 iPadOS touch ergonomics for quick-fix card & compile exposure hairline */
 .platform-ipados #shell .tl-diag-quickfix { right:12px; bottom:14px; width:min(380px, calc(100% - 24px)) }
 .platform-ipados.pad-typing #shell .tl-diag-quickfix { bottom:58px }
+.platform-ipados #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 14px) }
+.platform-ipados.pad-typing #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 58px) }
 .platform-ipados #shell .tl-diag-quickfix-btn { min-height:36px; padding:0 13px }
 .platform-ipados #shell :is(.tl-diag-quickfix-icon-btn,.tl-diag-quickfix-close) { min-width:34px; min-height:34px }
 .platform-ipados #shell:not(.focus-mode) > #chrome-top::after { left:0; right:0 }

@@ -239,7 +239,9 @@ test('Cross-author v2.1 CSS contracts match @editor-craft (#8), @workflow-ux (#9
     assert.ok(themeCss.includes(cls), `Missing workflow-ux quick-fix class ${cls}`);
   }
   assert.match(themeCss, /\.shell\.focus-mode\s+\.tl-diag-quickfix\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.match(themeCss, /\.shell\.single-window-mode\s+\.editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{[^}]*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*14px\);/s);
   assert.ok(ipadCss.includes('.tl-diag-quickfix'), 'ipad.css must style .tl-diag-quickfix for touch');
+  assert.match(ipadCss, /#editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{\s*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*14px\)/);
   assert.match(ipadCss, /\.pad-immersive\s+:is\([^)]*\.tl-diag-quickfix[^)]*\)\s*\{\s*display:\s*none\s*!important\s*\}/);
 
   // @pdf-engine #11
@@ -552,7 +554,7 @@ test('liquidGlass MutationObserver causes ZERO full-DOM scans and ZERO rAF churn
   dom.flushRafs();
 });
 
-test('syncLiquidGlassElement and bounded MAX_FILTER_CACHE prevent SVG <filter> node leaks', () => {
+test('syncLiquidGlassElement and bounded MAX_FILTER_CACHE prevent SVG <filter> node leaks and clear evicted --lg-lens-url', () => {
   const total = lg.MAX_FILTER_CACHE + 24;
   for (let i = 0; i < total; i++) {
     const el = new dom.FakeElement('div', ['popover'], { width: 140 + i * 2, height: 60 + (i % 5) });
@@ -569,6 +571,26 @@ test('syncLiquidGlassElement and bounded MAX_FILTER_CACHE prevent SVG <filter> n
     defs.children.length <= lg.MAX_FILTER_CACHE,
     `SVG <defs> leaked filters: ${defs.children.length} > MAX_FILTER_CACHE (${lg.MAX_FILTER_CACHE})`,
   );
+
+  // Simultaneously connected live elements exceeding MAX_FILTER_CACHE: displaced element must clear --lg-lens-url
+  const liveEls = [];
+  for (let i = 0; i < lg.MAX_FILTER_CACHE + 3; i++) {
+    const el = new dom.FakeElement('div', ['popover'], { width: 300 + i * 3, height: 70 + (i % 7) });
+    dom.body.appendChild(el);
+    lg.syncLiquidGlassElement(el);
+    liveEls.push(el);
+  }
+  assert.ok(defs.children.length <= lg.MAX_FILTER_CACHE, 'Live eviction must stay <= MAX_FILTER_CACHE');
+  const activeFilterIds = new Set(defs.children.map((f) => f.attrs.id));
+  for (const el of liveEls) {
+    const applied = el.style.getPropertyValue('--lg-lens-url');
+    if (applied) {
+      const m = applied.match(/^url\(#(.+)\)$/);
+      assert.ok(m && activeFilterIds.has(m[1]), `Element references evicted filter ${applied}`);
+    }
+  }
+  assert.equal(liveEls[0].style.getPropertyValue('--lg-lens-url'), '', 'Displaced oldest live element must remove --lg-lens-url for clean CSS blur fallback');
+  for (const el of liveEls) el.remove();
 });
 
 const webkitDom = createFakeDom();

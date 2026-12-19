@@ -3671,6 +3671,15 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   display: flex;
   animation: popReveal 0.16s var(--spring);
 }
+.shell.single-window-mode .editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix {
+  bottom: calc(min(176px, 34%) + 14px);
+}
+.shell.single-window-mode .editor-pane:has(> .pinned-ref-drawer.visible):not(:has(> .diag-drawer.visible)) .tl-diag-quickfix {
+  bottom: calc(min(var(--pin-height, 212px), 36%) + 14px);
+}
+.shell.single-window-mode .editor-pane:has(> .pinned-ref-drawer.visible):has(> .diag-drawer.visible) .tl-diag-quickfix {
+  bottom: calc(min(176px, 34%) + min(var(--pin-height, 212px), 36%) + 14px);
+}
 .shell.focus-mode .tl-diag-quickfix { display: none !important; }
 .tl-diag-quickfix-head {
   display: flex;
