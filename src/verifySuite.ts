@@ -1761,13 +1761,31 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       const afterStyle = getComputedStyle(document.querySelector('.chrome-top')!, '::after');
       results.details.compileHairlineOpacity = afterStyle.opacity;
       results.checks.compileExposureActive = document.documentElement.dataset.compilePhase === 'pass1' && parseFloat(afterStyle.opacity || '0') > 0.2;
-      await capture('v21_w3_light_classic.png', 'editor', 40);
+      await capture('v21_w4_light_classic.png', 'editor', 40);
       await sleep(560);
       hudFadedAfterCommit = !document.querySelector('#emb-pdf-stage .pdf-zoom-hud.visible');
       results.details.gpuZoom = { beforeScale, afterScale, stage1Zooming, hudVisibleDuringZoom, hudTextDuringZoom, stage2Committed, hudFadedAfterCommit };
     }
     document.documentElement.dataset.compilePhase = '';
     results.checks.gpuTwoStageZoomAndHud = Boolean(stage1Zooming && hudVisibleDuringZoom && hudTextDuringZoom.endsWith('%') && stage2Committed && hudFadedAfterCommit);
+
+    // 3b. Preflight Manuscript Readiness Modal (catches unresolved \eqref{eq:missing_ref})
+    await app.openPreflightCheck();
+    await sleep(260);
+    const pfBadgeEl = document.getElementById('pf-readiness');
+    const pfRows = document.querySelectorAll('.pf-row.is-clickable').length;
+    const pfText = (document.querySelector('.modal-backdrop.visible')?.textContent || '').trim();
+    results.details.preflight = {
+      badgeClass: pfBadgeEl?.className || '',
+      badgeText: (pfBadgeEl?.textContent || '').trim(),
+      clickableRows: pfRows,
+    };
+    results.checks.preflightReadinessOk = Boolean(
+      pfBadgeEl && !pfBadgeEl.hidden && pfRows >= 1 && !pfText.includes('。')
+    );
+    await capture('v21_w4_preflight.png', 'editor', 140);
+    document.getElementById('pf-close')?.click();
+    await sleep(120);
 
     // 4. Multi-theme visual verification: Dark Obsidian + Paper Sepia
     const prevExt = { ...(app.settings.enabledExtensions || {}) };
@@ -1782,7 +1800,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     app.applySettingsToDom();
     await sleep(260);
     const darkObsidianOk = document.documentElement.classList.contains('theme-dark') && document.documentElement.classList.contains('palette-dark-obsidian');
-    await capture('v21_w3_dark_obsidian.png', 'editor', 140);
+    await capture('v21_w4_dark_obsidian.png', 'editor', 140);
 
     app.settings.darkTheme = false;
     app.settings.themePalette = 'paper-sepia';
@@ -1790,7 +1808,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     app.applySettingsToDom();
     await sleep(260);
     const paperSepiaOk = !document.documentElement.classList.contains('theme-dark') && document.documentElement.classList.contains('palette-paper-sepia');
-    await capture('v21_w3_paper_sepia.png', 'editor', 140);
+    await capture('v21_w4_paper_sepia.png', 'editor', 140);
 
     app.settings.enabledExtensions = prevExt;
     app.settings.darkTheme = prevDark;
@@ -1815,7 +1833,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     const qfRect = qfEl?.getBoundingClientRect();
     const capsuleSleekHeightOk = Boolean(qfRect && qfRect.height > 26 && qfRect.height <= 48);
     const drawerNotAutoPopped = !diagBeforeLog;
-    await capture('v21_w3_quickfix_capsule.png', 'editor', 160);
+    await capture('v21_w4_quickfix_capsule.png', 'editor', 160);
 
     // Clicking [日志] inside the capsule opens #diag-drawer and lifts capsule cleanly above it
     const logBtn = qfEl?.querySelector<HTMLButtonElement>('[data-action="log"]');
@@ -1873,7 +1891,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       dualOnion?.hasPrevBuild && dualOnion?.onionActive && (dualOnion?.onionOverlays || 0) >= 1
       && (dualOnion?.delta?.changedPages?.length || 0) >= 1
     );
-    await capture('v21_w3_dual_optical_diff.png', 'pdf', 180);
+    await capture('v21_w4_dual_optical_diff.png', 'pdf', 180);
     await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'off', demoReqId: 'v21-off' });
     await waitPdfState('lightTable', 'v21-off');
 
@@ -1912,7 +1930,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       && visibleGhostsInFocus === 0 && visibleUnresolvedInFocus === 0 && visibleQuickFixInFocus === 0
       && visibleDiagDotsInFocus === 0 && visibleDiagSquigglesInFocus === 0
     );
-    await capture('v21_w3_focus_spotlight.png', 'editor', 160);
+    await capture('v21_w4_focus_spotlight.png', 'editor', 160);
 
     app.setFocusMode(false);
     app.settings.spotlightEnabled = prevSpot;
