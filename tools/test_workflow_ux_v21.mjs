@@ -16,6 +16,22 @@ async function loadTsModule(relPath) {
     format: 'esm',
     platform: 'node',
     target: 'node22',
+    loader: { '.css': 'empty' },
+    plugins: [
+      {
+        name: 'vite-query-stub',
+        setup(build) {
+          build.onResolve({ filter: /\?(url|raw|inline|worker)$/ }, (args) => ({
+            path: args.path,
+            namespace: 'vite-query-stub',
+          }));
+          build.onLoad({ filter: /.*/, namespace: 'vite-query-stub' }, () => ({
+            contents: 'export default "";',
+            loader: 'js',
+          }));
+        },
+      },
+    ],
     logLevel: 'silent',
   });
   const code = built.outputFiles[0].text;
@@ -34,6 +50,7 @@ console.log('Running TeXline v2.1 workflow-ux unit tests...');
 
 const diagMod = await loadTsModule('src/ui/diagQuickFix.ts');
 const bibMod = await loadTsModule('src/features/collaboration/bibLookup.ts');
+const mainMod = await loadTsModule('src/main.ts');
 
 // ---- 1. Top 15+ LaTeX error translators (zh & en) ----
 const ERROR_CASES = [
@@ -126,7 +143,7 @@ await test('buildDiagQuickFixPrompt includes error details and zero Chinese peri
   assert.ok(pEn.includes('texline-edits'));
 });
 
-await test('DiagQuickFixController respects Focus Mode and routes actions cleanly', () => {
+await test('DiagQuickFixController renders single-row capsule, routes log/jump/AI, and respects Focus Mode', () => {
   // Minimal DOM mock for controller behavior
   const makeEl = (tag) => {
     const classes = new Set();
@@ -160,14 +177,17 @@ await test('DiagQuickFixController respects Focus Mode and routes actions cleanl
   try {
     const container = makeEl('section');
     let focus = false;
+    let lang = 'zh';
     let jumped = null;
     let fixed = null;
+    let logOpened = 0;
     const ctrl = new diagMod.DiagQuickFixController(container, {
-      getLang: () => 'zh',
+      getLang: () => lang,
       isFocusMode: () => focus,
       canUseAiFix: () => true,
       onJumpToDiagnostic: (d) => { jumped = d; },
       onFixWithAi: (d, t) => { fixed = { d, t }; },
+      onOpenLog: () => { logOpened++; },
     });
     const el = container._children[0];
     ctrl.showErrors([
@@ -176,12 +196,44 @@ await test('DiagQuickFixController respects Focus Mode and routes actions cleanl
     ]);
     assert.equal(ctrl.isVisible(), true);
     assert.equal(el.classList.contains('visible'), true);
-    // Should prioritize non-Emergency-stop error first
-    assert.ok(el.innerHTML.includes('第 7 行'));
+    // Single-row capsule structure (no multi-row card classes)
+    assert.ok(el.innerHTML.includes('tl-diag-quickfix-badge'));
+    assert.ok(el.innerHTML.includes('tl-diag-quickfix-title'));
+    assert.ok(el.innerHTML.includes('tl-diag-quickfix-sep'));
+    assert.ok(el.innerHTML.includes('tl-diag-quickfix-actions'));
+    assert.ok(!el.innerHTML.includes('tl-diag-quickfix-head'));
+    assert.ok(!el.innerHTML.includes('tl-diag-quickfix-hint'));
+    assert.ok(!el.innerHTML.includes('tl-diag-quickfix-raw'));
+    // Should prioritize non-Emergency-stop error first with compact L7 badge + 4 buttons
+    assert.ok(el.innerHTML.includes('错误 L7'));
+    assert.ok(el.innerHTML.includes('>定位<'));
+    assert.ok(el.innerHTML.includes('>AI 修复<'));
+    assert.ok(el.innerHTML.includes('>日志<'));
+    assert.ok(el.innerHTML.includes('2/2'));
     assert.ok(!el.innerHTML.includes('。'));
+
+    // Multi-error cycling works
+    el.dispatchClickOnAction('prev');
+    assert.ok(el.innerHTML.includes('错误 L10'));
+    assert.ok(el.innerHTML.includes('1/2'));
+    el.dispatchClickOnAction('next');
+    assert.ok(el.innerHTML.includes('错误 L7'));
+
+    // Log button opens #diag-drawer cleanly
+    el.dispatchClickOnAction('log');
+    assert.equal(logOpened, 1);
+    assert.equal(ctrl.isVisible(), true);
 
     el.dispatchClickOnAction('jump');
     assert.equal(jumped?.line, 7);
+
+    // English language refresh
+    lang = 'en';
+    ctrl.refreshLanguage();
+    assert.ok(el.innerHTML.includes('Err L7'));
+    assert.ok(el.innerHTML.includes('>Jump<'));
+    assert.ok(el.innerHTML.includes('>Fix with AI<'));
+    assert.ok(el.innerHTML.includes('>Log<'));
 
     el.dispatchClickOnAction('ai-fix');
     assert.equal(fixed?.d.line, 7);
@@ -203,6 +255,67 @@ await test('DiagQuickFixController respects Focus Mode and routes actions cleanl
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+// ---- 1b. Multi-image drag-drop helpers ----
+await test('isDroppableImagePath filters supported image extensions and preserves .tex/.bib separation', () => {
+  for (const okPath of [
+    'C:\\Users\\demo\\plot.png',
+    '/tmp/fig_1.JPG',
+    'diagram.jpeg',
+    'vector/chart.pdf',
+    'logo.svg',
+    'photo.webp',
+    'legacy.eps',
+  ]) {
+    assert.equal(mainMod.isDroppableImagePath(okPath), true, `Expected droppable image: ${okPath}`);
+  }
+  for (const nonImg of ['paper.tex', 'refs.bib', 'notes.md', '.png', 'noext', '']) {
+    assert.equal(mainMod.isDroppableImagePath(nonImg), false, `Expected non-image: ${nonImg}`);
+  }
+});
+
+await test('buildDroppedFiguresSnippet generates clean single figure, 2-col minipage, and subfigure skeletons', () => {
+  // Single image -> standard \begin{figure}[htbp]
+  const one = mainMod.buildDroppedFiguresSnippet(['figures\\spectrum.pdf'], { lang: 'zh' });
+  assert.ok(one.snippet.includes('\\begin{figure}[htbp]'));
+  assert.ok(one.snippet.includes('\\includegraphics[width=0.78\\linewidth]{figures/spectrum.pdf}'));
+  assert.ok(one.snippet.includes('\\caption{图题}'));
+  assert.ok(one.snippet.includes('\\label{fig:spectrum}'));
+  assert.equal(one.snippet.slice(one.cursorOffset, one.cursorOffset + 2), '图题');
+  assert.ok(!one.snippet.includes('。'));
+
+  // 2 images without subcaption -> 2-column side-by-side minipage
+  const twoPlain = mainMod.buildDroppedFiguresSnippet(
+    ['figures/left.png', 'figures/right.webp'],
+    { lang: 'en', docText: '\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n' },
+  );
+  assert.ok(twoPlain.snippet.includes('\\begin{figure}[htbp]'));
+  assert.ok(twoPlain.snippet.includes('\\begin{minipage}[b]{0.48\\linewidth}'));
+  assert.ok(twoPlain.snippet.includes('\\end{minipage}\\hfill'));
+  assert.ok(twoPlain.snippet.includes('figures/left.png'));
+  assert.ok(twoPlain.snippet.includes('figures/right.webp'));
+  assert.ok(!twoPlain.snippet.includes('\\par\\medskip'));
+  assert.equal(twoPlain.snippet.slice(twoPlain.cursorOffset, twoPlain.cursorOffset + 7), 'Caption');
+
+  // 3 images WITH subcaption (and duplicate stem collision) -> 2-column subfigure grid with \par\medskip row break
+  const threeSub = mainMod.buildDroppedFiguresSnippet(
+    ['figures/plot.png', 'figures/plot.svg', 'figures/result.jpg'],
+    { lang: 'zh', docText: '\\documentclass{article}\n\\usepackage{subcaption}\n\\begin{document}\n' },
+  );
+  assert.ok(threeSub.snippet.includes('\\begin{subfigure}[b]{0.48\\linewidth}'));
+  assert.ok(threeSub.snippet.includes('\\end{subfigure}\\hfill'));
+  assert.ok(threeSub.snippet.includes('\\par\\medskip'));
+  assert.ok(threeSub.snippet.includes('\\label{fig:plot}'));
+  assert.ok(threeSub.snippet.includes('\\label{fig:plot-2}'));
+  assert.ok(threeSub.snippet.includes('\\label{fig:result}'));
+  assert.ok(threeSub.snippet.includes('\\label{fig:plot-group}'));
+  assert.equal(threeSub.snippet.slice(threeSub.cursorOffset, threeSub.cursorOffset + 2), '图题');
+  assert.ok(!threeSub.snippet.includes('。'));
+
+  // Commented-out \usepackage{subcaption} must not trigger subfigure
+  assert.equal(mainMod.detectDocumentUsesSubcaption('% \\usepackage{subcaption}\n\\begin{document}'), false);
+  assert.equal(mainMod.detectDocumentUsesSubcaption('\\usepackage[labelformat=simple]{subcaption}\n\\begin{document}'), true);
 });
 
 // ---- 2. arXiv / DOI parsing & BibTeX generation ----
@@ -372,8 +485,15 @@ await test('src/main.ts wires all v2.1 workflow-ux contracts cleanly', () => {
   assert.ok(mainSrc.includes("this.setCompilePhase('success', 650)"), 'Missing success 650ms clear');
   assert.ok(mainSrc.includes("this.setCompilePhase('error', 1400)"), 'Missing error 1400ms clear');
   assert.ok(mainSrc.includes('new DiagQuickFixController('), 'Missing DiagQuickFixController mounting');
+  assert.ok(mainSrc.includes('onOpenLog:'), 'Missing onOpenLog callback for capsule [日志] button');
   assert.ok(mainSrc.includes('this.diagQuickFix?.setFocusMode(enable)'), 'Missing Focus mode hide for DiagQuickFixController');
   assert.ok(mainSrc.includes('this.openAgentDrawer(\'assist\')'), 'AI quick-fix must route through AgentDrawerController (Track Changes)');
+  assert.ok(mainSrc.includes('handleDroppedFiles'), 'Missing multi-image handleDroppedFiles');
+  assert.ok(mainSrc.includes('handleDroppedDomImages'), 'Missing DOM drag-drop image handler');
+  assert.ok(mainSrc.includes("addEventListener('dragover'"), 'Missing editor dragover handler');
+  assert.ok(mainSrc.includes("addEventListener('drop'"), 'Missing editor drop handler');
+  assert.ok(mainSrc.includes("file.copyAssetToFigures"), 'Missing file.copyAssetToFigures call');
+  assert.ok(mainSrc.includes('insertFiguresSnippet'), 'Missing atomic insertFiguresSnippet');
 });
 
 console.log(`\nAll ${passed} workflow-ux v2.1 tests passed!`);

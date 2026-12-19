@@ -351,6 +351,7 @@ export interface DiagQuickFixHost {
   canUseAiFix: () => boolean;
   onJumpToDiagnostic: (diag: Diagnostic) => void;
   onFixWithAi: (diag: Diagnostic, translated: TranslatedDiagnostic) => void;
+  onOpenLog?: () => void;
 }
 
 export class DiagQuickFixController {
@@ -382,6 +383,10 @@ export class DiagQuickFixController {
       if (action === 'next' && this.errors.length > 1) {
         this.activeIdx = (this.activeIdx + 1) % this.errors.length;
         this.render();
+        return;
+      }
+      if (action === 'log') {
+        this.host.onOpenLog?.();
         return;
       }
       const cur = this.errors[this.activeIdx];
@@ -443,11 +448,14 @@ export class DiagQuickFixController {
     const info = translateTexDiagnostic(cur, lang);
     const hasLine = info.line > 0;
     const badge = hasLine
-      ? (en ? `Error · Ln ${info.line}` : `错误 · 第 ${info.line} 行`)
-      : (en ? 'Compile Error' : '编译错误');
-    const jumpLabel = hasLine
-      ? (en ? `Go to Ln ${info.line}` : `转到第 ${info.line} 行`)
-      : (en ? 'Inspect' : '定位');
+      ? (en ? `Err L${info.line}` : `错误 L${info.line}`)
+      : (en ? 'Error' : '编译错误');
+    const jumpLabel = en ? 'Jump' : '定位';
+    const logLabel = en ? 'Log' : '日志';
+    const tooltip = stripZhPeriods(
+      info.matched && info.rawMessage ? `${info.hint} — ${info.rawMessage}` : info.hint,
+      lang,
+    );
     const navHtml = this.errors.length > 1
       ? `<div class="tl-diag-quickfix-nav">
           <button type="button" class="tl-diag-quickfix-icon-btn" data-action="prev" aria-label="${en ? 'Previous error' : '上一个错误'}">‹</button>
@@ -455,21 +463,18 @@ export class DiagQuickFixController {
           <button type="button" class="tl-diag-quickfix-icon-btn" data-action="next" aria-label="${en ? 'Next error' : '下一个错误'}">›</button>
         </div>`
       : '';
-    const showRaw = info.matched && Boolean(info.rawMessage);
     const showAi = this.host.canUseAiFix();
 
     this.el.innerHTML = `
-      <div class="tl-diag-quickfix-head">
-        <span class="tl-diag-quickfix-badge">${escHtml(badge)}</span>
-        ${navHtml}
-        <button type="button" class="tl-diag-quickfix-close" data-action="dismiss" aria-label="${en ? 'Close' : '关闭'}">×</button>
-      </div>
-      <div class="tl-diag-quickfix-title">${escHtml(info.title)}</div>
-      <div class="tl-diag-quickfix-hint">${escHtml(info.hint)}</div>
-      ${showRaw ? `<div class="tl-diag-quickfix-raw" title="${escHtml(info.rawMessage)}">${escHtml(info.rawMessage)}</div>` : ''}
+      <span class="tl-diag-quickfix-badge">${escHtml(badge)}</span>
+      <span class="tl-diag-quickfix-title" title="${escHtml(tooltip)}">${escHtml(info.title)}</span>
+      ${navHtml}
+      <span class="tl-diag-quickfix-sep" aria-hidden="true"></span>
       <div class="tl-diag-quickfix-actions">
         ${hasLine ? `<button type="button" class="tl-diag-quickfix-btn" data-action="jump">${escHtml(jumpLabel)}</button>` : ''}
         ${showAi ? `<button type="button" class="tl-diag-quickfix-btn is-primary" data-action="ai-fix">${en ? 'Fix with AI' : 'AI 修复'}</button>` : ''}
+        <button type="button" class="tl-diag-quickfix-btn" data-action="log">${escHtml(logLabel)}</button>
+        <button type="button" class="tl-diag-quickfix-close" data-action="dismiss" aria-label="${en ? 'Close' : '关闭'}">×</button>
       </div>`;
   }
 }
