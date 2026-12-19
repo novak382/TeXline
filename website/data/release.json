@@ -53,12 +53,15 @@
       "labelZh": "iOS 源码（Xcode）",
       "name": "TeXline Remote",
       "platforms": [
-        "iPadOS 17+"
+        "iPadOS 17+",
+        "iOS 17+"
       ],
       "build": 9,
       "distribution": "source",
       "filename": "TeXline-Remote-2.0.1-iOS-9-Source.zip",
       "url": "/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/ios-v2.0.1-build.9/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+      "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9",
       "bytes": 33660746,
       "size": "33.66 MB",
       "sha256": "C117B686BE5570DD550941698B1C85026F19CE3798415112A52EC3A3397A6768",
@@ -71,19 +74,23 @@
   "platforms": [
     "Windows 10/11 x64",
     "macOS 14+",
-    "iPadOS 17+"
+    "iPadOS 17+",
+    "iOS 17+"
   ],
   "remote": {
     "labelEn": "iOS source for Xcode",
     "labelZh": "iOS 源码（Xcode）",
     "name": "TeXline Remote",
     "platforms": [
-      "iPadOS 17+"
+      "iPadOS 17+",
+      "iOS 17+"
     ],
     "build": 9,
     "distribution": "source",
     "filename": "TeXline-Remote-2.0.1-iOS-9-Source.zip",
     "url": "/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+    "githubUrl": "https://github.com/novak382/TeXline/releases/download/ios-v2.0.1-build.9/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+    "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9",
     "bytes": 33660746,
     "size": "33.66 MB",
     "sha256": "C117B686BE5570DD550941698B1C85026F19CE3798415112A52EC3A3397A6768",

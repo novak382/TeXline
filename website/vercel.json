@@ -1,6 +1,33 @@
 {
   "cleanUrls": true,
   "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/downloads/TeXline-2.0.1-Setup-x64.exe",
+      "destination": "https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.0.1-macOS-10-Preview.dmg",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.0.1-macOS-10-Preview.zip",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+      "destination": "https://github.com/novak382/TeXline/releases/download/ios-v2.0.1-build.9/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/:path*",
+      "destination": "https://github.com/novak382/TeXline/releases",
+      "statusCode": 302
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
