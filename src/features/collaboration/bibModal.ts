@@ -267,7 +267,7 @@ export function openBibliographyModal(opts: {
             <pre class="wb-code-preview">${escHtml(res.bibtex)}</pre>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               ${existing
-                ? `<button class="btn-save" id="bd-cite-existing">${L(`插入已有 \\cite{${existing.key}}`, `Insert Existing \\cite{${existing.key}}`)}</button>`
+                ? `<button class="btn-save" id="bd-cite-existing">${L(`插入已有 \\cite{${escHtml(existing.key)}}`, `Insert Existing \\cite{${escHtml(existing.key)}}`)}</button>`
                 : `<button class="btn-subtle" id="bd-add-one">${L('追加到 .bib', 'Append to .bib')}</button><button class="btn-save" id="bd-add-cite">${L('追加并插入 \\cite', 'Append & Insert \\cite')}</button>`}
             </div>`;
           const citeExistingBtn = box.querySelector('#bd-cite-existing');

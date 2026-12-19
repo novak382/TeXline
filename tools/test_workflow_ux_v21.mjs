@@ -411,6 +411,20 @@ await test('arxivAtomXmlToBibtex converts Atom XML to deterministic @misc and @a
   assert.ok(pub.bibtex.includes('doi = {10.1214/24-AOS1234}'));
 
   assert.equal(bibMod.arxivAtomXmlToBibtex('<feed></feed>', '9999.99999'), null);
+
+  // Adversarial XML entities (out-of-range / surrogate code points must never throw RangeError)
+  const badEntityXml = '<feed><entry><id>http://arxiv.org/abs/2401.12345</id><published>2024-01-01T00:00:00Z</published><title>Bad &#x99999999; &#99999999; &#xD800; }, note = {Injected</title><author><name>A</name></author></entry></feed>';
+  const badConv = bibMod.arxivAtomXmlToBibtex(badEntityXml, '2401.12345');
+  assert.ok(badConv);
+  assert.ok(badConv.bibtex.includes('\\}, note = \\{Injected'), `Unbalanced braces must be escaped: ${badConv.bibtex}`);
+  assert.equal(bibMod.normalizeFetchedBibtex(badConv.bibtex)?.key, badConv.key);
+
+  // Quoted braces and escaped braces inside normalizeFetchedBibtex
+  const quotedBib = '@article{k, title="A } B", author="Doe, \\"J\\"", year={2024}}';
+  const normQuoted = bibMod.normalizeFetchedBibtex(quotedBib);
+  assert.ok(normQuoted);
+  assert.equal(normQuoted.title, 'A } B');
+  assert.equal(normQuoted.year, '2024');
 });
 
 await test('lookupBibtexByIdentifier fetches CrossRef DOI & arXiv with graceful Windows fallback', async () => {
