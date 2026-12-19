@@ -1,7 +1,33 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+
+/** Keep only WOFF2 for KaTeX fonts (Chromium WebView2 and WKWebView natively support WOFF2). */
+function katexWoff2Only(): Plugin {
+  return {
+    name: 'texline-katex-woff2-only',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.replace(/\\/g, '/').includes('/katex/dist/katex')) return null;
+      if (!code.includes('.woff2')) return null;
+      // Strip legacy .woff and .ttf fallbacks from KaTeX @font-face src lists so Vite never emits them.
+      const pruned = code.replace(
+        /,?\s*url\([^)]*KaTeX_[^)]*\.(?:woff|ttf)\)\s*format\(["'](?:woff|truetype)["']\)/g,
+        '',
+      );
+      return pruned === code ? null : { code: pruned, map: null };
+    },
+    generateBundle(_options, bundle) {
+      for (const fileName of Object.keys(bundle)) {
+        if (/KaTeX_[^/\\]*\.(?:woff|ttf)$/i.test(fileName)) {
+          delete bundle[fileName];
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig({
   base: './',
+  plugins: [katexWoff2Only()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,
