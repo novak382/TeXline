@@ -109,14 +109,13 @@ struct FileWatcher {
         if (dirHandle != INVALID_HANDLE_VALUE) { CloseHandle(dirHandle); dirHandle = INVALID_HANDLE_VALUE; }
     }
 
-    void watch(const std::wstring& fullPath, std::function<void(const std::wstring&)> onChange,
+    void watch(const std::wstring& fullPath, std::function<void(const std::wstring&, const WIN32_FILE_ATTRIBUTE_DATA*)> onChange,
                bool isSyncFolder = false, std::function<void(const std::wstring&)> onConflict = nullptr) {
         stop();
         if (fullPath.empty()) return;
         fs::path p(fullPath); std::wstring dir = p.parent_path().wstring(), fname = p.filename().wstring();
         std::wstring stem = p.stem().wstring(), ext = p.extension().wstring();
         if (dir.empty() || fname.empty()) return;
-        std::transform(fname.begin(), fname.end(), fname.begin(), ::towlower);
         HANDLE hDir = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                   nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
         if (hDir == INVALID_HANDLE_VALUE) return;
@@ -127,25 +126,52 @@ struct FileWatcher {
         worker = std::thread([hDir, hStop, dir, fname, stem, ext, fullPath, isSyncFolder, cb = std::move(onChange), ccb = std::move(onConflict)]() {
             HANDLE ioEv = CreateEventW(nullptr, TRUE, FALSE, nullptr); if (!ioEv) return;
             alignas(DWORD) unsigned char buf[16384];
-            auto waitStable = [&](const std::wstring& targetPath) -> bool {
+            auto sameMeta = [](const WIN32_FILE_ATTRIBUTE_DATA& a, const WIN32_FILE_ATTRIBUTE_DATA& b) {
+                return a.nFileSizeHigh == b.nFileSizeHigh && a.nFileSizeLow == b.nFileSizeLow &&
+                       a.ftLastWriteTime.dwHighDateTime == b.ftLastWriteTime.dwHighDateTime &&
+                       a.ftLastWriteTime.dwLowDateTime == b.ftLastWriteTime.dwLowDateTime;
+            };
+            auto waitStable = [&](const std::wstring& targetPath, WIN32_FILE_ATTRIBUTE_DATA& outMeta, bool& outHasMeta) -> bool {
+                outMeta = WIN32_FILE_ATTRIBUTE_DATA{};
+                outHasMeta = false;
                 DWORD baseDelay = isSyncFolder ? 220 : 95;
                 if (WaitForSingleObject(hStop, baseDelay) == WAIT_OBJECT_0) return false;
-                if (!isSyncFolder) return true;
                 WIN32_FILE_ATTRIBUTE_DATA prev{};
                 bool hasPrev = GetFileAttributesExW(targetPath.c_str(), GetFileExInfoStandard, &prev) != FALSE;
+                if (!isSyncFolder) {
+                    outMeta = prev; outHasMeta = hasPrev;
+                    return true;
+                }
                 for (int tries = 0; tries < 6; ++tries) {
                     if (WaitForSingleObject(hStop, 120) == WAIT_OBJECT_0) return false;
                     WIN32_FILE_ATTRIBUTE_DATA cur{};
                     bool hasCur = GetFileAttributesExW(targetPath.c_str(), GetFileExInfoStandard, &cur) != FALSE;
-                    if (hasPrev && hasCur &&
-                        prev.nFileSizeHigh == cur.nFileSizeHigh && prev.nFileSizeLow == cur.nFileSizeLow &&
-                        prev.ftLastWriteTime.dwHighDateTime == cur.ftLastWriteTime.dwHighDateTime &&
-                        prev.ftLastWriteTime.dwLowDateTime == cur.ftLastWriteTime.dwLowDateTime) {
+                    if (hasPrev && hasCur && sameMeta(prev, cur)) {
+                        outMeta = cur; outHasMeta = true;
                         return true;
                     }
                     prev = cur; hasPrev = hasCur;
                 }
+                outMeta = prev; outHasMeta = hasPrev;
                 return hasPrev;
+            };
+            bool hasLastNotified = false;
+            WIN32_FILE_ATTRIBUTE_DATA lastNotifiedMeta{};
+            ULONGLONG lastNotifyTick = 0;
+            auto emitWatchedIfChanged = [&]() -> bool {
+                WIN32_FILE_ATTRIBUTE_DATA curMeta{};
+                bool hasCurMeta = false;
+                if (!waitStable(fullPath, curMeta, hasCurMeta)) return false;
+                ULONGLONG nowTick = GetTickCount64();
+                // Coalesce burst trailing OS notifications for the exact same write within 250ms
+                if (hasCurMeta && hasLastNotified && (nowTick - lastNotifyTick) <= 250ULL && sameMeta(curMeta, lastNotifiedMeta)) {
+                    return true;
+                }
+                hasLastNotified = hasCurMeta;
+                if (hasCurMeta) lastNotifiedMeta = curMeta;
+                lastNotifyTick = nowTick;
+                cb(fullPath, hasCurMeta ? &curMeta : nullptr);
+                return true;
             };
             for (;;) {
                 ResetEvent(ioEv); OVERLAPPED ov{}; ov.hEvent = ioEv; DWORD bytes = 0;
@@ -157,29 +183,32 @@ struct FileWatcher {
                 if (xfer == 0) {
                     // Kernel notification buffer overflowed: perform a one-shot rescan of the watched file
                     if (WaitForSingleObject(hStop, 0) == WAIT_OBJECT_0) break;
-                    if (waitStable(fullPath)) cb(fullPath);
+                    if (!emitWatchedIfChanged()) break;
                     continue;
                 }
                 bool hit = false;
                 std::wstring conflictHit;
                 for (size_t off = 0, hdr = offsetof(FILE_NOTIFY_INFORMATION, FileName); off + hdr <= xfer && (off % alignof(DWORD)) == 0; ) {
                     auto* fni = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buf + off);
-                    if (fni->FileNameLength <= xfer - (off + hdr) && (fni->FileNameLength % sizeof(wchar_t)) == 0) {
-                        std::wstring orig(fni->FileName, fni->FileNameLength / sizeof(wchar_t));
-                        std::wstring ch = orig;
-                        std::transform(ch.begin(), ch.end(), ch.begin(), ::towlower);
-                        bool actOk = (fni->Action == FILE_ACTION_MODIFIED || fni->Action == FILE_ACTION_ADDED || fni->Action == FILE_ACTION_RENAMED_NEW_NAME);
-                        if (actOk && ch == fname) hit = true;
-                        else if (actOk && ccb && conflictHit.empty() && isConflictCopyForStem(orig, stem, ext)) {
-                            conflictHit = (fs::path(dir) / orig).wstring();
+                    bool actOk = (fni->Action == FILE_ACTION_MODIFIED || fni->Action == FILE_ACTION_ADDED || fni->Action == FILE_ACTION_RENAMED_NEW_NAME);
+                    if (actOk && fni->FileNameLength <= xfer - (off + hdr) && (fni->FileNameLength % sizeof(wchar_t)) == 0) {
+                        const size_t nameLen = fni->FileNameLength / sizeof(wchar_t);
+                        if (!hit && nameLen == fname.size() && _wcsnicmp(fni->FileName, fname.c_str(), nameLen) == 0) {
+                            hit = true;
+                        } else if (ccb && conflictHit.empty() && nameLen > stem.size()) {
+                            std::wstring orig(fni->FileName, nameLen);
+                            if (isConflictCopyForStem(orig, stem, ext)) {
+                                conflictHit = (fs::path(dir) / orig).wstring();
+                            }
                         }
                     }
                     if (!fni->NextEntryOffset || fni->NextEntryOffset > xfer - off) break;
                     off += fni->NextEntryOffset;
                 }
-                if (hit) { if (!waitStable(fullPath)) break; cb(fullPath); }
+                if (hit) { if (!emitWatchedIfChanged()) break; }
                 if (!conflictHit.empty() && ccb) {
-                    if (!waitStable(conflictHit)) break;
+                    WIN32_FILE_ATTRIBUTE_DATA cMeta{}; bool cHas = false;
+                    if (!waitStable(conflictHit, cMeta, cHas)) break;
                     ccb(conflictHit);
                 }
             }
@@ -352,15 +381,46 @@ static std::string urlDecode(const std::string& s) {
     return out;
 }
 
-static bool readFileUtf8(const std::wstring& path, std::string& out, std::string& err, bool* hasBomOut = nullptr, std::string* rawHashOut = nullptr) {
+static bool readFileUtf8(const std::wstring& path, std::string& out, std::string& err, bool* hasBomOut = nullptr, std::string* rawHashOut = nullptr,
+                         WIN32_FILE_ATTRIBUTE_DATA* statOut = nullptr, bool* hasStatOut = nullptr) {
     constexpr uint64_t kMaxTextBytes = 32ULL * 1024ULL * 1024ULL;
-    std::error_code ec;
-    auto fsz = fs::file_size(fs::path(path), ec);
-    if (!ec && fsz > kMaxTextBytes) { err = "File exceeds 32 MiB text read limit"; return false; }
-    std::ifstream ifs(fs::path(path), std::ios::binary);
-    if (!ifs) { err = "Cannot open file for reading"; return false; }
-    std::ostringstream oss; oss << ifs.rdbuf(); out = oss.str();
-    if (out.size() > kMaxTextBytes) { out.clear(); err = "File exceeds 32 MiB text read limit"; return false; }
+    if (hasStatOut) *hasStatOut = false;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = "Cannot open file for reading"; return false; }
+    BY_HANDLE_FILE_INFORMATION bhfi{};
+    if (!GetFileInformationByHandle(h, &bhfi)) { CloseHandle(h); err = "Cannot open file for reading"; return false; }
+    uint64_t rawSize = (uint64_t(bhfi.nFileSizeHigh) << 32) | bhfi.nFileSizeLow;
+    if (rawSize > kMaxTextBytes) { CloseHandle(h); err = "File exceeds 32 MiB text read limit"; return false; }
+    if (statOut) {
+        statOut->dwFileAttributes = bhfi.dwFileAttributes;
+        statOut->ftCreationTime = bhfi.ftCreationTime;
+        statOut->ftLastAccessTime = bhfi.ftLastAccessTime;
+        statOut->ftLastWriteTime = bhfi.ftLastWriteTime;
+        statOut->nFileSizeHigh = bhfi.nFileSizeHigh;
+        statOut->nFileSizeLow = bhfi.nFileSizeLow;
+        if (hasStatOut) *hasStatOut = true;
+    }
+    size_t expected = (size_t)rawSize;
+    std::string buf;
+    buf.resize(expected);
+    size_t total = 0;
+    while (total < expected) {
+        DWORD rd = 0, chunk = (DWORD)std::min<size_t>(expected - total, 1024 * 1024);
+        if (!ReadFile(h, buf.data() + total, chunk, &rd, nullptr)) { CloseHandle(h); err = "Cannot open file for reading"; return false; }
+        if (rd == 0) break;
+        total += rd;
+    }
+    buf.resize(total);
+    char tail[16384];
+    DWORD extra = 0;
+    while (ReadFile(h, tail, sizeof(tail), &extra, nullptr) && extra > 0) {
+        if (total + extra > kMaxTextBytes) { CloseHandle(h); err = "File exceeds 32 MiB text read limit"; return false; }
+        buf.append(tail, extra);
+        total += extra;
+    }
+    CloseHandle(h);
+    out = std::move(buf);
     if (rawHashOut) *rawHashOut = sha256Hex(out);
     bool bom = out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF;
     if (hasBomOut) *hasBomOut = bom;
@@ -469,21 +529,33 @@ static bool writeFileUtf8Atomic(const std::wstring& path, const std::string& con
     return true;
 }
 
-static Json statFileJson(const std::wstring& path) {
-    Json j = Json::object(); WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) { j["exists"] = false; return j; }
+static Json statFileJsonFromData(const WIN32_FILE_ATTRIBUTE_DATA& fad) {
+    Json j = Json::object();
     ULARGE_INTEGER ft{{fad.ftLastWriteTime.dwLowDateTime, fad.ftLastWriteTime.dwHighDateTime}}, sz{{fad.nFileSizeLow, fad.nFileSizeHigh}};
     j["exists"] = true; j["mtimeMs"] = (double)((int64_t)((ft.QuadPart - 116444736000000000ULL) / 10000ULL)); j["size"] = (double)sz.QuadPart;
     return j;
 }
 
+static Json statFileJson(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) { Json j = Json::object(); j["exists"] = false; return j; }
+    return statFileJsonFromData(fad);
+}
+
 static bool buildFileReadJson(const std::wstring& wp, Json& res, std::string& err) {
-    std::string content, hash; bool bom = false;
-    if (!readFileUtf8(wp, content, err, &bom, &hash)) return false;
+    std::string content, hash; bool bom = false, hasStat = false;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!readFileUtf8(wp, content, err, &bom, &hash, &fad, &hasStat)) return false;
     res = Json::object(); res["path"] = wideToUtf8(wp); res["content"] = std::move(content);
-    res["sha256"] = std::move(hash); res["hasBom"] = bom; res["stat"] = statFileJson(wp);
-    fs::path pdf = fs::path(wp); pdf.replace_extension(L".pdf"); std::error_code ec;
-    res["existingPdf"] = fs::is_regular_file(pdf, ec) ? wideToUtf8(pdf.wstring()) : "";
+    res["sha256"] = std::move(hash); res["hasBom"] = bom;
+    res["stat"] = hasStat ? statFileJsonFromData(fad) : statFileJson(wp);
+    std::string existingPdf;
+    if (wp.size() >= 4 && _wcsicmp(wp.c_str() + wp.size() - 4, L".tex") == 0) {
+        fs::path pdf = fs::path(wp); pdf.replace_extension(L".pdf");
+        DWORD attr = GetFileAttributesW(pdf.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) existingPdf = wideToUtf8(pdf.wstring());
+    }
+    res["existingPdf"] = std::move(existingPdf);
     return true;
 }
 
@@ -531,30 +603,46 @@ static std::wstring showFileDialog(HWND owner, bool save, const std::wstring& de
 static Json listProjectFilesJson(const std::wstring& dirPath) {
     Json arr = Json::array(); std::error_code ec; fs::path root(dirPath);
     if (!fs::is_directory(root, ec)) return arr;
-    auto okExt = [](std::wstring e) { std::transform(e.begin(), e.end(), e.begin(), ::towlower); return e == L".tex" || e == L".bib" || e == L".sty" || e == L".cls" || e == L".bst" || e == L".md" || e == L".txt"; };
-    struct Entry { std::wstring rel, full; bool isDir; int depth; };
+    auto okExt = [](const std::wstring& name) {
+        size_t dot = name.rfind(L'.');
+        if (dot == std::wstring::npos || dot + 1 >= name.size()) return false;
+        std::wstring e = name.substr(dot);
+        std::transform(e.begin(), e.end(), e.begin(), ::towlower);
+        return e == L".tex" || e == L".bib" || e == L".sty" || e == L".cls" || e == L".bst" || e == L".md" || e == L".txt";
+    };
+    struct Entry { std::wstring name, rel, full; bool isDir; int depth; };
+    struct DirChild { fs::path path; std::wstring name; bool isDir; };
     std::vector<Entry> items;
-    auto walk = [&](auto& self, const fs::path& cur, int depth) -> void {
+    items.reserve(64);
+    auto walk = [&](auto& self, const fs::path& cur, const std::wstring& relPrefix, int depth) -> void {
         if (depth > 3 || items.size() > 240) return;
-        std::error_code lec; std::vector<fs::directory_entry> es;
-        for (const auto& de : fs::directory_iterator(cur, lec)) es.push_back(de);
-        std::sort(es.begin(), es.end(), [](const auto& a, const auto& b) {
-            return (a.is_directory() != b.is_directory()) ? (a.is_directory() > b.is_directory()) : (a.path().filename().wstring() < b.path().filename().wstring());
-        });
-        for (const auto& de : es) {
+        std::error_code lec; std::vector<DirChild> es;
+        for (const auto& de : fs::directory_iterator(cur, lec)) {
             std::wstring n = de.path().filename().wstring();
             if (n.empty() || n[0] == L'.' || n == L"node_modules" || n == L"out" || n == L"build") continue;
-            if (de.is_directory(lec)) {
-                size_t before = items.size(); items.push_back({fs::relative(de.path(), root, lec).wstring(), de.path().wstring(), true, depth});
-                self(self, de.path(), depth + 1);
+            bool isDir = de.is_directory(lec);
+            if (!isDir && !okExt(n)) continue;
+            es.push_back({de.path(), std::move(n), isDir});
+        }
+        std::sort(es.begin(), es.end(), [](const DirChild& a, const DirChild& b) {
+            return (a.isDir != b.isDir) ? (a.isDir > b.isDir) : (a.name < b.name);
+        });
+        for (const auto& de : es) {
+            std::wstring rel = relPrefix.empty() ? de.name : (relPrefix + L"\\" + de.name);
+            if (de.isDir) {
+                size_t before = items.size();
+                items.push_back({de.name, rel, de.path.wstring(), true, depth});
+                self(self, de.path, rel, depth + 1);
                 if (items.size() == before + 1) items.pop_back();
-            } else if (okExt(de.path().extension().wstring())) items.push_back({fs::relative(de.path(), root, lec).wstring(), de.path().wstring(), false, depth});
+            } else {
+                items.push_back({de.name, std::move(rel), de.path.wstring(), false, depth});
+            }
             if (items.size() > 240) break;
         }
     };
-    walk(walk, root, 0);
+    walk(walk, root, L"", 0);
     for (const auto& it : items) {
-        Json o = Json::object(); o["name"] = wideToUtf8(fs::path(it.full).filename().wstring()); o["relPath"] = wideToUtf8(it.rel);
+        Json o = Json::object(); o["name"] = wideToUtf8(it.name); o["relPath"] = wideToUtf8(it.rel);
         o["fullPath"] = wideToUtf8(it.full); o["isDir"] = it.isDir; o["depth"] = it.depth; arr.push(std::move(o));
     }
     return arr;
@@ -851,8 +939,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             }
         } else {
             g_app.pdfWatcherTargetsEditor.store(toEditor);
-            g_app.pdfWatcher.watch(utf8ToWide(pp), [toEditor](const std::wstring& cp) {
-                Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = statFileJson(cp);
+            g_app.pdfWatcher.watch(utf8ToWide(pp), [toEditor](const std::wstring& cp, const WIN32_FILE_ATTRIBUTE_DATA* meta) {
+                Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = meta ? statFileJsonFromData(*meta) : statFileJson(cp);
                 WindowSlot& dst = toEditor ? g_app.editorWin : g_app.pdfWin;
                 if (dst.ready.load()) emitEvent(dst, "pdf.externalChanged", ev);
             }, isSync);
@@ -939,7 +1027,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         bool isSync = bArg(p, "isSync", false);
         if (fp.empty()) g_app.fileWatcher.stop();
         else g_app.fileWatcher.watch(utf8ToWide(fp),
-            [](const std::wstring& cp) { Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = statFileJson(cp); emitEvent(g_app.editorWin, "file.externalChanged", ev); },
+            [](const std::wstring& cp, const WIN32_FILE_ATTRIBUTE_DATA* meta) { Json ev = Json::object(); ev["path"] = wideToUtf8(cp); ev["stat"] = meta ? statFileJsonFromData(*meta) : statFileJson(cp); emitEvent(g_app.editorWin, "file.externalChanged", ev); },
             isSync,
             [](const std::wstring& conflictP) { Json ev = Json::object(); ev["path"] = wideToUtf8(conflictP); ev["name"] = wideToUtf8(fs::path(conflictP).filename().wstring()); emitEvent(g_app.editorWin, "file.conflictDetected", ev); });
         return ok();
@@ -975,6 +1063,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         if (!paths || paths->type != Json::Array || paths->arr.size() > 96)
             return sendError(slot, id, "Invalid file metadata request");
         Json items = Json::array();
+        items.arr.reserve(paths->arr.size());
         for (const auto& path : paths->arr) items.push(statFileJson(utf8ToWide(path.asString())));
         return reply(items);
     }
@@ -1193,8 +1282,22 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 for (const auto& d : r.diagnostics) { Json it = Json::object(); it["file"] = d.file; it["line"] = d.line; it["severity"] = d.severity; it["message"] = d.message; ds.push(std::move(it)); }
                 ev["diagnostics"] = std::move(ds); emitEvent(g_app.editorWin, "compile.done", ev);
             },
-            [](const std::string& phase) {
-                Json ps = Json::object(); ps["compiling"] = true; ps["phase"] = phase;
+            [](const CompilePhaseEvent& pev) {
+                Json pe = Json::object();
+                pe["compiling"] = true;
+                pe["phase"] = pev.phase;
+                pe["rawPhase"] = pev.rawPhase;
+                pe["pass"] = pev.pass;
+                pe["tool"] = pev.tool;
+                pe["engine"] = pev.engine;
+                emitEventAll("compile.phase", pe);
+                Json ps = Json::object();
+                ps["compiling"] = true;
+                ps["phase"] = pev.rawPhase;
+                ps["stage"] = pev.phase;
+                ps["pass"] = pev.pass;
+                ps["tool"] = pev.tool;
+                ps["engine"] = pev.engine;
                 emitEventAll("compile.state", ps);
             },
             [](const std::wstring& resolvedDir) { return isSyncDirFromSettings(resolvedDir); });
@@ -1331,6 +1434,38 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     sendError(slot, id, "Unknown method: " + m);
 }
 
+static bool isAllowedAppNavigationUriW(const std::wstring& rawUri) {
+    if (rawUri.empty() || rawUri.size() > 4096) return false;
+    std::wstring low = rawUri;
+    std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+    if (low == L"about:blank") return true;
+
+    auto matchOrigin = [&](const wchar_t* origin, bool allowPort) -> bool {
+        const size_t n = wcslen(origin);
+        if (low.size() < n || low.compare(0, n, origin) != 0) return false;
+        size_t pos = n;
+        if (pos == low.size()) return true;
+        if (allowPort && low[pos] == L':') {
+            ++pos;
+            unsigned port = 0;
+            size_t digits = 0;
+            while (pos < low.size() && low[pos] >= L'0' && low[pos] <= L'9' && digits < 5) {
+                port = port * 10U + (unsigned)(low[pos] - L'0');
+                ++pos;
+                ++digits;
+            }
+            if (digits == 0 || port == 0 || port > 65535U) return false;
+            if (pos == low.size()) return true;
+        }
+        return low[pos] == L'/' || low[pos] == L'?' || low[pos] == L'#';
+    };
+
+    return matchOrigin(L"https://texline.app", false) ||
+           matchOrigin(L"https://texline.local", false) ||
+           matchOrigin(L"http://127.0.0.1", true) ||
+           matchOrigin(L"https://127.0.0.1", true);
+}
+
 static void attachWebViewToSlot(WindowSlot& slot) {
     if (!g_app.env || !slot.hwnd) return;
     WindowSlot* sp = &slot;
@@ -1385,6 +1520,22 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                     return S_OK;
                 });
             sp->webview->add_WebResourceRequested(rh, &tok); rh->Release();
+            auto* nsh = new ComHandler<ICoreWebView2NavigationStartingEventHandler, ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*>(
+                IID_ICoreWebView2NavigationStartingEventHandler, [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                    if (!args) return S_OK;
+                    LPWSTR uriW = nullptr;
+                    std::wstring uri;
+                    if (SUCCEEDED(args->get_Uri(&uriW)) && uriW) { uri = uriW; CoTaskMemFree(uriW); }
+                    if (!isAllowedAppNavigationUriW(uri)) args->put_Cancel(TRUE);
+                    return S_OK;
+                });
+            sp->webview->add_NavigationStarting(nsh, &tok); nsh->Release();
+            auto* nwh = new ComHandler<ICoreWebView2NewWindowRequestedEventHandler, ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs*>(
+                IID_ICoreWebView2NewWindowRequestedEventHandler, [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                    if (args) args->put_Handled(TRUE);
+                    return S_OK;
+                });
+            sp->webview->add_NewWindowRequested(nwh, &tok); nwh->Release();
             auto* mh = new ComHandler<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
                 IID_ICoreWebView2WebMessageReceivedEventHandler, [sp](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
                     LPWSTR srcW = nullptr; bool trusted = false;
@@ -1520,9 +1671,31 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_APP_CHECK_DISPLAY: recoverWindowOnDisplayChange(*slot); return 0;
         case WM_DPICHANGED: { cancelWindowAnim(*slot); const RECT* s = reinterpret_cast<const RECT*>(lParam); SetWindowPos(hwnd, nullptr, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE); resizeSlot(*slot); return 0; }
         case WM_DROPFILES: {
-            HDROP hd = reinterpret_cast<HDROP>(wParam); wchar_t fb[MAX_PATH * 4]{};
-            if (DragQueryFileW(hd, 0, fb, (DWORD)std::size(fb)) > 0) { Json ev = Json::object(); ev["path"] = wideToUtf8(fb); emitEvent(*slot, "file.dropped", ev); }
-            DragFinish(hd); return 0;
+            HDROP hd = reinterpret_cast<HDROP>(wParam);
+            UINT count = DragQueryFileW(hd, 0xFFFFFFFFU, nullptr, 0);
+            const UINT limit = std::min<UINT>(count, 64U);
+            Json paths = Json::array();
+            std::string firstPath;
+            for (UINT i = 0; i < limit; ++i) {
+                UINT need = DragQueryFileW(hd, i, nullptr, 0);
+                if (need == 0 || need > 32767U) continue;
+                std::wstring buf(need + 1, L'\0');
+                UINT got = DragQueryFileW(hd, i, buf.data(), need + 1);
+                if (got == 0) continue;
+                buf.resize(got);
+                std::string u8 = wideToUtf8(buf);
+                if (u8.empty()) continue;
+                if (firstPath.empty()) firstPath = u8;
+                paths.push(std::move(u8));
+            }
+            if (!paths.arr.empty()) {
+                Json ev = Json::object();
+                ev["path"] = firstPath;
+                ev["paths"] = std::move(paths);
+                emitEvent(*slot, "file.dropped", ev);
+            }
+            DragFinish(hd);
+            return 0;
         }
         case WM_APP_IPAD: g_ipad.drain(); return 0;
         case WM_APP_POST_JS: {

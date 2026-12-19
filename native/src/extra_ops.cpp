@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -103,14 +104,7 @@ static bool resolveSafePathNoReparse(const fs::path& root, const std::string& re
 }
 
 static bool readAllBytes(const fs::path& p, std::string& out, size_t maxBytes) {
-    std::error_code ec;
-    if (!fs::is_regular_file(p, ec) || isReparsePoint(p)) return false;
-    auto sz = fs::file_size(p, ec);
-    if (ec || sz > maxBytes) return false;
-    std::ifstream ifs(p, std::ios::binary);
-    if (!ifs) return false;
-    std::ostringstream oss; oss << ifs.rdbuf(); out = oss.str();
-    return true;
+    return readFileBytesFastW(p.wstring(), out, maxBytes, true);
 }
 
 static bool writeBytesAtomicUnique(const fs::path& target, const std::string& bytes, std::string& err,
@@ -448,21 +442,28 @@ Json listFigureFiles(const std::wstring& docDir) {
     Json arr = Json::array(); if (docDir.empty()) return arr;
     std::error_code ec; fs::path base = fs::weakly_canonical(fs::path(docDir), ec), figDir = base / L"figures";
     if (ec || !fs::is_directory(figDir, ec) || isReparsePoint(figDir)) return arr;
-    auto isImg = [](std::wstring e) { std::transform(e.begin(), e.end(), e.begin(), ::towlower); return e == L".png" || e == L".jpg" || e == L".jpeg" || e == L".pdf" || e == L".eps" || e == L".svg" || e == L".webp"; };
-    auto walk = [&](auto& self, const fs::path& cur, int depth) -> void {
+    auto isImg = [](const std::wstring& name) {
+        size_t dot = name.rfind(L'.');
+        if (dot == std::wstring::npos || dot + 1 >= name.size()) return false;
+        std::wstring e = name.substr(dot);
+        std::transform(e.begin(), e.end(), e.begin(), ::towlower);
+        return e == L".png" || e == L".jpg" || e == L".jpeg" || e == L".pdf" || e == L".eps" || e == L".svg" || e == L".webp";
+    };
+    auto walk = [&](auto& self, const fs::path& cur, const std::wstring& relPrefix, int depth) -> void {
         if (depth > 3 || arr.arr.size() >= 500 || isReparsePoint(cur)) return;
         std::error_code lec;
         for (const auto& de : fs::directory_iterator(cur, lec)) {
-            if (isReparsePoint(de.path())) continue;
-            if (de.is_directory(lec)) self(self, de.path(), depth + 1);
-            else if (de.is_regular_file(lec) && isImg(de.path().extension().wstring())) {
-                std::wstring rel = fs::relative(de.path(), base, lec).wstring(); std::replace(rel.begin(), rel.end(), L'\\', L'/');
-                arr.push(wideToUtf8(rel));
-            }
+            const fs::path ep = de.path();
+            DWORD attr = GetFileAttributesW(ep.c_str());
+            if (attr == INVALID_FILE_ATTRIBUTES || isRedirectingReparsePointAttrW(ep.wstring(), attr)) continue;
+            std::wstring fname = ep.filename().wstring();
+            std::wstring rel = relPrefix + L"/" + fname;
+            if (attr & FILE_ATTRIBUTE_DIRECTORY) self(self, ep, rel, depth + 1);
+            else if (isImg(fname)) arr.push(wideToUtf8(rel));
             if (arr.arr.size() >= 500) break;
         }
     };
-    walk(walk, figDir, 0);
+    walk(walk, figDir, L"figures", 0);
     return arr;
 }
 
@@ -659,7 +660,7 @@ Json showPickImagesDialog(HWND owner, bool en) {
     Json arr = Json::array(); IFileOpenDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg)))) return arr;
     DWORD opts = 0; dlg->GetOptions(&opts); dlg->SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST);
-    COMDLG_FILTERSPEC filters[] = {{L"Images & PDF (*.png;*.jpg;*.jpeg;*.pdf)", L"*.png;*.jpg;*.jpeg;*.pdf"}, {L"All Files (*.*)", L"*.*"}};
+    COMDLG_FILTERSPEC filters[] = {{L"Images & PDF (*.png;*.jpg;*.jpeg;*.pdf;*.svg;*.webp;*.eps)", L"*.png;*.jpg;*.jpeg;*.pdf;*.svg;*.webp;*.eps"}, {L"All Files (*.*)", L"*.*"}};
     dlg->SetFileTypes(2, filters); dlg->SetTitle(en ? L"Select Images" : L"选择图片文件");
     if (SUCCEEDED(dlg->Show(owner))) {
         IShellItemArray* items = nullptr;
@@ -803,24 +804,63 @@ Json detectSyncFolderInfo(const std::wstring& path, const std::vector<std::wstri
     }
 
     // 2. Real Dropbox desktop config (%LOCALAPPDATA%\Dropbox\info.json and %APPDATA%\Dropbox\info.json)
-    for (const wchar_t* envName : {L"LOCALAPPDATA", L"APPDATA"}) {
-        std::wstring base = getEnvWide(envName);
+    // Stat-validated cache avoids re-opening and re-parsing info.json on every compile/save hot path.
+    struct DropboxInfoCache {
+        std::mutex mu;
+        struct Slot {
+            std::wstring path;
+            bool exists = false;
+            uint64_t mtime = 0, size = 0;
+            std::vector<std::pair<std::wstring, std::string>> roots; // (normalized root, utf8 raw root)
+        } slots[2];
+    };
+    static DropboxInfoCache s_dbCache;
+    static const wchar_t* kDbEnvNames[2] = {L"LOCALAPPDATA", L"APPDATA"};
+    for (int idx = 0; idx < 2; ++idx) {
+        std::wstring base = getEnvWide(kDbEnvNames[idx]);
         if (base.empty()) continue;
         fs::path infoP = fs::path(base) / L"Dropbox" / L"info.json";
-        std::string raw;
-        if (!readAllBytes(infoP, raw, 256 * 1024)) continue;
-        Json parsed;
-        if (!Json::parse(raw, parsed) || parsed.type != Json::Object) continue;
-        for (const char* acct : {"personal", "business"}) {
-            const Json* obj = parsed.get(acct);
-            const Json* pNode = (obj && obj->type == Json::Object) ? obj->get("path") : nullptr;
-            if (pNode && pNode->type == Json::String && !pNode->str.empty()) {
-                std::wstring dbRoot = utf8ToWide(pNode->str);
-                std::wstring nr = normalizeDirForMatch(dbRoot);
-                if (!nr.empty() && isPathUnderDir(normP, nr)) {
-                    res["isDropbox"] = true; res["isSync"] = true; res["provider"] = "dropbox"; res["rootDir"] = pNode->str;
-                    return res;
+        std::wstring infoW = infoP.wstring();
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        bool existsNow = GetFileAttributesExW(infoW.c_str(), GetFileExInfoStandard, &fad) != FALSE &&
+                         (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+                         !isRedirectingReparsePointAttrW(infoW, fad.dwFileAttributes);
+        uint64_t mt = existsNow ? ((uint64_t(fad.ftLastWriteTime.dwHighDateTime) << 32) | fad.ftLastWriteTime.dwLowDateTime) : 0;
+        uint64_t sz = existsNow ? ((uint64_t(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow) : 0;
+        std::vector<std::pair<std::wstring, std::string>> roots;
+        bool needReload = false;
+        {
+            std::lock_guard<std::mutex> lk(s_dbCache.mu);
+            auto& sl = s_dbCache.slots[idx];
+            if (sl.path == infoW && sl.exists == existsNow && sl.mtime == mt && sl.size == sz) {
+                roots = sl.roots;
+            } else {
+                needReload = true;
+            }
+        }
+        if (needReload) {
+            if (existsNow && sz <= 256 * 1024) {
+                std::string raw;
+                Json parsed;
+                if (readAllBytes(infoP, raw, 256 * 1024) && Json::parse(raw, parsed) && parsed.type == Json::Object) {
+                    for (const char* acct : {"personal", "business"}) {
+                        const Json* obj = parsed.get(acct);
+                        const Json* pNode = (obj && obj->type == Json::Object) ? obj->get("path") : nullptr;
+                        if (pNode && pNode->type == Json::String && !pNode->str.empty()) {
+                            std::wstring nr = normalizeDirForMatch(utf8ToWide(pNode->str));
+                            if (!nr.empty()) roots.emplace_back(std::move(nr), pNode->str);
+                        }
+                    }
                 }
+            }
+            std::lock_guard<std::mutex> lk(s_dbCache.mu);
+            auto& sl = s_dbCache.slots[idx];
+            sl.path = infoW; sl.exists = existsNow; sl.mtime = mt; sl.size = sz; sl.roots = roots;
+        }
+        for (const auto& rt : roots) {
+            if (isPathUnderDir(normP, rt.first)) {
+                res["isDropbox"] = true; res["isSync"] = true; res["provider"] = "dropbox"; res["rootDir"] = rt.second;
+                return res;
             }
         }
     }
@@ -1483,16 +1523,12 @@ std::string sha256Hex(const std::string& data) {
     };
     uint32_t H[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
     auto rotr = [](uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); };
-    uint64_t bitLen = (uint64_t)data.size() * 8ULL;
-    size_t rem = (data.size() + 1) % 64, padZero = (rem <= 56) ? (56 - rem) : (120 - rem);
-    std::string padded; padded.reserve(data.size() + 1 + padZero + 8);
-    padded.append(data); padded.push_back((char)0x80); padded.append(padZero, '\0');
-    for (int i = 7; i >= 0; --i) padded.push_back((char)((bitLen >> (i * 8)) & 0xFF));
-    const auto* p = reinterpret_cast<const unsigned char*>(padded.data());
-    for (size_t off = 0; off < padded.size(); off += 64) {
-        uint32_t w[64]{};
-        for (int i = 0; i < 16; ++i) w[i] = ((uint32_t)p[off + i*4] << 24) | ((uint32_t)p[off + i*4+1] << 16) | ((uint32_t)p[off + i*4+2] << 8) | p[off + i*4+3];
-        for (int i = 16; i < 64; ++i) w[i] = w[i-16] + (rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>3)) + w[i-7] + (rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>10));
+    auto processBlock = [&](const unsigned char* blk) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = ((uint32_t)blk[i*4] << 24) | ((uint32_t)blk[i*4+1] << 16) | ((uint32_t)blk[i*4+2] << 8) | blk[i*4+3];
+        for (int i = 16; i < 64; ++i)
+            w[i] = w[i-16] + (rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>3)) + w[i-7] + (rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>10));
         uint32_t a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
         for (int i = 0; i < 64; ++i) {
             uint32_t t1 = h + (rotr(e,6)^rotr(e,11)^rotr(e,25)) + ((e&f)^((~e)&g)) + K[i] + w[i];
@@ -1500,7 +1536,20 @@ std::string sha256Hex(const std::string& data) {
             h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
         }
         H[0]+=a; H[1]+=b; H[2]+=c; H[3]+=d; H[4]+=e; H[5]+=f; H[6]+=g; H[7]+=h;
-    }
+    };
+    const auto* raw = reinterpret_cast<const unsigned char*>(data.data());
+    const size_t n = data.size();
+    const size_t fullBytes = n & ~size_t(63);
+    for (size_t off = 0; off < fullBytes; off += 64) processBlock(raw + off);
+    unsigned char tail[128]{};
+    const size_t rem = n - fullBytes;
+    if (rem > 0) std::memcpy(tail, raw + fullBytes, rem);
+    tail[rem] = 0x80;
+    const size_t totalTailLen = (rem < 56) ? 64 : 128;
+    const uint64_t bitLen = (uint64_t)n * 8ULL;
+    for (int i = 0; i < 8; ++i) tail[totalTailLen - 8 + i] = (unsigned char)((bitLen >> ((7 - i) * 8)) & 0xFF);
+    processBlock(tail);
+    if (totalTailLen == 128) processBlock(tail + 64);
     static constexpr char HEX[] = "0123456789abcdef";
     std::string out; out.reserve(64);
     for (int i = 0; i < 8; ++i) for (int s = 28; s >= 0; s -= 4) out.push_back(HEX[(H[i] >> s) & 0xF]);
@@ -1577,29 +1626,29 @@ Json collabListProjectFiles(const std::wstring& docDir) {
         if (e == L".pdf") { fs::path sib = p; sib.replace_extension(L".tex"); std::error_code sec; return !fs::is_regular_file(sib, sec); }
         return false;
     };
-    auto walk = [&](auto& self, const fs::path& dir, int depth) -> void {
+    auto walk = [&](auto& self, const fs::path& dir, const std::wstring& relPrefix, int depth) -> void {
         if (depth > 4 || files.arr.size() >= 300 || isReparsePoint(dir)) return;
         std::error_code itEc;
         for (fs::directory_iterator it(dir, itEc), end; !itEc && it != end; it.increment(itEc)) {
             if (files.arr.size() >= 300) { ++skipped; break; }
             const fs::path ep = it->path();
-            if (isReparsePoint(ep)) { ++skipped; continue; }
-            std::wstring low = ep.filename().wstring(); std::transform(low.begin(), low.end(), low.begin(), ::towlower);
-            std::error_code eEc;
-            if (it->is_directory(eEc) && !eEc) {
+            DWORD attr = GetFileAttributesW(ep.c_str());
+            if (attr == INVALID_FILE_ATTRIBUTES || isRedirectingReparsePointAttrW(ep.wstring(), attr)) { ++skipped; continue; }
+            std::wstring fname = ep.filename().wstring();
+            std::wstring low = fname; std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+            std::wstring relW = relPrefix.empty() ? fname : (relPrefix + L"/" + fname);
+            if (attr & FILE_ATTRIBUTE_DIRECTORY) {
                 if (low == L".git" || low == L".texline-cache" || low == L".texline-collab" || low == L"node_modules" || low == L"out") continue;
-                self(self, ep, depth + 1);
-            } else if (it->is_regular_file(eEc) && !eEc && isAllowed(ep)) {
-                auto sz = it->file_size(eEc); std::string bytes;
-                if (eEc || sz > 6ULL * 1024ULL * 1024ULL || !readAllBytes(ep, bytes, 6ULL * 1024ULL * 1024ULL)) { ++skipped; continue; }
-                fs::path rel = fs::relative(ep, root, eEc); if (eEc) { ++skipped; continue; }
-                std::wstring rw = rel.wstring(); std::replace(rw.begin(), rw.end(), L'\\', L'/');
-                Json item = Json::object(); item["relPath"] = wideToUtf8(rw); item["size"] = (int64_t)sz; item["sha256"] = sha256Hex(bytes);
+                self(self, ep, relW, depth + 1);
+            } else if (isAllowed(ep)) {
+                std::string bytes;
+                if (!readAllBytes(ep, bytes, 6ULL * 1024ULL * 1024ULL)) { ++skipped; continue; }
+                Json item = Json::object(); item["relPath"] = wideToUtf8(relW); item["size"] = (int64_t)bytes.size(); item["sha256"] = sha256Hex(bytes);
                 files.arr.push_back(std::move(item));
             }
         }
     };
-    walk(walk, root, 0);
+    walk(walk, root, L"", 0);
     res["files"] = std::move(files); res["skippedCount"] = skipped;
     return res;
 }
