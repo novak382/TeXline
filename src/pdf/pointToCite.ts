@@ -23,6 +23,25 @@ export interface CiteCandidate {
   sourceLine: number;
   filePath: string;
   score: number;
+  previewText?: string;
+}
+
+export function sanitizePreviewSnippet(raw: string, maxLen = 56): string {
+  if (!raw) return '';
+  let s = raw
+    .replace(/\0/g, ' ')
+    .replace(/\\label\s*\{[^{}]*\}/g, ' ')
+    .replace(/\\(?:nonumber|notag)(?![A-Za-z@])/g, ' ')
+    .replace(/\\\\\*?(?:\s*\[[^\]]*\])?/g, ' ')
+    .replace(/\s*&\s*=\s*/g, ' = ')
+    .replace(/\s*&\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  if (s.length <= maxLen) return s;
+  let cut = s.slice(0, Math.max(1, maxLen - 1)).trimEnd();
+  if (cut.endsWith('\\')) cut = cut.slice(0, -1).trimEnd();
+  return cut ? `${cut}…` : '';
 }
 
 type Group = {
@@ -325,7 +344,8 @@ function candidate(
   fallback: CiteTargetKind,
   filePath: string,
   sourceLine: number,
-  score: number
+  score: number,
+  previewText?: string
 ): CiteCandidate {
   const kind = record && record.kind !== 'other'
     ? record.kind
@@ -341,7 +361,9 @@ function candidate(
         ? titles[kind] + ' ' + numberText
         : numberText;
 
-  return {
+  const cleanedPreview = sanitizePreviewSnippet(previewText || record?.titleText || '');
+
+  const out: CiteCandidate = {
     key,
     kind,
     numberText,
@@ -350,6 +372,8 @@ function candidate(
     sourceLine,
     score
   };
+  if (cleanedPreview) out.previewText = cleanedPreview;
+  return out;
 }
 
 function normalizeDest(name: string): string {
@@ -408,8 +432,72 @@ type Scope = {
   row: number;
   firstRow: number;
   lastRow: number;
+  optTitle?: string;
   labels: Label[];
 };
+
+function stripEnvWrappers(line: string): string {
+  return line
+    .replace(/\\begin\s*\{[^{}]*\}(?:\s*\[[^\]]*\])?/g, ' ')
+    .replace(/\\end\s*\{[^{}]*\}/g, ' ')
+    .trim();
+}
+
+function extractScopePreview(
+  lines: string[],
+  labelLine: number,
+  scope: Scope,
+  record: AuxLabelRecord | undefined
+): string {
+  const lo = Math.max(1, scope.start);
+  const hi = Math.min(lines.length, Math.max(scope.start, scope.end));
+
+  if (scope.kind === 'equation') {
+    const probes = [labelLine, labelLine - 1, labelLine + 1];
+    for (const ln of probes) {
+      if (ln < lo || ln > hi) continue;
+      const body = sanitizePreviewSnippet(stripEnvWrappers(lines[ln - 1] ?? ''));
+      if (body) return body;
+    }
+    for (let ln = lo; ln <= hi; ln++) {
+      const body = sanitizePreviewSnippet(stripEnvWrappers(lines[ln - 1] ?? ''));
+      if (body) return body;
+    }
+    return sanitizePreviewSnippet(record?.titleText ?? '');
+  }
+
+  if (scope.kind === 'figure' || scope.kind === 'table') {
+    const block = lines.slice(lo - 1, hi).join('\n');
+    const capRe = /\\caption(?![A-Za-z@])/g;
+    const cm = capRe.exec(block);
+    if (cm) {
+      let at = skipSpace(block, capRe.lastIndex);
+      if (block[at] === '*') at++;
+      const short = group(block, at, '[');
+      const full = group(block, short?.end ?? at);
+      const cap = sanitizePreviewSnippet(plain(full?.value ?? short?.value ?? ''));
+      if (cap) return cap;
+    }
+    return sanitizePreviewSnippet(record?.titleText ?? '');
+  }
+
+  if (scope.kind === 'theorem') {
+    if (scope.optTitle) {
+      const t = sanitizePreviewSnippet(plain(scope.optTitle));
+      if (t) return t;
+    }
+    if (record?.titleText) {
+      const t = sanitizePreviewSnippet(record.titleText);
+      if (t) return t;
+    }
+    for (let ln = lo; ln <= hi; ln++) {
+      const cleaned = sanitizePreviewSnippet(plain(stripEnvWrappers(lines[ln - 1] ?? '')));
+      if (cleaned) return cleaned;
+    }
+  }
+
+  return sanitizePreviewSnippet(record?.titleText ?? stripEnvWrappers(lines[labelLine - 1] ?? ''));
+}
 
 type Frame = {
   name: string;
@@ -442,7 +530,7 @@ export function resolveLabelsAtSourceLine(
   const nearby: CiteCandidate[] = [];
 
   let enclosing: Scope | undefined;
-  let heading: { line: number; end: number } | undefined;
+  let heading: { line: number; end: number; titleText: string } | undefined;
 
   const tokens = /\\(?:[A-Za-z@]+|[^\n])|[{}]/g;
 
@@ -489,6 +577,7 @@ export function resolveLabelsAtSourceLine(
         const frame: Frame = { name };
 
         if (kind !== 'other' && kind !== 'section') {
+          const optArg = kind === 'theorem' ? group(s, arg.end, '[') : undefined;
           frame.scope = {
             kind,
             start: line,
@@ -500,6 +589,7 @@ export function resolveLabelsAtSourceLine(
             lastRow: 0,
             labels: []
           };
+          if (optArg?.value.trim()) frame.scope.optTitle = optArg.value.trim();
         }
 
         // Retain unnumbered environments as nesting barriers for row breaks.
@@ -561,7 +651,7 @@ export function resolveLabelsAtSourceLine(
       const short = group(s, at, '[');
       const title = group(s, short?.end ?? at);
 
-      heading = title ? { line, end: title.end } : undefined;
+      heading = title ? { line, end: title.end, titleText: plain(title.value) } : undefined;
       continue;
     }
 
@@ -604,7 +694,7 @@ export function resolveLabelsAtSourceLine(
 
     if (attached) {
       nearby.push(
-        candidate(key, auxMap.get(key), 'section', filePath, line, 90)
+        candidate(key, auxMap.get(key), 'section', filePath, line, 90, heading?.titleText)
       );
     } else if (Math.abs(line - target) <= 1) {
       nearby.push(
@@ -614,7 +704,8 @@ export function resolveLabelsAtSourceLine(
           'other',
           filePath,
           line,
-          line === target ? 85 : 70
+          line === target ? 85 : 70,
+          sanitizePreviewSnippet(plain(stripEnvWrappers(lines[line - 1] ?? '')))
         )
       );
     }
@@ -645,16 +736,18 @@ export function resolveLabelsAtSourceLine(
       }
     }
 
-    hits = labels.map(l =>
-      candidate(
+    hits = labels.map(l => {
+      const rec = auxMap.get(l.key);
+      return candidate(
         l.key,
-        auxMap.get(l.key),
+        rec,
         scope.kind,
         filePath,
         l.line,
-        score
-      )
-    );
+        score,
+        extractScopePreview(lines, l.line, scope, rec)
+      );
+    });
   }
 
   hits.sort((a, b) =>
@@ -714,33 +807,325 @@ type InsertionOptions = {
   textAfterCursor: string;
 };
 
-export function buildCiteInsertion(opts: InsertionOptions): {
+export interface CiteInsertionResult {
   insertText: string;
-  commandUsed: 'bare' | 'eqref' | 'cref' | 'ref';
-} {
-  const { key, kind, textBeforeCursor: before } = opts;
+  commandUsed: 'bare' | 'eqref' | 'cref' | 'ref' | 'cite' | 'duplicate';
+  replaceBefore: number;
+  replaceAfter: number;
+  duplicate: boolean;
+  merged: boolean;
+  displayText: string;
+  cursorOffset?: number;
+}
 
-  // Account for paired backslashes before the command. An unfinished
-  // reference also qualifies when its closing brace has not yet been typed.
-  const open = /(?:^|[^\\])(?:\\\\)*\\(?:eq|page|auto|c|C|name|v)?ref\*?\s*\{([^{}]*)$/.exec(before);
+const MULTI_CITE_CMDS = new Set([
+  'cite', 'citep', 'citet', 'citealt', 'citealp', 'citeauthor', 'citeyear', 'citeyearpar',
+  'autocite', 'parencite', 'textcite', 'footcite', 'smartcite', 'supercite', 'nocite',
+  'fullcite', 'footfullcite',
+  'Cite', 'Citep', 'Citet', 'Autocite', 'Parencite', 'Textcite', 'Footcite', 'Smartcite',
+]);
 
+const MULTI_REF_CMDS = new Set([
+  'cref', 'Cref', 'cpageref', 'Cpageref', 'labelcref', 'labelcpageref',
+]);
+
+const SINGLE_REF_CMDS = new Set([
+  'eqref', 'ref', 'pageref', 'autoref', 'nameref', 'vref', 'vpageref',
+]);
+
+function parseCommaKeyList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function findSameArgCloseBrace(after: string): number {
+  for (let i = 0; i < after.length; i++) {
+    const ch = after[i]!;
+    if (ch === '}') return i;
+    if (ch === '{' || ch === '\n' || ch === '\r') return -1;
+  }
+  return -1;
+}
+
+function collectPrecedingSingleRefChainKeys(before: string): string[] {
+  const keys: string[] = [];
+  let slice = before;
+  const tailRe = /(?:^|[^\\])(?:\\\\)*\\([A-Za-z]+)\*?\s*\{([^{}]*)\}$/;
+  while (slice.length > 0) {
+    const m = tailRe.exec(slice);
+    if (!m) break;
+    const cmd = m[1]!;
+    if (!SINGLE_REF_CMDS.has(cmd)) break;
+    for (const k of parseCommaKeyList(m[2] ?? '')) keys.push(k);
+    const cmdStart = slice.indexOf('\\' + cmd, m.index);
+    if (cmdStart <= 0) break;
+    const prefix = slice.slice(0, cmdStart);
+    const sepMatch = /(?:\s*,\s*|\s+(?:and|&)\s+)$/i.exec(prefix);
+    if (!sepMatch) break;
+    slice = prefix.slice(0, prefix.length - sepMatch[0].length);
+  }
+  return keys;
+}
+
+function chooseSinglePairCommand(
+  prevCmd: string,
+  kind: CiteTargetKind,
+  hasCleveref?: boolean
+): 'eqref' | 'cref' | 'ref' {
+  if (kind === 'equation') return 'eqref';
+  if (prevCmd === 'eqref' && kind === 'other') return 'eqref';
+  if (hasCleveref) return 'cref';
+  return 'ref';
+}
+
+export function buildCiteInsertion(opts: InsertionOptions): CiteInsertionResult {
+  const { key, kind, textBeforeCursor: before, textAfterCursor: after = '' } = opts;
+
+  // 1. Cursor INSIDE an open citation/reference command: \cite{a|}, \citep{a|, b}, \cref{a|}, \eqref{a|}
+  const open = /(?:^|[^\\])(?:\\\\)*\\([A-Za-z]+)\*?(?:\s*\[[^\]]*\]){0,2}\s*\{([^{}]*)$/.exec(before);
   if (open) {
-    const prev = open[1]!.trim();
+    const cmd = open[1]!;
+    const insideBefore = open[2] ?? '';
+    const isMultiCite = MULTI_CITE_CMDS.has(cmd);
+    const isMultiRef = MULTI_REF_CMDS.has(cmd);
+    const isSingleRef = SINGLE_REF_CMDS.has(cmd);
 
-    return {
-      insertText: prev && !prev.endsWith(',') ? ', ' + key : key,
-      commandUsed: 'bare'
-    };
+    if (isMultiCite || isMultiRef || isSingleRef) {
+      const closeIdx = findSameArgCloseBrace(after);
+      const insideAfter = closeIdx >= 0 ? after.slice(0, closeIdx) : '';
+      const fullInside = insideBefore + insideAfter;
+      const existing = parseCommaKeyList(fullInside);
+
+      // Single-label commands (\eqref, \ref, etc.): keep paired `\eqref{a}, \eqref{b}` when non-empty
+      if (isSingleRef) {
+        if (existing.length === 0) {
+          return {
+            insertText: key,
+            commandUsed: 'bare',
+            replaceBefore: 0,
+            replaceAfter: 0,
+            duplicate: false,
+            merged: false,
+            displayText: `\\${cmd}{${key}}`,
+          };
+        }
+        const cmdIdx = before.indexOf('\\' + cmd, open.index);
+        const priorPrefix = cmdIdx > 0 ? before.slice(0, cmdIdx).replace(/(?:\s*,\s*|\s+(?:and|&)\s+)$/i, '') : '';
+        const chainKeys = [...existing, ...(priorPrefix.length < cmdIdx ? collectPrecedingSingleRefChainKeys(priorPrefix) : [])];
+        if (chainKeys.includes(key)) {
+          return {
+            insertText: '',
+            commandUsed: 'duplicate',
+            replaceBefore: 0,
+            replaceAfter: 0,
+            duplicate: true,
+            merged: false,
+            displayText: `\\${cmd}{${key}}`,
+          };
+        }
+        const pairCmd = chooseSinglePairCommand(cmd, kind, opts.hasCleveref);
+        const replaceAfter = closeIdx >= 0 ? closeIdx + 1 : 0;
+        const insertText = `${insideAfter}}, \\${pairCmd}{${key}}`;
+        return {
+          insertText,
+          commandUsed: pairCmd,
+          replaceBefore: 0,
+          replaceAfter,
+          duplicate: false,
+          merged: true,
+          displayText: `\\${pairCmd}{${key}}`,
+        };
+      }
+
+      // Multi-key commands (\cite, \citep, \cref, ...)
+      if (existing.includes(key)) {
+        return {
+          insertText: '',
+          commandUsed: 'duplicate',
+          replaceBefore: 0,
+          replaceAfter: 0,
+          duplicate: true,
+          merged: false,
+          displayText: `\\${cmd}{${existing.join(isMultiRef ? ',' : ', ')}}`,
+        };
+      }
+
+      const sep = isMultiRef ? ',' : (/,[^\s]/.test(fullInside) ? ',' : ', ');
+
+      if (existing.length === 0) {
+        return {
+          insertText: key,
+          commandUsed: 'bare',
+          replaceBefore: 0,
+          replaceAfter: 0,
+          duplicate: false,
+          merged: false,
+          displayText: `\\${cmd}{${key}}`,
+        };
+      }
+
+      const mergedDisplay = `\\${cmd}{${[...existing, key].join(sep)}}`;
+
+      // Cursor before first existing key: \cite{|a} -> \cite{b, |a}
+      if (!insideBefore.trim() && insideAfter.trim()) {
+        return {
+          insertText: key + sep,
+          commandUsed: 'bare',
+          replaceBefore: 0,
+          replaceAfter: 0,
+          duplicate: false,
+          merged: true,
+          displayText: mergedDisplay,
+        };
+      }
+
+      // Cursor after trailing comma: \cite{a, |} or \cite{a,|b}
+      if (/,\s*$/.test(insideBefore)) {
+        const leadingSpace = !isMultiRef && insideBefore.endsWith(',') ? ' ' : '';
+        const trailingSep = insideAfter.trim() ? sep : '';
+        return {
+          insertText: leadingSpace + key + trailingSep,
+          commandUsed: 'bare',
+          replaceBefore: 0,
+          replaceAfter: 0,
+          duplicate: false,
+          merged: true,
+          displayText: mergedDisplay,
+        };
+      }
+
+      // Cursor in the middle of a key token: \cite{smi|th2024} -> advance past token tail so key stays intact
+      const midKeyBefore = /[A-Za-z0-9:._-]$/.test(insideBefore);
+      const midKeyAfterMatch = /^[A-Za-z0-9:._-]+/.exec(insideAfter);
+      if (midKeyBefore && midKeyAfterMatch) {
+        const tail = midKeyAfterMatch[0];
+        return {
+          insertText: tail + sep + key,
+          commandUsed: 'bare',
+          replaceBefore: 0,
+          replaceAfter: tail.length,
+          duplicate: false,
+          merged: true,
+          displayText: mergedDisplay,
+        };
+      }
+
+      return {
+        insertText: sep + key,
+        commandUsed: 'bare',
+        replaceBefore: 0,
+        replaceAfter: 0,
+        duplicate: false,
+        merged: true,
+        displayText: mergedDisplay,
+      };
+    }
   }
 
+  // 2. Cursor IMMEDIATELY ADJACENT to a closed command: \cite{a}|, \citep{a}|, \cref{a}|, \eqref{a}|
+  const closed = /(?:^|[^\\])(?:\\\\)*\\([A-Za-z]+)\*?(?:\s*\[[^\]]*\]){0,2}\s*\{([^{}]*)\}$/.exec(before);
+  if (closed) {
+    const cmd = closed[1]!;
+    const inside = closed[2] ?? '';
+    const isMultiCite = MULTI_CITE_CMDS.has(cmd);
+    const isMultiRef = MULTI_REF_CMDS.has(cmd);
+    const isSingleRef = SINGLE_REF_CMDS.has(cmd);
+
+    if (isMultiCite || isMultiRef) {
+      const existing = parseCommaKeyList(inside);
+      const sep = isMultiRef ? ',' : (/,[^\s]/.test(inside) ? ',' : ', ');
+
+      if (existing.includes(key)) {
+        return {
+          insertText: '',
+          commandUsed: 'duplicate',
+          replaceBefore: 0,
+          replaceAfter: 0,
+          duplicate: true,
+          merged: false,
+          displayText: `\\${cmd}{${existing.join(sep)}}`,
+        };
+      }
+
+      const trailingWs = inside.length - inside.trimEnd().length;
+      const replaceBefore = 1 + trailingWs;
+      const trimmedInside = inside.trimEnd();
+      const prefix = existing.length === 0
+        ? ''
+        : trimmedInside.endsWith(',')
+          ? (isMultiRef ? '' : ' ')
+          : sep;
+
+      return {
+        insertText: `${prefix}${key}}`,
+        commandUsed: isMultiRef ? 'cref' : 'cite',
+        replaceBefore,
+        replaceAfter: 0,
+        duplicate: false,
+        merged: true,
+        displayText: `\\${cmd}{${[...existing, key].join(sep)}}`,
+      };
+    }
+
+    if (isSingleRef) {
+      const chainKeys = collectPrecedingSingleRefChainKeys(before);
+      if (chainKeys.includes(key)) {
+        return {
+          insertText: '',
+          commandUsed: 'duplicate',
+          replaceBefore: 0,
+          replaceAfter: 0,
+          duplicate: true,
+          merged: false,
+          displayText: `\\${cmd}{${key}}`,
+        };
+      }
+      const pairCmd = chooseSinglePairCommand(cmd, kind, opts.hasCleveref);
+      return {
+        insertText: `, \\${pairCmd}{${key}}`,
+        commandUsed: pairCmd,
+        replaceBefore: 0,
+        replaceAfter: 0,
+        duplicate: false,
+        merged: true,
+        displayText: `\\${pairCmd}{${key}}`,
+      };
+    }
+  }
+
+  // 3. Default standalone insertion
   const commandUsed = kind === 'equation'
     ? 'eqref'
     : opts.hasCleveref ? 'cref' : 'ref';
 
   const space = /[A-Za-z0-9.,;:!?)]$/.test(before) ? ' ' : '';
+  const token = `\\${commandUsed}{${key}}`;
 
   return {
-    insertText: space + '\\' + commandUsed + '{' + key + '}',
-    commandUsed
+    insertText: space + token,
+    commandUsed,
+    replaceBefore: 0,
+    replaceAfter: 0,
+    duplicate: false,
+    merged: false,
+    displayText: token,
   };
+}
+
+export function applyCiteInsertionToText(
+  text: string,
+  cursorPos: number,
+  ins: CiteInsertionResult
+): { text: string; cursorPos: number } {
+  const safeCursor = Math.max(0, Math.min(text.length, Math.trunc(cursorPos)));
+  if (ins.duplicate) {
+    return { text, cursorPos: safeCursor };
+  }
+  const from = Math.max(0, safeCursor - Math.max(0, ins.replaceBefore));
+  const to = Math.min(text.length, safeCursor + Math.max(0, ins.replaceAfter));
+  const nextText = text.slice(0, from) + ins.insertText + text.slice(to);
+  const nextCursor = from + (ins.cursorOffset ?? ins.insertText.length);
+  return { text: nextText, cursorPos: nextCursor };
 }
