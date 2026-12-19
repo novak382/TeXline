@@ -2,6 +2,7 @@ import { joinPlatformPath } from '../../bridge/platform';
 import { bridge } from '../../bridge/nativeBridge';
 import { escHtml, mountModal, qs } from '../../ui/dom';
 import { L } from '../../ui/i18n';
+import { lookupBibtexByIdentifier, parseIdentifier } from './bibLookup';
 
 export interface BibEntry {
   type: string;
@@ -80,13 +81,13 @@ export function openBibliographyModal(opts: {
         <div style="display:flex;align-items:center;gap:8px;min-width:0"><strong class="wb-header-title" id="bib-dlg-title">${L('文献管理', 'Bibliography')}</strong><span id="bib-path-lbl" style="font-size:11.5px;color:var(--ink-muted)"></span></div>
         <div class="wb-toolbar">
           <button class="btn-subtle" id="bib-add-new">${L('新建', 'New')}</button><button class="btn-subtle" id="bib-import-raw">${L('导入', 'Import')}</button>
-          <button class="btn-subtle" id="bib-doi">${L('DOI 检索', 'DOI Lookup')}</button><button class="btn-subtle" id="bib-zotero">Zotero</button>
+          <button class="btn-subtle" id="bib-doi">${L('DOI / arXiv', 'DOI / arXiv')}</button><button class="btn-subtle" id="bib-zotero">Zotero</button>
           <button class="btn-subtle" id="bib-link-file">${L('关联 .bib', 'Link .bib')}</button>
         </div>
       </div>
       <div class="wb-split list-detail">
         <div style="border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0;background:var(--bg-chrome)">
-          <div style="padding:8px"><input class="settings-search" style="padding-left:10px;height:30px" id="bib-search" placeholder="${L('搜索…', 'Search…')}" /></div>
+          <div style="padding:8px"><input class="settings-search" style="padding-left:10px;height:30px" id="bib-search" placeholder="${L('搜索或粘贴 DOI / arXiv…', 'Search or paste DOI / arXiv…')}" /></div>
           <div id="bib-list" style="flex:1;overflow-y:auto;padding:0 6px 10px"></div>
         </div>
         <div class="workbench-inspector" style="width:auto;border-left:0" id="bib-detail"></div>
@@ -125,28 +126,52 @@ export function openBibliographyModal(opts: {
     return true;
   };
 
-  const appendEntryChecked = async (rawBlock: string): Promise<boolean> => {
-    if (!bibReadOk) { statusEl.textContent = L('文献库读取失败，已禁用导入以保护原文件', 'Bibliography read failed — import disabled'); return false; }
+  const appendEntryChecked = async (rawBlock: string): Promise<string | null> => {
+    if (!bibReadOk) { statusEl.textContent = L('文献库读取失败，已禁用导入以保护原文件', 'Bibliography read failed — import disabled'); return null; }
     const parsed = parseBibEntries(rawBlock);
-    if (!parsed.length) { statusEl.textContent = L('未识别到有效的 BibTeX 条目', 'No valid BibTeX entries found'); return false; }
+    if (!parsed.length) { statusEl.textContent = L('未识别到有效的 BibTeX 条目', 'No valid BibTeX entries found'); return null; }
     const keys = new Set(entries.map((e) => e.key.toLowerCase()));
     const dois = new Set(entries.map((e) => (e.fields.doi || '').toLowerCase()).filter(Boolean));
     for (const pe of parsed) {
-      if (keys.has(pe.key.toLowerCase())) { statusEl.textContent = L(`引用键冲突：${pe.key} 已存在，拒绝覆盖`, `Key already exists: ${pe.key}`); return false; }
-      if (pe.fields.doi && dois.has(pe.fields.doi.toLowerCase())) { statusEl.textContent = L(`DOI 重复：${pe.fields.doi} 已存在于文献库中`, `Duplicate DOI: ${pe.fields.doi}`); return false; }
+      if (keys.has(pe.key.toLowerCase())) { statusEl.textContent = L(`引用键冲突：${pe.key} 已存在，拒绝覆盖`, `Key already exists: ${pe.key}`); return null; }
+      if (pe.fields.doi && dois.has(pe.fields.doi.toLowerCase())) { statusEl.textContent = L(`DOI 重复：${pe.fields.doi} 已存在于文献库中`, `Duplicate DOI: ${pe.fields.doi}`); return null; }
     }
-    if (!(await saveBib(`${bibContent.trimEnd() ? bibContent.trimEnd() + '\n\n' : ''}${rawBlock.trim()}\n`))) return false;
+    if (!(await saveBib(`${bibContent.trimEnd() ? bibContent.trimEnd() + '\n\n' : ''}${rawBlock.trim()}\n`))) return null;
     selectedIdx = entries.length - 1;
     render();
     statusEl.textContent = L(`已导入 ${parsed.length} 条文献至 ${bibPath.split(/[\\/]/).pop()}`, `Imported ${parsed.length} entr${parsed.length === 1 ? 'y' : 'ies'} to ${bibPath.split(/[\\/]/).pop()}`);
-    return true;
+    return parsed[0].key;
+  };
+
+  const findExistingMatch = (rawBlock: string): BibEntry | null => {
+    const parsed = parseBibEntries(rawBlock)[0];
+    if (!parsed) return null;
+    const keyLow = parsed.key.toLowerCase();
+    const doiLow = (parsed.fields.doi || '').toLowerCase();
+    const eprintLow = (parsed.fields.eprint || '').toLowerCase();
+    return entries.find((e) =>
+      e.key.toLowerCase() === keyLow
+      || (doiLow && (e.fields.doi || '').toLowerCase() === doiLow)
+      || (eprintLow && (e.fields.eprint || '').toLowerCase() === eprintLow),
+    ) || null;
   };
 
   const render = () => {
     listEl.innerHTML = '';
-    const q = searchQ.trim().toLowerCase();
-    const filtered = entries.filter((e) => !q || e.key.toLowerCase().includes(q) || (e.fields.title || '').toLowerCase().includes(q) || (e.fields.author || '').toLowerCase().includes(q) || (e.fields.year || '').includes(q));
-    if (!filtered.length) listEl.innerHTML = `<div style="padding:14px;font-size:12px;color:var(--ink-muted)">${L('暂无条目', 'No entries')}</div>`;
+    const rawQ = searchQ.trim();
+    const detectedId = parseIdentifier(rawQ);
+    if (detectedId) {
+      const fetchBtn = document.createElement('button');
+      fetchBtn.className = 'sidebar-item';
+      fetchBtn.style.whiteSpace = 'normal';
+      const tag = detectedId.kind === 'arxiv' ? `arXiv:${detectedId.id}` : detectedId.doi;
+      fetchBtn.innerHTML = `<div style="font-weight:600;font-size:12.5px;color:var(--accent)">${L('立即获取 BibTeX', 'Fetch BibTeX')}</div><div style="font-size:11.8px;color:var(--ink-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(tag)}</div>`;
+      fetchBtn.addEventListener('click', () => void openLookupView(rawQ, true));
+      listEl.appendChild(fetchBtn);
+    }
+    const q = rawQ.toLowerCase();
+    const filtered = entries.filter((e) => !q || e.key.toLowerCase().includes(q) || (e.fields.title || '').toLowerCase().includes(q) || (e.fields.author || '').toLowerCase().includes(q) || (e.fields.year || '').includes(q) || (e.fields.doi || '').toLowerCase().includes(q) || (e.fields.eprint || '').toLowerCase().includes(q));
+    if (!filtered.length && !detectedId) listEl.innerHTML = `<div style="padding:14px;font-size:12px;color:var(--ink-muted)">${L('暂无条目', 'No entries')}</div>`;
     for (const e of filtered) {
       const idx = entries.indexOf(e);
       const b = document.createElement('button');
@@ -203,13 +228,106 @@ export function openBibliographyModal(opts: {
     for (const it of items) {
       const card = document.createElement('div');
       card.className = 'wb-card';
-      card.innerHTML = `<div style="font-weight:500;font-size:12.5px">${escHtml(it.title)}</div><div style="font-size:11.5px;color:var(--ink-muted);margin:3px 0">${escHtml(it.meta)}</div><button class="btn-subtle" style="height:24px;font-size:12px">${L('导入', 'Import')}</button>`;
-      card.querySelector('button')!.addEventListener('click', () => appendEntryChecked(it.rawBib));
+      card.innerHTML = `<div style="font-weight:500;font-size:12.5px">${escHtml(it.title)}</div><div style="font-size:11.5px;color:var(--ink-muted);margin:3px 0">${escHtml(it.meta)}</div><div style="display:flex;gap:6px"><button class="btn-subtle" data-act="add" style="height:24px;font-size:12px">${L('导入', 'Import')}</button><button class="btn-save" data-act="cite" style="height:24px;font-size:12px">${L('导入并插入 \\cite', 'Import & Cite')}</button></div>`;
+      card.querySelector('[data-act="add"]')!.addEventListener('click', () => { void appendEntryChecked(it.rawBib); });
+      card.querySelector('[data-act="cite"]')!.addEventListener('click', async () => {
+        const existing = findExistingMatch(it.rawBib);
+        if (existing) { opts.onInsertCite(existing.key); modal.close(); return; }
+        const addedKey = await appendEntryChecked(it.rawBib);
+        if (addedKey) { opts.onInsertCite(addedKey); modal.close(); }
+      });
       box.appendChild(card);
     }
   };
 
-  qs<HTMLInputElement>(modal.box, '#bib-search').addEventListener('input', (ev) => { searchQ = (ev.target as HTMLInputElement).value; render(); });
+  let lookupSeq = 0;
+  const openLookupView = async (initialQuery = '', autoRun = false) => {
+    detailEl.innerHTML = `<div class="settings-group-title" style="margin-top:0">${L('DOI / arXiv / 题名检索', 'DOI / arXiv / Title Lookup')}</div>
+      <div style="display:flex;gap:8px"><input class="settings-search" id="bd-q" value="${escHtml(initialQuery)}" placeholder="${L('arXiv 编号、DOI 或论文题名…', 'arXiv ID, DOI, or paper title…')}" /><button class="btn-save" id="bd-run">${L('检索', 'Search')}</button></div>
+      <div id="bd-res" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;overflow:auto"></div>`;
+    const inputEl = qs<HTMLInputElement>(detailEl, '#bd-q');
+    const box = qs(detailEl, '#bd-res');
+
+    const runLookup = async () => {
+      const q = inputEl.value.trim();
+      if (!q) return;
+      const mySeq = ++lookupSeq;
+      const parsedId = parseIdentifier(q);
+      if (parsedId) {
+        const srcLabel = parsedId.kind === 'arxiv' ? 'arXiv' : 'Crossref / DOI';
+        box.innerHTML = `<span style="color:var(--ink-muted);font-size:12px">${L(`正在查询 ${srcLabel}…`, `Querying ${srcLabel}…`)}</span>`;
+        const res = await lookupBibtexByIdentifier(q);
+        if (mySeq !== lookupSeq || !box.isConnected) return;
+        if (res.ok && res.bibtex) {
+          const existing = findExistingMatch(res.bibtex);
+          const metaParts = [res.authors, res.year, res.source === 'arxiv' ? 'arXiv' : 'Crossref'].filter(Boolean);
+          box.innerHTML = `
+            ${res.title ? `<div style="font-weight:600;font-size:13px">${escHtml(res.title)}</div>` : ''}
+            ${metaParts.length ? `<div style="font-size:11.8px;color:var(--ink-muted)">${escHtml(metaParts.join(' · '))}</div>` : ''}
+            <pre class="wb-code-preview">${escHtml(res.bibtex)}</pre>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${existing
+                ? `<button class="btn-save" id="bd-cite-existing">${L(`插入已有 \\cite{${existing.key}}`, `Insert Existing \\cite{${existing.key}}`)}</button>`
+                : `<button class="btn-subtle" id="bd-add-one">${L('追加到 .bib', 'Append to .bib')}</button><button class="btn-save" id="bd-add-cite">${L('追加并插入 \\cite', 'Append & Insert \\cite')}</button>`}
+            </div>`;
+          const citeExistingBtn = box.querySelector('#bd-cite-existing');
+          if (citeExistingBtn && existing) {
+            citeExistingBtn.addEventListener('click', () => { opts.onInsertCite(existing.key); modal.close(); });
+          } else {
+            qs(box, '#bd-add-one').addEventListener('click', () => { void appendEntryChecked(res.bibtex!); });
+            qs(box, '#bd-add-cite').addEventListener('click', async () => {
+              const addedKey = await appendEntryChecked(res.bibtex!);
+              if (addedKey) { opts.onInsertCite(addedKey); modal.close(); }
+            });
+          }
+          return;
+        }
+        if (parsedId.kind === 'arxiv') {
+          box.innerHTML = `<span style="color:var(--accent-danger);font-size:12px">${L('arXiv 检索失败，请检查编号或网络连接', 'arXiv lookup failed — check ID or network connection')}</span>`;
+          return;
+        }
+      }
+
+      box.innerHTML = `<span style="color:var(--ink-muted);font-size:12px">${L('正在查询 Crossref…', 'Querying Crossref…')}</span>`;
+      const path = `/works?rows=5&query=${encodeURIComponent(q)}`;
+      const r = await bridge.invoke<{ ok: boolean; body: string }>('bib.http', {
+        target: 'crossref', path, method: 'GET', accept: 'application/json',
+        url: `https://api.crossref.org${path}`, headers: { Accept: 'application/json' },
+      }).catch(() => ({ ok: false, body: '' }));
+      if (mySeq !== lookupSeq || !box.isConnected) return;
+      if (!r.ok) { box.innerHTML = `<span style="color:var(--accent-danger);font-size:12px">${L('检索失败，请检查网络连接', 'Lookup failed — check network connection')}</span>`; return; }
+      try {
+        const items = JSON.parse(r.body)?.message?.items || [];
+        mountCards(box, items.map((it: any) => {
+          const title = it.title?.[0] || 'Untitled', authors = formatAuthors(it.author), year = it.issued?.['date-parts']?.[0]?.[0] || '', doi = it.DOI || '';
+          const key = `${(it.author?.[0]?.family || 'Ref').replace(/[^a-zA-Z]/g, '')}${year}`;
+          return { title, meta: `${authors} (${year}) · ${doi}`, rawBib: `@article{${key},\n  title = {${title}},\n  author = {${authors}},\n  year = {${year}},\n  doi = {${doi}}\n}` };
+        }));
+      } catch { box.innerHTML = `<span style="color:var(--accent-danger);font-size:12px">${L('解析返回结果失败', 'Failed to parse response')}</span>`; }
+    };
+
+    qs(detailEl, '#bd-run').addEventListener('click', () => void runLookup());
+    inputEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); void runLookup(); } });
+    if (autoRun && initialQuery.trim()) void runLookup();
+    else inputEl.focus();
+  };
+
+  const searchInput = qs<HTMLInputElement>(modal.box, '#bib-search');
+  searchInput.addEventListener('input', (ev) => { searchQ = (ev.target as HTMLInputElement).value; render(); });
+  searchInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && parseIdentifier(searchInput.value.trim())) {
+      ev.preventDefault();
+      void openLookupView(searchInput.value.trim(), true);
+    }
+  });
+  searchInput.addEventListener('paste', (ev) => {
+    const pasted = ev.clipboardData?.getData('text/plain')?.trim() || '';
+    if (parseIdentifier(pasted)) {
+      window.setTimeout(() => {
+        if (parseIdentifier(searchInput.value.trim())) void openLookupView(searchInput.value.trim(), true);
+      }, 0);
+    }
+  });
   qs(modal.box, '#bib-add-new').addEventListener('click', () => {
     detailEl.innerHTML = `
       <div class="settings-group-title" style="margin-top:0">${L('新建文献条目', 'New Entry')}</div>
@@ -231,39 +349,19 @@ export function openBibliographyModal(opts: {
 
   qs(modal.box, '#bib-import-raw').addEventListener('click', () => {
     detailEl.innerHTML = `<div class="settings-group-title" style="margin-top:0">${L('导入 BibTeX', 'Import BibTeX')}</div>
-      <textarea id="bi-raw" style="width:100%;height:260px;border:1px solid var(--border-strong);border-radius:7px;padding:10px;font-family:var(--editor-font);font-size:12.5px" placeholder="@article{...}"></textarea>
+      <textarea id="bi-raw" style="width:100%;height:260px;border:1px solid var(--border-strong);border-radius:7px;padding:10px;font-family:var(--editor-font);font-size:12.5px" placeholder="@article{...} / DOI / arXiv"></textarea>
       <button class="btn-save" id="bi-go" style="margin-top:8px">${L('导入', 'Import')}</button>`;
-    qs(detailEl, '#bi-go').addEventListener('click', () => void appendEntryChecked(qs<HTMLTextAreaElement>(detailEl, '#bi-raw').value));
-  });
-
-  qs(modal.box, '#bib-doi').addEventListener('click', () => {
-    detailEl.innerHTML = `<div class="settings-group-title" style="margin-top:0">${L('DOI / 题名检索', 'DOI / Title Lookup')}</div>
-      <div style="display:flex;gap:8px"><input class="settings-search" id="bd-q" placeholder="${L('DOI 或论文题名…', 'DOI or paper title…')}" /><button class="btn-save" id="bd-run">${L('检索', 'Search')}</button></div>
-      <div id="bd-res" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;overflow:auto"></div>`;
-    qs(detailEl, '#bd-run').addEventListener('click', async () => {
-      const q = qs<HTMLInputElement>(detailEl, '#bd-q').value.trim(), box = qs(detailEl, '#bd-res');
-      if (!q) return;
-      box.innerHTML = `<span style="color:var(--ink-muted);font-size:12px">${L('正在查询 Crossref…', 'Querying Crossref…')}</span>`;
-      if (/^10\.\d{4,}\//.test(q)) {
-        const r = await bridge.invoke<{ ok: boolean; body: string }>('bib.http', { target: 'doi', path: `/${encodeURIComponent(q)}`, method: 'GET', accept: 'application/x-bibtex' }).catch(() => ({ ok: false, body: '' }));
-        if (r.ok && r.body.includes('@')) {
-          box.innerHTML = `<pre class="wb-code-preview">${escHtml(r.body)}</pre><button class="btn-save" id="bd-add-one">${L('导入此条目', 'Import Entry')}</button>`;
-          qs(box, '#bd-add-one').addEventListener('click', () => appendEntryChecked(r.body));
-          return;
-        }
+    qs(detailEl, '#bi-go').addEventListener('click', () => {
+      const raw = qs<HTMLTextAreaElement>(detailEl, '#bi-raw').value.trim();
+      if (parseIdentifier(raw)) {
+        void openLookupView(raw, true);
+        return;
       }
-      const r = await bridge.invoke<{ ok: boolean; body: string }>('bib.http', { target: 'crossref', path: `/works?rows=5&query=${encodeURIComponent(q)}`, method: 'GET', accept: 'application/json' }).catch(() => ({ ok: false, body: '' }));
-      if (!r.ok) { box.innerHTML = `<span style="color:var(--accent-danger);font-size:12px">${L('检索失败，请检查网络连接', 'Lookup failed — check network connection')}</span>`; return; }
-      try {
-        const items = JSON.parse(r.body)?.message?.items || [];
-        mountCards(box, items.map((it: any) => {
-          const title = it.title?.[0] || 'Untitled', authors = formatAuthors(it.author), year = it.issued?.['date-parts']?.[0]?.[0] || '', doi = it.DOI || '';
-          const key = `${(it.author?.[0]?.family || 'Ref').replace(/[^a-zA-Z]/g, '')}${year}`;
-          return { title, meta: `${authors} (${year}) · ${doi}`, rawBib: `@article{${key},\n  title = {${title}},\n  author = {${authors}},\n  year = {${year}},\n  doi = {${doi}}\n}` };
-        }));
-      } catch { box.innerHTML = `<span style="color:var(--accent-danger);font-size:12px">${L('解析返回结果失败', 'Failed to parse response')}</span>`; }
+      void appendEntryChecked(raw);
     });
   });
+
+  qs(modal.box, '#bib-doi').addEventListener('click', () => void openLookupView('', false));
 
   qs(modal.box, '#bib-zotero').addEventListener('click', () => {
     detailEl.innerHTML = `<div class="settings-group-title" style="margin-top:0">Zotero</div>

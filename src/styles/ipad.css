@@ -45,9 +45,17 @@
 .platform-ipados #shell #emb-pdf-dock { height:48px; max-width:calc(100% - 16px); overflow-x:auto; scrollbar-width:none }
 .platform-ipados #shell #emb-pdf-dock .pdf-dock-btn { min-width:42px; min-height:44px }
 .platform-ipados #shell #pad-ink[hidden],
-.platform-ipados #shell.pad-immersive :is(#chrome-top,#emb-pdf-dock,.scope-banner) { display:none !important }
+.platform-ipados #shell.pad-immersive :is(#chrome-top,#emb-pdf-dock,.scope-banner,.tl-diag-quickfix) { display:none !important }
 .platform-ipados #shell.pad-reading #workspace { padding:0 }
 /* An animating desktop flex-basis can reserve 222pt after closing the outline. */
 .platform-ipados #shell:not(.beamer-active) #sidebar { position:absolute; transition:none }
 .platform-ipados #shell #sidebar.hidden { display:none }
 .platform-ipados #shell.pad-reading #embedded-pdf-pane { animation:none }
+/* v2.1 iPadOS touch ergonomics for quick-fix card & compile exposure hairline */
+.platform-ipados #shell .tl-diag-quickfix { right:12px; bottom:14px; width:min(380px, calc(100% - 24px)) }
+.platform-ipados.pad-typing #shell .tl-diag-quickfix { bottom:58px }
+.platform-ipados #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 14px) }
+.platform-ipados.pad-typing #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 58px) }
+.platform-ipados #shell .tl-diag-quickfix-btn { min-height:36px; padding:0 13px }
+.platform-ipados #shell :is(.tl-diag-quickfix-icon-btn,.tl-diag-quickfix-close) { min-width:34px; min-height:34px }
+.platform-ipados #shell:not(.focus-mode) > #chrome-top::after { left:0; right:0 }

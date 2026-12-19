@@ -1,3 +1,24 @@
+import {
+  computeOnionDiff,
+  lumaThousandths,
+  paintOnion,
+  validRgbaPair,
+  type OnionOptions,
+  type OpticalOnionWorkerOutMessage,
+  type OpticalOnionWorkerRequest,
+} from './opticalDiffWorker';
+
+export { computeOnionDiff };
+
+export interface OpticalWorkerLike {
+  postMessage(message: OpticalOnionWorkerRequest, transfer?: Transferable[]): void;
+  addEventListener(type: 'message', listener: (ev: MessageEvent<OpticalOnionWorkerOutMessage>) => void): void;
+  addEventListener(type: 'error' | 'messageerror', listener: (ev: Event) => void): void;
+  removeEventListener(type: 'message', listener: (ev: MessageEvent<OpticalOnionWorkerOutMessage>) => void): void;
+  removeEventListener(type: 'error' | 'messageerror', listener: (ev: Event) => void): void;
+  terminate(): void;
+}
+
 export interface DiffBand {
   yFrac: number;
   hFrac: number;
@@ -34,17 +55,6 @@ type Box = {
   bottom: number;
 };
 
-function validPair(a: Pixels, b: Pixels, w: number, h: number): boolean {
-  return Number.isSafeInteger(w) && w > 0 &&
-    Number.isSafeInteger(h) && h > 0 &&
-    a.length === b.length && a.length === w * h * 4;
-}
-
-// Integer thousandths preserve the strict luminance threshold.
-function luma(p: Pixels, i: number): number {
-  return 299 * p[i]! + 587 * p[i + 1]! + 114 * p[i + 2]!;
-}
-
 function extend(a: Box, b: Box): void {
   a.left = Math.min(a.left, b.left);
   a.right = Math.max(a.right, b.right);
@@ -58,7 +68,7 @@ export function analyzeRgbaDiff(
   height: number,
   opts: DiffOptions = {}
 ): PageDiffReport {
-  if (!validPair(oldData, newData, width, height)) {
+  if (!validRgbaPair(oldData, newData, width, height)) {
     return {
       hasChanges: true,
       changedRatio: 1,
@@ -87,7 +97,7 @@ export function analyzeRgbaDiff(
     let hits = 0;
 
     for (let x = 0; x < width; x++, i += 4) {
-      if (Math.abs(luma(oldData, i) - luma(newData, i)) <= cutoff) {
+      if (Math.abs(lumaThousandths(oldData, i) - lumaThousandths(newData, i)) <= cutoff) {
         continue;
       }
 
@@ -147,94 +157,6 @@ export function analyzeRgbaDiff(
   };
 }
 
-type OnionOptions = {
-  lumaThreshold?: number;
-  nightMode?: boolean;
-};
-
-// Pack through byte views so the palette works on either byte order.
-// Entries 0..255 are neutral, 256..511 removed, 512..767 added.
-function palette(night: boolean): Int32Array {
-  const paper = night ? [17, 20, 27] : [255, 255, 255];
-
-  // Recede unchanged prose into serene archival tracing-paper graphite so
-  // deleted (rose) and added (sapphire) ink lift cleanly off the page.
-  const inks = night
-    ? [[126, 126, 126], [248, 113, 113], [96, 165, 250]]
-    : [[146, 146, 146], [220, 38, 38], [37, 99, 235]];
-
-  const rgba = new Uint8ClampedArray(3 * 256 * 4);
-  let i = 0;
-
-  for (const ink of inks) {
-    for (let k = 0; k <= 255; k++) {
-      for (let c = 0; c < 3; c++) {
-        rgba[i++] = paper[c]! + (ink[c]! - paper[c]!) * k / 255;
-      }
-      rgba[i++] = 255;
-    }
-  }
-
-  return new Int32Array(rgba.buffer);
-}
-
-const lightPalette = palette(false);
-const darkPalette = palette(true);
-
-function words(data: Pixels): Int32Array {
-  const bytes = data.byteOffset % 4 ? data.slice() : data;
-  return new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
-}
-
-// The canvas path reuses current ImageData. Each pixel is read before
-// overwriting it. The exported pure helper always allocates its own output.
-function paintOnion(
-  a: Pixels,
-  b: Pixels,
-  out: Pixels,
-  opts: OnionOptions
-): void {
-  const lut = opts.nightMode ? darkPalette : lightPalette;
-  const cutoff = 1000 * Math.max(0, opts.lumaThreshold ?? 24);
-
-  const dst = words(out);
-  const old = words(a);
-  const cur = words(b);
-  const white = lut[0]!;
-
-  let lastOld = -1;
-  let lastCur = -1;
-  let lastTint = white;
-
-  for (let p = 0, count = dst.length; p < count; p++) {
-    // Opaque white dominates typical typeset pages.
-    while (p < count && (old[p]! & cur[p]!) === -1) {
-      dst[p++] = white;
-    }
-
-    if (p === count) break;
-
-    // Reuse repeated solid ink pairs without recomputing luminance.
-    if (old[p] === lastOld && cur[p] === lastCur) {
-      dst[p] = lastTint;
-      continue;
-    }
-
-    lastOld = old[p]!;
-    lastCur = cur[p]!;
-
-    const after = lastCur === -1 ? 255000 : luma(b, 4 * p);
-    const delta = after - (lastOld === -1 ? 255000 : luma(a, 4 * p));
-    const diff = Math.abs(delta);
-
-    const index = diff <= cutoff
-      ? Math.round((255000 - after) / 1000)
-      : (delta > 0 ? 256 : 512) + Math.round(diff / 1000);
-
-    dst[p] = lastTint = lut[index]!;
-  }
-}
-
 export function buildOnionDiffRgba(
   oldData: Uint8ClampedArray,
   newData: Uint8ClampedArray,
@@ -242,13 +164,7 @@ export function buildOnionDiffRgba(
   height: number,
   opts: OnionOptions = {}
 ): Uint8ClampedArray {
-  if (!validPair(oldData, newData, width, height)) {
-    return new Uint8ClampedArray(0);
-  }
-
-  const out = new Uint8ClampedArray(newData.length);
-  paintOnion(oldData, newData, out, opts);
-  return out;
+  return computeOnionDiff(oldData, newData, width, height, opts);
 }
 
 const MAX_SNAPSHOTS = 10;
@@ -267,6 +183,7 @@ type StageOptions = {
   isReduceMotion?: () => boolean;
   isNightMode?: () => boolean;
   maxSnapshots?: number;
+  createWorker?: () => OpticalWorkerLike | null;
 };
 
 type CachedOnion = {
@@ -275,6 +192,20 @@ type CachedOnion = {
   height: number;
   night: boolean;
   canvas: HTMLCanvasElement;
+};
+
+type PendingOnion = {
+  reqId: number;
+  pageNum: number;
+  gen: number;
+  curWidth: number;
+  curHeight: number;
+  sampleWidth: number;
+  sampleHeight: number;
+  night: boolean;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  curCanvas: HTMLCanvasElement;
 };
 
 function ready(page: Page): boolean {
@@ -396,9 +327,14 @@ export class PdfOpticalStage {
   private readonly reflows = new Set<number>();
   private readonly snapshots = new Map<number, HTMLCanvasElement>();
   private readonly onions = new Map<number, CachedOnion>();
+  private readonly pendingOnions = new Map<number, PendingOnion>();
   private readonly shown = new Map<number, HTMLCanvasElement>();
   private readonly splitRails = new Map<number, { rail: HTMLDivElement; cleanup: () => void }>();
   private readonly animations = new Map<number, () => void>();
+  private worker: OpticalWorkerLike | null = null;
+  private workerFailed = false;
+  private onionReqSeq = 0;
+  private destroyed = false;
 
   constructor(opts: StageOptions = {}) {
     this.opts = opts;
@@ -477,8 +413,12 @@ export class PdfOpticalStage {
       if (n > this.cur) cancel();
     }
 
-    for (const n of this.onions.keys()) {
+    for (const n of [...this.onions.keys()]) {
       if (n > this.cur) this.dropOnion(n);
+    }
+
+    for (const n of [...this.pendingOnions.keys()]) {
+      if (n > this.cur) this.cancelPendingOnion(n);
     }
   }
 
@@ -735,11 +675,171 @@ export class PdfOpticalStage {
     }
   }
 
+  private ensureWorker(): OpticalWorkerLike | null {
+    if (this.destroyed || this.workerFailed) return null;
+    if (this.worker) return this.worker;
+    try {
+      let w: OpticalWorkerLike | null = null;
+      if (this.opts.createWorker) {
+        w = this.opts.createWorker();
+      } else if (typeof Worker !== 'undefined') {
+        w = new Worker(new URL('./opticalDiffWorker.ts', import.meta.url), { type: 'module' });
+      }
+      if (!w) {
+        this.workerFailed = true;
+        return null;
+      }
+      w.addEventListener('message', this.onWorkerMessage);
+      w.addEventListener('error', this.onWorkerError);
+      w.addEventListener('messageerror', this.onWorkerError);
+      this.worker = w;
+      return w;
+    } catch {
+      this.workerFailed = true;
+      return null;
+    }
+  }
+
+  private terminateWorker(): void {
+    const w = this.worker;
+    if (!w) return;
+    this.worker = null;
+    try {
+      w.removeEventListener('message', this.onWorkerMessage);
+      w.removeEventListener('error', this.onWorkerError);
+      w.removeEventListener('messageerror', this.onWorkerError);
+      w.terminate();
+    } catch { /* ignore */ }
+  }
+
+  private cancelPendingOnion(n: number): void {
+    const pending = this.pendingOnions.get(n);
+    if (!pending) return;
+    this.pendingOnions.delete(n);
+    if (this.shown.get(n) === pending.canvas) {
+      this.hide(n, false);
+    }
+    release(pending.canvas);
+  }
+
+  private cancelAllPendingOnions(): void {
+    for (const n of [...this.pendingOnions.keys()]) {
+      this.cancelPendingOnion(n);
+    }
+  }
+
+  private completePendingSynchronously(pending: PendingOnion): void {
+    if (this.destroyed || pending.gen !== this.buildGen) {
+      if (this.shown.get(pending.pageNum) === pending.canvas) this.hide(pending.pageNum, false);
+      release(pending.canvas);
+      return;
+    }
+    const prev = this.snapshots.get(pending.pageNum);
+    const cur = pending.curCanvas;
+    if (!prev || !cur || !cur.width || !cur.height) {
+      if (this.shown.get(pending.pageNum) === pending.canvas) this.hide(pending.pageNum, false);
+      release(pending.canvas);
+      return;
+    }
+    const night = this.opts.isNightMode?.() ?? false;
+    const pair = samplePair(prev, cur, 1200);
+    if (!pair) {
+      if (this.shown.get(pending.pageNum) === pending.canvas) this.hide(pending.pageNum, false);
+      release(pending.canvas);
+      return;
+    }
+    paintOnion(pair.before, pair.after.data, pair.after.data, { nightMode: night });
+    if (pending.canvas.width !== pair.canvas.width || pending.canvas.height !== pair.canvas.height) {
+      pending.canvas.width = pair.canvas.width;
+      pending.canvas.height = pair.canvas.height;
+    }
+    pending.ctx.putImageData(pair.after, 0, 0);
+    release(pair.canvas);
+    this.onions.set(pending.pageNum, {
+      gen: pending.gen,
+      width: pending.curWidth,
+      height: pending.curHeight,
+      night,
+      canvas: pending.canvas,
+    });
+  }
+
+  private failWorkerAndFallback(): void {
+    this.workerFailed = true;
+    this.terminateWorker();
+    if (this.destroyed) {
+      this.cancelAllPendingOnions();
+      return;
+    }
+    const pendingList = [...this.pendingOnions.values()];
+    this.pendingOnions.clear();
+    for (const pending of pendingList) {
+      this.completePendingSynchronously(pending);
+    }
+  }
+
+  private readonly onWorkerError = (): void => {
+    this.failWorkerAndFallback();
+  };
+
+  private readonly onWorkerMessage = (ev: MessageEvent<OpticalOnionWorkerOutMessage>): void => {
+    const msg = ev.data;
+    if (!msg || this.destroyed) return;
+    const pending = this.pendingOnions.get(msg.pageNum);
+    if (!pending || pending.reqId !== msg.reqId || pending.gen !== this.buildGen) {
+      return;
+    }
+
+    this.pendingOnions.delete(msg.pageNum);
+
+    if (msg.type === 'onionError') {
+      this.completePendingSynchronously(pending);
+      return;
+    }
+
+    const currentNight = this.opts.isNightMode?.() ?? false;
+    if (
+      msg.type !== 'onionResult' ||
+      msg.width !== pending.sampleWidth ||
+      msg.height !== pending.sampleHeight ||
+      msg.nightMode !== pending.night ||
+      msg.nightMode !== currentNight ||
+      msg.outBuffer.byteLength !== msg.width * msg.height * 4
+    ) {
+      if (this.shown.get(msg.pageNum) === pending.canvas) this.hide(msg.pageNum, false);
+      release(pending.canvas);
+      return;
+    }
+
+    const outBytes = new Uint8ClampedArray(msg.outBuffer);
+    let imgData: ImageData;
+    if (typeof ImageData === 'function') {
+      imgData = new ImageData(outBytes, msg.width, msg.height);
+    } else {
+      imgData = pending.ctx.createImageData(msg.width, msg.height);
+      imgData.data.set(outBytes);
+    }
+    pending.ctx.putImageData(imgData, 0, 0);
+
+    this.onions.set(msg.pageNum, {
+      gen: pending.gen,
+      width: pending.curWidth,
+      height: pending.curHeight,
+      night: pending.night,
+      canvas: pending.canvas,
+    });
+
+    if (!this.onion || this.blink || this.split) {
+      if (this.shown.get(msg.pageNum) === pending.canvas) this.hide(msg.pageNum, false);
+    }
+  };
+
   private dropOnion(n: number): void {
+    this.cancelPendingOnion(n);
     const old = this.onions.get(n);
     if (!old) return;
 
-    if (this.shown.get(n) === old.canvas) this.hide(n);
+    if (this.shown.get(n) === old.canvas) this.hide(n, false);
 
     release(old.canvas);
     this.onions.delete(n);
@@ -764,25 +864,104 @@ export class PdfOpticalStage {
       return hit.canvas;
     }
 
+    const inFlight = this.pendingOnions.get(n);
+    if (
+      inFlight &&
+      inFlight.gen === this.buildGen &&
+      inFlight.curWidth === width &&
+      inFlight.curHeight === height &&
+      inFlight.night === night
+    ) {
+      inFlight.curCanvas = cur;
+      return inFlight.canvas;
+    }
+
     this.dropOnion(n);
 
     const pair = samplePair(prev, cur, 1200);
     if (!pair) return null;
 
     const { canvas, ctx, before, after } = pair;
+    const worker = this.ensureWorker();
 
-    paintOnion(before, after.data, after.data, { nightMode: night });
-    ctx.putImageData(after, 0, 0);
+    if (!worker) {
+      paintOnion(before, after.data, after.data, { nightMode: night });
+      ctx.putImageData(after, 0, 0);
 
-    this.onions.set(n, {
+      this.onions.set(n, {
+        gen: this.buildGen,
+        width,
+        height,
+        night,
+        canvas
+      });
+
+      return canvas;
+    }
+
+    // Clear the staging canvas so the live PDF canvas shows cleanly underneath
+    // during the ~3-8ms worker roundtrip (zero flash in light or night mode).
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const reqId = ++this.onionReqSeq;
+    const beforeBuffer = before.byteOffset === 0 && before.byteLength === before.buffer.byteLength
+      ? before.buffer
+      : before.slice().buffer;
+    const afterBuffer = after.data.byteOffset === 0 && after.data.byteLength === after.data.buffer.byteLength
+      ? after.data.buffer
+      : after.data.slice().buffer;
+
+    const pending: PendingOnion = {
+      reqId,
+      pageNum: n,
       gen: this.buildGen,
-      width,
-      height,
+      curWidth: width,
+      curHeight: height,
+      sampleWidth: canvas.width,
+      sampleHeight: canvas.height,
       night,
-      canvas
-    });
+      canvas,
+      ctx,
+      curCanvas: cur,
+    };
+    this.pendingOnions.set(n, pending);
 
-    return canvas;
+    try {
+      worker.postMessage(
+        {
+          type: 'onion',
+          reqId,
+          pageNum: n,
+          gen: this.buildGen,
+          width: canvas.width,
+          height: canvas.height,
+          nightMode: night,
+          beforeBuffer,
+          afterBuffer,
+        },
+        [beforeBuffer, afterBuffer]
+      );
+      return canvas;
+    } catch {
+      this.pendingOnions.delete(n);
+      this.failWorkerAndFallback();
+      const syncPair = samplePair(prev, cur, 1200);
+      if (!syncPair) {
+        release(canvas);
+        return null;
+      }
+      paintOnion(syncPair.before, syncPair.after.data, syncPair.after.data, { nightMode: night });
+      syncPair.ctx.putImageData(syncPair.after, 0, 0);
+      release(canvas);
+      this.onions.set(n, {
+        gen: this.buildGen,
+        width,
+        height,
+        night,
+        canvas: syncPair.canvas
+      });
+      return syncPair.canvas;
+    }
   }
 
   private hideSplitRail(n: number): void {
@@ -793,7 +972,7 @@ export class PdfOpticalStage {
     this.splitRails.delete(n);
   }
 
-  private hide(n: number): void {
+  private hide(n: number, cancelPending = true): void {
     const el = this.shown.get(n);
     if (el) {
       el.style.clipPath = '';
@@ -801,6 +980,9 @@ export class PdfOpticalStage {
     }
     this.shown.delete(n);
     this.hideSplitRail(n);
+    if (cancelPending) {
+      this.cancelPendingOnion(n);
+    }
   }
 
   private applySplitClip(canvas: HTMLCanvasElement, rail?: HTMLDivElement): void {
@@ -933,7 +1115,7 @@ export class PdfOpticalStage {
       return;
     }
 
-    this.hide(n);
+    this.hide(n, false);
 
     mount(overlay, wrap, 'pdf-onion-overlay');
 
@@ -942,6 +1124,7 @@ export class PdfOpticalStage {
 
   setBlinkMode(active: boolean, pages: ViewPage[]): boolean {
     this.blink = active && this.prev > 0;
+    if (this.blink) this.cancelAllPendingOnions();
 
     this.cancelTransientAnimations();
     this.syncActiveOverlays(pages);
@@ -952,6 +1135,7 @@ export class PdfOpticalStage {
   setOnionDiffMode(active: boolean, pages: ViewPage[]): boolean {
     this.onion = active && this.prev > 0;
     if (this.onion) this.split = false;
+    else this.cancelAllPendingOnions();
 
     this.cancelTransientAnimations();
     this.syncActiveOverlays(pages);
@@ -963,6 +1147,7 @@ export class PdfOpticalStage {
     this.split = active && this.prev > 0;
     if (this.split) {
       this.onion = false;
+      this.cancelAllPendingOnions();
       if (typeof initialRatio === 'number' && Number.isFinite(initialRatio)) {
         this.splitRatio = Math.max(0.04, Math.min(0.96, initialRatio));
       }
@@ -1012,6 +1197,7 @@ export class PdfOpticalStage {
 
   private releaseBuild(): void {
     this.cancelTransientAnimations();
+    this.cancelAllPendingOnions();
 
     for (const n of [...this.shown.keys()]) this.hide(n);
     for (const n of [...this.splitRails.keys()]) this.hideSplitRail(n);
@@ -1033,6 +1219,8 @@ export class PdfOpticalStage {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    this.terminateWorker();
     this.clear();
   }
 }

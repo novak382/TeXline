@@ -27,8 +27,16 @@ import {
   acceptAllSuggestionsAtomic, acceptSingleSuggestion, rejectSuggestionsAtomic,
   reviewStateField, setReviewItemsEffect, setSuggestingModeEffect,
 } from './reviewExtension';
+import {
+  AuxLabelMapInput, GhostLabelEntry, GhostLabelKind, NormalizedGhostLabel,
+  findLatexCommentStart, ghostLabelsExtension, isUnescapedControlSeq,
+  normalizeAuxLabelMap, setAuxLabelsEffect, setGhostLabelsVisibleEffect,
+} from './ghostLabels';
+import { envRenameSyncExtension, maskLatexInlineVerb } from './envRenameSync';
 import type { Diagnostic } from '../bridge/nativeBridge';
 import type { Lang } from '../ui/i18n';
+
+export type { AuxLabelMapInput, GhostLabelEntry, GhostLabelKind, NormalizedGhostLabel };
 
 export interface OutlineHeading { title: string; level: 1 | 2 | 3; line: number; endLine: number; cmd?: string; starred?: boolean; isPreamble?: boolean; }
 export interface LabelAnchor { name: string; line: number; }
@@ -46,6 +54,7 @@ export interface EditorCallbacks {
   onOpenFind: () => void;
   onFormatDocument?: () => void;
   onGotoDefinition?: (pos?: number) => void;
+  onGutterDblClick?: (line: number) => void;
   onRenameLabel?: () => boolean;
   onDelimiterCycled?: (tierLabel: string) => void;
   onMagicCommentClick?: (action: 'program' | 'root', anchorEl: HTMLElement) => void;
@@ -56,7 +65,20 @@ export interface EditorCallbacks {
 }
 
 const WRAP_PAIRS: Record<string, string> = { '{': '}', '(': ')', '[': ']', '$': '$' };
-const BLOCK_ENV_RE = /^\s*\\(begin|end)\{(theorem|lemma|proposition|corollary|proof|definition|remark|example|equation\*?|align\*?|gather\*?|multline\*?|abstract)\}/;
+const MATH_BLOCK_ENVS = new Set([
+  'equation', 'equation*', 'align', 'align*', 'alignat', 'alignat*',
+  'flalign', 'flalign*', 'gather', 'gather*', 'multline', 'multline*',
+  'eqnarray', 'eqnarray*', 'subequations',
+]);
+const STRUCT_BLOCK_ENVS = new Set([
+  'theorem', 'lemma', 'proposition', 'corollary', 'proof', 'definition',
+  'remark', 'example', 'assumption', 'conjecture', 'claim', 'abstract',
+]);
+const SPOTLIGHT_TOKEN_RE = /\\(begin|end)\{([A-Za-z0-9_@*.-]+)\}|\\\[|\\\]|\$\$/g;
+const HEADING_BOUNDARY_RE = /^\s*\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{/;
+const DOC_BOUNDARY_RE = /^\s*\\(?:begin|end)\{document\}/;
+const SPOTLIGHT_SCAN_WINDOW = 160;
+const MAX_COHESIVE_STRUCT_LINES = 60;
 const setPulseLineEffect = StateEffect.define<number | null>();
 const setCiteFlashEffect = StateEffect.define<{ from: number; to: number } | null>();
 const setScopeRangeEffect = StateEffect.define<{ fromLine: number; toLine: number } | null>();
@@ -119,43 +141,213 @@ const scopeField = StateField.define<{ range: { fromLine: number; toLine: number
   provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
 });
 
-function computeActiveSemanticBlock(state: EditorState): { startLine: number; endLine: number } {
-  const doc = state.doc, cur = doc.lineAt(state.selection.main.head).number;
-  let envStart = -1, envName = '', depth = 0;
-  for (let ln = cur; ln >= 1 && ln >= cur - 120; ln--) {
-    const m = BLOCK_ENV_RE.exec(doc.line(ln).text);
-    if (!m) continue;
-    if (m[1] === 'end' && ln !== cur) depth++;
-    else if (m[1] === 'begin') { if (depth === 0) { envStart = ln; envName = m[2]; break; } depth--; }
-  }
-  if (envStart !== -1) {
-    const endToken = `\\end{${envName}}`;
-    for (let ln = cur; ln <= doc.lines && ln <= cur + 160; ln++) {
-      if (doc.line(ln).text.includes(endToken)) return { startLine: envStart, endLine: ln };
+export interface LineBlockRange {
+  startLine: number;
+  endLine: number;
+}
+
+/**
+ * Computes the cohesive active editorial block (1-based inclusive line range)
+ * containing `curLine`, grouping contiguous prose with directly attached display
+ * math (`\[...\]`, `$$...$$`, `\begin{align}...\end{align}`, `\begin{equation}...\end{equation}`)
+ * and keeping theorem/proof environments cohesive. Bounded O(1) scan window so
+ * 50k-line documents stay sub-millisecond.
+ */
+export function computeActiveParagraphBlock(doc: Text, curLine: number): LineBlockRange {
+  const totalLines = doc.lines;
+  const cur = Math.max(1, Math.min(curLine, totalLines));
+  const winStart = Math.max(1, cur - SPOTLIGHT_SCAN_WINDOW);
+  const winEnd = Math.min(totalLines, cur + SPOTLIGHT_SCAN_WINDOW);
+
+  const mathBlocks: LineBlockRange[] = [];
+  const structBlocks: LineBlockRange[] = [];
+  const envStack: { name: string; startLine: number; isMath: boolean; isStruct: boolean }[] = [];
+  let bracketMathStart: number | null = null;
+  let dollarMathStart: number | null = null;
+
+  for (let ln = winStart; ln <= winEnd; ln++) {
+    const raw = doc.line(ln).text;
+    if (raw.indexOf('\\') === -1 && raw.indexOf('$$') === -1) continue;
+    const commentAt = findLatexCommentStart(raw);
+    let code = commentAt < raw.length ? raw.slice(0, commentAt) : raw;
+    if (code.indexOf('\\') === -1 && code.indexOf('$$') === -1) continue;
+    code = maskLatexInlineVerb(code);
+
+    SPOTLIGHT_TOKEN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = SPOTLIGHT_TOKEN_RE.exec(code)) !== null) {
+      if (!isUnescapedControlSeq(code, m.index)) continue;
+      const tok = m[0];
+      if (tok === '\\[') {
+        if (bracketMathStart === null) bracketMathStart = ln;
+      } else if (tok === '\\]') {
+        if (bracketMathStart !== null) {
+          mathBlocks.push({ startLine: bracketMathStart, endLine: ln });
+          bracketMathStart = null;
+        }
+      } else if (tok === '$$') {
+        if (dollarMathStart === null) dollarMathStart = ln;
+        else {
+          mathBlocks.push({ startLine: dollarMathStart, endLine: ln });
+          dollarMathStart = null;
+        }
+      } else {
+        const kind = m[1];
+        const envName = m[2];
+        if (envName === 'document') {
+          envStack.length = 0;
+          bracketMathStart = null;
+          dollarMathStart = null;
+          continue;
+        }
+        const isMath = MATH_BLOCK_ENVS.has(envName);
+        const isStruct = STRUCT_BLOCK_ENVS.has(envName);
+        if (!isMath && !isStruct) continue;
+        if (kind === 'begin') {
+          envStack.push({ name: envName, startLine: ln, isMath, isStruct });
+        } else {
+          for (let i = envStack.length - 1; i >= 0; i--) {
+            if (envStack[i].name === envName) {
+              const opened = envStack[i];
+              envStack.splice(i, 1);
+              if (opened.isMath) mathBlocks.push({ startLine: opened.startLine, endLine: ln });
+              else if (opened.isStruct) structBlocks.push({ startLine: opened.startLine, endLine: ln });
+              break;
+            }
+          }
+        }
+      }
     }
   }
-  let start = cur, end = cur;
-  while (start > 1 && doc.line(start - 1).text.trim() !== '') start--;
-  while (end < doc.lines && doc.line(end + 1).text.trim() !== '') end++;
+
+  const enclosingMath = (ln: number): LineBlockRange | null => {
+    let best: LineBlockRange | null = null;
+    for (const b of mathBlocks) {
+      if (b.startLine <= ln && ln <= b.endLine) {
+        if (!best || (b.endLine - b.startLine) > (best.endLine - best.startLine)) best = b;
+      }
+    }
+    return best;
+  };
+
+  let enclosingStruct: LineBlockRange | null = null;
+  for (const b of structBlocks) {
+    if (b.startLine <= cur && cur <= b.endLine) {
+      if (!enclosingStruct || (b.endLine - b.startLine) < (enclosingStruct.endLine - enclosingStruct.startLine)) {
+        enclosingStruct = b;
+      }
+    }
+  }
+
+  if (enclosingStruct && enclosingStruct.endLine - enclosingStruct.startLine <= MAX_COHESIVE_STRUCT_LINES) {
+    return enclosingStruct;
+  }
+
+  const curText = doc.line(cur).text;
+  const curMath = enclosingMath(cur);
+
+  if (!curMath && (DOC_BOUNDARY_RE.test(curText) || HEADING_BOUNDARY_RE.test(curText))) {
+    return { startLine: cur, endLine: cur };
+  }
+
+  if (!curMath && curText.trim() === '') {
+    return { startLine: cur, endLine: cur };
+  }
+
+  const minBound = enclosingStruct ? enclosingStruct.startLine : winStart;
+  const maxBound = enclosingStruct ? enclosingStruct.endLine : winEnd;
+
+  const isForeignStructLine = (ln: number): boolean => {
+    for (const b of structBlocks) {
+      if (b.startLine <= cur && cur <= b.endLine) continue;
+      if (ln === b.startLine || ln === b.endLine) return true;
+    }
+    return false;
+  };
+
+  const isBoundary = (ln: number): boolean => {
+    const t = doc.line(ln).text;
+    if (t.trim() === '') return true;
+    if (DOC_BOUNDARY_RE.test(t) || HEADING_BOUNDARY_RE.test(t)) return true;
+    if (isForeignStructLine(ln)) return true;
+    return false;
+  };
+
+  let start = curMath ? Math.max(minBound, curMath.startLine) : cur;
+  let end = curMath ? Math.min(maxBound, curMath.endLine) : cur;
+
+  while (start > minBound) {
+    const prev = start - 1;
+    if (isBoundary(prev)) break;
+    start = prev;
+    const m = enclosingMath(prev);
+    if (m && m.startLine < start) start = Math.max(minBound, m.startLine);
+  }
+
+  while (end < maxBound) {
+    const next = end + 1;
+    if (isBoundary(next)) break;
+    end = next;
+    const m = enclosingMath(next);
+    if (m && m.endLine > end) end = Math.min(maxBound, m.endLine);
+  }
+
   return { startLine: start, endLine: end };
 }
 
-function buildSpotlightPlugin() {
+function computeActiveSemanticBlock(state: EditorState): LineBlockRange {
+  const cur = state.doc.lineAt(state.selection.main.head).number;
+  return computeActiveParagraphBlock(state.doc, cur);
+}
+
+const SPOTLIGHT_ACTIVE_DECO = Decoration.line({ class: 'cm-focus-para-active' });
+const SPOTLIGHT_DIM_DECO = Decoration.line({ class: 'cm-spotlight-dim cm-focus-para-dim' });
+
+export function buildSpotlightDecorations(
+  doc: Text,
+  visibleRanges: readonly { from: number; to: number }[],
+  activeRange: LineBlockRange,
+): DecorationSet {
+  if (visibleRanges.length === 0) return Decoration.none;
+  const b = new RangeSetBuilder<Decoration>();
+  let lastLine = 0;
+  for (const { from, to } of visibleRanges) {
+    const clampedFrom = Math.max(0, Math.min(from, doc.length));
+    const clampedTo = Math.max(clampedFrom, Math.min(to, doc.length));
+    const startLn = Math.max(lastLine + 1, doc.lineAt(clampedFrom).number);
+    const endLn = doc.lineAt(clampedTo).number;
+    for (let ln = startLn; ln <= endLn; ln++) {
+      const f = doc.line(ln).from;
+      const isActive = ln >= activeRange.startLine && ln <= activeRange.endLine;
+      b.add(f, f, isActive ? SPOTLIGHT_ACTIVE_DECO : SPOTLIGHT_DIM_DECO);
+    }
+    if (endLn > lastLine) lastLine = endLn;
+  }
+  return b.finish();
+}
+
+export function buildSpotlightExtension() {
   return ViewPlugin.fromClass(class {
     decorations: DecorationSet;
     constructor(view: EditorView) { this.decorations = this.compute(view); }
     update(u: ViewUpdate) { if (u.docChanged || u.selectionSet || u.viewportChanged) this.decorations = this.compute(u.view); }
     compute(view: EditorView): DecorationSet {
-      const { startLine, endLine } = computeActiveSemanticBlock(view.state);
-      const b = new RangeSetBuilder<Decoration>(), dim = Decoration.line({ class: 'cm-spotlight-dim' });
-      for (const { from, to } of view.visibleRanges) {
-        for (let ln = view.state.doc.lineAt(from).number; ln <= view.state.doc.lineAt(to).number; ln++) {
-          if (ln < startLine || ln > endLine) { const f = view.state.doc.line(ln).from; b.add(f, f, dim); }
-        }
-      }
-      return b.finish();
+      return buildSpotlightDecorations(view.state.doc, view.visibleRanges, computeActiveSemanticBlock(view.state));
     }
   }, { decorations: (v) => v.decorations });
+}
+
+export function resolveGutterLineNumber(
+  view: Pick<EditorView, 'state' | 'documentTop' | 'lineBlockAtHeight'>,
+  clientY: number,
+  gutterEl?: HTMLElement | null,
+): number | null {
+  const rect = gutterEl?.getBoundingClientRect();
+  const y = rect && rect.height > 0 ? (rect.top + rect.bottom) / 2 : clientY;
+  const block = view.lineBlockAtHeight(y - view.documentTop);
+  if (!block) return null;
+  const pos = Math.max(0, Math.min(block.from, view.state.doc.length));
+  return view.state.doc.lineAt(pos).number;
 }
 
 export function toggleLatexComment(view: EditorView): boolean {
@@ -372,6 +564,7 @@ export class LatexEditorController {
   private spotlightEnabled = false;
   private liveMathEnabled = false;
   private inflowPreviewEnabled = false;
+  private ghostLabelsVisible = true;
   private currentLang: Lang = 'zh';
   private autoWrapEnabled = true;
   private autoIndentEnabled = true;
@@ -493,12 +686,13 @@ export class LatexEditorController {
 
     this.baseExtensions = [
       createInlineDiagnosticsExtension(callbacks.hoverPeek.getLang), this.reviewHost.createExtension(),
-      this.lineNumComp.of(lineNumbers()), foldGutter({ openText: '▾', closedText: '▸' }),
+      envRenameSyncExtension({ isDisabled: (s) => Boolean(s.field(reviewStateField, false)?.suggestingMode) }),
+      this.lineNumComp.of(this.createLineNumbersExtension()), foldGutter({ openText: '▾', closedText: '▸' }),
       highlightActiveLineGutter(), highlightActiveLine(), history(), drawSelection(), dropCursor(),
       this.indentComp.of(indentUnit.of('  ')), this.autoIndentComp.of(indentOnInput()),
       bracketMatching(), this.wrapComp.of(EditorView.lineWrapping),
       search({ createPanel: () => ({ dom: document.createElement('div'), top: true }) }),
-      ...texlineSyntaxExtension, livingManuscriptExtension, liveMathExtension,
+      ...texlineSyntaxExtension, livingManuscriptExtension, liveMathExtension, ghostLabelsExtension(),
       createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, citeFlashField, scopeField,
       snippetHighlightField, selectionContrastPlugin, this.spotlightComp.of([]),
       wrapInputHandler, domHandlers, customKeymap, keymap.of([...defaultKeymap, ...historyKeymap]), updateListener,
@@ -510,15 +704,46 @@ export class LatexEditorController {
     this.refreshOutlineNow();
   }
 
+  private createLineNumbersExtension() {
+    return lineNumbers({
+      domEventHandlers: {
+        mousedown: (_view, _line, ev) => {
+          if (!this.callbacks.onGutterDblClick || (ev as MouseEvent).detail < 2) return false;
+          const targetNode = ev.target as Node | null;
+          const targetEl = targetNode instanceof Element ? targetNode : targetNode?.parentElement ?? null;
+          const gutterEl = targetEl?.closest<HTMLElement>('.cm-lineNumbers .cm-gutterElement') ?? null;
+          if (!gutterEl || !gutterEl.textContent?.trim()) return false;
+          ev.preventDefault();
+          return true;
+        },
+        dblclick: (view, line, ev) => {
+          if (!this.callbacks.onGutterDblClick) return false;
+          const targetNode = ev.target as Node | null;
+          const targetEl = targetNode instanceof Element ? targetNode : targetNode?.parentElement ?? null;
+          const gutterEl = targetEl?.closest<HTMLElement>('.cm-lineNumbers .cm-gutterElement') ?? null;
+          if (!gutterEl || !gutterEl.textContent?.trim()) return false;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const mouseY = 'clientY' in ev ? (ev as MouseEvent).clientY : view.documentTop + line.top + line.height / 2;
+          const fallbackLine = view.state.doc.lineAt(Math.max(0, Math.min(line.from, view.state.doc.length))).number;
+          const lineNo = resolveGutterLineNumber(view, mouseY, gutterEl) ?? fallbackLine;
+          this.callbacks.onGutterDblClick(lineNo);
+          return true;
+        },
+      },
+    });
+  }
+
   private reapplyCompartments(extraEffects: StateEffect<unknown>[] = []): void {
     this.view.dispatch({
       effects: [
-        this.lineNumComp.reconfigure(this.lineNumbersVisible ? lineNumbers() : []),
+        this.lineNumComp.reconfigure(this.lineNumbersVisible ? this.createLineNumbersExtension() : []),
         this.wrapComp.reconfigure(this.wordWrapEnabled ? EditorView.lineWrapping : []),
         this.autoIndentComp.reconfigure(this.autoIndentEnabled ? indentOnInput() : []),
         this.indentComp.reconfigure(indentUnit.of(this.indentStr)),
-        this.spotlightComp.reconfigure(this.spotlightEnabled ? buildSpotlightPlugin() : []),
+        this.spotlightComp.reconfigure(this.spotlightEnabled ? buildSpotlightExtension() : []),
         setLiveMathConfigEffect.of({ liveMathEnabled: this.liveMathEnabled, inflowPreviewEnabled: this.inflowPreviewEnabled }),
+        setGhostLabelsVisibleEffect.of(this.ghostLabelsVisible),
         setPreambleLangEffect.of(this.currentLang),
         ...extraEffects,
       ],
@@ -606,11 +831,13 @@ export class LatexEditorController {
   getDocVersion(): number { return this.currentVersion; }
   isDirty(): boolean { return !this.savedDoc || !this.view.state.doc.eq(this.savedDoc); }
 
-  setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? lineNumbers() : []) }); }
+  setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? this.createLineNumbersExtension() : []) }); }
   setWordWrap(v: boolean): void { this.wordWrapEnabled = v; this.view.dispatch({ effects: this.wrapComp.reconfigure(v ? EditorView.lineWrapping : []) }); }
   setAutoIndent(v: boolean): void { this.autoIndentEnabled = v; this.view.dispatch({ effects: this.autoIndentComp.reconfigure(v ? indentOnInput() : []) }); }
   setIndentWidth(w: number): void { this.indentStr = ' '.repeat(Math.max(1, Math.min(8, w))); this.view.dispatch({ effects: this.indentComp.reconfigure(indentUnit.of(this.indentStr)) }); }
-  setSpotlightEnabled(v: boolean): void { this.spotlightEnabled = v; this.view.dispatch({ effects: this.spotlightComp.reconfigure(v ? buildSpotlightPlugin() : []) }); }
+  setSpotlightEnabled(v: boolean): void { this.spotlightEnabled = v; this.view.dispatch({ effects: this.spotlightComp.reconfigure(v ? buildSpotlightExtension() : []) }); }
+  setAuxLabels(map: AuxLabelMapInput): void { this.view.dispatch({ effects: setAuxLabelsEffect.of(normalizeAuxLabelMap(map)) }); }
+  setGhostLabelsVisible(v: boolean): void { this.ghostLabelsVisible = v; this.view.dispatch({ effects: setGhostLabelsVisibleEffect.of(v) }); }
   setTypewriterEnabled(v: boolean): void { this.typewriterEnabled = v; }
   setAutoWrapEnabled(v: boolean): void { this.autoWrapEnabled = v; }
   setMathDisplayConfig(liveMathEnabled: boolean, inflowPreviewEnabled: boolean): void {
