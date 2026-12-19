@@ -258,7 +258,26 @@ enum AppleInteractions {
           case 'zoomIn': case 'zoomOut': case 'actual':
             if(visible(pdf)) sendKey(pdf,{zoomIn:'=',zoomOut:'-',actual:'0'}[command]); break;
           case 'sync': sendKey(window,"'"); break;
-          case 'cite': if(visible(pdf)) sendKey(pdf,'r',{altKey:true}); break;
+          case 'cite': sendKey(visible(pdf) ? pdf : window, 'r', {altKey:true}); break;
+          case 'compare': {
+            if (!visible(pdf)) break;
+            if (byId('pdf-scroll')) {
+              window.dispatchEvent(new KeyboardEvent('keydown',{key:'B',shiftKey:true,bubbles:true,cancelable:true}));
+            } else {
+              pdf.focus({preventScroll:true});
+              pdf.dispatchEvent(new KeyboardEvent('keydown',{key:'B',shiftKey:true,bubbles:true,cancelable:true}));
+            }
+            break;
+          }
+          case 'quickFix': {
+            const card = document.querySelector('.tl-diag-quickfix.visible');
+            const primary = card?.querySelector('[data-action="ai-fix"], [data-action="jump"]');
+            if (primary) { primary.click(); break; }
+            const prob = visible(byId('btn-problems')) ? byId('btn-problems') : visible(byId('focus-err-btn')) ? byId('focus-err-btn') : null;
+            if (prob) { prob.click(); break; }
+            document.querySelector('#diag-body .diag-item')?.click();
+            break;
+          }
           case 'back': (byId('btn-nav-back') || byId('emb-btn-back'))?.click(); break;
           case 'inverse': {
             if (!visible(pdf)) break;
@@ -294,7 +313,7 @@ enum AppleInteractions {
         if (event.altKey && !event.shiftKey) {
           const command=({KeyT:'engine',Slash:'mainMenu',KeyP:'projectMenu',KeyS:'scopeMenu',Enter:'switchPane',
             KeyV:'viewMenu',Period:'moreMenu',KeyR:'cite',BracketLeft:'prevPage',BracketRight:'nextPage'})[event.code];
-          if (command && (visible(pane()) || ['engine','mainMenu','scopeMenu','projectMenu'].includes(command))) {
+          if (command && (visible(pane()) || ['engine','mainMenu','scopeMenu','projectMenu','cite'].includes(command))) {
             event.preventDefault(); event.stopImmediatePropagation(); window.__texlineCommand(command);return;
           }
         }
@@ -308,6 +327,67 @@ enum AppleInteractions {
         }
       },true);
       if (!ipad) return;
+      const insertPadSnippet = (left, right) => {
+        const content = editorContent();
+        const cm = content?.cmTile?.root?.view || content?.cmView?.view || null;
+        if (cm) {
+          if (cm.composing || cm.state.readOnly) return;
+          const { from, to } = cm.state.selection.main;
+          const selected = right ? cm.state.sliceDoc(from, to) : '';
+          cm.dispatch({
+            changes: { from, to, insert: left + selected + right },
+            selection: { anchor: from + left.length + selected.length },
+            userEvent: 'input.type',
+            scrollIntoView: true,
+          });
+          cm.focus();
+          return;
+        }
+        if (content) {
+          content.focus({ preventScroll: true });
+          document.execCommand('insertText', false, left + right);
+        }
+      };
+      const upgradePadKeys = () => {
+        const strip = byId('pad-keys');
+        if (!strip || strip.dataset.v21Math === '1') return Boolean(strip);
+        strip.dataset.v21Math = '1';
+        const extras = [
+          ['\\eqref{}', '\\eqref{', '}', 'eqref', '\\eqref{}'],
+          ['align*', '\\begin{align*}\n  ', '\n\\end{align*}', 'align*', '\\begin{align*}'],
+          ['\\mathbb{}', '\\mathbb{', '}', 'mathbb', '\\mathbb{}'],
+        ];
+        for (const [label, left, right, id, aria] of extras) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = label;
+          btn.dataset.padTrigger = id;
+          btn.setAttribute('aria-label', aria);
+          btn.title = aria;
+          btn.onpointerdown = e => e.preventDefault();
+          btn.onclick = () => insertPadSnippet(left, right);
+          strip.appendChild(btn);
+        }
+        return true;
+      };
+      const attachPadKeys = () => {
+        if (upgradePadKeys()) return;
+        const paneEl = byId('editor-pane');
+        if (paneEl) {
+          const watchPane = new MutationObserver(() => {
+            if (upgradePadKeys()) watchPane.disconnect();
+          });
+          watchPane.observe(paneEl, { childList: true });
+          return;
+        }
+        if (app) {
+          const watchApp = new MutationObserver(() => {
+            if (byId('editor-pane')) { watchApp.disconnect(); attachPadKeys(); }
+          });
+          watchApp.observe(app, { childList: true });
+        }
+      };
+      attachPadKeys();
       const css = document.createElement('style');
       css.textContent = `
         :root.platform-ipados .shell:not(.focus-mode) > .chrome-top {

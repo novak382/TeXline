@@ -27,6 +27,26 @@ async function start({ host, file, display, remember, token: saved }) {
       if (Number.isInteger(page) && page > 0 && [x,y,w,h].every(Number.isFinite))
         send({ event, page, x, y, w, h });
     }
+    if (event === 'compile.state' && typeof data?.compiling === 'boolean') {
+      send({
+        event,
+        compiling: data.compiling,
+        ...(typeof data.phase === 'string' ? { phase: data.phase } : {}),
+        ...(typeof data.stage === 'string' ? { stage: data.stage } : {}),
+        ...(typeof data.engine === 'string' ? { engine: data.engine } : {}),
+      });
+    }
+    if (event === 'compile.phase' && typeof data?.phase === 'string') {
+      send({
+        event,
+        compiling: Boolean(data.compiling),
+        phase: data.phase,
+        rawPhase: typeof data.rawPhase === 'string' ? data.rawPhase : '',
+        pass: Number.isInteger(data.pass) ? data.pass : 0,
+        tool: typeof data.tool === 'string' ? data.tool : '',
+        engine: typeof data.engine === 'string' ? data.engine : '',
+      });
+    }
   } : undefined;
   if (saved !== undefined && !/^[A-Za-z0-9_-]{32}$/.test(saved)) throw Error('failed');
   server = createCompanionServer({

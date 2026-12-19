@@ -206,6 +206,10 @@ final class IPadSharing {
             guard owner?.presentedPDF == state.string("pdf") else { return }
             _ = owner?.pdfForwardSync(params: msg)
             return
+        case "compile.state", "compile.phase":
+            guard !state.string("pdf").isEmpty, owner?.presentedPDF == state.string("pdf") else { return }
+            owner?.emitToPdf(event: msg.string("event"), data: .object(msg))
+            return
         case "miss":
             owner?.emitToPdf(event: "ipad.miss", data: .object([:]))
             return

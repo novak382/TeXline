@@ -18,6 +18,7 @@ public struct iPadWorkspaceView: View {
     @ViewState private var role: String?
     @ViewState private var focused = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(transport: RemoteRpcTransport) {
         self.transport = transport
@@ -79,6 +80,8 @@ public struct iPadWorkspaceView: View {
             if phase == .active { transport.resumeIfNeeded() }
         }
         .onChange(of: transport.workspaceID) { _, _ in focused = false }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: focused)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: libraryVisible)
         .onAppear {
             if !library.papers.isEmpty { libraryVisible = true }
             if transport.profile.isConfigured && transport.connectionState == .disconnected {
@@ -158,11 +161,19 @@ public struct iPadWorkspaceView: View {
 // Surface the workspace commands in the iPad hardware keyboard shortcut HUD.
 private final class PadWebView: WKWebView {
     override var keyCommands: [UIKeyCommand]? {
-        let items = [("1", "源码", "source"), ("2", "并排", "split"), ("3", "阅读", "read"), ("m", "手写批注", "ink")]
-        return (super.keyCommands ?? []) + items.compactMap { key, title, action in
+        let items: [(String, String, String, UIKeyModifierFlags)] = [
+            ("1", "源码", "source", [.command, .alternate]),
+            ("2", "并排", "split", [.command, .alternate]),
+            ("3", "阅读", "read", [.command, .alternate]),
+            ("m", "手写批注", "ink", [.command, .shift]),
+            ("r", "指向引用", "cite", [.command, .alternate]),
+            ("b", "灯箱对比", "compare", [.command, .shift]),
+            ("e", "快速修复错误", "quickFix", [.command, .shift]),
+        ]
+        return (super.keyCommands ?? []) + items.compactMap { key, title, action, modifiers in
             if key == "2", bounds.width < 820 { return nil }
             let command = UIKeyCommand(title: title, action: #selector(runWorkspace(_:)), input: key,
-                                       modifierFlags: key == "m" ? [.command, .shift] : [.command, .alternate],
+                                       modifierFlags: modifiers,
                                        propertyList: action)
             return command
         }

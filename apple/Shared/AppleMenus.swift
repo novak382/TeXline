@@ -136,14 +136,16 @@ final class AppleMenuPresenter: NSObject {
                 if hint.contains("⌘") { mask.insert(.command) }
                 if hint.contains("⇧") { mask.insert(.shift) }
                 if hint.contains("⌥") { mask.insert(.option) }
-                let key = hint.filter { !"⌘⇧⌥".contains($0) }
+                if hint.contains("⌃") { mask.insert(.control) }
+                let key = hint.filter { !"⌘⇧⌥⌃ ".contains($0) }
                 let special = ["↑": NSUpArrowFunctionKey, "↓": NSDownArrowFunctionKey,
+                               "←": NSLeftArrowFunctionKey, "→": NSRightArrowFunctionKey,
                                "F2": NSF2FunctionKey, "F11": NSF11FunctionKey, "F12": NSF12FunctionKey,
-                               "⌫": NSDeleteCharacter]
+                               "⌫": NSDeleteCharacter, "⇥": NSTabCharacter, "⎋": 0x1B]
                 if let code = special[key], let scalar = UnicodeScalar(code) {
                     item.keyEquivalent = String(scalar)
                 } else if key.count == 1 && !mask.isEmpty {
-                    item.keyEquivalent = key == "↩" ? "\r" : key.lowercased()
+                    item.keyEquivalent = (key == "↩" || key == "⏎") ? "\r" : key.lowercased()
                 }
                 item.keyEquivalentModifierMask = mask
             } else {
@@ -161,6 +163,7 @@ private struct PadMenu: View {
     let entries: [AppleMenuEntry]
     let origin: CGPoint
     let choose: (Int) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
@@ -205,6 +208,7 @@ private struct PadMenu: View {
                 .accessibilityAction(.escape) { choose(0) }
                 .offset(x: min(origin.x, size.width - width - 12).clampedInset,
                         y: min(origin.y, size.height - height - 12).clampedInset)
+                .transaction { if reduceMotion { $0.animation = nil } }
             }
         }
     }
