@@ -1239,7 +1239,7 @@ async function verifyOpticalAndPointToCite(app: TeXlineAppInstance, verifyDir: s
     results.checks.singleCiteInsideRefBareOk = Boolean(
       citeThmRes?.status === 'inserted'
       && citeThmRes.key === 'thm:spectral'
-      && app.editor.getText().includes('\\ref{eq:ihara, thm:spectral}')
+      && app.editor.getText().includes('\\ref{eq:ihara}, \\ref{thm:spectral}')
     );
     // Restore clean prose text
     app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), beforeCiteText);
@@ -1761,7 +1761,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       const afterStyle = getComputedStyle(document.querySelector('.chrome-top')!, '::after');
       results.details.compileHairlineOpacity = afterStyle.opacity;
       results.checks.compileExposureActive = document.documentElement.dataset.compilePhase === 'pass1' && parseFloat(afterStyle.opacity || '0') > 0.2;
-      await capture('v21_w2_light_classic.png', 'editor', 40);
+      await capture('v21_w3_light_classic.png', 'editor', 40);
       await sleep(560);
       hudFadedAfterCommit = !document.querySelector('#emb-pdf-stage .pdf-zoom-hud.visible');
       results.details.gpuZoom = { beforeScale, afterScale, stage1Zooming, hudVisibleDuringZoom, hudTextDuringZoom, stage2Committed, hudFadedAfterCommit };
@@ -1782,7 +1782,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     app.applySettingsToDom();
     await sleep(260);
     const darkObsidianOk = document.documentElement.classList.contains('theme-dark') && document.documentElement.classList.contains('palette-dark-obsidian');
-    await capture('v21_w2_dark_obsidian.png', 'editor', 140);
+    await capture('v21_w3_dark_obsidian.png', 'editor', 140);
 
     app.settings.darkTheme = false;
     app.settings.themePalette = 'paper-sepia';
@@ -1790,7 +1790,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     app.applySettingsToDom();
     await sleep(260);
     const paperSepiaOk = !document.documentElement.classList.contains('theme-dark') && document.documentElement.classList.contains('palette-paper-sepia');
-    await capture('v21_w2_paper_sepia.png', 'editor', 140);
+    await capture('v21_w3_paper_sepia.png', 'editor', 140);
 
     app.settings.enabledExtensions = prevExt;
     app.settings.darkTheme = prevDark;
@@ -1815,7 +1815,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     const qfRect = qfEl?.getBoundingClientRect();
     const capsuleSleekHeightOk = Boolean(qfRect && qfRect.height > 26 && qfRect.height <= 48);
     const drawerNotAutoPopped = !diagBeforeLog;
-    await capture('v21_w2_quickfix_capsule.png', 'editor', 160);
+    await capture('v21_w3_quickfix_capsule.png', 'editor', 160);
 
     // Clicking [日志] inside the capsule opens #diag-drawer and lifts capsule cleanly above it
     const logBtn = qfEl?.querySelector<HTMLButtonElement>('[data-action="log"]');
@@ -1873,7 +1873,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       dualOnion?.hasPrevBuild && dualOnion?.onionActive && (dualOnion?.onionOverlays || 0) >= 1
       && (dualOnion?.delta?.changedPages?.length || 0) >= 1
     );
-    await capture('v21_w2_dual_optical_diff.png', 'pdf', 180);
+    await capture('v21_w3_dual_optical_diff.png', 'pdf', 180);
     await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'off', demoReqId: 'v21-off' });
     await waitPdfState('lightTable', 'v21-off');
 
@@ -1894,16 +1894,25 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       .filter((el) => getComputedStyle(el).textDecorationLine !== 'none').length;
     const visibleQuickFixInFocus = Array.from(document.querySelectorAll<HTMLElement>('.tl-diag-quickfix'))
       .filter((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none').length;
+    const visibleDiagDotsInFocus = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .tl-diag-dot, #editor-host .cm-diag-gutter, #editor-host .cm-lint-marker'))
+      .filter((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none').length;
+    const visibleDiagSquigglesInFocus = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .cm-diag-error-line, #editor-host .cm-diag-warn-line, #editor-host .cm-lintRange'))
+      .filter((el) => {
+        const cs = getComputedStyle(el);
+        return (cs.backgroundImage && cs.backgroundImage !== 'none') || (cs.textDecorationLine && cs.textDecorationLine !== 'none');
+      }).length;
     results.details.focusMode = {
       activeParaCount, dimParaCount, visibleGhostsInFocus, visibleUnresolvedInFocus, visibleQuickFixInFocus,
+      visibleDiagDotsInFocus, visibleDiagSquigglesInFocus,
       shellFocusClass: Boolean(shellEl?.classList.contains('focus-mode')),
     };
     results.checks.focusSpotlightAndZeroControls = Boolean(
       shellEl?.classList.contains('focus-mode')
       && activeParaCount >= 3 && dimParaCount >= 4
       && visibleGhostsInFocus === 0 && visibleUnresolvedInFocus === 0 && visibleQuickFixInFocus === 0
+      && visibleDiagDotsInFocus === 0 && visibleDiagSquigglesInFocus === 0
     );
-    await capture('v21_w2_focus_spotlight.png', 'editor', 160);
+    await capture('v21_w3_focus_spotlight.png', 'editor', 160);
 
     app.setFocusMode(false);
     app.settings.spotlightEnabled = prevSpot;
