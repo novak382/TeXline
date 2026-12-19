@@ -53,6 +53,7 @@ function loadTsModuleUrl(absFilePath) {
 
 const ghostLabels = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/ghostLabels.ts')));
 const envRenameSync = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/envRenameSync.ts')));
+const mathCraft = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/mathCraft.ts')));
 const latexEditor = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/latexEditor.ts')));
 const pointToCite = await import(loadTsModuleUrl(path.join(ROOT, 'src/pdf/pointToCite.ts')));
 
@@ -692,13 +693,343 @@ test('spotlight: 50,000-line book computation + visibleRanges decorations stay <
 });
 
 // ---------------------------------------------------------------------------
-// 5. TeXline Hard Invariants Audit
+// 5. Wave 2: Tactile Math Editing Flow (Smart Tab Jump-Out & Shift+Enter)
+// ---------------------------------------------------------------------------
+
+function makeViewDriver(docText, cursorOrRange, extensions = [], composing = false) {
+  const selection =
+    typeof cursorOrRange === 'number'
+      ? EditorSelection.cursor(cursorOrRange)
+      : EditorSelection.range(cursorOrRange.from, cursorOrRange.to);
+  let state = EditorState.create({ doc: docText, selection, extensions });
+  return {
+    composing,
+    get state() {
+      return state;
+    },
+    dispatch(spec) {
+      const tr = spec instanceof Transaction ? spec : state.update(spec);
+      state = tr.state;
+      return tr;
+    },
+  };
+}
+
+test('mathCraft: smart Tab jumps over }, ], ), closing $/$$, \\], \\right), \\bigr) cleanly', () => {
+  const cases = [
+    { doc: '\\frac{a+b}{c}', at: '\\frac{a+b'.length, expected: '\\frac{a+b}'.length },
+    { doc: 'f[x + 1] = 0', at: 'f[x + 1'.length, expected: 'f[x + 1]'.length },
+    { doc: '(x + y) + z', at: '(x + y'.length, expected: '(x + y)'.length },
+    { doc: 'Let $x = 1$ hold', at: 'Let $x = 1'.length, expected: 'Let $x = 1$'.length },
+    { doc: '$$x^2 + y^2$$', at: '$$x^2 + y^2'.length, expected: '$$x^2 + y^2$$'.length },
+    { doc: '\\[ a + b \\]', at: '\\[ a + b '.length, expected: '\\[ a + b \\]'.length },
+    { doc: '\\left( x + y \\right)', at: '\\left( x + y '.length, expected: '\\left( x + y \\right)'.length },
+    { doc: '\\left[ x \\right]', at: '\\left[ x '.length, expected: '\\left[ x \\right]'.length },
+    { doc: '\\left\\{ x \\right\\}', at: '\\left\\{ x '.length, expected: '\\left\\{ x \\right\\}'.length },
+    { doc: '\\bigl( x \\bigr)', at: '\\bigl( x '.length, expected: '\\bigl( x \\bigr)'.length },
+    { doc: '\\{a, b\\}', at: '\\{a, b'.length, expected: '\\{a, b\\}'.length },
+    // Multi-line inline math closing `$`
+    { doc: '$a +\nb$ and c', at: '$a +\nb'.length, expected: '$a +\nb$'.length },
+  ];
+
+  for (const c of cases) {
+    const view = makeViewDriver(c.doc, c.at);
+    const handled = mathCraft.smartTabJumpOut(view);
+    assert.equal(handled, true, `Expected Tab jump-out for "${c.doc}" at ${c.at}`);
+    assert.equal(view.state.selection.main.head, c.expected, `Wrong target offset for "${c.doc}"`);
+    assert.equal(view.state.doc.toString(), c.doc, 'Tab jump-out must never mutate text');
+  }
+});
+
+test('mathCraft: smart Tab preserves normal indentation, non-empty selection, IME, completion popup, opening $, and % comments', () => {
+  // Leading line indent before closing delimiter -> MUST fall through to indentWithTab!
+  for (const line of ['  }', '  ]', '  )', '  \\]', '  $x$']) {
+    const view = makeViewDriver(line, 2);
+    assert.equal(mathCraft.smartTabJumpOut(view), false, `Leading indent in "${line}" must not jump out`);
+  }
+
+  // Opening `$` or `$$` before math -> MUST NOT jump over opening delimiter!
+  const openDollar = makeViewDriver('We have $x + y$', 'We have '.length);
+  assert.equal(mathCraft.smartTabJumpOut(openDollar), false);
+  const openDouble = makeViewDriver('See $$x^2$$', 'See '.length);
+  assert.equal(mathCraft.smartTabJumpOut(openDouble), false);
+
+  // Non-empty selection -> preserve indentWithTab
+  const selView = makeViewDriver('\\frac{abc}{d}', { from: 6, to: 9 });
+  assert.equal(mathCraft.smartTabJumpOut(selView), false);
+
+  // IME composing -> preserve IME
+  const imeView = makeViewDriver('\\frac{a}{b}', 7, [], true);
+  assert.equal(mathCraft.smartTabJumpOut(imeView), false);
+
+  // Completion popup or active snippet open -> preserve completion Tab
+  const compView = makeViewDriver('\\frac{a}{b}', 7);
+  assert.equal(mathCraft.smartTabJumpOut(compView, { isCompletionOpen: () => true }), false);
+
+  // Inside % comment -> do not jump out
+  const commentView = makeViewDriver('x = 1 % (note)', 'x = 1 % (note'.length);
+  assert.equal(mathCraft.smartTabJumpOut(commentView), false);
+});
+
+test('mathCraft: Shift+Enter inside align*, align, aligned, gather*, cases, dcases, pmatrix/bmatrix/vmatrix/matrix + 1-step undo', () => {
+  // 1. align* with &= -> appends \\ + newline + matched indent + &= (1-step undoable)
+  const alignDoc = ['\\begin{align*}', '  a &= b + c', '\\end{align*}'].join('\n');
+  const vAlign = makeViewDriver(alignDoc, alignDoc.indexOf('b + c') + 5, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vAlign), true);
+  assert.equal(
+    vAlign.state.doc.toString(),
+    ['\\begin{align*}', '  a &= b + c \\\\', '  &= ', '\\end{align*}'].join('\n'),
+  );
+  assert.equal(vAlign.state.selection.main.head, vAlign.state.doc.line(3).to);
+  // 1-step undo reverts completely!
+  assert.equal(undo(vAlign), true);
+  assert.equal(vAlign.state.doc.toString(), alignDoc);
+
+  // 2. align with &\le -> appends \\ + newline + matched indent + & (not &=)
+  const leqDoc = ['\\begin{align}', '  \\|x\\| &\\le C', '\\end{align}'].join('\n');
+  const vLeq = makeViewDriver(leqDoc, leqDoc.indexOf('C') + 1, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vLeq), true);
+  assert.equal(
+    vLeq.state.doc.toString(),
+    ['\\begin{align}', '  \\|x\\| &\\le C \\\\', '  & ', '\\end{align}'].join('\n'),
+  );
+
+  // 3. align* where line ALREADY ends with \\ or \\[6pt] or cursor is before \\ -> no duplicate \\
+  const hasBreakDoc = ['\\begin{align*}', '  a &= b \\\\', '\\end{align*}'].join('\n');
+  const vHasBreak = makeViewDriver(hasBreakDoc, hasBreakDoc.indexOf('\\\\') + 2, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vHasBreak), true);
+  assert.equal(
+    vHasBreak.state.doc.toString(),
+    ['\\begin{align*}', '  a &= b \\\\', '  &= ', '\\end{align*}'].join('\n'),
+  );
+
+  const spacedBreakDoc = ['\\begin{align*}', '  a &= b \\\\[6pt]', '\\end{align*}'].join('\n');
+  const vSpaced = makeViewDriver(spacedBreakDoc, spacedBreakDoc.indexOf('[6pt]') + 5, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vSpaced), true);
+  assert.equal(vSpaced.state.doc.line(2).text, '  a &= b \\\\[6pt]');
+  assert.equal(vSpaced.state.doc.line(3).text, '  &= ');
+
+  const beforeBreakDoc = ['\\begin{align*}', '  a &= b \\\\', '\\end{align*}'].join('\n');
+  const vBeforeBreak = makeViewDriver(beforeBreakDoc, beforeBreakDoc.indexOf('&= b') + 4, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vBeforeBreak), true);
+  assert.equal(vBeforeBreak.state.doc.line(2).text, '  a &= b \\\\');
+  assert.equal(vBeforeBreak.state.doc.line(3).text, '  &= ');
+
+  // 4. cases / dcases / gather* / pmatrix / bmatrix / vmatrix / matrix -> appends \\ + indent (no &=)
+  for (const env of ['cases', 'dcases', 'gather', 'gather*', 'pmatrix', 'bmatrix', 'vmatrix', 'matrix']) {
+    const doc = `\\begin{${env}}\n    x & y\n\\end{${env}}`;
+    const v = makeViewDriver(doc, doc.indexOf('x & y') + 5, [history()]);
+    assert.equal(mathCraft.smartMathShiftEnter(v), true, `Expected Shift+Enter in ${env}`);
+    assert.equal(v.state.doc.toString(), `\\begin{${env}}\n    x & y \\\\\n    \n\\end{${env}}`, `Wrong output for ${env}`);
+  }
+
+  // 5. Nested bmatrix inside align -> innermost env is bmatrix (no &= hint!)
+  const nestedDoc = [
+    '\\begin{align}',
+    '  A &= \\begin{bmatrix}',
+    '    1 & 0',
+    '  \\end{bmatrix}',
+    '\\end{align}',
+  ].join('\n');
+  const vNested = makeViewDriver(nestedDoc, nestedDoc.indexOf('1 & 0') + 5, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vNested), true);
+  assert.equal(vNested.state.doc.line(3).text, '    1 & 0 \\\\');
+  assert.equal(vNested.state.doc.line(4).text, '    ');
+
+  // 6. Trailing % comment inside align* -> inserts \\ before % and newline + &= after (1-step undoable)
+  const commentDoc = ['\\begin{align*}', '  a &= b % step 1', '\\end{align*}'].join('\n');
+  const vComment = makeViewDriver(commentDoc, commentDoc.indexOf('step 1') + 6, [history()]);
+  assert.equal(mathCraft.smartMathShiftEnter(vComment), true);
+  assert.equal(
+    vComment.state.doc.toString(),
+    ['\\begin{align*}', '  a &= b \\\\ % step 1', '  &= ', '\\end{align*}'].join('\n'),
+  );
+  assert.equal(undo(vComment), true);
+  assert.equal(vComment.state.doc.toString(), commentDoc);
+
+  // 7. Guardrails: outside math env, on \begin{align} opener line, empty line, or composing -> returns false
+  assert.equal(mathCraft.smartMathShiftEnter(makeViewDriver('Plain prose line', 10)), false);
+  assert.equal(mathCraft.smartMathShiftEnter(makeViewDriver('\\begin{equation}\n  x = 1\n\\end{equation}', 22)), false);
+  assert.equal(mathCraft.smartMathShiftEnter(makeViewDriver('\\begin{align}\n  a &= b\n\\end{align}', 13)), false);
+  assert.equal(mathCraft.smartMathShiftEnter(makeViewDriver('\\begin{align}\n  \n\\end{align}', 16)), false);
+  assert.equal(mathCraft.smartMathShiftEnter(makeViewDriver(alignDoc, alignDoc.indexOf('b + c') + 5, [], true)), false);
+});
+
+// ---------------------------------------------------------------------------
+// 6. Wave 2: Whisper Unresolved \ref / \eqref / \cref / \autoref Lint
+// ---------------------------------------------------------------------------
+
+test('ghostLabels: unresolved \\ref/\\eqref/\\cref/\\autoref lint is silent before .aux, respects doc labels, comments, \\verb, and Focus mode', () => {
+  const doc = Text.of([
+    '\\begin{equation}',
+    '  x = 1 \\label{eq:in-aux}',
+    '\\end{equation}',
+    '\\begin{lemma}',
+    '  y = 2 \\label{lem:local-only}',
+    '\\end{lemma}',
+    'See \\eqref{eq:in-aux}, \\ref{lem:local-only}, \\eqref{eq:missing1}, and \\autoref{thm:missing2}.',
+    'Also \\cref{eq:in-aux, thm:missing3, lem:local-only} and \\ref{eq:missing4} \\label{eq:in-aux}.',
+    '% \\eqref{eq:in-comment} and \\ref{eq:comment2}',
+    'Use \\verb|\\eqref{eq:in-verb}| or \\\\ref{eq:escaped} or \\ref{#1}.',
+  ]);
+
+  const docLabels = ghostLabels.extractDocLabelSet(doc);
+  assert.equal(docLabels.has('eq:in-aux'), true);
+  assert.equal(docLabels.has('lem:local-only'), true);
+
+  // Before .aux is built (empty labels map) -> ZERO noisy unresolved marks!
+  const beforeAux = ghostLabels.collectVisibleUnresolvedRefs(
+    doc,
+    [{ from: 0, to: doc.length }],
+    { labels: new Map(), docLabels, visible: true },
+  );
+  assert.deepEqual(beforeAux, []);
+
+  // After .aux is loaded (eq:in-aux known from .aux; lem:local-only known from current doc)
+  const auxLabels = ghostLabels.normalizeAuxLabelMap({ 'eq:in-aux': '1' });
+  const unresolved = ghostLabels.collectVisibleUnresolvedRefs(
+    doc,
+    [{ from: 0, to: doc.length }],
+    { labels: auxLabels, docLabels, visible: true },
+  );
+  assert.deepEqual(
+    unresolved.map((u) => ({
+      line: u.lineNumber,
+      key: u.key,
+      cmd: u.command,
+      sliced: doc.sliceString(u.from, u.to),
+    })),
+    [
+      { line: 7, key: 'eq:missing1', cmd: 'eqref', sliced: 'eq:missing1' },
+      { line: 7, key: 'thm:missing2', cmd: 'autoref', sliced: 'thm:missing2' },
+      { line: 8, key: 'thm:missing3', cmd: 'cref', sliced: 'thm:missing3' },
+      { line: 8, key: 'eq:missing4', cmd: 'ref', sliced: 'eq:missing4' },
+    ],
+  );
+
+  // Focus mode hidden (visible: false) -> ZERO unresolved marks!
+  assert.deepEqual(
+    ghostLabels.collectVisibleUnresolvedRefs(
+      doc,
+      [{ from: 0, to: doc.length }],
+      { labels: auxLabels, docLabels, visible: false },
+    ),
+    [],
+  );
+
+  // Combined DecorationSet has both .tl-ref-unresolved marks and .tl-ghost-label widgets in valid sorted order!
+  const decos = ghostLabels.buildGhostLabelDecorations(
+    doc,
+    [{ from: 0, to: doc.length }],
+    { labels: auxLabels, docLabels, visible: true },
+  );
+  const unresolvedClasses = [];
+  let ghostWidgetCount = 0;
+  decos.between(0, doc.length, (from, to, val) => {
+    if (val.spec.class === 'tl-ref-unresolved') {
+      unresolvedClasses.push(doc.sliceString(from, to));
+    } else if (val.spec.widget) {
+      ghostWidgetCount++;
+    }
+  });
+  assert.deepEqual(unresolvedClasses, ['eq:missing1', 'thm:missing2', 'thm:missing3', 'eq:missing4']);
+  assert.equal(ghostWidgetCount, 2); // lines 2 and 8 declare \label{eq:in-aux}
+
+  // Dynamic EditorState update: typing \label{eq:missing1} immediately resolves eq:missing1!
+  let st = EditorState.create({ doc, extensions: [ghostLabels.ghostLabelStateField] });
+  st = st.update({ effects: ghostLabels.setAuxLabelsEffect.of(auxLabels) }).state;
+  assert.equal(
+    ghostLabels.collectVisibleUnresolvedRefs(st.doc, [{ from: 0, to: st.doc.length }], st.field(ghostLabels.ghostLabelStateField)).length,
+    4,
+  );
+  st = st.update({ changes: { from: st.doc.length, to: st.doc.length, insert: '\n\\label{eq:missing1}' } }).state;
+  const remaining = ghostLabels.collectVisibleUnresolvedRefs(
+    st.doc,
+    [{ from: 0, to: st.doc.length }],
+    st.field(ghostLabels.ghostLabelStateField),
+  );
+  assert.deepEqual(remaining.map((r) => r.key), ['thm:missing2', 'thm:missing3', 'eq:missing4']);
+});
+
+test('perf: 50,000-line book viewport unresolved-ref lint + Shift+Enter stay < 2ms', () => {
+  const lines = [];
+  const labelRec = {};
+  const docLabelSet = new Set();
+  for (let i = 1; i <= 50000; i++) {
+    if (i % 20 === 0) {
+      lines.push(`\\begin{align*}\n  x_${i} &= y_${i} \\label{eq:b${i}}\n\\end{align*}`);
+      labelRec[`eq:b${i}`] = String(i / 20);
+      docLabelSet.add(`eq:b${i}`);
+    } else if (i % 20 === 5) {
+      lines.push(`See \\eqref{eq:b${i + 15}} and \\ref{eq:broken${i}}.`);
+    } else {
+      lines.push(`Book line ${i} discussing asymptotic convergence.`);
+    }
+  }
+  const bigDoc = Text.of(lines.join('\n').split('\n'));
+  const auxLabels = ghostLabels.normalizeAuxLabelMap(labelRec);
+  const vpFrom = bigDoc.line(35001).from;
+  const vpTo = bigDoc.line(35060).to;
+  const ghostState = { labels: auxLabels, docLabels: docLabelSet, visible: true };
+
+  // Warmup
+  ghostLabels.buildGhostLabelDecorations(bigDoc, [{ from: vpFrom, to: vpTo }], ghostState);
+
+  const t0 = performance.now();
+  const decos = ghostLabels.buildGhostLabelDecorations(bigDoc, [{ from: vpFrom, to: vpTo }], ghostState);
+  const ghostLintMs = performance.now() - t0;
+
+  let unresolvedCount = 0;
+  let ghostCount = 0;
+  decos.between(vpFrom, vpTo, (_f, _t, val) => {
+    if (val.spec.class === 'tl-ref-unresolved') unresolvedCount++;
+    else if (val.spec.widget) ghostCount++;
+  });
+  assert.ok(unresolvedCount > 0 && unresolvedCount < 10, `Expected viewport-only unresolved refs, got ${unresolvedCount}`);
+  assert.ok(ghostCount > 0 && ghostCount < 10, `Expected viewport-only ghost labels, got ${ghostCount}`);
+  assert.ok(ghostLintMs < 3, `Expected < 3ms for 50k-line ghost+unresolved lint, got ${ghostLintMs.toFixed(3)}ms`);
+
+  // Incremental label addition on 50k-line doc stays O(changed lines)
+  let bigSt = EditorState.create({ doc: bigDoc, extensions: [ghostLabels.ghostLabelStateField] });
+  bigSt = bigSt.update({
+    effects: [ghostLabels.setAuxLabelsEffect.of(auxLabels), ghostLabels.setDocLabelsEffect.of(docLabelSet)],
+  }).state;
+  const tInc = performance.now();
+  const lnPos = bigSt.doc.line(35010).to;
+  bigSt = bigSt.update({ changes: { from: lnPos, to: lnPos, insert: ' \\label{eq:fresh50k}' } }).state;
+  const incMs = performance.now() - tInc;
+  assert.equal(bigSt.field(ghostLabels.ghostLabelStateField).docLabels.has('eq:fresh50k'), true);
+  assert.ok(incMs < 5, `Expected < 5ms for 50k-line incremental label update, got ${incMs.toFixed(3)}ms`);
+
+  // Shift+Enter inside align* near line 35000 stays O(1)
+  let alignBodyPos = -1;
+  for (let ln = 35000; ln <= 35050; ln++) {
+    if (bigDoc.line(ln).text.includes('&= y_')) {
+      alignBodyPos = bigDoc.line(ln).to;
+      break;
+    }
+  }
+  assert.ok(alignBodyPos > 0);
+  const tShift = performance.now();
+  const shiftEdit = mathCraft.computeMathShiftEnter(bigDoc, alignBodyPos);
+  const shiftMs = performance.now() - tShift;
+  assert.ok(shiftEdit !== null && shiftEdit.envName === 'align*');
+  assert.ok(shiftMs < 2, `Expected < 2ms for 50k-line Shift+Enter, got ${shiftMs.toFixed(3)}ms`);
+
+  console.log(
+    `       (50k-line Wave 2 timings: ghost+unresolved=${ghostLintMs.toFixed(3)}ms, incLabel=${incMs.toFixed(3)}ms, shiftEnter=${shiftMs.toFixed(3)}ms)`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 7. TeXline Hard Invariants Audit
 // ---------------------------------------------------------------------------
 
 test('invariants: zero Chinese periods (。) and uniform monospace defaults preserved in owned files', () => {
   const ownedFiles = [
     'src/editor/ghostLabels.ts',
     'src/editor/envRenameSync.ts',
+    'src/editor/mathCraft.ts',
     'src/editor/latexEditor.ts',
   ];
   for (const rel of ownedFiles) {
@@ -713,6 +1044,8 @@ test('invariants: zero Chinese periods (。) and uniform monospace defaults pres
   assert.ok(editorSrc.includes('setAuxLabels(map: AuxLabelMapInput): void'), 'setAuxLabels method present');
   assert.ok(editorSrc.includes('setGhostLabelsVisible(v: boolean): void'), 'setGhostLabelsVisible method present');
   assert.ok(editorSrc.includes('.cm-lineNumbers .cm-gutterElement'), 'Gutter dblclick targets .cm-lineNumbers .cm-gutterElement');
+  assert.ok(editorSrc.includes("key: 'Shift-Enter'"), 'Shift-Enter mathCraft binding present');
+  assert.ok(editorSrc.includes("key: 'Tab'"), 'Tab delimiter jump-out binding present');
 });
 
 console.log(`\nPASS: all ${passed} editor-craft v2.1 tests passed!`);

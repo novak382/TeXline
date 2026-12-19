@@ -52,8 +52,95 @@ const ICONS = {
   close: `<svg viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>`,
 };
 
-const _focusMeterCtx = document.createElement('canvas').getContext('2d');
+const _focusMeterCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
 const _graphemeSeg = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+export const DROPPABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'pdf', 'svg', 'webp', 'eps']);
+
+export function isDroppableImagePath(filePath: string): boolean {
+  const clean = (filePath || '').trim().replace(/[\\/]+$/, '');
+  const base = clean.split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot >= base.length - 1) return false;
+  return DROPPABLE_IMAGE_EXTS.has(base.slice(dot + 1).toLowerCase());
+}
+
+export function buildDropDedupSignature(namesOrPaths: string[]): string {
+  return namesOrPaths
+    .map((p) => (p || '').trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase() || '')
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+export function detectDocumentUsesSubcaption(docText: string): boolean {
+  const head = (docText || '').slice(0, 8000);
+  return /^[^%\n]*\\usepackage(?:\[[^\]]*\])?\{[^}]*\bsubcaption\b[^}]*\}/m.test(head);
+}
+
+export function sanitizeFigureLabelStem(relPath: string): string {
+  const cleanRel = (relPath || '').replace(/\\/g, '/');
+  const rawStem = cleanRel.split('/').pop()?.replace(/\.[^.]+$/, '') || 'figure';
+  const safe = rawStem.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  return safe || 'figure';
+}
+
+export function buildDroppedFiguresSnippet(
+  relPaths: string[],
+  opts: { lang: Lang; useSubcaption?: boolean; docText?: string },
+): { snippet: string; cursorOffset: number } {
+  const cleaned = relPaths.map((p) => p.replace(/\\/g, '/').trim()).filter(Boolean);
+  if (!cleaned.length) return { snippet: '', cursorOffset: 0 };
+  const capWord = opts.lang === 'en' ? 'Caption' : '图题';
+  if (cleaned.length === 1) {
+    const stem = sanitizeFigureLabelStem(cleaned[0]);
+    const snippet = `\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.78\\linewidth]{${cleaned[0]}}\n  \\caption{${capWord}}\n  \\label{fig:${stem}}\n\\end{figure}\n`;
+    return { snippet, cursorOffset: snippet.indexOf('\\caption{') + 9 };
+  }
+
+  const useSub = opts.useSubcaption ?? detectDocumentUsesSubcaption(opts.docText || '');
+  const usedStems = new Set<string>();
+  const uniqueStem = (base: string): string => {
+    let cand = base;
+    for (let i = 2; usedStems.has(cand); i++) cand = `${base}-${i}`;
+    usedStems.add(cand);
+    return cand;
+  };
+
+  const parts: string[] = ['\\begin{figure}[htbp]', '  \\centering'];
+  const firstStem = sanitizeFigureLabelStem(cleaned[0]);
+  for (let i = 0; i < cleaned.length; i++) {
+    const p = cleaned[i];
+    const stem = uniqueStem(sanitizeFigureLabelStem(p));
+    const isLast = i === cleaned.length - 1;
+    const isLeftCol = i % 2 === 0;
+    const tail = !isLast && isLeftCol ? '\\hfill' : '';
+    if (useSub) {
+      parts.push(
+        '  \\begin{subfigure}[b]{0.48\\linewidth}',
+        '    \\centering',
+        `    \\includegraphics[width=\\linewidth]{${p}}`,
+        `    \\caption{${stem}}`,
+        `    \\label{fig:${stem}}`,
+        `  \\end{subfigure}${tail}`,
+      );
+    } else {
+      parts.push(
+        '  \\begin{minipage}[b]{0.48\\linewidth}',
+        '    \\centering',
+        `    \\includegraphics[width=\\linewidth]{${p}}`,
+        `  \\end{minipage}${tail}`,
+      );
+    }
+    if (!isLast && !isLeftCol) {
+      parts.push('  \\par\\medskip');
+    }
+  }
+  const groupStem = uniqueStem(`${firstStem}-group`);
+  parts.push(`  \\caption{${capWord}}`, `  \\label{fig:${groupStem}}`, '\\end{figure}\n');
+  const snippet = parts.join('\n');
+  return { snippet, cursorOffset: snippet.lastIndexOf('\\caption{') + 9 };
+}
 
 function fitFocusName(slot: HTMLElement | null): void {
   const el = slot?.querySelector<HTMLElement>('#focus-island-title');
@@ -135,6 +222,9 @@ class TeXEditorApp {
   private activeCompileVersion = -1;
   private compilePhaseTimer: number | null = null;
   private pendingAgentSelectionOverride: { from: number; to: number } | null = null;
+  private lastImageDropSig = '';
+  private lastImageDropNames = new Set<string>();
+  private lastImageDropAt = 0;
   private layoutSwitchSeq = 0;
   private beamerPausedByFocus = false;
   private sidebarAutoHiddenBySingle = false;
@@ -286,6 +376,10 @@ class TeXEditorApp {
       canUseAiFix: () => !IS_IPADOS,
       onJumpToDiagnostic: (d) => void this.jumpToDiagnostic(d),
       onFixWithAi: (d, translated) => void this.triggerAiQuickFix(d, translated),
+      onOpenLog: () => {
+        this.diagDrawerEl.classList.add('visible');
+        this.renderDiagBody();
+      },
     });
     const editorCallbacks: EditorCallbacksV21 = {
       onSavePointChange: (dirty) => {
@@ -499,7 +593,12 @@ class TeXEditorApp {
     bridge.on('app.openFile', (ev: { path?: string }) => {
       if (ev?.path) void this.enqueueForwardedOpen(ev.path);
     });
-    bridge.on('file.dropped', (ev: { path: string }) => { if (ev?.path) void this.handleDroppedFile(ev.path); });
+    bridge.on('file.dropped', (ev: { path?: string; paths?: string[] }) => {
+      const paths = Array.isArray(ev?.paths) && ev.paths.length
+        ? ev.paths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+        : (ev?.path ? [ev.path] : []);
+      if (paths.length) void this.handleDroppedFiles(paths);
+    });
     bridge.on('file.externalChanged', (ev: { path?: string; stat?: { mtimeMs?: number } }) => {
       if (ev?.path && this.currentFilePath && ev.path.toLowerCase() === this.currentFilePath.toLowerCase()) void this.handleExternalChange(ev.stat?.mtimeMs);
     });
@@ -1168,6 +1267,28 @@ class TeXEditorApp {
       ev.preventDefault();
       const s = this.editor.view.state.selection.main;
       openTableWorkbench({ initialRows: rows, onApply: (latex) => this.editor.replaceRangeAtomic(s.from, s.to, latex) });
+    });
+
+    const editorHostEl = document.getElementById('editor-host')!;
+    editorHostEl.addEventListener('dragover', (ev) => {
+      const types = ev.dataTransfer?.types ? Array.from(ev.dataTransfer.types) : [];
+      if (!types.includes('Files')) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+    });
+    editorHostEl.addEventListener('drop', (ev) => {
+      const files = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
+      if (!files.length) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const imageFiles = files.filter((f) => isDroppableImagePath(f.name) || f.type.startsWith('image/'));
+      if (!imageFiles.length) {
+        const firstPath = (files[0] as File & { path?: string })?.path;
+        if (files.length === 1 && firstPath) void this.handleDroppedFiles([firstPath]);
+        return;
+      }
+      const dropPos = this.editor.view.posAtCoords({ x: ev.clientX, y: ev.clientY });
+      void this.handleDroppedDomImages(imageFiles, dropPos);
     });
   }
 
@@ -3415,9 +3536,13 @@ class TeXEditorApp {
       this.problemBtn.title = tr(this.lang, 'errorPillTitle', { n });
       this.problemBtn.style.display = ''; this.focusErrBtn.style.display = '';
       if (!this.focusMode) {
-        this.diagDrawerEl.classList.add('visible');
-        this.renderDiagBody();
-        if (errors.length > 0) this.diagQuickFix?.showErrors(errors);
+        if (errors.length > 0 && this.diagQuickFix) {
+          this.diagQuickFix.showErrors(errors);
+          if (this.diagDrawerEl.classList.contains('visible')) this.renderDiagBody();
+        } else {
+          this.diagDrawerEl.classList.add('visible');
+          this.renderDiagBody();
+        }
       }
     }
     for (const r of this.compileDoneResolvers.splice(0)) r(ev);
@@ -4355,18 +4480,169 @@ class TeXEditorApp {
     return null;
   }
 
-  private insertFigureSnippet(relPath: string): void {
-    const cleanRel = relPath.replace(/\\/g, '/'), stem = cleanRel.split('/').pop()?.replace(/\.[^.]+$/, '') || 'figure';
-    const sn = `\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.78\\linewidth]{${cleanRel}}\n  \\caption{${this.lang === 'en' ? 'Caption' : '图题'}}\n  \\label{fig:${stem.replace(/[^a-zA-Z0-9_-]/g, '-')}}\n\\end{figure}\n`;
-    const s = this.editor.view.state.selection.main;
-    this.editor.replaceRangeAtomic(s.from, s.to, sn, s.from + sn.indexOf('\\caption{') + 9);
+  private insertFigureSnippet(relPath: string, atPos?: number | null): void {
+    this.insertFiguresSnippet([relPath], atPos);
+  }
+
+  private insertFiguresSnippet(relPaths: string[], atPos?: number | null): void {
+    const { snippet, cursorOffset } = buildDroppedFiguresSnippet(relPaths, {
+      lang: this.lang,
+      docText: this.editor.getText(),
+    });
+    if (!snippet) return;
+    const state = this.editor.view.state;
+    const docLen = state.doc.length;
+    const useDrop = typeof atPos === 'number' && Number.isFinite(atPos);
+    const from = useDrop ? Math.max(0, Math.min(docLen, atPos)) : state.selection.main.from;
+    const to = useDrop ? from : state.selection.main.to;
+    const needLeadNl = from > 0 && state.doc.sliceString(from - 1, from) !== '\n';
+    const finalSnippet = needLeadNl ? `\n${snippet}` : snippet;
+    this.editor.replaceRangeAtomic(from, to, finalSnippet, from + (needLeadNl ? 1 : 0) + cursorOffset);
+  }
+
+  private isDuplicateImageDrop(namesOrPaths: string[], windowMs = 350): boolean {
+    const sig = buildDropDedupSignature(namesOrPaths);
+    if (!sig) return false;
+    const names = sig.split('|');
+    const now = Date.now();
+    if (now - this.lastImageDropAt < windowMs && (sig === this.lastImageDropSig || names.every((n) => this.lastImageDropNames.has(n)))) {
+      return true;
+    }
+    this.lastImageDropSig = sig;
+    this.lastImageDropNames = new Set(names);
+    this.lastImageDropAt = now;
+    return false;
+  }
+
+  public async handleDroppedFiles(droppedPaths: string[], atPos?: number | null): Promise<boolean> {
+    const cleaned = droppedPaths.map((p) => (p || '').trim()).filter(Boolean);
+    if (!cleaned.length) return false;
+    const imagePaths = cleaned.filter(isDroppableImagePath);
+    if (imagePaths.length > 0) {
+      if (!this.currentFilePath) {
+        this.showToast(tr(this.lang, 'toastSaveBeforePaste'));
+        return false;
+      }
+      if (!bridge.isNative) return false;
+      if (this.isDuplicateImageDrop(imagePaths)) return false;
+      const snapGen = this.docGeneration;
+      const docDir = this.getDocDir();
+      const copied: string[] = [];
+      for (const srcPath of imagePaths) {
+        const res = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.copyAssetToFigures', {
+          docDir,
+          srcFile: srcPath,
+        }).catch(() => ({ ok: false } as { ok: boolean; relPath?: string }));
+        if (snapGen !== this.docGeneration) return false;
+        if (res.ok && res.relPath) copied.push(res.relPath);
+      }
+      if (snapGen !== this.docGeneration) return false;
+      if (!copied.length) {
+        this.showToast(this.lang === 'en' ? 'Failed to copy dropped image' : '复制拖入图片失败');
+        return false;
+      }
+      this.insertFiguresSnippet(copied, atPos);
+      this.showToast(
+        copied.length === 1
+          ? tr(this.lang, 'toastImgInserted', { path: copied[0] })
+          : (this.lang === 'en' ? `Inserted ${copied.length} figures into figures/` : `已复制 ${copied.length} 张图片至 figures/`),
+      );
+      return true;
+    }
+    await this.handleDroppedFile(cleaned[0]);
+    return true;
+  }
+
+  private async handleDroppedDomImages(files: File[], atPos?: number | null): Promise<boolean> {
+    if (!files.length) return false;
+    if (!this.currentFilePath) {
+      this.showToast(tr(this.lang, 'toastSaveBeforePaste'));
+      return false;
+    }
+    if (!bridge.isNative) return false;
+    if (this.isDuplicateImageDrop(files.map((f) => (f as File & { path?: string }).path || f.name))) return false;
+    const snapGen = this.docGeneration;
+    const docDir = this.getDocDir();
+    const copied: string[] = [];
+
+    for (const file of files) {
+      const nativePath = (file as File & { path?: string }).path;
+      if (nativePath) {
+        const res = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.copyAssetToFigures', {
+          docDir,
+          srcFile: nativePath,
+        }).catch(() => ({ ok: false } as { ok: boolean; relPath?: string }));
+        if (snapGen !== this.docGeneration) return false;
+        if (res.ok && res.relPath) { copied.push(res.relPath); continue; }
+      }
+
+      const b64 = await new Promise<string>((resolve) => {
+        const r = new FileReader();
+        r.onload = () => { const s = String(r.result || ''); resolve(s.slice(s.indexOf(',') + 1)); };
+        r.onerror = () => resolve('');
+        r.readAsDataURL(file);
+      });
+      if (snapGen !== this.docGeneration) return false;
+      if (!b64) continue;
+
+      const rawExt = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
+      const ext = DROPPABLE_IMAGE_EXTS.has(rawExt)
+        ? rawExt
+        : (file.type.includes('jpeg') || file.type.includes('jpg') ? 'jpg'
+          : file.type.includes('webp') ? 'webp'
+            : file.type.includes('svg') ? 'svg'
+              : file.type.includes('pdf') ? 'pdf' : 'png');
+      const stem = sanitizeFigureLabelStem(file.name || `figure.${ext}`);
+
+      let savedRel = '';
+      for (let suffix = 0; suffix < 32; suffix++) {
+        const relPath = `figures/${suffix === 0 ? stem : `${stem}_${suffix}`}.${ext}`;
+        const fullPath = joinPlatformPath(docDir, relPath);
+        const st = await bridge.invoke<{ exists?: boolean }>('file.stat', { path: fullPath }).catch(() => ({ exists: false }));
+        if (snapGen !== this.docGeneration) return false;
+        if (st?.exists) continue;
+        const wr = await bridge.invoke<{ ok?: boolean }>('collab.writeFileBase64', {
+          docDir,
+          relPath,
+          bytesBase64: b64,
+          expectedSha256: '__ABSENT__',
+          path: fullPath,
+          base64: b64,
+        }).catch(() => ({ ok: false }));
+        if (snapGen !== this.docGeneration) return false;
+        if (wr?.ok) { savedRel = relPath; break; }
+      }
+      if (!savedRel && (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp')) {
+        const clipRes = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.saveClipboardImage', {
+          docDir,
+          base64Data: b64,
+          ext: ext === 'jpeg' ? 'jpg' : ext,
+        }).catch(() => ({ ok: false } as { ok: boolean; relPath?: string }));
+        if (snapGen !== this.docGeneration) return false;
+        if (clipRes.ok && clipRes.relPath) savedRel = clipRes.relPath;
+      }
+      if (savedRel) copied.push(savedRel);
+    }
+
+    if (snapGen !== this.docGeneration) return false;
+    if (!copied.length) {
+      this.showToast(this.lang === 'en' ? 'Failed to copy dropped image' : '复制拖入图片失败');
+      return false;
+    }
+    this.insertFiguresSnippet(copied, atPos);
+    this.showToast(
+      copied.length === 1
+        ? tr(this.lang, 'toastImgInserted', { path: copied[0] })
+        : (this.lang === 'en' ? `Inserted ${copied.length} figures into figures/` : `已复制 ${copied.length} 张图片至 figures/`),
+    );
+    return true;
   }
 
   private async handleDroppedFile(droppedPath: string): Promise<void> {
     const ext = droppedPath.split('.').pop()?.toLowerCase() || '';
-    if (new Set(['png', 'jpg', 'jpeg', 'pdf', 'eps', 'svg', 'webp']).has(ext) && this.currentFilePath) {
-      const res = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.copyAssetToFigures', { docDir: this.getDocDir(), srcFile: droppedPath }).catch(() => ({ ok: false } as { ok: boolean; relPath?: string }));
-      if (res.ok && res.relPath) { this.insertFigureSnippet(res.relPath); this.showToast(tr(this.lang, 'toastImgInserted', { path: res.relPath })); return; }
+    if (isDroppableImagePath(droppedPath) && this.currentFilePath) {
+      await this.handleDroppedFiles([droppedPath]);
+      return;
     }
     if (ext === 'bib' && this.currentFilePath) return this.openBibliography();
     if (ext === 'tex' && this.currentFilePath && droppedPath.toLowerCase() !== this.currentFilePath.toLowerCase()) {

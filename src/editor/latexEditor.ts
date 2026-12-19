@@ -29,10 +29,11 @@ import {
 } from './reviewExtension';
 import {
   AuxLabelMapInput, GhostLabelEntry, GhostLabelKind, NormalizedGhostLabel,
-  findLatexCommentStart, ghostLabelsExtension, isUnescapedControlSeq,
-  normalizeAuxLabelMap, setAuxLabelsEffect, setGhostLabelsVisibleEffect,
+  findLatexCommentStart, ghostLabelStateField, ghostLabelsExtension, isUnescapedControlSeq,
+  normalizeAuxLabelMap, setAuxLabelsEffect, setDocLabelsEffect, setGhostLabelsVisibleEffect,
 } from './ghostLabels';
 import { envRenameSyncExtension, maskLatexInlineVerb } from './envRenameSync';
+import { smartMathShiftEnter, smartTabJumpOut } from './mathCraft';
 import type { Diagnostic } from '../bridge/nativeBridge';
 import type { Lang } from '../ui/i18n';
 
@@ -500,9 +501,13 @@ export function extractOutlineAndLabelsFromDoc(doc: Text): { headings: OutlineHe
       headings.push({ title, level, line: ln, endLine: totalLines, cmd: m[1], starred: Boolean(m[2]) });
     }
     if (line.includes('\\label{')) {
+      const commentAt = findLatexCommentStart(line);
+      const code = maskLatexInlineVerb(commentAt < line.length ? line.slice(0, commentAt) : line);
       LABEL_LINE_RE.lastIndex = 0;
       let lm: RegExpExecArray | null;
-      while ((lm = LABEL_LINE_RE.exec(line)) !== null) labels.push({ name: lm[1], line: ln });
+      while ((lm = LABEL_LINE_RE.exec(code)) !== null) {
+        if (isUnescapedControlSeq(code, lm.index)) labels.push({ name: lm[1].trim(), line: ln });
+      }
     }
   }
   for (let i = 0; i < headings.length; i++) {
@@ -599,6 +604,7 @@ export class LatexEditorController {
     };
 
     const customKeymap = keymap.of([
+      { key: 'Shift-Enter', run: (v) => smartMathShiftEnter(v, this.indentStr) },
       { key: 'Enter', run: (v) => smartLatexEnter(v, this.indentStr, this.autoIndentEnabled) },
       { key: 'Alt-ArrowUp', run: moveLineUp },
       { key: 'Alt-ArrowDown', run: moveLineDown },
@@ -614,6 +620,12 @@ export class LatexEditorController {
       { key: 'Shift-Alt-f', run: () => { this.callbacks.onFormatDocument?.(); return true; } },
       { key: 'F12', run: (v) => { this.callbacks.onGotoDefinition?.(v.state.selection.main.head); return true; } },
       { key: 'F2', run: () => Boolean(this.callbacks.onRenameLabel?.()) },
+      {
+        key: 'Tab',
+        run: (v) => smartTabJumpOut(v, {
+          isCompletionOpen: () => Boolean(this.completion?.isPopupVisible() || this.completion?.hasActiveSnippet()),
+        }),
+      },
       indentWithTab,
     ]);
 
@@ -751,11 +763,29 @@ export class LatexEditorController {
     this.reviewHost.syncPresentation(this.view);
   }
 
+  private syncDocLabelsToGhostField(): void {
+    const next = new Set<string>();
+    for (const lb of this.cachedLabels) {
+      const key = lb.name.trim();
+      if (key) next.add(key);
+    }
+    const cur = this.view.state.field(ghostLabelStateField, false)?.docLabels;
+    if (cur && cur.size === next.size) {
+      let same = true;
+      for (const k of next) {
+        if (!cur.has(k)) { same = false; break; }
+      }
+      if (same) return;
+    }
+    this.view.dispatch({ effects: setDocLabelsEffect.of(next) });
+  }
+
   private refreshOutlineNow(): void {
     const parsed = extractOutlineAndLabelsFromDoc(this.view.state.doc);
     this.cachedHeadings = parsed.headings;
     this.cachedLabels = parsed.labels;
     this.lastOutlineSig = parsed.sig;
+    this.syncDocLabelsToGhostField();
     this.emitCursorStats();
     this.emitActiveHeading(true);
   }
@@ -1018,6 +1048,7 @@ export class LatexEditorController {
       this.cachedLabels = parsed.labels;
       const changed = parsed.sig !== this.lastOutlineSig;
       this.lastOutlineSig = parsed.sig;
+      this.syncDocLabelsToGhostField();
       this.emitActiveHeading(changed);
     };
     this.outlineTimer = window.setTimeout(() => {
