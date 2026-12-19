@@ -6,6 +6,16 @@ Current release artifacts and SHA-256 checksums are published on [GitHub Release
 
 ---
 
+## 2.1.0 · Sub-Second Real-TeX Preview, Craft & Performance (2026-12-20)
+
+### Windows (`windows-v2.1.0-setup`)
+- Added **sub-second real-TeX local preview** powered by prewarmed disposable native TeX workers (PreviewManager) and an auto-cropped authentic PDF preview lens for equations, theorems, TikZ figures, and Beamer frames without saving your .tex file.
+- Upgraded the PDF viewer with cursor-anchored two-stage GPU zoom (inline dock readout feedback), off-main-thread Web Worker optical onion diff, two-phase non-flashing reload when page counts change, and smart multi-key citation merging in Point to cite.
+- Added live .aux ghost equation/theorem numbers (auto-hidden in Focus mode), paired \begin/\end sync rename, $ math surround, smart \label{} context prefixes, single-row error quick-fix routing AI fixes strictly through inline Track Changes, arXiv/DOI BibTeX lookup, TSV/CSV/Excel table paste (ooktabs/siunitx), Beamer keyboard reorder, and manuscript preflight checks.
+- Refined the top bar and concentric tab strip hierarchy, eliminated full-line warning squiggles and phantom PDF scrollbars, and optimized 15-chapter book warm cache refreshes to 6.8 ms.
+- Installer: `TeXline-2.1.0-Setup-x64.exe` (48.71 MB, SHA-256 `EEF367B00A3B9479A77AB7CCA7EE69B9C9DD28772B336F12B4EA01D461B42896`).
+
+---
 ## 2.0.1 · Multi-Platform & Quick Connect (2026-12-14 – 2026-12-15)
 
 ### Windows (`windows-v2.0.1-setup`)
@@ -30,6 +40,16 @@ Current release artifacts and SHA-256 checksums are published on [GitHub Release
 
 ---
 
+## 2.1.0 · Sub-Second Real-TeX Preview, Craft & Performance (2026-12-20)
+
+### Windows (`windows-v2.1.0-setup`)
+- Added **sub-second real-TeX local preview** powered by prewarmed disposable native TeX workers (PreviewManager) and an auto-cropped authentic PDF preview lens for equations, theorems, TikZ figures, and Beamer frames without saving your .tex file.
+- Upgraded the PDF viewer with cursor-anchored two-stage GPU zoom (inline dock readout feedback), off-main-thread Web Worker optical onion diff, two-phase non-flashing reload when page counts change, and smart multi-key citation merging in Point to cite.
+- Added live .aux ghost equation/theorem numbers (auto-hidden in Focus mode), paired \begin/\end sync rename, $ math surround, smart \label{} context prefixes, single-row error quick-fix routing AI fixes strictly through inline Track Changes, arXiv/DOI BibTeX lookup, TSV/CSV/Excel table paste (ooktabs/siunitx), Beamer keyboard reorder, and manuscript preflight checks.
+- Refined the top bar and concentric tab strip hierarchy, eliminated full-line warning squiggles and phantom PDF scrollbars, and optimized 15-chapter book warm cache refreshes to 6.8 ms.
+- Installer: `TeXline-2.1.0-Setup-x64.exe` (48.71 MB, SHA-256 `EEF367B00A3B9479A77AB7CCA7EE69B9C9DD28772B336F12B4EA01D461B42896`).
+
+---
 ## 2.0.1 · Post-Compile Optical Comparison, Point to Cite & Draft Recovery (2026-12-12 – 2026-12-13)
 
 - **Post-compile optical diff (`Shift+B`)**: Added 0ms Light-Table comparison between consecutive builds, supporting both tracing-paper red/blue overlay and an interactive split curtain to inspect layout and pagination shifts immediately.
@@ -62,3 +82,4 @@ Current release artifacts and SHA-256 checksums are published on [GitHub Release
 - **1.x polish series (`v1.0.1` – `v1.1.11`)**:
   - Local LaTeX command & snippet completion (4,755 commands and 208 snippets), long-document input optimization, and 298-page PDF responsiveness.
   - Dual-window side-by-side layout, pure-source Focus mode, Beamer slide mode with live frame previews, article structure sidebar, inline vector formula previews, LaTeX annotations, visual object editing, intent search, and guided onboarding.
+
