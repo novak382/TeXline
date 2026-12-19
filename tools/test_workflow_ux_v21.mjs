@@ -56,6 +56,7 @@ const hunkMod = await loadTsModule('src/features/collaboration/hunkDiff.ts');
 const latexDiffMod = await loadTsModule('src/features/collaboration/latexdiffModal.ts');
 const collabMod = await loadTsModule('src/features/collaboration/collabDrawer.ts');
 const agentCtxMod = await loadTsModule('src/features/agent/agentContext.ts');
+const projectFilesMod = await loadTsModule('src/features/collaboration/projectFilesModal.ts');
 
 // ---- 1. Top 15+ LaTeX error translators (zh & en) ----
 const ERROR_CASES = [
@@ -703,12 +704,17 @@ await test('Zero Chinese periods (。) in all owned UI/feature TypeScript files'
   const ownedFiles = [
     'src/ui/diagQuickFix.ts',
     'src/ui/i18n.ts',
+    'src/ui/settingsModal.ts',
+    'src/ui/onboardingModal.ts',
     'src/features/collaboration/bibLookup.ts',
     'src/features/collaboration/bibModal.ts',
     'src/features/collaboration/workspaceMemory.ts',
     'src/features/collaboration/latexdiffModal.ts',
     'src/features/collaboration/hunkDiff.ts',
     'src/features/collaboration/collabDrawer.ts',
+    'src/features/collaboration/gitModal.ts',
+    'src/features/collaboration/projectFilesModal.ts',
+    'src/features/collaboration/envDiagModal.ts',
     'src/features/agent/agentContext.ts',
     'src/main.ts',
   ];
@@ -763,6 +769,68 @@ await test('src/main.ts wires all v2.1 workflow-ux contracts cleanly', () => {
   assert.ok(mainSrc.includes('applyPerFilePdfPaperColor') && mainSrc.includes('getSavedPdfReadingStateForCurrentDoc'), 'Missing per-file workspace pdfPaperColor/reading restore');
   assert.ok(mainSrc.includes('hasPendingReviewHunks') && mainSrc.includes('navigateReviewHunk') && mainSrc.includes('resolveActiveReviewHunk'), 'Missing keyboard-first AI diff review hooks');
   assert.ok(mainSrc.includes("ev.code === 'BracketRight'") && mainSrc.includes("ev.code === 'KeyY'") && mainSrc.includes("ev.code === 'KeyN'"), 'Missing Alt+]/[/Y/N review keybindings');
+  // Wave 4 observer teardown & Angle 4 multi-file cache contracts
+  assert.ok(mainSrc.includes('this.focusNameObserver?.disconnect()'), 'Missing ResizeObserver disconnect cleanup in src/main.ts');
+  assert.ok(mainSrc.includes("addEventListener('beforeunload'") && mainSrc.includes("addEventListener('pagehide'"), 'Missing beforeunload/pagehide observer teardown hooks');
+  assert.ok(mainSrc.includes('this.cancelScheduledArticleAnalysis()'), 'Missing cancelScheduledArticleAnalysis guard');
+  assert.ok(mainSrc.includes('this.clearArticleParseCacheFn?.()'), 'Missing clearArticleParseCache hook in clearExternalCaches');
+  assert.ok(mainSrc.includes('this.inFlightAnalysis'), 'Missing in-flight refreshArticleAndSymbols coalescing');
+  const refreshBody = mainSrc.slice(mainSrc.indexOf('public async refreshArticleAndSymbols'));
+  const statManyIdx = refreshBody.indexOf("bridge.invoke<FileStat[]>('file.statMany'");
+  const dynImportIdx = refreshBody.indexOf("import('./features/article/articleManager')");
+  assert.ok(statManyIdx > 0 && dynImportIdx > statManyIdx, 'file.statMany warm fast-path must run before dynamic import(articleManager)');
+  assert.ok(mainSrc.includes('if (this.sidebarDirty) this.renderSidebar();'), 'Warm fast-path must skip redundant renderSidebar when !sidebarDirty');
+  assert.ok(mainSrc.includes('rd.stat?.exists ? rd.stat'), 'Cold readCached must reuse file.read returned stat');
+});
+
+// ---- 7. Wave 4: Legacy modal path safety, XSS, dark theme & hygiene ----
+await test('projectFilesModal isSafeProjectRelPath and buildDuplicateFilePath handle edge cases', () => {
+  assert.equal(projectFilesMod.isSafeProjectRelPath('sections/method.tex'), true);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('ch01.tex'), true);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('figures/sub/fig_1.pdf'), true);
+  assert.equal(projectFilesMod.isSafeProjectRelPath(''), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('..'), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('../secret.tex'), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('a/../b.tex'), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('./a.tex'), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('/etc/passwd'), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('\\\\server\\share\\a.tex'), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('C:\\Windows\\evil.tex'), false);
+  assert.equal(projectFilesMod.isSafeProjectRelPath('a\u0000b.tex'), false);
+
+  assert.equal(projectFilesMod.buildDuplicateFilePath('C:\\paper\\main.tex'), 'C:\\paper\\main_copy.tex');
+  assert.equal(projectFilesMod.buildDuplicateFilePath('/Users/a/Makefile'), '/Users/a/Makefile_copy');
+  assert.equal(projectFilesMod.buildDuplicateFilePath('/Users/a/.gitignore'), '/Users/a/.gitignore_copy');
+});
+
+await test('Wave 4 legacy modals enforce XSS escaping, theme tokens, zero .kbd-cap, and 2.1.0 version', () => {
+  const settingsSrc = fs.readFileSync(path.join(rootDir, 'src/ui/settingsModal.ts'), 'utf8');
+  const onboardingSrc = fs.readFileSync(path.join(rootDir, 'src/ui/onboardingModal.ts'), 'utf8');
+  const gitSrc = fs.readFileSync(path.join(rootDir, 'src/features/collaboration/gitModal.ts'), 'utf8');
+  const pfSrc = fs.readFileSync(path.join(rootDir, 'src/features/collaboration/projectFilesModal.ts'), 'utf8');
+  const envSrc = fs.readFileSync(path.join(rootDir, 'src/features/collaboration/envDiagModal.ts'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.join(rootDir, 'src/ui/i18n.ts'), 'utf8');
+
+  for (const [name, src] of [
+    ['settingsModal.ts', settingsSrc],
+    ['onboardingModal.ts', onboardingSrc],
+    ['gitModal.ts', gitSrc],
+    ['projectFilesModal.ts', pfSrc],
+    ['envDiagModal.ts', envSrc],
+    ['i18n.ts', i18nSrc],
+  ]) {
+    assert.ok(!/\bkbd-cap\b/.test(src), `Forbidden .kbd-cap in ${name}`);
+  }
+
+  assert.ok(settingsSrc.includes('TeXline 2.1.0') && !settingsSrc.includes('TeXline 2.0.1'), 'settingsModal.ts must show TeXline 2.1.0');
+  assert.ok(i18nSrc.includes("setAboutDesc: ['TeXline 2.1.0', 'TeXline 2.1.0']"), 'i18n.ts setAboutDesc must match TeXline 2.1.0');
+  assert.ok(onboardingSrc.includes('${escHtml(t)}'), 'onboardingModal.ts must escape tool chips with escHtml');
+  assert.ok(onboardingSrc.includes('activeOnboardingClose?.()'), 'onboardingModal.ts must cleanly dispose prior open instance');
+  assert.ok(onboardingSrc.includes('prefers-reduced-motion: reduce'), 'onboardingModal.ts must honor OS prefers-reduced-motion');
+  assert.ok(!gitSrc.includes('#ffffff'), 'gitModal.ts must use CSS theme tokens instead of hardcoded #ffffff');
+  assert.ok(gitSrc.includes('joinPlatformPath(repoRoot, target)'), 'gitModal.ts must use joinPlatformPath for cross-platform merge paths');
+  assert.ok(!pfSrc.includes('#fafaf8') && !pfSrc.includes('#efeee9'), 'projectFilesModal.ts must use CSS theme tokens');
+  assert.ok(envSrc.includes('if (!modal.backdrop.isConnected) return;'), 'envDiagModal.ts must guard async updates when closed');
 });
 
 console.log(`\nAll ${passed} workflow-ux v2.1 tests passed!`);

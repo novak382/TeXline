@@ -301,7 +301,7 @@ const PAIRS = {
   setAutoCompPause: ['输入停顿后编译', 'After Pause'],
   setAutoHideLog: ['编译成功后自动关闭日志', 'Auto-close log on success'],
   setSecAdvanced: ['关于与存储', 'About & Storage'],
-  setAboutDesc: ['TeXline 2.5', 'TeXline 2.5'],
+  setAboutDesc: ['TeXline 2.1.0', 'TeXline 2.1.0'],
   toastCompileFirst: ['请先编译生成 PDF', 'Typeset first to generate a PDF'],
   toastNoSyncPage: ['未找到 SyncTeX 对应位置', 'No SyncTeX match found'],
   toastNoThm: ['未找到定理、引理或证明环境', 'No theorem, lemma, or proof found'],

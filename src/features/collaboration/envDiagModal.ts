@@ -16,6 +16,7 @@ export function openEnvDiagnosticsModal(): void {
   const listEl = qs(modal.box, '#env-list'), binEl = qs(modal.box, '#env-bindir');
 
   const render = (data: { binDir: string; tools: DiagTool[] }) => {
+    if (!modal.backdrop.isConnected) return;
     binEl.textContent = data.binDir ? `${L('编译器目录：', 'TeX bin: ')}${data.binDir}` : L('未检测到 TeX 发行版目录', 'TeX distribution folder not detected');
     const tools = data.tools || [];
     if (!tools.length) { listEl.innerHTML = `<div class="wb-empty">${L('未返回可用工具诊断项', 'No diagnostic items returned')}</div>`; return; }
@@ -31,15 +32,19 @@ export function openEnvDiagnosticsModal(): void {
   };
 
   bridge.invoke<{ binDir: string; tools: DiagTool[] }>('tex.diagnoseEnv').then(render).catch((err) => {
+    if (!modal.backdrop.isConnected) return;
     binEl.textContent = L('诊断失败', 'Check failed');
     listEl.innerHTML = `<div class="wb-empty" style="color:var(--accent-danger)">${L('无法读取本机环境信息：', 'Failed to read local environment: ')}${escHtml(String(err?.message || err || L('未知错误', 'Unknown error')))}</div>`;
   });
 
   qs(modal.box, '#env-pick-dir').addEventListener('click', async () => {
     const picked = await bridge.invoke<{ path: string }>('file.pickFolder', { title: L('选择 TeX 编译器 bin 目录', 'Select TeX bin Folder') }).catch(() => ({ path: '' }));
+    if (!modal.backdrop.isConnected) return;
     if (picked?.path) {
       const updated = await bridge.invoke<{ binDir: string; tools: DiagTool[] }>('tex.setBinDir', { dir: picked.path }).catch(() => null);
+      if (!modal.backdrop.isConnected) return;
       if (updated) render(updated);
+      else binEl.textContent = L('设置 TeX 目录失败', 'Failed to set TeX folder');
     }
   });
   qs(modal.box, '#env-close').addEventListener('click', modal.close);
