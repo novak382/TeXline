@@ -1,0 +1,64 @@
+# Changelog
+
+All notable public releases and architecture milestones for TeXline are documented here in reverse chronological order.
+
+Current release artifacts and SHA-256 checksums are published on [GitHub Releases](https://github.com/novak382/TeXline/releases) and [texline.dev/release.html](https://texline.dev/release.html).
+
+---
+
+## 2.0.1 · Multi-Platform & Quick Connect (2026-12-14 – 2026-12-15)
+
+### Windows (`windows-v2.0.1-setup`)
+- Shipped a single per-user NSIS installer (`TeXline-2.0.1-Setup-x64.exe`, `48.62 MB`, no administrator privileges required) with isolated per-user profiles under `%LOCALAPPDATA%\TeXline\User Data`.
+- Bundled the Quick Connect runtime (`Node.js 24.24.0`) and 12 offline bilingual walkthrough demos directly into the installer so desktop-to-iOS pairing works out of the box without installing Node.js separately.
+- Restored double-click on PDF text for inverse SyncTeX jump while preserving click-drag text selection and hyperlink clicks.
+
+### macOS Preview (`macos-v2.0.1-build.10`)
+- Introduced a native Swift 6 + AppKit + WKWebView dual-window Universal (`arm64` / `x86_64`) preview for macOS 14+, progressing across preview builds 3, 4, 6, 9, and 10:
+  - **Build 3–4**: Initial Universal preview, native dual windows, MacTeX / SyncTeX integration, Keychain credentials, and LAN Quick Connect.
+  - **Build 6**: Native system appearance tracking (Light / Dark / System) independent of PDF paper tint.
+  - **Build 9**: Six bilingual AppKit walkthrough recordings (`⌘K` → **Get Started**) and review persistence fixes.
+  - **Build 10 (DirectRelease DMG)**: Drag-to-Applications disk image (`104.00 MB`) bundling the universal Quick Connect runtime (`Node.js 24.24.0`) with full support for local CLI assistants, custom commands, and SSH remote compilation.
+
+### iPad & iPhone Companion (`ios-v2.0.1-build.9`)
+- Built `TeXline Remote` (SwiftUI, iPadOS / iOS 17+) across preview builds 3, 8, and 9:
+  - **iPad**: Local Wi-Fi QR pairing, source editing with a dedicated LaTeX symbol bar and remote desktop compilation (`⌘Return`), live PDF refresh, and Apple Pencil markup returned as a separate non-destructive `*-review-*.pdf` copy.
+  - **iPhone**: Dedicated offline and paired PDF reader with full-text search, text highlights, page notes, bookmarks, and annotated PDF export.
+
+### Licensing & Portal
+- Adopted the [TeXline Personal Research License v1.0](LICENSE) (free for personal, non-commercial research, study, and evaluation) and reorganized `novak382/TeXline` into the official release, documentation, and community portal.
+
+---
+
+## 2.0.1 · Post-Compile Optical Comparison, Point to Cite & Draft Recovery (2026-12-12 – 2026-12-13)
+
+- **Post-compile optical diff (`Shift+B`)**: Added 0ms Light-Table comparison between consecutive builds, supporting both tracing-paper red/blue overlay and an interactive split curtain to inspect layout and pagination shifts immediately.
+- **Point to Cite (`Ctrl+Shift-click` / `Ctrl+Alt+R`)**: Click any labeled equation or theorem in the PDF to insert `\eqref{...}` or `\ref{...}` at the editor cursor without stealing focus from the PDF window, backed by recursive `.aux` label resolution.
+- **Save & draft reliability**: Protected queued saves across IME composition, external reloads, and tab switches; added automatic local crash-draft checkpoints (**Open copies**); accelerated multi-file project rescans.
+
+---
+
+## 2.0.0 · Standalone Native Rewrite & Inline AI Diff Review (2026-12-09 – 2026-12-12)
+
+- **Architecture rewrite**: Rebuilt TeXline from its 1.x Qt/TeXworks lineage into a standalone native Win32 C++20 + WebView2 + TypeScript + CodeMirror 6 + KaTeX + PDF.js editor, reducing the native Windows core binary from ~65 MB to `5.97 MB`.
+- **Inline AI & external-edit diff review**: Added hunk-by-hunk accept/reject review directly in local `.tex` source files for AI suggestions (Codex CLI, Claude Code, Gemini CLI, Ollama, or OpenAI-compatible endpoints) and external disk edits detected via zero-polling `ReadDirectoryChangesW` with SHA-256 atomic saves.
+- **Smart compilation & cloud-folder isolation**: Automatic multi-pass compilation with BibTeX/Biber and cross-reference convergence, isolated `.texline-cache` build artifacts, 1-click PDF publish for cloud-synced folders, conflict-copy detection, and optional SSH remote compilation.
+- **Reading & layout polish**: Transparent PDF TextLayer selection, cropped hyperlink hover previews, in-editor `\eqref` KaTeX peek, 6 color palettes (with `#fcfaf6` warm paper in Focus mode), optional single-window split view alongside the dual-window default, and book-scale performance tuning (~50,000-line manuscripts and 150-page PDFs).
+- Published `v2.0.0` portable Windows packages (`7.76 MB` standard ZIP / `26.38 MB` full ZIP with 12 offline videos) and launched the redesigned bilingual `texline.dev` site.
+
+---
+
+## 1.0.0 Maintenance Update (`v1.0.0-20261028`, 2026-10-24 – 2026-10-28)
+
+- Added on-demand TikZ visual construction tools (constrained tangents, path intersections, draggable labels, and dashed-line fidelity) and multi-file switching.
+- Stabilized Beamer slide workflows: preserved fitted slide previews across recompilation, mapped cover/included/grouped frames cleanly, and kept active frame views consistent across slide reordering, cut/paste, and undo/redo.
+- Invalidated stale PDF mappings when included files changed, with safe fallback for unrecognized template structures.
+
+---
+
+## 1.0.0 · First Public Release & 1.x Iteration Series (2026-10-10 – 2026-10-24)
+
+- **First public Windows release (`v1.0.0`, published 2026-10-23)**: Free local Windows LaTeX editor for notes, papers, and Beamer talks with English, Simplified Chinese, and Traditional Chinese interfaces (`TeXline-1.0.0-Setup-x64.exe` and Portable ZIP).
+- **1.x polish series (`v1.0.1` – `v1.1.11`)**:
+  - Local LaTeX command & snippet completion (4,755 commands and 208 snippets), long-document input optimization, and 298-page PDF responsiveness.
+  - Dual-window side-by-side layout, pure-source Focus mode, Beamer slide mode with live frame previews, article structure sidebar, inline vector formula previews, LaTeX annotations, visual object editing, intent search, and guided onboarding.

@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 安装程序 · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [下载 macOS DMG 预览版 · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote（Xcode 预览）](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [官网演示](https://texline.dev/?lang=zh) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
+[下载 Windows 安装程序 · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [下载 macOS DMG 预览版 · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote（Xcode 预览）](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
 
 TeXline 是一款原生轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -70,7 +70,7 @@ Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
 
 - **草稿恢复**：意外退出后重新打开 TeXline，选择「恢复为副本」即可核对本机自动保存的检查点。
 - **公开仓库说明**：本仓库用于托管官方安装包发布、双语文档、问题反馈与讨论区；应用源码在私有仓库独立维护。
-- **常用入口**：[隐私说明与排查](docs/SUPPORT.md) · [反馈问题](https://github.com/novak382/TeXline/issues) · [讨论区](https://github.com/novak382/TeXline/discussions) · [官网校验页](https://texline.dev/release.html)
+- **常用入口**：[更新日志](CHANGELOG.md) · [隐私说明与排查](docs/SUPPORT.md) · [反馈问题](https://github.com/novak382/TeXline/issues) · [讨论区](https://github.com/novak382/TeXline/discussions) · [官网校验页](https://texline.dev/release.html)
 
 ## 使用许可
 

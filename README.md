@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote (Xcode preview)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
+[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote (Xcode preview)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
 
 TeXline is a native, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
 
@@ -70,7 +70,7 @@ Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
 
 - **Draft recovery**: After an unexpected exit, reopen TeXline and choose **Open copies** to inspect local checkpoints before saving.
 - **Public portal**: This repository hosts official TeXline releases, user guides, issue tracking and discussions. Application source development is maintained privately.
-- **Links**: [Support & privacy](docs/SUPPORT.md) · [Report a bug](https://github.com/novak382/TeXline/issues) · [Discussions](https://github.com/novak382/TeXline/discussions) · [Release checksums](https://texline.dev/release.html)
+- **Links**: [Changelog](CHANGELOG.md) · [Support & privacy](docs/SUPPORT.md) · [Report a bug](https://github.com/novak382/TeXline/issues) · [Discussions](https://github.com/novak382/TeXline/discussions) · [Release checksums](https://texline.dev/release.html)
 
 ## License
 
