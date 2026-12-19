@@ -92,7 +92,7 @@ export class PdfPreviewLens {
       off.width = off.height = 0;
       this.slip.dataset.paper = paper;
       this.title.textContent = tr(lang, 'previewLens');
-      this.close.setAttribute('aria-label', lang === 'zh' ? '关闭' : 'Close');
+      this.close.setAttribute('aria-label', tr(lang, 'diagClose'));
       this.slip.hidden = false;
       return true;
     } catch { return false; }

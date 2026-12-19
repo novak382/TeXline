@@ -1,8 +1,16 @@
 import type { Diagnostic } from '../../bridge/nativeBridge';
+import { type Lang, type MessageKey, tr } from '../../ui/i18n';
 
 export interface LatexAgentContext {
-  fileName: string; scopeLabelZh: string; scopeLabelEn: string; scopeFrom: number; scopeTo: number;
+  fileName: string;
+  scopeKey: MessageKey;
+  scopeVars: Record<string, string | number>;
+  scopeFrom: number; scopeTo: number;
   excerpt: string; preambleMacros: string; diagnosticsSummary: string; charCount: number; diagCount: number;
+}
+
+export function formatAgentScopeLabel(ctx: Pick<LatexAgentContext, 'scopeKey' | 'scopeVars'>, lang: Lang): string {
+  return tr(lang, ctx.scopeKey, ctx.scopeVars);
 }
 
 function findLineWindowOffsets(docText: string, cursorPos: number, radiusLines = 22): { from: number; to: number; startLine: number; endLine: number } {
@@ -36,10 +44,12 @@ function findLineWindowOffsets(docText: string, cursorPos: number, radiusLines =
 
 export function buildLatexAgentContext(opts: { fileName: string; docText: string; selFrom: number; selTo: number; diagnostics: Diagnostic[] }): LatexAgentContext {
   const { fileName, docText, selFrom, selTo, diagnostics } = opts;
-  let scopeFrom = selFrom, scopeTo = selTo, scopeLabelZh = '', scopeLabelEn = '';
+  let scopeFrom = selFrom, scopeTo = selTo;
+  let scopeKey: MessageKey = 'agent.scopeLines';
+  let scopeVars: Record<string, string | number> = { start: 1, end: 1 };
   if (selTo > selFrom) {
     const lines = docText.slice(selFrom, selTo).split('\n').length;
-    scopeLabelZh = `选区 ${lines} 行`; scopeLabelEn = `Selection (${lines} lines)`;
+    scopeKey = 'agent.scopeSelection'; scopeVars = { lines };
   } else {
     const winStart = Math.max(0, selFrom - 16000);
     const winEnd = Math.min(docText.length, selFrom + 16000);
@@ -53,11 +63,11 @@ export function buildLatexAgentContext(opts: { fileName: string; docText: string
       }
     }
     if (best) {
-      scopeFrom = best.from; scopeTo = best.to; scopeLabelZh = `当前 ${best.env} 环境`; scopeLabelEn = `Current ${best.env} block`;
+      scopeFrom = best.from; scopeTo = best.to; scopeKey = 'agent.scopeEnv'; scopeVars = { env: best.env };
     } else {
       const win = findLineWindowOffsets(docText, selFrom, 22);
       scopeFrom = win.from; scopeTo = win.to;
-      scopeLabelZh = `第 ${win.startLine}–${win.endLine} 行上下文`; scopeLabelEn = `Lines ${win.startLine}–${win.endLine}`;
+      scopeKey = 'agent.scopeLines'; scopeVars = { start: win.startLine, end: win.endLine };
     }
   }
   if (scopeTo - scopeFrom > 14000) scopeTo = scopeFrom + 14000;
@@ -65,5 +75,5 @@ export function buildLatexAgentContext(opts: { fileName: string; docText: string
   const preambleMacros = (bodyIdx >= 0 ? docText.slice(0, bodyIdx) : docText.slice(0, 3000)).split('\n')
     .filter((ln) => /^\s*\\(?:newcommand|renewcommand|DeclareMathOperator|newtheorem|providecommand|def)\b/.test(ln)).slice(0, 40).join('\n');
   const diagnosticsSummary = diagnostics.slice(0, 12).map((d) => `[${d.severity.toUpperCase()} L${d.line}] ${d.message}`).join('\n');
-  return { fileName, scopeLabelZh, scopeLabelEn, scopeFrom, scopeTo, excerpt, preambleMacros, diagnosticsSummary, charCount: excerpt.length, diagCount: diagnostics.length };
+  return { fileName, scopeKey, scopeVars, scopeFrom, scopeTo, excerpt, preambleMacros, diagnosticsSummary, charCount: excerpt.length, diagCount: diagnostics.length };
 }

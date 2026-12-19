@@ -1,3 +1,4 @@
+import { tr } from '../../ui/i18n';
 export interface ReviewActor { id: string; display: string; }
 export interface TextAnchor {
   docRelPath: string;
@@ -261,9 +262,9 @@ export function formatRelativeTime(iso: string, lang: 'zh' | 'en'): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return iso;
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
-  if (s < 45) return lang === 'en' ? 'just now' : '刚刚';
-  if (s < 3600) return lang === 'en' ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 60)} 分钟前`;
-  if (s < 86400) return lang === 'en' ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 3600)} 小时前`;
+  if (s < 45) return tr(lang, 'review.justNow');
+  if (s < 3600) return tr(lang, 'review.mAgo', { v0: Math.floor(s / 60) });
+  if (s < 86400) return tr(lang, 'review.hAgo', { v0: Math.floor(s / 3600) });
   const d = new Date(t);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;

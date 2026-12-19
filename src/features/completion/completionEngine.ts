@@ -2,7 +2,7 @@ import { EditorSelection, Transaction, StateEffect, StateField, Text } from '@co
 import { EditorView, Decoration, DecorationSet } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { bridge } from '../../bridge/nativeBridge';
-import { isEnUi, L } from '../../ui/i18n';
+import { type MessageKey, t } from '../../ui/i18n';
 import {
   ExtractedMacroSignature, buildMacroSnippet, extractMacroSignatures,
 } from '../../editor/macroExtractor';
@@ -19,29 +19,29 @@ interface ParsedStop { index: number; from: number; to: number; defaultText: str
 interface ActiveSnippetGroup { index: number; ranges: { from: number; to: number }[]; }
 interface ActiveSnippetSession { groups: ActiveSnippetGroup[]; currentPos: number; suppressMirror: boolean; }
 
-const BUILTIN_COMMANDS: { cmd: string; snippet?: string; detailZh: string; detailEn: string }[] = [
-  ['\\frac', '分式', 'Fraction', '\\frac{${1}}{${2}}$0'], ['\\sqrt', '平方根', 'Square root', '\\sqrt{${1}}$0'],
-  ['\\sum', '求和', 'Sum', '\\sum_{${1:i=1}}^{${2:n}}$0'], ['\\prod', '连乘', 'Product', '\\prod_{${1:i=1}}^{${2:n}}$0'],
-  ['\\int', '积分', 'Integral', '\\int_{${1}}^{${2}}$0'], ['\\lim', '极限', 'Limit', '\\lim_{${1:n \\to \\infty}}$0'],
-  ['\\begin', '环境块', 'Environment', '\\begin{${1:align}}\n  $2\n\\end{$1}$0'], ['\\section', '一级节', 'Section', '\\section{${1}}$0'],
-  ['\\subsection', '二级节', 'Subsection', '\\subsection{${1}}$0'], ['\\subsubsection', '三级节', 'Subsubsection', '\\subsubsection{${1}}$0'],
-  ['\\textbf', '粗体', 'Bold', '\\textbf{${1}}$0'], ['\\textit', '斜体', 'Italic', '\\textit{${1}}$0'], ['\\emph', '强调', 'Emphasis', '\\emph{${1}}$0'],
-  ['\\texttt', '等宽', 'Monospace', '\\texttt{${1}}$0'], ['\\mathbb', '黑板粗体', 'Blackboard bold', '\\mathbb{${1:R}}$0'], ['\\mathcal', '花体字母', 'Calligraphic', '\\mathcal{${1:M}}$0'],
-  ['\\mathrm', '正体数学', 'Upright math', '\\mathrm{${1}}$0'], ['\\operatorname', '算子名', 'Operator name', '\\operatorname{${1}}$0'],
-  ['\\label', '标签', 'Label', '\\label{${1}}$0'], ['\\ref', '交叉引用', 'Reference', '\\ref{${1}}$0'], ['\\eqref', '公式引用', 'Equation ref', '\\eqref{${1}}$0'],
-  ['\\cite', '文献引用', 'Citation', '\\cite{${1}}$0'], ['\\left', '自适应括号', 'Auto-sized delimiters', '\\left(${1}\\right)$0'],
-  ['\\usepackage', '宏包', 'Package', '\\usepackage{${1}}$0'], ['\\includegraphics', '插图', 'Include image', '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
-  ['\\le', '≤', '≤'], ['\\ge', '≥', '≥'], ['\\neq', '≠', '≠'], ['\\approx', '≈', '≈'], ['\\equiv', '≡', '≡'], ['\\in', '∈', '∈'], ['\\notin', '∉', '∉'],
-  ['\\subset', '⊂', '⊂'], ['\\subseteq', '⊆', '⊆'], ['\\cup', '∪', '∪'], ['\\cap', '∩', '∩'], ['\\to', '→', '→'], ['\\mapsto', '↦', '↦'],
-  ['\\implies', '⇒', '⇒'], ['\\iff', '⇔', '⇔'], ['\\forall', '∀', '∀'], ['\\exists', '∃', '∃'], ['\\infty', '∞', '∞'], ['\\partial', '∂', '∂'],
-  ['\\nabla', '∇', '∇'], ['\\cdot', '·', '·'], ['\\times', '×', '×'], ['\\otimes', '⊗', '⊗'], ['\\oplus', '⊕', '⊕'], ['\\bigl', '大左括号', 'Big left'], ['\\bigr', '大右括号', 'Big right'],
-  ['\\alpha', 'α', 'α'], ['\\beta', 'β', 'β'], ['\\gamma', 'γ', 'γ'], ['\\delta', 'δ', 'δ'], ['\\epsilon', 'ε', 'ε'], ['\\varepsilon', 'ε', 'ε'],
-  ['\\zeta', 'ζ', 'ζ'], ['\\eta', 'η', 'η'], ['\\theta', 'θ', 'θ'], ['\\lambda', 'λ', 'λ'], ['\\mu', 'μ', 'μ'], ['\\nu', 'ν', 'ν'], ['\\xi', 'ξ', 'ξ'],
-  ['\\pi', 'π', 'π'], ['\\rho', 'ρ', 'ρ'], ['\\sigma', 'σ', 'σ'], ['\\tau', 'τ', 'τ'], ['\\phi', 'φ', 'φ'], ['\\varphi', 'φ', 'φ'], ['\\psi', 'ψ', 'ψ'], ['\\omega', 'ω', 'ω'],
-  ['\\Gamma', 'Γ', 'Γ'], ['\\Delta', 'Δ', 'Δ'], ['\\Theta', 'Θ', 'Θ'], ['\\Lambda', 'Λ', 'Λ'], ['\\Sigma', 'Σ', 'Σ'], ['\\Omega', 'Ω', 'Ω'],
-  ['\\det', '行列式', 'det'], ['\\log', '对数', 'log'], ['\\exp', '指数', 'exp'], ['\\sin', '正弦', 'sin'], ['\\cos', '余弦', 'cos'], ['\\min', '最小', 'min'],
-  ['\\max', '最大', 'max'], ['\\sup', '上确界', 'sup'], ['\\inf', '下确界', 'inf'], ['\\arg', '幅角', 'arg'], ['\\dim', '维数', 'dim'], ['\\ker', '核', 'ker'],
-].map(([cmd, detailZh, detailEn, snippet]) => ({ cmd, detailZh, detailEn, snippet }));
+const BUILTIN_COMMANDS: { cmd: string; snippet?: string; detailKey?: MessageKey; detailLiteral?: string }[] = [
+  ['\\frac', 'comp.cmdFrac', undefined, '\\frac{${1}}{${2}}$0'], ['\\sqrt', 'comp.cmdSqrt', undefined, '\\sqrt{${1}}$0'],
+  ['\\sum', 'comp.cmdSum', undefined, '\\sum_{${1:i=1}}^{${2:n}}$0'], ['\\prod', 'comp.cmdProd', undefined, '\\prod_{${1:i=1}}^{${2:n}}$0'],
+  ['\\int', 'comp.cmdInt', undefined, '\\int_{${1}}^{${2}}$0'], ['\\lim', 'comp.cmdLim', undefined, '\\lim_{${1:n \\to \\infty}}$0'],
+  ['\\begin', 'comp.cmdBegin', undefined, '\\begin{${1:align}}\n  $2\n\\end{$1}$0'], ['\\section', 'comp.cmdSection', undefined, '\\section{${1}}$0'],
+  ['\\subsection', 'comp.cmdSubsection', undefined, '\\subsection{${1}}$0'], ['\\subsubsection', 'comp.cmdSubsubsection', undefined, '\\subsubsection{${1}}$0'],
+  ['\\textbf', 'comp.cmdTextbf', undefined, '\\textbf{${1}}$0'], ['\\textit', 'comp.cmdTextit', undefined, '\\textit{${1}}$0'], ['\\emph', 'comp.cmdEmph', undefined, '\\emph{${1}}$0'],
+  ['\\texttt', 'comp.cmdTexttt', undefined, '\\texttt{${1}}$0'], ['\\mathbb', 'comp.cmdMathbb', undefined, '\\mathbb{${1:R}}$0'], ['\\mathcal', 'comp.cmdMathcal', undefined, '\\mathcal{${1:M}}$0'],
+  ['\\mathrm', 'comp.cmdMathrm', undefined, '\\mathrm{${1}}$0'], ['\\operatorname', 'comp.cmdOperatorname', undefined, '\\operatorname{${1}}$0'],
+  ['\\label', 'comp.cmdLabel', undefined, '\\label{${1}}$0'], ['\\ref', 'comp.cmdRef', undefined, '\\ref{${1}}$0'], ['\\eqref', 'comp.cmdEqref', undefined, '\\eqref{${1}}$0'],
+  ['\\cite', 'comp.cmdCite', undefined, '\\cite{${1}}$0'], ['\\left', 'comp.cmdLeft', undefined, '\\left(${1}\\right)$0'],
+  ['\\usepackage', 'comp.cmdUsepackage', undefined, '\\usepackage{${1}}$0'], ['\\includegraphics', 'comp.cmdIncludegraphics', undefined, '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
+  ['\\le', undefined, '≤'], ['\\ge', undefined, '≥'], ['\\neq', undefined, '≠'], ['\\approx', undefined, '≈'], ['\\equiv', undefined, '≡'], ['\\in', undefined, '∈'], ['\\notin', undefined, '∉'],
+  ['\\subset', undefined, '⊂'], ['\\subseteq', undefined, '⊆'], ['\\cup', undefined, '∪'], ['\\cap', undefined, '∩'], ['\\to', undefined, '→'], ['\\mapsto', undefined, '↦'],
+  ['\\implies', undefined, '⇒'], ['\\iff', undefined, '⇔'], ['\\forall', undefined, '∀'], ['\\exists', undefined, '∃'], ['\\infty', undefined, '∞'], ['\\partial', undefined, '∂'],
+  ['\\nabla', undefined, '∇'], ['\\cdot', undefined, '·'], ['\\times', undefined, '×'], ['\\otimes', undefined, '⊗'], ['\\oplus', undefined, '⊕'], ['\\bigl', 'comp.cmdBigl'], ['\\bigr', 'comp.cmdBigr'],
+  ['\\alpha', undefined, 'α'], ['\\beta', undefined, 'β'], ['\\gamma', undefined, 'γ'], ['\\delta', undefined, 'δ'], ['\\epsilon', undefined, 'ε'], ['\\varepsilon', undefined, 'ε'],
+  ['\\zeta', undefined, 'ζ'], ['\\eta', undefined, 'η'], ['\\theta', undefined, 'θ'], ['\\lambda', undefined, 'λ'], ['\\mu', undefined, 'μ'], ['\\nu', undefined, 'ν'], ['\\xi', undefined, 'ξ'],
+  ['\\pi', undefined, 'π'], ['\\rho', undefined, 'ρ'], ['\\sigma', undefined, 'σ'], ['\\tau', undefined, 'τ'], ['\\phi', undefined, 'φ'], ['\\varphi', undefined, 'φ'], ['\\psi', undefined, 'ψ'], ['\\omega', undefined, 'ω'],
+  ['\\Gamma', undefined, 'Γ'], ['\\Delta', undefined, 'Δ'], ['\\Theta', undefined, 'Θ'], ['\\Lambda', undefined, 'Λ'], ['\\Sigma', undefined, 'Σ'], ['\\Omega', undefined, 'Ω'],
+  ['\\det', 'comp.cmdDet'], ['\\log', 'comp.cmdLog'], ['\\exp', 'comp.cmdExp'], ['\\sin', 'comp.cmdSin'], ['\\cos', 'comp.cmdCos'], ['\\min', 'comp.cmdMin'],
+  ['\\max', 'comp.cmdMax'], ['\\sup', 'comp.cmdSup'], ['\\inf', 'comp.cmdInf'], ['\\arg', 'comp.cmdArg'], ['\\dim', 'comp.cmdDim'], ['\\ker', 'comp.cmdKer'],
+].map(([cmd, detailKey, detailLiteral, snippet]) => ({ cmd: cmd as string, detailKey: detailKey as MessageKey | undefined, detailLiteral, snippet }));
 
 const BUILTIN_ENVS = 'align align* equation equation* gather gather* multline theorem lemma proposition corollary definition remark proof example itemize enumerate description figure table tabular frame columns column pmatrix bmatrix Bmatrix vmatrix Vmatrix cases aligned tikzpicture abstract'.split(' ');
 
@@ -66,15 +66,15 @@ export const snippetHighlightField = StateField.define<DecorationSet>({
 
 export function validateUserSnippet(s: UserSnippet, existingPrefixes: Set<string>): string | null {
   const prefix = s.prefix.trim();
-  if (!prefix || prefix.length > 64) return L('前缀须为 1–64 个字符，例如 ff 或 \\myresult', 'Prefix must be 1–64 characters, e.g. ff or \\myresult');
-  if (/\s/.test(prefix)) return L('前缀不能包含空白字符', 'Prefix cannot contain whitespace');
-  if (existingPrefixes.has(prefix)) return L(`前缀 “${prefix}” 已存在`, `Prefix "${prefix}" already exists`);
-  if (!s.body) return L('请填写片段内容', 'Enter snippet body');
-  if (s.body.length > 16384) return L('片段不得超过 16384 个字符', 'Snippet body cannot exceed 16384 characters');
-  if ((s.description || '').length > 200) return L('说明最多 200 个字符', 'Description cannot exceed 200 characters');
+  if (!prefix || prefix.length > 64) return t('comp.prefixMustBe1');
+  if (/\s/.test(prefix)) return t('comp.prefixCannotContainWhitespace');
+  if (existingPrefixes.has(prefix)) return t('comp.prefixAlreadyExists', { prefix });
+  if (!s.body) return t('comp.enterSnippetBody');
+  if (s.body.length > 16384) return t('comp.snippetBodyCannotExceed');
+  if ((s.description || '').length > 200) return t('comp.descriptionCannotExceed200');
   for (const m of s.body.matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g)) {
     const name = m[1] || m[2];
-    if (name !== 'TM_SELECTED_TEXT') return L(`不支持的变量 $${name}，仅支持数字字段与 TM_SELECTED_TEXT`, `Unsupported variable $${name} — only tabstops and TM_SELECTED_TEXT are supported`);
+    if (name !== 'TM_SELECTED_TEXT') return t('comp.unsupportedVariableOnlyTabstops', { name });
   }
   return null;
 }
@@ -165,7 +165,7 @@ export function rankLabelCandidates(
     score += key.length * 0.02;
     scored.push({
       label: key,
-      detail: L('标签', 'Label'),
+      detail: t('comp.label'),
       insertText: key,
       isSnippet: false,
       kind: 'label',
@@ -199,7 +199,7 @@ export function rankCiteCandidates(
     score += c.key.length * 0.02;
     scored.push({
       label: c.key,
-      detail: c.title || L('文献', 'Citation'),
+      detail: c.title || t('comp.citation'),
       insertText: c.key,
       isSnippet: false,
       kind: 'cite',
@@ -219,7 +219,6 @@ export function rankCommandCandidates(
   limit = 18,
 ): CompletionItem[] {
   const qLow = query.toLowerCase();
-  const en = isEnUi();
   const cands: CompletionItem[] = [];
   const seenMacroCmds = new Set<string>();
 
@@ -229,7 +228,7 @@ export function rankCommandCandidates(
     const score = (exact ? -130 : -16) - computeUsageBonus(tracker, 'snippet', s.prefix) + s.prefix.length * 0.02;
     cands.push({
       label: s.prefix,
-      detail: s.description || L('片段', 'Snippet'),
+      detail: s.description || t('comp.snippet'),
       insertText: s.body,
       isSnippet: true,
       kind: 'snippet',
@@ -247,8 +246,8 @@ export function rankCommandCandidates(
     const detail = pm.body
       ? pm.body
       : pm.kind === 'operator'
-        ? L('数学算子', 'Math operator')
-        : L('项目宏', 'Macro');
+        ? t('comp.mathOperator')
+        : t('comp.macro');
     cands.push({
       label: built.label,
       detail,
@@ -269,7 +268,7 @@ export function rankCommandCandidates(
       b.cmd.length * 0.05;
     cands.push({
       label: b.snippet ? `${b.cmd}…` : b.cmd,
-      detail: en ? b.detailEn : b.detailZh,
+      detail: b.detailKey ? t(b.detailKey) : (b.detailLiteral || ''),
       insertText: b.snippet || b.cmd,
       isSnippet: Boolean(b.snippet),
       kind: 'command',
@@ -309,16 +308,16 @@ const LABEL_ENV_PREFIX_MAP: Record<string, string> = {
   table: 'tab:', 'table*': 'tab:', subtable: 'tab:',
 };
 
-const STANDARD_LABEL_PREFIXES: readonly { prefix: string; detailZh: string; detailEn: string }[] = [
-  { prefix: 'eq:', detailZh: '公式标签', detailEn: 'Equation label' },
-  { prefix: 'thm:', detailZh: '定理标签', detailEn: 'Theorem label' },
-  { prefix: 'lem:', detailZh: '引理标签', detailEn: 'Lemma label' },
-  { prefix: 'prop:', detailZh: '命题标签', detailEn: 'Proposition label' },
-  { prefix: 'cor:', detailZh: '推论标签', detailEn: 'Corollary label' },
-  { prefix: 'def:', detailZh: '定义标签', detailEn: 'Definition label' },
-  { prefix: 'fig:', detailZh: '图标签', detailEn: 'Figure label' },
-  { prefix: 'tab:', detailZh: '表标签', detailEn: 'Table label' },
-  { prefix: 'sec:', detailZh: '章节标签', detailEn: 'Section label' },
+const STANDARD_LABEL_PREFIXES: readonly { prefix: string; detailKey: MessageKey }[] = [
+  { prefix: 'eq:', detailKey: 'comp.prefixEq' },
+  { prefix: 'thm:', detailKey: 'comp.prefixThm' },
+  { prefix: 'lem:', detailKey: 'comp.prefixLem' },
+  { prefix: 'prop:', detailKey: 'comp.prefixProp' },
+  { prefix: 'cor:', detailKey: 'comp.prefixCor' },
+  { prefix: 'def:', detailKey: 'comp.prefixDef' },
+  { prefix: 'fig:', detailKey: 'comp.prefixFig' },
+  { prefix: 'tab:', detailKey: 'comp.prefixTab' },
+  { prefix: 'sec:', detailKey: 'comp.prefixSec' },
 ];
 
 const LABEL_CTX_SCAN_LINES = 80;
@@ -445,7 +444,6 @@ export function suggestLabelPrefixesForContext(
   existingLabels: readonly string[] = [],
 ): CompletionItem[] {
   const q = query.trim().toLowerCase();
-  const en = isEnUi();
   const ctx = detectLabelContext(doc, pos);
   const existingSet = existingLabels.length ? new Set(existingLabels) : null;
   const items: CompletionItem[] = [];
@@ -467,19 +465,19 @@ export function suggestLabelPrefixesForContext(
         while (existingSet.has(`${fullKey}-${n}`)) n++;
         fullKey = `${fullKey}-${n}`;
       }
-      pushItem(fullKey, ctx.title || L('智能标签', 'Smart label'), -200);
+      pushItem(fullKey, ctx.title || t('comp.smartLabel'), -200);
     }
     const std = STANDARD_LABEL_PREFIXES.find((p) => p.prefix === ctx.prefix);
     pushItem(
       ctx.prefix,
-      std ? (en ? std.detailEn : std.detailZh) : L('上下文标签前缀', 'Context label prefix'),
+      std ? t(std.detailKey) : t('comp.contextLabelPrefix'),
       slug ? -150 : -200,
     );
   }
 
   for (let i = 0; i < STANDARD_LABEL_PREFIXES.length; i++) {
     const p = STANDARD_LABEL_PREFIXES[i];
-    pushItem(p.prefix, en ? p.detailEn : p.detailZh, i);
+    pushItem(p.prefix, t(p.detailKey), i);
   }
 
   items.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
@@ -686,7 +684,7 @@ export class CompletionController {
     if (!sel.empty) {
       if (!manual) { this.closePopup(); return; }
       const snips = this.getEffectiveSnippets().filter((s) => s.body.includes('TM_SELECTED_TEXT')).map((s): CompletionItem =>
-        ({ label: s.prefix, detail: s.description || L('选区片段', 'Selection snippet'), insertText: s.body, isSnippet: true, kind: 'snippet', usesSelection: true, sortKey: 0 }));
+        ({ label: s.prefix, detail: s.description || t('comp.selectionSnippet'), insertText: s.body, isSnippet: true, kind: 'snippet', usesSelection: true, sortKey: 0 }));
       this.presentCandidates(sel.from, sel.to, snips); return;
     }
     const pos = sel.head, line = state.doc.lineAt(pos), before = line.text.slice(0, pos - line.from);
@@ -718,7 +716,7 @@ export class CompletionController {
         .filter((e) => e.toLowerCase().startsWith(q))
         .map((e): CompletionItem => ({
           label: e,
-          detail: L('环境', 'Environment'),
+          detail: t('comp.environment'),
           insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`,
           isSnippet: true,
           kind: 'env',
@@ -741,7 +739,7 @@ export class CompletionController {
     if (wordM) {
       const q = wordM[1];
       const matched = this.getEffectiveSnippets().filter((s) => !s.prefix.startsWith('\\') && !s.body.includes('TM_SELECTED_TEXT') && (manual ? s.prefix.startsWith(q) : s.prefix === q))
-        .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || L('缩写片段', 'Snippet'), insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
+        .map((s): CompletionItem => ({ label: s.prefix, detail: s.description || t('comp.snippet2'), insertText: s.body, isSnippet: true, kind: 'snippet', sortKey: s.prefix === q ? 0 : 1 }));
       if (matched.length) { this.presentCandidates(pos - q.length, pos, matched); return; }
     }
     this.closePopup();

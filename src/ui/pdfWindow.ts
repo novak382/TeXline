@@ -7,7 +7,7 @@ import {
 } from '../pdf/pointToCiteUi';
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './icons';
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
-import { Lang, tr } from './i18n';
+import { Lang, tr, setCurrentLang, applyI18nToDom } from './i18n';
 import { applyAppearanceToDocument, nativeMode } from './appearanceRuntime';
 
 const PDF_ICONS = {
@@ -324,7 +324,7 @@ export class PdfWindowApp {
         this.findInputEl.value = ev.demoFind;
         void this.viewer.findText(ev.demoFind, 1).then((r) => {
           this.findStatusEl.textContent = r.matches > 0
-            ? (this.lang === 'en' ? `${r.currentIdx}/${r.matches} · p.${r.currentPage}` : `${r.currentIdx}/${r.matches} · 第 ${r.currentPage} 页`)
+            ? (tr(this.lang, 'pdfWin.p', { currentIdx: r.currentIdx, matches: r.matches, currentPage: r.currentPage }))
             : tr(this.lang, 'findNoMatch');
           bridge.invoke('window.pdfReportState', {
             verifyKind: 'pdfFind', ...r, hitsCount: document.querySelectorAll('.pdf-find-hit').length,
@@ -444,7 +444,7 @@ export class PdfWindowApp {
     const ok = await this.viewer.loadPdf(targetPath);
     if (ok && targetPath === this.currentPdfPath) {
       this.lastLoadAt = Date.now();
-      this.statusLeftEl.textContent = this.lang === 'en' ? 'Updated' : '已更新';
+      this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.updated');
       window.setTimeout(() => this.syncDockStatus(), 1800);
     }
   }
@@ -486,9 +486,9 @@ export class PdfWindowApp {
     this.statusLeftEl.classList.toggle('hidden', showStale);
     if (this.isCompiling) {
       const en = this.lang === 'en';
-      this.statusLeftEl.textContent = phase === 'bibtex' ? (en ? 'BibTeX…' : '参考文献…')
-        : phase === 'biber' ? (en ? 'Biber…' : '参考文献…')
-        : phase && phase.startsWith('tex') && phase !== 'tex1' ? (en ? `Pass ${phase.slice(3)}…` : `同步引用 (${phase.slice(3)})…`)
+      this.statusLeftEl.textContent = phase === 'bibtex' ? (tr(en ? 'en' : 'zh', 'pdfWin.bibtex'))
+        : phase === 'biber' ? (tr(en ? 'en' : 'zh', 'pdfWin.biber'))
+        : phase && phase.startsWith('tex') && phase !== 'tex1' ? (tr(en ? 'en' : 'zh', 'pdfPane.pass', { v0: phase.slice(3) }))
         : tr(this.lang, 'pdfCompiling');
     } else if (!showStale) this.statusLeftEl.textContent = this.currentPdfPath ? tr(this.lang, 'pdfSynced') : '';
   }
@@ -595,7 +595,8 @@ export class PdfWindowApp {
 
   private applyLanguageUi(): void {
     const l = this.lang;
-    document.documentElement.lang = l;
+    setCurrentLang(l);
+    applyI18nToDom(document, l);
     const src = document.getElementById('btn-to-source')!;
     document.getElementById('pdf-src-lbl')!.textContent = tr(l, 'pdfSourceBtn');
     src.title = tr(l, 'pdfSourceTitle');
@@ -603,21 +604,21 @@ export class PdfWindowApp {
     document.getElementById('pdf-view-lbl')!.textContent = tr(l, 'pdfViewBtn');
     document.getElementById('btn-pdf-find')!.title = tr(l, 'pdfFindTitle');
     this.annOrigBtn.textContent = tr(l, 'pdfOrig'); this.annViewBtn.textContent = tr(l, 'pdfAnnotated');
-    this.stalePillBtn.textContent = l === 'en' ? 'Typeset' : '重编'; this.stalePillBtn.title = tr(l, 'pdfStalePill');
+    this.stalePillBtn.textContent = tr(l, 'pdfWin.typeset'); this.stalePillBtn.title = tr(l, 'pdfStalePill');
     this.loupeBtn.title = tr(l, 'pdfLoupeTitle'); this.loupeBtn.setAttribute('aria-label', this.loupeBtn.title);
     this.recompileBtn.title = tr(l, this.isCompiling ? 'stopTitle' : 'pdfRecompileTitle'); this.recompileBtn.setAttribute('aria-label', this.recompileBtn.title);
     this.moreBtn.title = tr(l, 'menuMoreTitle'); this.moreBtn.setAttribute('aria-label', this.moreBtn.title);
     this.findInputEl.placeholder = tr(l, 'pdfFindPlaceholder'); document.getElementById('pdf-find-go')!.textContent = tr(l, 'pdfFindGo');
-    this.prevPageBtn.title = l === 'en' ? 'Previous Page' : '上一页';
-    this.nextPageBtn.title = l === 'en' ? 'Next Page' : '下一页';
-    this.zoomLabelEl.title = l === 'en' ? 'Toggle Fit Width / 100%' : '切换适合页宽 / 100%';
+    this.prevPageBtn.title = tr(l, 'pdfPane.previousPage');
+    this.nextPageBtn.title = tr(l, 'pdfPane.nextPage');
+    this.zoomLabelEl.title = tr(l, 'pdfPane.toggleFitWidth100');
     document.getElementById('btn-pdf-zoom-out')!.title = tr(l, 'pdfZoomOut'); document.getElementById('btn-pdf-zoom-in')!.title = tr(l, 'pdfZoomIn');
     this.pageInputEl.title = tr(l, 'pdfPageInputTitle');
-    this.selCopyBtn.textContent = l === 'en' ? 'Copy' : '复制';
-    this.selAnnBtn.textContent = l === 'en' ? 'Annotate' : '批注';
-    this.selCiteBtn.textContent = l === 'en' ? 'Cite' : '引用';
-    this.selSrcBtn.textContent = l === 'en' ? 'Source' : '源码';
-    document.getElementById('pdf-float-dock')?.setAttribute('aria-label', l === 'en' ? 'PDF controls' : 'PDF 控制栏');
+    this.selCopyBtn.textContent = tr(l, 'ctxCopy');
+    this.selAnnBtn.textContent = tr(l, 'pdfPane.annotate');
+    this.selCiteBtn.textContent = tr(l, 'pdfPane.cite');
+    this.selSrcBtn.textContent = tr(l, 'pdfSourceBtn');
+    document.getElementById('pdf-float-dock')?.setAttribute('aria-label', tr(l, 'pdfPane.pdfControls'));
     this.syncDockStatus();
     this.syncLightTableBadge();
   }
@@ -698,7 +699,7 @@ export class PdfWindowApp {
       return;
     }
     if (!this.viewer.hasPreviousBuild()) {
-      showCiteFeedbackPill(this.bodyEl, window.innerWidth * 0.5, 76, this.lang === 'en' ? 'Compile again to compare' : '再次编译后可对比', true);
+      showCiteFeedbackPill(this.bodyEl, window.innerWidth * 0.5, 76, tr(this.lang, 'pdfPane.compileAgainToCompare'), true);
       return;
     }
     if (this.viewer.hasOpticalReflow()) this.viewer.setSplitCompareMode(true, 0.5);
@@ -743,7 +744,7 @@ export class PdfWindowApp {
     if (res.status === 'inserted') {
       if (this.viewer.isPointToCiteArmed()) this.setPointToCiteArmed(false);
       const inserted = res.insertText || res.key || '';
-      showCiteFeedbackPill(this.bodyEl, cx, cy, en ? 'Inserted' : '已插入', false, inserted);
+      showCiteFeedbackPill(this.bodyEl, cx, cy, tr(en ? 'en' : 'zh', 'pdfPane.inserted'), false, inserted);
       return;
     }
     if (res.status === 'ambiguous' && res.candidates && res.candidates.length > 0) {
@@ -762,7 +763,7 @@ export class PdfWindowApp {
       });
       return;
     }
-    showCiteFeedbackPill(this.bodyEl, cx, cy, res.message || (en ? 'No \\label found here' : '此处未找到 \\label'), true);
+    showCiteFeedbackPill(this.bodyEl, cx, cy, res.message || (tr(en ? 'en' : 'zh', 'app.noFoundHere')), true);
   }
 
   private hideSelectionPill(): void {
@@ -848,7 +849,7 @@ export class PdfWindowApp {
       this.settings.pdfFitMode = next;
       void this.viewer.setFitMode(next);
       bridge.invoke('settings.save', { __patch: { pdfFitMode: next } }).catch(() => {
-        this.statusLeftEl.textContent = this.lang === 'en' ? 'Settings save failed' : '设置保存失败';
+        this.statusLeftEl.textContent = tr(this.lang, 'pdfWin.settingsSaveFailed');
       });
     };
     this.loupeBtn.onclick = () => this.setLoupePinned(!this.loupePinned);
@@ -860,11 +861,11 @@ export class PdfWindowApp {
 
     this.annOrigBtn.onclick = async () => { this.annManager.setViewMode('original'); if (this.currentPdfPath) { this.displayedPdfPath = this.currentPdfPath; await this.viewer.loadPdf(this.currentPdfPath); this.renderAnnotationBadges(); } };
     this.annViewBtn.onclick = async () => {
-      this.statusLeftEl.textContent = this.lang === 'en' ? 'Building annotated PDF…' : '正在生成批注稿…';
+      this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.buildingAnnotatedPdf');
       const built = await this.annManager.buildAnnotatedPdf(this.settings.preferredEngine);
-      if (!built.ok || !built.pdfPath) { this.statusLeftEl.textContent = built.error || (this.lang === 'en' ? 'Failed' : '批注稿生成失败'); return; }
+      if (!built.ok || !built.pdfPath) { this.statusLeftEl.textContent = built.error || (tr(this.lang, 'pdfWin.failed')); return; }
       this.annManager.setViewMode('annotated'); this.displayedPdfPath = built.pdfPath; await this.viewer.loadPdf(built.pdfPath);
-      this.statusLeftEl.textContent = this.lang === 'en' ? `Annotated (${this.annManager.getAnnotations().length})` : `批注稿（${this.annManager.getAnnotations().length}）`;
+      this.statusLeftEl.textContent = tr(this.lang, 'pdfWin.annotated', { count: this.annManager.getAnnotations().length });
     };
 
     const scrollEl = document.getElementById('pdf-scroll')!;
@@ -884,7 +885,7 @@ export class PdfWindowApp {
       this.hideSelectionPill();
       window.getSelection()?.removeAllRanges();
       if (!this.isCompiling && !this.isStale) {
-        this.statusLeftEl.textContent = this.lang === 'en' ? 'Copied' : '已复制';
+        this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.copied');
         window.setTimeout(() => this.syncDockStatus(), 1400);
       }
     };
@@ -943,7 +944,7 @@ export class PdfWindowApp {
       const m = marquee; marquee = null; this.marqueeArmed = false; scrollEl.classList.remove('marquee-active');
       const r = m.wrap.getBoundingClientRect(), cx = Math.max(0, Math.min(r.width, ev.clientX - r.left)), cy = Math.max(0, Math.min(r.height, ev.clientY - r.top));
       m.rectEl.remove(); const scale = this.viewer.getPageMeta(m.page)?.scale || (r.width / 595.28);
-      this.annManager.openComposerPopover({ anchorX: ev.clientX, anchorY: ev.clientY, page: m.page, xPt: Math.min(m.sx, cx) / scale, yPt: Math.min(m.sy, cy) / scale, wPt: Math.max(12, Math.abs(cx - m.sx)) / scale, hPt: Math.max(12, Math.abs(cy - m.sy)) / scale, excerpt: this.lang === 'en' ? `[Page ${m.page} region]` : `[第 ${m.page} 页框选区域]` });
+      this.annManager.openComposerPopover({ anchorX: ev.clientX, anchorY: ev.clientY, page: m.page, xPt: Math.min(m.sx, cx) / scale, yPt: Math.min(m.sy, cy) / scale, wPt: Math.max(12, Math.abs(cx - m.sx)) / scale, hPt: Math.max(12, Math.abs(cy - m.sy)) / scale, excerpt: tr(this.lang, 'pdfPane.pageRegion', { page: m.page }) });
     });
 
     const runFind = async (dir: 1 | -1 = 1) => {
@@ -957,7 +958,7 @@ export class PdfWindowApp {
       const r = await this.viewer.findText(q, dir);
       this.findStatusEl.classList.toggle('is-empty', r.matches === 0);
       this.findStatusEl.textContent = r.matches > 0
-        ? (this.lang === 'en' ? `${r.currentIdx} / ${r.matches} · p.${r.currentPage}` : `${r.currentIdx} / ${r.matches} · 第 ${r.currentPage} 页`)
+        ? (tr(this.lang, 'pdfPane.p', { currentIdx: r.currentIdx, matches: r.matches, currentPage: r.currentPage }))
         : tr(this.lang, 'findNoMatch');
     };
     on('pdf-find-go', 'click', () => void runFind(1));
@@ -1015,7 +1016,7 @@ export class PdfWindowApp {
       if (ev.key === 'F11') { ev.preventDefault(); bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}); }
       if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); this.viewer.goBack(); }
       if (mod && k === 'c' && this.pendingSelection && !this.isCompiling && !this.isStale) {
-        this.statusLeftEl.textContent = this.lang === 'en' ? 'Copied' : '已复制';
+        this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.copied');
         window.setTimeout(() => this.syncDockStatus(), 1200);
       }
       if (mod && k === 'f') { ev.preventDefault(); this.toggleFindBar(true); }
@@ -1134,7 +1135,7 @@ export class PdfWindowApp {
 
   private updateMaxIcon(max: boolean): void {
     this.maxBtn.innerHTML = max ? PDF_ICONS.restore : PDF_ICONS.max;
-    this.maxBtn.title = max ? (this.lang === 'en' ? 'Restore' : '还原') : (this.lang === 'en' ? 'Maximize' : '最大化');
+    this.maxBtn.title = max ? (tr(this.lang, 'app.restore')) : (tr(this.lang, 'app.maximize'));
   }
   private toggleFindBar(show: boolean): void {
     this.findBarEl.classList.toggle('visible', show);
@@ -1170,12 +1171,12 @@ export class PdfWindowApp {
     add(tr(l, 'setFitPage'), '', () => setMode('fitPage'), mode === 'fitPage');
     add(tr(l, 'setFitActual'), 'Ctrl+0', () => setMode('actual'), mode === 'actual');
     sep();
-    add(l === 'en' ? 'Vector Loupe' : '放大镜', 'Alt', () => this.setLoupePinned(!this.loupePinned), this.loupePinned);
-    add(l === 'en' ? 'Light-Table Diff' : '灯箱对比', 'Shift+B', () => this.toggleOnionDiff(), this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive());
-    add(l === 'en' ? 'Full Screen' : '全屏显示', 'F11', () => bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}), this.isFullscreen);
+    add(tr(l, 'pdfWin.vectorLoupe'), 'Alt', () => this.setLoupePinned(!this.loupePinned), this.loupePinned);
+    add(tr(l, 'pdfPane.lightTableDiff'), 'Shift+B', () => this.toggleOnionDiff(), this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive());
+    add(tr(l, 'pdfWin.fullScreen'), 'F11', () => bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}), this.isFullscreen);
     sep();
-    add(l === 'en' ? 'Zoom In' : '放大', 'Ctrl++', () => this.viewer.zoomIn());
-    add(l === 'en' ? 'Zoom Out' : '缩小', 'Ctrl+-', () => this.viewer.zoomOut());
+    add(tr(l, 'pdfPane.zoomIn'), 'Ctrl++', () => this.viewer.zoomIn());
+    add(tr(l, 'pdfPane.zoomOut'), 'Ctrl+-', () => this.viewer.zoomOut());
     sep();
     const lbl = document.createElement('div'); lbl.className = 'popover-section-label'; lbl.textContent = tr(l, 'setSecPdfPaper'); this.viewPopover.appendChild(lbl);
     for (const [id, k] of [['white', 'setPdfWhite'], ['warm', 'setPdfWarm'], ['cool', 'setPdfCool'], ['sage', 'setPdfSage'], ['night', 'setPdfNight']] as [PdfPaperColor, Parameters<typeof tr>[1]][]) {
@@ -1192,27 +1193,27 @@ export class PdfWindowApp {
       sep();
       const lbl = document.createElement('div'); lbl.className = 'popover-section-label'; lbl.textContent = tr(l, 'engDropboxTitle'); this.morePopover.appendChild(lbl);
       if (this.syncMeta.localPdfPath) {
-        add(l === 'en' ? 'Local Preview PDF' : '本机预览版', '', () => bridge.invoke('window.requestPdfSource', { source: 'local' }).catch(() => {}), this.syncMeta.activeSource === 'local');
+        add(tr(l, 'pdfPane.localPreviewPdf'), '', () => bridge.invoke('window.requestPdfSource', { source: 'local' }).catch(() => {}), this.syncMeta.activeSource === 'local');
       }
       if (this.syncMeta.syncPdfPath) {
-        add(l === 'en' ? 'Sync Folder PDF' : '同步目录版', '', () => bridge.invoke('window.requestPdfSource', { source: 'sync' }).catch(() => {}), this.syncMeta.activeSource === 'sync');
+        add(tr(l, 'pdfPane.syncFolderPdf'), '', () => bridge.invoke('window.requestPdfSource', { source: 'sync' }).catch(() => {}), this.syncMeta.activeSource === 'sync');
       }
       sep();
     }
-    add(l === 'en' ? 'Find' : '查找', 'Ctrl+F', () => this.toggleFindBar(true));
+    add(tr(l, 'findPlaceholder'), 'Ctrl+F', () => this.toggleFindBar(true));
     add(tr(l, 'menuSideBySide'), '', () => bridge.invoke('window.sideBySide').catch(() => {}));
     add(tr(l, 'menuSwitchSingle'), '', () => bridge.invoke('window.requestLayoutMode', { mode: 'single' }).catch(() => {}));
-    add(l === 'en' ? 'Print / Open Externally…' : '打印 / 系统打开…', '', () => bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {}));
+    add(tr(l, 'pdfPane.printOpenExternally'), '', () => bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {}));
     sep();
-    add(l === 'en' ? 'Point to Cite' : '指向引用', 'Ctrl+Alt+R', () => this.setPointToCiteArmed(!this.viewer.isPointToCiteArmed()), this.viewer.isPointToCiteArmed());
-    add(l === 'en' ? 'Box Annotation…' : '框选批注…', '', () => {
+    add(tr(l, 'citeUi.pointToCite'), 'Ctrl+Alt+R', () => this.setPointToCiteArmed(!this.viewer.isPointToCiteArmed()), this.viewer.isPointToCiteArmed());
+    add(tr(l, 'pdfPane.boxAnnotation'), '', () => {
       this.setPointToCiteArmed(false);
       this.marqueeArmed = true; document.getElementById('pdf-scroll')?.classList.add('marquee-active');
-      this.statusLeftEl.textContent = l === 'en' ? 'Drag to annotate (Esc)' : '拖动框选批注 (Esc)';
+      this.statusLeftEl.textContent = tr(l, 'pdfPane.dragToAnnotateEsc');
     });
     if (this.annManager.getAnnotations().length > 0) {
-      add(l === 'en' ? 'Export Annotated PDF…' : '导出批注 PDF…', '', async () => {
-        this.statusLeftEl.textContent = l === 'en' ? 'Exporting…' : '正在导出…';
+      add(tr(l, 'pdfPane.exportAnnotatedPdf'), '', async () => {
+        this.statusLeftEl.textContent = tr(l, 'pdfPane.exporting');
         const built = await this.annManager.buildAnnotatedPdf(this.settings.preferredEngine);
         if (!built.ok || !built.pdfPath) { this.statusLeftEl.textContent = built.error || 'Failed'; return; }
         const dst = await bridge.invoke<{ path: string }>('file.saveDialog', { defaultName: 'annotated.pdf' }).catch(() => ({ path: '' }));
@@ -1220,17 +1221,17 @@ export class PdfWindowApp {
         const cp = await bridge.invoke<{ ok: boolean }>('file.exportCopy', { srcPath: built.pdfPath, dstPath: dst.path, overwrite: true });
         this.statusLeftEl.textContent = cp.ok ? dst.path : 'Export failed';
       });
-      add(l === 'en' ? 'Export Notes (.md)…' : '导出批注 (.md)…', '', async () => {
+      add(tr(l, 'pdfPane.exportNotesMd'), '', async () => {
         const dst = await bridge.invoke<{ path: string }>('file.saveDialog', { defaultName: 'review-comments.md' }).catch(() => ({ path: '' }));
         if (!dst?.path) return;
         await bridge.invoke('file.write', { path: dst.path, content: this.annManager.formatItemizedMarkdown() });
         this.statusLeftEl.textContent = dst.path;
       });
     }
-    if (this.annManager.canUndoDelete()) add(l === 'en' ? 'Undo Delete Annotation' : '撤销删除批注', '', () => this.annManager.undoDelete());
+    if (this.annManager.canUndoDelete()) add(tr(l, 'pdfPane.undoDeleteAnnotation'), '', () => this.annManager.undoDelete());
     sep();
-    add(l === 'en' ? 'Select Tool' : '选择工具', '', () => { this.mouseTool = 'select'; this.viewer.setMouseTool('select'); }, this.mouseTool === 'select');
-    add(l === 'en' ? 'Hand Tool' : '抓手工具', '', () => { this.mouseTool = 'grab'; this.viewer.setMouseTool('grab'); }, this.mouseTool === 'grab');
+    add(tr(l, 'pdfPane.selectTool'), '', () => { this.mouseTool = 'select'; this.viewer.setMouseTool('select'); }, this.mouseTool === 'select');
+    add(tr(l, 'pdfPane.handTool'), '', () => { this.mouseTool = 'grab'; this.viewer.setMouseTool('grab'); }, this.mouseTool === 'grab');
     sep();
     add(tr(l, 'menuSettings'), 'Ctrl+,', () => bridge.invoke('window.openSettingsOnEditor', { tab: 'pdf' }).catch(() => {}));
     this.placePopover(this.morePopover, anchor, true);

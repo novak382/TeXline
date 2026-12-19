@@ -21,7 +21,7 @@ import { findMathAtCursorInDoc, setDynamicKatexMacros } from './editor/mathPrevi
 import { createModalShell, escHtml, mountModal, qs } from './ui/dom';
 import { applyAppearanceToDocument } from './ui/appearanceRuntime';
 import { monoIcon, playCloudIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
-import { Lang, tr, explainTexDiagnostic } from './ui/i18n';
+import { Lang, tr, explainTexDiagnostic, setCurrentLang, applyI18nToDom } from './ui/i18n';
 import {
   DiagQuickFixController, buildDiagQuickFixPrompt, computeErrorContextRange,
   type TranslatedDiagnostic,
@@ -94,7 +94,7 @@ export function buildDroppedFiguresSnippet(
 ): { snippet: string; cursorOffset: number } {
   const cleaned = relPaths.map((p) => p.replace(/\\/g, '/').trim()).filter(Boolean);
   if (!cleaned.length) return { snippet: '', cursorOffset: 0 };
-  const capWord = opts.lang === 'en' ? 'Caption' : '图题';
+  const capWord = tr(opts.lang, 'app.caption');
   if (cleaned.length === 1) {
     const stem = sanitizeFigureLabelStem(cleaned[0]);
     const snippet = `\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.78\\linewidth]{${cleaned[0]}}\n  \\caption{${capWord}}\n  \\label{fig:${stem}}\n\\end{figure}\n`;
@@ -476,7 +476,7 @@ class TeXEditorApp {
         void this.triggerForwardSync({ line, col: 0 });
       },
       onRenameLabel: () => { if (!this.isExtEnabled('labelRefactor')) return false; void this.openLabelRefactor(); return true; },
-      onDelimiterCycled: (lbl) => { this.setStatus((l) => `${l === 'en' ? 'Delimiters' : '括号'} · ${lbl}`); },
+      onDelimiterCycled: (lbl) => { this.setStatus((l) => `${tr(l, 'app.delimiters')} · ${lbl}`); },
       onMagicCommentClick: (act, el) => act === 'program' ? this.openMagicEnginePopover(el) : void this.openProjectFiles(),
       onReviewInspect: (id) => void this.openCollabDrawerInspect(id),
       onReviewUserSuggest: (edits) => {
@@ -557,7 +557,7 @@ class TeXEditorApp {
       const rd = await bridge.invoke<PreloadedDoc>('file.read', { path });
       if (!current()) return null;
       if (!rd.sha256 || rd.sha256 !== conflict.sha256) {
-        this.showToast(this.lang === 'en' ? 'File changed again. Review the latest changes' : '磁盘文件再次更新，请重新核对');
+        this.showToast(tr(this.lang, 'app.fileChangedAgainReview'));
         await this.handleExternalChange();
         return null;
       }
@@ -700,7 +700,7 @@ class TeXEditorApp {
     bridge.on('editor.requestCompile', () => void this.compileCurrentFile());
     bridge.on('editor.requestPublishPdf', (ev?: { localPdfPath?: string }) => {
       if (ev?.localPdfPath && this.localBuiltPdfPath && ev.localPdfPath.toLowerCase() !== this.localBuiltPdfPath.toLowerCase()) {
-        this.showToast(this.lang === 'en' ? 'Switch to the matching editor tab before publishing' : '请先切回对应源码标签页后再发布');
+        this.showToast(tr(this.lang, 'app.switchToTheMatching'));
         return;
       }
       void this.publishCurrentPdf();
@@ -710,8 +710,8 @@ class TeXEditorApp {
       const target = ev.source === 'sync' ? this.syncedPdfPath : this.localBuiltPdfPath;
       if (!target) {
         this.showToast(ev.source === 'sync'
-          ? (this.lang === 'en' ? 'No synced PDF in folder yet' : '同步目录中尚无已发布 PDF')
-          : (this.lang === 'en' ? 'Compile locally first' : '请先在本机编译生成预览 PDF'));
+          ? (tr(this.lang, 'app.noSyncedPdfIn'))
+          : (tr(this.lang, 'app.compileLocallyFirst')));
         return;
       }
       this.followSyncPdf = (ev.source === 'sync');
@@ -810,7 +810,7 @@ class TeXEditorApp {
       const { CollabDrawerController } = await import('./features/collaboration/collabDrawer');
       this.collabDrawer = new CollabDrawerController(this.shellEl, {
         getLang: () => this.lang,
-        getAuthor: () => ({ id: 'local-author', display: this.settings.authorName?.trim() || (this.lang === 'en' ? 'Author' : '作者') }),
+        getAuthor: () => ({ id: 'local-author', display: this.settings.authorName?.trim() || (tr(this.lang, 'beamer.author')) }),
         getDocDir: () => this.getDocDir(), getDocGen: () => this.docGeneration, getDocVersion: () => this.editor.getDocVersion(),
         getCurrentFilePath: () => this.currentFilePath, getDocRelPath: () => this.getDocRelPath(), getText: () => this.editor.getText(),
         isDirty: () => this.editor.isDirty(), saveBeforeMilestone: () => this.saveCurrentFile(true),
@@ -830,8 +830,8 @@ class TeXEditorApp {
         openClonedProject: async (dir) => {
           const entries = await bridge.invoke<ProjectEntry[]>('project.listFiles', { dir }).catch(() => []);
           const mainTex = entries.find((e) => !e.isDir && /(?:^|[\\/])main\.tex$/i.test(e.relPath)) || entries.find((e) => !e.isDir && /\.tex$/i.test(e.relPath));
-          if (mainTex) { await this.openFileByPath(mainTex.fullPath); this.showToast(this.lang === 'en' ? 'Cloned and opened project' : '已克隆并打开项目'); }
-          else this.showToast(this.lang === 'en' ? 'Cloned repository cleanly' : '仓库克隆完成');
+          if (mainTex) { await this.openFileByPath(mainTex.fullPath); this.showToast(tr(this.lang, 'app.clonedAndOpenedProject')); }
+          else this.showToast(tr(this.lang, 'app.clonedRepositoryCleanly'));
         },
         onCountsChanged: (c, ch) => this.updateReviewStatusBadge(c, ch), showToast: (m) => this.showToast(m),
       });
@@ -865,7 +865,7 @@ class TeXEditorApp {
           const res = await (await this.ensureCollabDrawer()).addBatchSuggestions(patches, 'agent', { id: 'agent', display: agentName });
           if (!res.ok) return false;
           this.agentDrawer?.close();
-          this.showToast(this.lang === 'en' ? `Added ${res.count} suggestion(s)` : `已添加 ${res.count} 处建议修订`);
+          this.showToast(tr(this.lang, 'app.addedSuggestionS', { count: res.count }));
           return true;
         },
         showToast: (m) => this.showToast(m),
@@ -1063,8 +1063,12 @@ class TeXEditorApp {
 
   public applyLanguageUi(): void {
     const l = this.lang;
-    document.documentElement.lang = l;
+    setCurrentLang(l);
+    applyI18nToDom(document, l);
     this.pinnedRef?.refreshLanguage();
+    this.diagQuickFix?.refreshLanguage();
+    if (this.agentDrawer?.isVisible()) this.agentDrawer.render();
+    if (this.collabDrawer?.isVisible()) this.collabDrawer.render();
     const setT = (id: string, key: Parameters<typeof tr>[1]) => { document.getElementById(id)!.textContent = tr(l, key); };
     const setTip = (el: HTMLElement, tip: string, aria = false) => { el.title = tip; if (aria) el.setAttribute('aria-label', tip); };
     setTip(this.sidebarBtn, tr(l, 'sidebarToggleTitle')); setTip(document.getElementById('btn-file-tree')!, tr(l, 'fileTreeTitle'));
@@ -1077,8 +1081,8 @@ class TeXEditorApp {
     setTip(document.getElementById('focus-menu-btn')!, tr(l, 'menuMoreTitle'), true);
     setTip(document.getElementById('focus-island-pill')!, tr(l, 'focusPillTitle'));
     for (const [id, k] of [['ext-banner-text', 'extBannerText'], ['btn-ext-merge', 'extMerge'], ['btn-ext-keep', 'extKeep'], ['btn-ext-reload', 'extReload'], ['btn-scope-reset', 'scopeReset'], ['diag-tab-issues', 'diagIssues'], ['diag-tab-log', 'diagLog'], ['diag-close', 'diagClose']] as const) setT(id, k);
-    this.fileDirtyEl.setAttribute('aria-label', l === 'en' ? 'Unsaved' : '未保存');
-    this.focusIslandDirtyEl.setAttribute('aria-label', l === 'en' ? 'Unsaved' : '未保存');
+    this.fileDirtyEl.setAttribute('aria-label', tr(l, 'app.unsaved'));
+    this.focusIslandDirtyEl.setAttribute('aria-label', tr(l, 'app.unsaved'));
     if (this.scopedHeading) this.scopeBannerTextEl.textContent = tr(l, 'scopeBannerPrefix', { title: this.scopedHeading.title, from: this.scopedHeading.line, to: this.scopedHeading.endLine });
     this.renderExternalBanner();
     this.focusErrBtn.textContent = tr(l, 'focusErrHint');
@@ -1090,10 +1094,10 @@ class TeXEditorApp {
     this.statusDiffBtn.textContent = tr(l, 'extReviewDiff');
     if (this.diagDrawerEl.classList.contains('visible')) this.renderDiagBody();
     this.statusEngineBtn.textContent = formatEngineLabel(this.settings.preferredEngine, l);
-    this.statusReviewBtn.title = l === 'en' ? 'Review & Collaboration (Ctrl+Shift+R)' : '审阅与协作 (Ctrl+Shift+R)';
+    this.statusReviewBtn.title = tr(l, 'app.reviewCollaborationCtrlShift');
     this.updateReviewStatusBadge(this.lastReviewCounts.comments, this.lastReviewCounts.changes);
     this.statusAgentBtn.textContent = 'AI';
-    this.statusAgentBtn.title = l === 'en' ? 'AI Assistant (Ctrl+Shift+A)' : 'AI 助手 (Ctrl+Shift+A)';
+    this.statusAgentBtn.title = tr(l, 'app.aiAssistantCtrlShift');
     this.syncStatusChromeVisibility();
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
     if (this.editor?.view) {
@@ -1140,13 +1144,13 @@ class TeXEditorApp {
     if (IS_IPADOS) this.bindPad();
     if (supportsIpadSharing) {
       if (IS_MACOS) window.addEventListener('texline-ipad-connect', () => void this.openIpadRemote(true));
-      bridge.on('ipad.review', ({ name }) => this.showToast((this.lang === 'en' ? 'Received ' : '已收到批注副本 ') + name));
+      bridge.on('ipad.review', ({ name }) => this.showToast((tr(this.lang, 'app.received')) + name));
       const connected = document.getElementById('status-ipad-btn')!;
       connected.onclick = () => void this.openIpadRemote();
-      connected.title = this.lang === 'en' ? 'Manage iOS sharing' : '管理 iOS 联动';
+      connected.title = tr(this.lang, 'app.manageIosSharing');
       bridge.on('ipad.state', ({ clients, phase, error }) => {
         connected.style.display = clients || (IS_MACOS && phase) ? '' : 'none';
-        if (error && !document.getElementById('ipad-remote')) this.showToast(this.lang === 'en' ? 'iOS Remote stopped' : 'iOS 联动已停止');
+        if (error && !document.getElementById('ipad-remote')) this.showToast(tr(this.lang, 'app.iosRemoteStopped'));
       });
     }
     this.scopeBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openScopePopover(ev.currentTarget as HTMLElement); });
@@ -1179,7 +1183,7 @@ class TeXEditorApp {
         fileName: targetPath.split(/[\\/]/).pop() || targetPath, currentText: this.editor.getText(), diskText: rd.content, mode: 'conflict',
         onJumpToLine: (ln) => this.editor.jumpToLine(ln, true),
         onApplyMerged: (merged) => {
-          if (!current()) { this.showToast(this.lang === 'en' ? 'Document changed. Reopen merge' : '合并期间文档已变化，请重新打开审核'); return; }
+          if (!current()) { this.showToast(tr(this.lang, 'app.documentChangedReopenMerge')); return; }
           if (merged !== this.editor.getText()) this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged);
           this.resolveExternalChange(rd, this.editor.view.state.toText(rd.content));
         },
@@ -1498,7 +1502,7 @@ class TeXEditorApp {
       ? { __patch: patch }
       : (this.settings as unknown as Record<string, unknown>);
     bridge.invoke('settings.save', payload).catch((err: any) => {
-      this.showToast(this.lang === 'en' ? `Failed to save settings: ${err?.message || err}` : `设置保存失败：${err?.message || err}`);
+      this.showToast(tr(this.lang, 'app.failedToSaveSettings', { err: err?.message || err }));
     });
   }
 
@@ -1580,7 +1584,7 @@ class TeXEditorApp {
   }
 
   private updateMaxIcons(maximized: boolean): void {
-    const svg = maximized ? ICONS.restore : ICONS.max, title = maximized ? (this.lang === 'en' ? 'Restore' : '还原') : (this.lang === 'en' ? 'Maximize' : '最大化');
+    const svg = maximized ? ICONS.restore : ICONS.max, title = maximized ? (tr(this.lang, 'app.restore')) : (tr(this.lang, 'app.maximize'));
     this.maxBtn.innerHTML = svg; this.maxBtn.title = title; this.focusMaxBtn.innerHTML = svg; this.focusMaxBtn.title = title;
   }
   private updateDirtyUi(dirty: boolean, force = false): void {
@@ -1742,9 +1746,7 @@ class TeXEditorApp {
 
   // ---- Multi-File In-Memory Buffers ----
   private createRecovery(): DraftRecovery {
-    return new DraftRecovery(() => this.showToast(this.lang === 'en'
-      ? 'Local draft storage is unavailable — save your work manually'
-      : '本机草稿存储不可用，请手动保存'));
+    return new DraftRecovery(() => this.showToast(tr(this.lang, 'app.localDraftStorageIs')));
   }
 
   private stageDraft(dirty: boolean): void {
@@ -1762,15 +1764,15 @@ class TeXEditorApp {
         boxStyle: 'width:460px;height:auto;max-height:80vh',
         onClose: () => resolve('later'),
         html: '<div class="wb-header"><strong class="wb-header-title">' +
-          (en ? 'Unsaved drafts' : '未保存的草稿') + '</strong></div>' +
+          (tr(en ? 'en' : 'zh', 'app.unsavedDrafts')) + '</strong></div>' +
           '<div style="padding:16px 18px;overflow:auto;font-size:13px;line-height:1.7">' +
-          (en ? 'Open these drafts as separate copies. Original files stay unchanged.' : '恢复后将打开独立副本，原文件保持不变') +
+          (tr(en ? 'en' : 'zh', 'app.openTheseDraftsAs')) +
           '<ul style="padding-left:18px;overflow-wrap:anywhere">' + drafts.map(d =>
             '<li>' + escHtml(d.name) + ' · ' + escHtml(new Date(d.time).toLocaleString()) + '</li>').join('') +
           '</ul></div><div class="workbench-foot" style="justify-content:flex-end;gap:8px">' +
-          '<button type="button" class="btn-subtle" id="draft-discard">' + (en ? 'Discard all' : '全部丢弃') + '</button>' +
-          '<button type="button" class="btn-subtle" id="draft-later">' + (en ? 'Later' : '稍后处理') + '</button>' +
-          '<button type="button" class="btn-save" id="draft-restore">' + (en ? 'Open copies' : '恢复为副本') + '</button></div>',
+          '<button type="button" class="btn-subtle" id="draft-discard">' + (tr(en ? 'en' : 'zh', 'app.discardAll')) + '</button>' +
+          '<button type="button" class="btn-subtle" id="draft-later">' + (tr(en ? 'en' : 'zh', 'app.later')) + '</button>' +
+          '<button type="button" class="btn-save" id="draft-restore">' + (tr(en ? 'en' : 'zh', 'app.openCopies')) + '</button></div>',
       });
       for (const action of ['restore', 'discard', 'later'] as const) {
         qs(modal.box, '#draft-' + action).addEventListener('click', () => { resolve(action); modal.close(); });
@@ -1810,7 +1812,7 @@ class TeXEditorApp {
     return buf.id === this.activeBufferId ? Boolean(this.editor?.isDirty()) : Boolean(buf.stateSnap && (!buf.stateSnap.savedDoc || !buf.stateSnap.state.doc.eq(buf.stateSnap.savedDoc)));
   }
   private getBufferDisplayName(buf: OpenBuffer, dups?: Set<string>): { base: string; dirPrefix: string } {
-    if (!buf.filePath && buf.recoveredName) return { base: buf.recoveredName, dirPrefix: this.lang === 'en' ? 'Recovered/' : '已恢复/' };
+    if (!buf.filePath && buf.recoveredName) return { base: buf.recoveredName, dirPrefix: tr(this.lang, 'app.recovered') };
     if (!buf.filePath) return { base: `${tr(this.lang, 'untitled')}${buf.untitledSeq > 1 ? ` (${buf.untitledSeq})` : ''}`, dirPrefix: '' };
     const parts = buf.filePath.split(/[\\/]/).filter(Boolean), base = parts[parts.length - 1] || tr(this.lang, 'untitled');
     return { base, dirPrefix: dups?.has(base.toLowerCase()) && parts.length >= 2 ? `${parts[parts.length - 2]}/` : '' };
@@ -1847,7 +1849,7 @@ class TeXEditorApp {
       tab.className = `buffer-tab${isAct ? ' active' : ''}${isDirty ? ' is-dirty' : ''}`;
       tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(isAct));
       tab.dataset.bufferId = buf.id; tab.title = buf.filePath || base;
-      const unsavedLbl = this.lang === 'en' ? 'Unsaved' : '未保存';
+      const unsavedLbl = tr(this.lang, 'app.unsaved');
       tab.innerHTML = `<span class="buffer-tab-name">${dirPrefix ? `<span class="buffer-tab-dir">${escHtml(dirPrefix)}</span>` : ''}${escHtml(base)}</span><span class="buffer-tab-tail">${isDirty ? `<span class="buffer-tab-dirty dirty-dot" aria-label="${unsavedLbl}"></span>` : ''}<button type="button" class="buffer-tab-close" title="${closeTitle}" aria-label="${closeTitle}">${ICONS.close}</button></span>`;
       tab.querySelector('.buffer-tab-close')!.addEventListener('click', (ev) => { ev.stopPropagation(); void this.closeBuffer(buf.id); });
       tab.addEventListener('click', () => { if (!isAct) void this.switchToBuffer(buf.id); });
@@ -2025,9 +2027,9 @@ class TeXEditorApp {
       const modal = mountModal({
         boxStyle: 'width:400px;height:auto;max-height:220px',
         onClose: () => { if (!settled) { settled = true; resolve(false); } },
-        html: `<div class="wb-header"><strong class="wb-header-title">${en ? 'Unsaved Changes' : '未保存的更改'}</strong></div>
-          <div style="padding:16px 18px;font-size:13px;line-height:1.55;color:var(--ink-secondary)">${en ? `Save changes to "${name}" before closing?` : `是否要保存对“${name}”所做的更改？`}</div>
-          <div class="workbench-foot" style="justify-content:flex-end;gap:8px"><button type="button" class="btn-subtle" id="uc-cancel">${en ? 'Cancel' : '取消'}</button><button type="button" class="btn-subtle" id="uc-discard">${en ? "Don't Save" : '不保存'}</button><button type="button" class="btn-save" id="uc-save">${en ? 'Save' : '保存'}</button></div>`,
+        html: `<div class="wb-header"><strong class="wb-header-title">${tr(en ? 'en' : 'zh', 'app.unsavedChanges')}</strong></div>
+          <div style="padding:16px 18px;font-size:13px;line-height:1.55;color:var(--ink-secondary)">${tr(en ? 'en' : 'zh', 'app.saveChangesToBefore', { name })}</div>
+          <div class="workbench-foot" style="justify-content:flex-end;gap:8px"><button type="button" class="btn-subtle" id="uc-cancel">${tr(en ? 'en' : 'zh', 'setCancel')}</button><button type="button" class="btn-subtle" id="uc-discard">${tr(en ? 'en' : 'zh', 'app.donTSave')}</button><button type="button" class="btn-save" id="uc-save">${tr(en ? 'en' : 'zh', 'menuSave')}</button></div>`,
       });
       qs(modal.box, '#uc-cancel').addEventListener('click', () => done(false));
       qs(modal.box, '#uc-discard').addEventListener('click', () =>
@@ -2253,7 +2255,7 @@ class TeXEditorApp {
       const res = await bridge.invoke<PreloadedDoc>('file.read', { path: filePath });
       if (gen !== this.docGeneration) return false;
       if (opts?.forceReload && (this.saveInFlight || reloadDoc !== this.editor.view.state.doc)) {
-        this.showToast(this.lang === 'en' ? 'Reload stopped because the document changed' : '文档已有新改动，已取消重新加载');
+        this.showToast(tr(this.lang, 'app.reloadStoppedBecauseThe'));
         return false;
       }
       const canon = this.openBuffers.find((b) => b.filePath?.toLowerCase() === res.path.toLowerCase());
@@ -2338,10 +2340,10 @@ class TeXEditorApp {
     });
     if (res.conflict) {
       if (active()) this.pendingExternalRecheck = true;
-      this.showToast(this.lang === 'en' ? 'File changed on disk before save — review external changes first' : '保存前检测到磁盘文件已被外部修改，请先审核合并');
+      this.showToast(tr(this.lang, 'app.fileChangedOnDisk'));
       return false;
     }
-    if (!res.ok || !res.sha256) throw new Error(this.lang === 'en' ? 'Write not confirmed' : '未确认文件已写入');
+    if (!res.ok || !res.sha256) throw new Error(tr(this.lang, 'app.writeNotConfirmed'));
     if (path !== buffer.filePath || baseline() !== expectedSha256) {
       if (active()) this.pendingExternalRecheck = true;
       return false;
@@ -2371,7 +2373,7 @@ class TeXEditorApp {
     if (prevPath && this.normDirKey(picked.path) === this.normDirKey(prevPath)) return this.writeCurrentFile(doc);
     const blocked = (path: string): boolean => {
       if (!this.openBuffers.some(b => b.id !== this.activeBufferId && b.filePath && this.normDirKey(b.filePath) === this.normDirKey(path))) return false;
-      this.showToast(this.lang === 'en' ? 'Destination is open in another tab — choose a different name' : '目标文件已在另一个标签页打开，请换个文件名');
+      this.showToast(tr(this.lang, 'app.destinationIsOpenIn'));
       return true;
     };
     if (blocked(picked.path)) return false;
@@ -2385,7 +2387,7 @@ class TeXEditorApp {
         path: picked.path, content: snapshot, expectedSha256: existingRd?.sha256 || '__ABSENT__', preserveBom: this.lastKnownHasBom,
       });
       if (startGen !== this.docGeneration || !wr?.ok || !wr.sha256 || wr.conflict) {
-        if (wr?.conflict) this.showToast(this.lang === 'en' ? 'Destination file changed during Save As — try again' : '另存为期间目标文件发生变化，请重试');
+        if (wr?.conflict) this.showToast(tr(this.lang, 'app.destinationFileChangedDuring'));
         return false;
       }
       this.dismissPreview(true);
@@ -2790,7 +2792,7 @@ class TeXEditorApp {
     if (!target) { this.showToast(tr(this.lang, 'toastCompileFirst')); return; }
     try {
       await bridge.invoke('ipad.markup', target);
-    } catch { this.showToast(this.lang === 'en' ? 'Unable to open the PDF' : '无法打开 PDF'); }
+    } catch { this.showToast(tr(this.lang, 'app.unableToOpenThe')); }
   }
 
   private isSingleWindowSplitVisible(): boolean {
@@ -2844,10 +2846,11 @@ class TeXEditorApp {
       if (!this.padReading()) this.shellEl.classList.remove('pad-immersive');
       const ink = document.getElementById('pad-ink')!;
       ink.hidden = bridge.transport !== 'webkit';
-      ink.setAttribute('aria-label', this.lang === 'en' ? 'Markup' : '手写批注');
+      ink.setAttribute('aria-label', tr(this.lang, 'app.markup'));
       this.shellEl.querySelectorAll<HTMLButtonElement>('[data-pad]').forEach(btn => {
         btn.setAttribute('aria-pressed', String(btn.dataset.pad === this.padMode()));
-        btn.textContent = ({ source: ['源码','Code'], split: ['并排','Split'], read: ['阅读','Read'] } as Record<string,string[]>)[btn.dataset.pad!][this.lang === 'en' ? 1 : 0];
+        const padKey = btn.dataset.pad === 'source' ? 'app.padSource' : btn.dataset.pad === 'split' ? 'app.padSplit' : 'app.padRead';
+        btn.textContent = tr(this.lang, padKey);
       });
     }
     this.shellEl.classList.toggle('single-window-mode', isSingle);
@@ -2925,8 +2928,8 @@ class TeXEditorApp {
             const target = source === 'sync' ? this.syncedPdfPath : this.localBuiltPdfPath;
             if (!target) {
               this.showToast(source === 'sync'
-                ? (this.lang === 'en' ? 'No synced PDF in folder yet' : '同步目录中尚无已发布 PDF')
-                : (this.lang === 'en' ? 'Compile locally first' : '请先在本机编译生成预览 PDF'));
+                ? (tr(this.lang, 'app.noSyncedPdfIn'))
+                : (tr(this.lang, 'app.compileLocallyFirst')));
               return;
             }
             this.followSyncPdf = (source === 'sync');
@@ -2961,14 +2964,14 @@ class TeXEditorApp {
       if (!this.isSingleWindowSplitVisible()) await this.handlePdfButtonClick();
       const emb = await this.ensureEmbeddedPdfPane();
       if (!this.currentPdfPath) {
-        this.showToast(this.lang === 'en' ? 'Compile a PDF first' : '请先编译生成 PDF');
+        this.showToast(tr(this.lang, 'app.compileAPdfFirst'));
         return;
       }
       emb.setPointToCiteArmed(!emb.isPointToCiteArmed());
       return;
     }
     if (!this.currentPdfPath) {
-      this.showToast(this.lang === 'en' ? 'Compile a PDF first' : '请先编译生成 PDF');
+      this.showToast(tr(this.lang, 'app.compileAPdfFirst'));
       return;
     }
     await this.openSeparatePdfWindow(false);
@@ -2991,13 +2994,13 @@ class TeXEditorApp {
       const ins = buildCiteInsertion({ key, kind, hasCleveref, textBeforeCursor, textAfterCursor }) as ExtendedCiteInsertion;
       const shown = (ins.displayText || ins.insertText || key).trim();
       if (ins.duplicate) {
-        this.setStatus((l) => l === 'en' ? `Already cited ${shown}` : `已包含该引用 ${shown}`);
+        this.setStatus((l) => tr(l, 'app.alreadyCited', { shown }));
         return {
           reqId,
           status: 'duplicate' as PointToCiteResult['status'],
           insertText: shown,
           key,
-          message: en ? 'Already cited' : '已包含该引用',
+          message: tr(en ? 'en' : 'zh', 'app.alreadyCited2'),
         };
       }
       const repBefore = Math.max(0, ins.replaceBefore ?? 0);
@@ -3012,9 +3015,7 @@ class TeXEditorApp {
       } else {
         this.editor.insertCiteAtCursor(ins.insertText);
       }
-      this.setStatus((l) => l === 'en'
-        ? (ins.merged ? `Merged ${shown}` : `Inserted ${shown}`)
-        : (ins.merged ? `已合并引用 ${shown}` : `已插入 ${shown}`));
+      this.setStatus((l) => tr(l, ins.merged ? 'app.citeMerged' : 'app.citeInserted', { shown }));
       const outRes: PointToCiteResult & { merged?: boolean } = {
         reqId,
         status: 'inserted',
@@ -3056,7 +3057,7 @@ class TeXEditorApp {
     }
 
     if (!syncRes?.ok || !syncRes.line) {
-      return { reqId, status: 'empty', message: en ? 'No SyncTeX position here' : '此处无 SyncTeX 位置数据' };
+      return { reqId, status: 'empty', message: tr(en ? 'en' : 'zh', 'app.noSynctexPositionHere') };
     }
 
     const targetFile = syncRes.file || this.currentFilePath;
@@ -3076,7 +3077,7 @@ class TeXEditorApp {
     });
 
     if (candidates.length === 0) {
-      return { reqId, status: 'empty', message: en ? 'No \\label found here' : '此处未找到 \\label' };
+      return { reqId, status: 'empty', message: tr(en ? 'en' : 'zh', 'app.noFoundHere') };
     }
     if (candidates.length > 1 && (candidates[0].score - candidates[1].score) < 10) {
       return { reqId, status: 'ambiguous', candidates };
@@ -3298,11 +3299,9 @@ class TeXEditorApp {
       this.externalBannerEl.classList.add('visible');
     } else if (this.activeConflictBanner) {
       this.externalBannerMode = 'conflict-copy';
-      textEl.textContent = l === 'en'
-        ? `Sync conflict copy: ${this.activeConflictBanner.name}`
-        : `检测到同步冲突副本：${this.activeConflictBanner.name}`;
-      mergeBtn.textContent = l === 'en' ? 'Merge Conflict' : '合并冲突';
-      keepBtn.textContent = l === 'en' ? 'Ignore' : '忽略';
+      textEl.textContent = tr(l, 'app.syncConflictCopy', { name: this.activeConflictBanner.name });
+      mergeBtn.textContent = tr(l, 'app.mergeConflict');
+      keepBtn.textContent = tr(l, 'app.ignore');
       reloadBtn.style.display = 'none';
       this.externalBannerEl.classList.add('visible');
     } else {
@@ -3359,8 +3358,8 @@ class TeXEditorApp {
     this.pushPdfSyncMeta();
     this.syncActiveBufferMeta(false);
     this.showToast(idx >= 0
-      ? (this.lang === 'en' ? 'Removed custom sync folder mark' : '已取消当前目录的同步目录标记')
-      : (this.lang === 'en' ? 'Marked folder for private local build cache' : '已标记为同步目录，将启用本机私有缓存隔离'));
+      ? (tr(this.lang, 'app.removedCustomSyncFolder'))
+      : (tr(this.lang, 'app.markedFolderForPrivate')));
   }
 
   public pushPdfSyncMeta(): void {
@@ -3373,7 +3372,7 @@ class TeXEditorApp {
   public async publishCurrentPdf(force = false): Promise<boolean> {
     if (!bridge.isNative || !this.currentFilePath) { this.showToast(tr(this.lang, 'toastSaveBeforePaste')); return false; }
     if (this.isCompiling) {
-      this.showToast(this.lang === 'en' ? 'Compilation is in progress — wait before publishing' : '编译进行中，请稍候再发布');
+      this.showToast(tr(this.lang, 'app.compilationIsInProgress'));
       return false;
     }
     const snapBufId = this.activeBufferId, snapGen = this.docGeneration;
@@ -3387,24 +3386,24 @@ class TeXEditorApp {
       const en = this.lang === 'en';
       const warnings: string[] = [];
       const errCount = this.diagnostics.filter((d) => d.severity === 'error').length;
-      if (errCount > 0) warnings.push(en ? `${errCount} unresolved compile error(s)` : `存在 ${errCount} 处未解决编译报错`);
+      if (errCount > 0) warnings.push(tr(en ? 'en' : 'zh', 'app.unresolvedCompileErrorS', { errCount }));
       if (/There were undefined references|Citation .* undefined|LaTeX Warning: Reference .* undefined/i.test(this.fullCompileLog)) {
-        warnings.push(en ? 'Unresolved citations or cross-references ([?])' : '存在未解析的引用或文献编号 ([?])');
+        warnings.push(tr(en ? 'en' : 'zh', 'app.unresolvedCitationsOrCross'));
       }
-      if (this.dirtySinceCompile) warnings.push(en ? 'Source edited after the last compile' : '源码在上次编译后有新改动');
+      if (this.dirtySinceCompile) warnings.push(tr(en ? 'en' : 'zh', 'app.sourceEditedAfterThe'));
       if (warnings.length > 0) {
         const decision = await new Promise<'cancel' | 'recompile' | 'publish'>((resolve) => {
           let done = false;
           const finish = (v: 'cancel' | 'recompile' | 'publish') => { if (done) return; done = true; close(); resolve(v); };
           const { footer, close } = createModalShell({
-            title: en ? 'Pre-Publish Check' : '发布前检查',
+            title: tr(en ? 'en' : 'zh', 'app.prePublishCheck'),
             width: 440,
             onClose: () => { if (!done) { done = true; resolve('cancel'); } },
             bodyHtml: `<div style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--ink-primary)">${warnings.map((w) => `<div>· ${escHtml(w)}</div>`).join('')}</div>`,
             footerHtml: `
-              <button type="button" class="btn-subtle" id="pub-cancel">${en ? 'Cancel' : '取消'}</button>
-              <button type="button" class="btn-subtle" id="pub-recompile">${en ? 'Recompile First' : '先重新编译'}</button>
-              <button type="button" class="btn-save" id="pub-force">${en ? 'Publish Anyway' : '仍然发布'}</button>
+              <button type="button" class="btn-subtle" id="pub-cancel">${tr(en ? 'en' : 'zh', 'setCancel')}</button>
+              <button type="button" class="btn-subtle" id="pub-recompile">${tr(en ? 'en' : 'zh', 'app.recompileFirst')}</button>
+              <button type="button" class="btn-save" id="pub-force">${tr(en ? 'en' : 'zh', 'app.publishAnyway')}</button>
             `,
           });
           footer.querySelector('#pub-cancel')!.addEventListener('click', () => finish('cancel'));
@@ -3428,7 +3427,7 @@ class TeXEditorApp {
       isolateCache: snapIsSync,
     }).catch((e): PubRes => ({ ok: false, error: String(e) }));
     if (!r?.ok) {
-      this.showToast((r?.error || (this.lang === 'en' ? 'Failed publishing PDF' : '发布 PDF 失败')).replace(/\u3002+$/u, ''));
+      this.showToast((r?.error || (tr(this.lang, 'app.failedPublishingPdf'))).replace(/\u3002+$/u, ''));
       return false;
     }
     const origBuf = this.openBuffers.find((b) => b.id === snapBufId);
@@ -3457,7 +3456,7 @@ class TeXEditorApp {
     this.activeConflictBanner = list[0] || null;
     this.renderExternalBanner();
     if (!list.length && showEmptyToast) {
-      this.showToast(this.lang === 'en' ? 'No sync conflict copies found' : '当前目录未发现同步冲突副本');
+      this.showToast(tr(this.lang, 'app.noSyncConflictCopies'));
     }
     return list;
   }
@@ -3478,7 +3477,7 @@ class TeXEditorApp {
       onApplyMerged: (merged) => {
         if (targetPath !== this.currentFilePath) return;
         if (this.editor.getDocVersion() !== openVer) {
-          this.showToast(this.lang === 'en' ? 'Document changed while merging; reopen conflict merge' : '合并期间文档已变化，请重新打开冲突合并');
+          this.showToast(tr(this.lang, 'app.documentChangedWhileMerging'));
           return;
         }
         if (merged !== this.editor.getText()) this.editor.replaceRangeAtomic(0, this.editor.getText().length, merged);
@@ -3486,12 +3485,12 @@ class TeXEditorApp {
         this.renderExternalBanner();
         const en = this.lang === 'en';
         const { footer, close } = createModalShell({
-          title: en ? 'Archive Conflict Copy' : '处理冲突副本',
+          title: tr(en ? 'en' : 'zh', 'app.archiveConflictCopy'),
           width: 420,
           bodyHtml: `<div style="font-size:13px;color:var(--ink-primary)">${escHtml(entry.name)}</div>`,
           footerHtml: `
-            <button type="button" class="btn-subtle" data-close>${en ? 'Keep File' : '保留副本'}</button>
-            <button type="button" class="btn-save" id="conf-arch-btn">${en ? 'Archive & Remove' : '归档并移除'}</button>
+            <button type="button" class="btn-subtle" data-close>${tr(en ? 'en' : 'zh', 'app.keepFile')}</button>
+            <button type="button" class="btn-save" id="conf-arch-btn">${tr(en ? 'en' : 'zh', 'app.archiveRemove')}</button>
           `,
         });
         footer.querySelector('#conf-arch-btn')!.addEventListener('click', async () => {
@@ -3500,10 +3499,10 @@ class TeXEditorApp {
           }).catch(() => ({ ok: false, error: 'RPC error' }));
           close();
           if (ar?.ok) {
-            this.showToast(en ? 'Conflict copy archived to local backup and removed' : '冲突副本已归档至本机备份并移除');
+            this.showToast(tr(en ? 'en' : 'zh', 'app.conflictCopyArchivedTo'));
             void this.checkConflictCopiesForActiveDoc();
           } else {
-            this.showToast((ar?.error || (en ? 'Archive failed' : '归档失败')).replace(/\u3002+$/u, ''));
+            this.showToast((ar?.error || (tr(en ? 'en' : 'zh', 'app.archiveFailed'))).replace(/\u3002+$/u, ''));
           }
         });
       },
@@ -3518,14 +3517,14 @@ class TeXEditorApp {
       onSave: (next) => {
         this.settings.remoteCompileConfig = next;
         this.saveSettings({ remoteCompileConfig: next });
-        this.showToast(this.lang === 'en' ? 'Remote SSH settings saved' : '已保存 SSH 远程编译配置');
+        this.showToast(tr(this.lang, 'app.remoteSshSettingsSaved'));
       },
     });
   }
 
   public async compileViaRemoteSsh(openPdfAfter = true): Promise<CompileDoneEvent | null> {
     if (!this.isExtEnabled('remoteCompile')) {
-      this.showToast(this.lang === 'en' ? 'Enable Remote SSH Compilation in Settings → Extensions' : '请先在「设置 → 扩展」中启用 SSH 远程编译');
+      this.showToast(tr(this.lang, 'app.enableRemoteSshCompilation'));
       return null;
     }
     const cfg = this.settings.remoteCompileConfig;
@@ -3542,7 +3541,7 @@ class TeXEditorApp {
     this.activeCompileGen = saveRes.docGen; this.activeCompileBufId = this.activeBufferId; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
     this.setCompileUi(true); this.setCompilePhase('pass1'); this.diagQuickFix?.hide(); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none';
-    this.setStatus((l) => l === 'en' ? `Remote SSH (${cfg.host})…` : `远程编译 (${cfg.host})…`);
+    this.setStatus((l) => tr(l, 'app.remoteSsh', { host: cfg.host }));
     try {
       this.dismissPreview(true);
       const ev = await bridge.invoke<CompileDoneEvent>('tex.remoteCompile', {
@@ -3575,16 +3574,16 @@ class TeXEditorApp {
     if (stage === 'bib' || raw === 'bibtex' || raw === 'biber') {
       this.setCompilePhase('bib');
       const toolLabel = (raw === 'biber' || (ev.tool || '').toLowerCase() === 'biber') ? 'Biber' : 'BibTeX';
-      this.setStatus((l) => l === 'en' ? `Bibliography (${toolLabel})…` : `正在处理参考文献 (${toolLabel})…`);
+      this.setStatus((l) => tr(l, 'app.bibliography', { toolLabel }));
     } else if (stage === 'pass1' || raw === 'tex1') {
       this.setCompilePhase('pass1');
     } else if (stage === 'sync' || raw === 'sync') {
       this.setCompilePhase('sync');
-      this.setStatus((l) => l === 'en' ? 'Syncing PDF & SyncTeX…' : '正在同步 PDF 与 SyncTeX…');
+      this.setStatus((l) => tr(l, 'app.syncingPdfSynctex'));
     } else if (stage === 'pass2' || (raw.startsWith('tex') && raw !== 'tex1')) {
       this.setCompilePhase('pass2');
       const passNum = typeof ev.pass === 'number' && ev.pass > 1 ? String(ev.pass) : (raw.startsWith('tex') && raw.length > 3 ? raw.slice(3) : '2');
-      this.setStatus((l) => l === 'en' ? `Resolving references (pass ${passNum})…` : `正在同步引用 (第 ${passNum} 轮)…`);
+      this.setStatus((l) => tr(l, 'app.resolvingReferencesPass', { passNum }));
     }
   }
 
@@ -3665,7 +3664,7 @@ class TeXEditorApp {
       if (sendBtn && !sendBtn.disabled) {
         sendBtn.click();
       } else {
-        this.showToast(this.lang === 'en' ? 'Fix prompt ready in AI Assistant' : '已将错误修复提示填入 AI 助手');
+        this.showToast(tr(this.lang, 'app.fixPromptReadyIn'));
       }
     } finally {
       this.pendingAgentSelectionOverride = null;
@@ -3684,7 +3683,7 @@ class TeXEditorApp {
 
   async compileCurrentFile(openPdfAfter = true): Promise<CompileDoneEvent | null> {
     if (this.isCompiling) return null;
-    if (this.externalBannerEl.classList.contains('visible')) { this.showToast(this.lang === 'en' ? 'Resolve external file changes before typesetting' : '请先处理顶部提示的外部文件改动后再编译'); return null; }
+    if (this.externalBannerEl.classList.contains('visible')) { this.showToast(tr(this.lang, 'app.resolveExternalFileChanges')); return null; }
     this.isCompiling = true;
     const saveRes = (this.currentFilePath && !this.editor.isDirty() && this.lastKnownSha256)
       ? { ok: true, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }
@@ -3795,7 +3794,7 @@ class TeXEditorApp {
         void this.syncEmbeddedPdfForCurrentDoc();
       }
       if (this.isDropboxDoc && this.dropboxWriteBack && !ev.wroteBack) {
-        this.showToast(this.lang === 'en' ? 'Typeset succeeded, but write-back to sync folder failed (file locked)' : '编译完成，但写回同步目录失败（文件可能被占用）');
+        this.showToast(tr(this.lang, 'app.typesetSucceededButWrite'));
       }
       if (this.beamerCtrl?.isActive()) this.beamerCtrl.loadVerifiedPdf(ev.pdfPath).catch(() => {});
       if (this.pinnedRef?.isOpen()) {
@@ -3868,7 +3867,7 @@ class TeXEditorApp {
         const reply = await bridge.invoke<{delivered:number}>('display.forward', {path:snapPdf, page:res.page,
           x:res.x ?? 72, y:res.y ?? 72, w:res.w ?? 180, h:res.h ?? 14}).catch(() => null);
         if (reply?.delivered) return true;
-        if (!opts?.silent) this.showToast(this.lang === 'en' ? 'Open PDF Screen on the computer' : '请在电脑上打开 PDF Screen 链接');
+        if (!opts?.silent) this.showToast(tr(this.lang, 'app.openPdfScreenOn'));
         return false;
       }
       await this.openSeparatePdfWindow(true);
@@ -4062,8 +4061,8 @@ class TeXEditorApp {
         [tr(l, 'menuSave'), 'Ctrl+S', () => void this.saveCurrentFile()], [tr(l, 'menuSaveAs'), 'Ctrl+Shift+S', () => void this.saveFileAs()],
         [tr(l, 'menuCloseTab'), 'Ctrl+W', () => void this.closeBuffer()], null,
         [tr(l, 'menuProjectFiles'), '', () => void this.openProjectFiles()],
-        [l === 'en' ? 'Review & Collaboration…' : '审阅与协作…', 'Ctrl+Shift+R', () => void this.openCollabDrawer('comments')],
-        ...(!IS_IPADOS ? [[l === 'en' ? 'AI Assistant…' : 'AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist')],
+        [tr(l, 'app.reviewCollaboration'), 'Ctrl+Shift+R', () => void this.openCollabDrawer('comments')],
+        ...(!IS_IPADOS ? [[tr(l, 'app.aiAssistant'), 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist')],
         [tr(l, 'menuGit'), '', () => void this.openGitModal()]] as Spec[] : []), [tr(l, 'menuLatexDiff'), '', () => void this.openLatexDiff()],
         ...(this.lastExternalSyncSnapshot ? [[tr(l, 'menuReviewLastSync'), '', () => void this.openLastExternalSyncReview()] as Spec] : []),
       ]),
@@ -4088,7 +4087,7 @@ class TeXEditorApp {
       mkSub(tr(l, 'menuView'), [
         [tr(l, 'menuLayoutDual'), '', () => void this.setWindowLayoutMode('dual', true), (this.settings.windowLayoutMode || 'dual') === 'dual'],
         [tr(l, 'menuLayoutSingle'), '', () => void this.setWindowLayoutMode('single', true), this.settings.windowLayoutMode === 'single'], null,
-        ...(supportsIpadSharing ? [[l === 'en' ? 'iOS Remote…' : 'iOS 联动…', ipadShortcut, () => void this.openIpadRemote()] as Spec] : []),
+        ...(supportsIpadSharing ? [[tr(l, 'app.iosRemote'), ipadShortcut, () => void this.openIpadRemote()] as Spec] : []),
         [tr(l, 'menuFocusMode'), 'F11', () => this.setFocusMode(!this.focusMode), this.focusMode],
         [tr(l, 'menuBeamerMode'), 'Ctrl+Alt+B', () => void this.toggleBeamerMode(), Boolean(this.beamerCtrl?.isActive())],
         [tr(l, 'menuSidebar'), 'Ctrl+Shift+O', () => this.toggleSidebar(), this.isSidebarEffectivelyVisible()],
@@ -4138,8 +4137,8 @@ class TeXEditorApp {
       catch { document.execCommand('paste'); }
     });
     this.contextMenuPopover.append(this.mkSep());
-    add(l === 'en' ? 'Add Comment' : '添加批注', 'Ctrl+Alt+M', () => void this.openCollabDrawer('comments', true));
-    if (!IS_IPADOS) add(l === 'en' ? 'Ask AI…' : '发送至 AI 助手…', 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist'));
+    add(tr(l, 'app.addComment'), 'Ctrl+Alt+M', () => void this.openCollabDrawer('comments', true));
+    if (!IS_IPADOS) add(tr(l, 'app.askAi'), 'Ctrl+Shift+A', () => void this.openAgentDrawer('assist'));
     this.contextMenuPopover.append(this.mkSep());
     add(tr(l, 'menuGotoDef'), 'F12', () => void this.gotoDefinitionAtCursor());
     add(tr(l, 'menuFormatDoc'), 'Shift+Alt+F', () => void this.formatCurrentDocument());
@@ -4171,17 +4170,17 @@ class TeXEditorApp {
       c('nexttab', tr(l, 'menuNextTab'), 'tab buffer next switch 标签 缓冲', () => this.cycleBuffer(1), 'Ctrl+Tab'),
       c('closetab', tr(l, 'menuCloseTab'), 'close tab buffer 关闭 标签', () => void this.closeBuffer(), 'Ctrl+W'),
       c('pdf', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuToggleSplitPdf') : tr(l, 'menuOpenPdf'), 'pdf preview split 预览 分栏', () => void this.handlePdfButtonClick(), 'Ctrl+Shift+P'),
-      ...(supportsIpadSharing ? [c('ipad-remote', l === 'en' ? 'iOS Remote' : 'iOS 联动', 'ios ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), ipadShortcut)] : []),
+      ...(supportsIpadSharing ? [c('ipad-remote', tr(l, 'app.iosRemote2'), 'ios ipad remote pair stop 配对 启动 停止 联动', () => void this.openIpadRemote(), ipadShortcut)] : []),
       c('layout-toggle', this.settings.windowLayoutMode === 'single' ? tr(l, 'menuSwitchDual') : tr(l, 'menuSwitchSingle'), 'window layout dual single split 双窗 单窗 分栏 布局', () => void this.setWindowLayoutMode(this.settings.windowLayoutMode === 'single' ? 'dual' : 'single', true)),
       ...(this.settings.windowLayoutMode === 'single' ? [] : [c('side', tr(l, 'menuSideBySide'), 'side by side tile 并排', () => { this.layoutActionSeq++; bridge.invoke('window.sideBySide').catch(() => {}); })]),
       c('synctex', tr(l, 'menuForwardSync'), 'sync forward pdf 跳转', () => void this.triggerForwardSync(), "Ctrl+'"),
-      c('point-to-cite', l === 'en' ? 'Point to Cite from PDF' : 'PDF 指向引用', 'point cite ref eqref cref pdf 指向 引用 公式 定理', () => void this.togglePointToCiteFromEditor(), 'Ctrl+Alt+R'),
+      c('point-to-cite', tr(l, 'app.pointToCiteFrom'), 'point cite ref eqref cref pdf 指向 引用 公式 定理', () => void this.togglePointToCiteFromEditor(), 'Ctrl+Alt+R'),
       c('focus', tr(l, 'menuFocusMode'), 'focus zen 专注', () => this.setFocusMode(!this.focusMode), 'F11'),
       c('preflight', tr(l, 'menuPreflight'), 'preflight check lint 体检 检查', () => void this.openPreflightCheck(), 'Ctrl+Shift+L'),
       c('latexdiff', tr(l, 'menuLatexDiff'), 'latexdiff diff revision 修订 对比', () => void this.openLatexDiff()),
       c('sync-publish', tr(l, 'engDropboxPublishNow'), 'dropbox sync publish pdf 发布 同步目录', () => void this.publishCurrentPdf(), 'Ctrl+Shift+T'),
-      c('sync-toggle-mode', l === 'en' ? 'Toggle Sync Folder Local Preview / Auto Write-Back' : '切换同步目录本机预览 / 自动写回', 'dropbox sync writeback cache 同步 缓存 写回', () => {
-        if (!this.isDropboxDoc) { this.showToast(l === 'en' ? 'Current folder is not marked as a sync folder' : '当前目录未处于同步目录模式'); return; }
+      c('sync-toggle-mode', tr(l, 'app.toggleSyncFolderLocal'), 'dropbox sync writeback cache 同步 缓存 写回', () => {
+        if (!this.isDropboxDoc) { this.showToast(tr(l, 'app.currentFolderIsNot')); return; }
         this.dropboxWriteBack = !this.dropboxWriteBack;
         this.saveSyncPolicyForCurrentDir({ mode: this.dropboxWriteBack ? 'auto-writeback' : 'local-only' });
         this.setCompileUi(this.isCompiling);
@@ -4190,11 +4189,11 @@ class TeXEditorApp {
         this.showToast(tr(l, this.dropboxWriteBack ? 'engDropboxWriteBack' : 'engDropboxCache'));
       }),
       c('sync-diff-last', tr(l, 'engDropboxDiffLast'), 'dropbox publish diff snapshot 上次发布 修订', () => void this.openLatexDiff('published')),
-      c('sync-toggle-custom', l === 'en' ? 'Toggle Sync Folder Isolation for Current Directory' : '标记 / 取消当前目录为同步目录', 'dropbox custom sync isolate 标记 同步目录', () => void this.toggleCustomSyncDir()),
-      c('sync-check-conflicts', l === 'en' ? 'Check Sync Conflict Copies' : '检查同步冲突副本', 'dropbox conflict copy merge 冲突 副本 合并', () => void this.checkConflictCopiesForActiveDoc(true)),
+      c('sync-toggle-custom', tr(l, 'app.toggleSyncFolderIsolation'), 'dropbox custom sync isolate 标记 同步目录', () => void this.toggleCustomSyncDir()),
+      c('sync-check-conflicts', tr(l, 'app.checkSyncConflictCopies'), 'dropbox conflict copy merge 冲突 副本 合并', () => void this.checkConflictCopiesForActiveDoc(true)),
       ...(this.isExtEnabled('remoteCompile') ? [
         c('ext-remote-run', tr(l, 'engRemoteCompile'), 'ssh remote compile server 远程 云端 编译', () => void this.compileViaRemoteSsh()),
-        c('ext-remote-cfg', l === 'en' ? 'Configure Remote SSH Compilation…' : '配置 SSH 远程编译…', 'ssh remote server config 远程 配置', () => void this.openRemoteCompileConfig()),
+        c('ext-remote-cfg', tr(l, 'app.configureRemoteSshCompilation'), 'ssh remote server config 远程 配置', () => void this.openRemoteCompileConfig()),
       ] : []),
       c('cleanrebuild', tr(l, 'menuCleanRebuild'), 'clean cache rebuild 清理 缓存', () => void this.cleanCacheAndRebuild()),
       c('format', tr(l, 'menuFormatDoc'), 'format indent latexindent 格式化 缩进', () => void this.formatCurrentDocument(), 'Shift+Alt+F'),
@@ -4214,30 +4213,30 @@ class TeXEditorApp {
       c('bib', tr(l, 'menuBib'), 'bib cite doi zotero 文献', () => void this.openBibliography()),
       c('proj', tr(l, 'menuProjectFiles'), 'project rename search 项目', () => void this.openProjectFiles()),
       c('tpl', tr(l, 'menuFromTemplate'), 'template 模板', () => void this.openTemplates()),
-      c('collab', l === 'en' ? 'Review & Collaboration' : '审阅与协作', 'review comment track changes 协作 审阅', () => void this.openCollabDrawer('comments'), 'Ctrl+Shift+R'),
-      c('comment-add', l === 'en' ? 'Add Comment' : '添加批注', 'comment note 批注', () => void this.openCollabDrawer('comments', true), 'Ctrl+Alt+M'),
+      c('collab', tr(l, 'app.reviewCollaboration2'), 'review comment track changes 协作 审阅', () => void this.openCollabDrawer('comments'), 'Ctrl+Shift+R'),
+      c('comment-add', tr(l, 'app.addComment'), 'comment note 批注', () => void this.openCollabDrawer('comments', true), 'Ctrl+Alt+M'),
       ...(this.hasPendingReviewHunks() ? [
         c('review-next', tr(l, 'cmdNextReviewHunk'), 'review hunk next diff 下一处 修订', () => void this.navigateReviewHunk(1), 'Alt+]'),
         c('review-prev', tr(l, 'cmdPrevReviewHunk'), 'review hunk prev diff 上一处 修订', () => void this.navigateReviewHunk(-1), 'Alt+['),
         c('review-accept', tr(l, 'cmdAcceptReviewHunk'), 'review hunk accept diff 接受 修订', () => void this.resolveActiveReviewHunk('accept'), 'Alt+Y'),
         c('review-reject', tr(l, 'cmdRejectReviewHunk'), 'review hunk reject diff 拒绝 修订', () => void this.resolveActiveReviewHunk('reject'), 'Alt+N'),
       ] : []),
-      ...(!IS_IPADOS ? [c('agent', l === 'en' ? 'AI Assistant' : 'AI 助手', 'ai agent codex claude gemini openai 助手', () => void this.openAgentDrawer('assist'), 'Ctrl+Shift+A'),
-      c('agent-login', l === 'en' ? 'AI Models & Sign In' : 'AI 模型与登录', 'login auth api key 登录 模型', () => void this.openAgentDrawer('accounts')),
+      ...(!IS_IPADOS ? [c('agent', tr(l, 'agent.aiAssistant'), 'ai agent codex claude gemini openai 助手', () => void this.openAgentDrawer('assist'), 'Ctrl+Shift+A'),
+      c('agent-login', tr(l, 'app.aiModelsSignIn'), 'login auth api key 登录 模型', () => void this.openAgentDrawer('accounts')),
       c('git', tr(l, 'menuGit'), 'git commit branch merge 版本', () => void this.openGitModal())] : []),
       c('snips', tr(l, 'menuSnippets'), 'snippets 片段', () => void this.openSnippetManager()),
       c('env', tr(l, 'menuEnvDiag'), 'environment diagnose 环境 诊断', () => void this.openEnvDiagnostics()),
-      c('ext-settings', l === 'en' ? 'Extensions & Optional Features' : '扩展与可选功能…', 'extension plugin optional dark theme 扩展 可选 暗色', () => void this.openSettings('extensions')),
-      ...(this.isExtEnabled('appearanceThemes') ? [c('ext-themes', l === 'en' ? 'Appearance Themes & Custom CSS…' : '外观主题与自定义 CSS…', 'theme dark palette css nord sepia slate 暗色 主题 色板 自定义', () => void this.openAppearanceThemes())] : []),
-      ...(this.isExtEnabled('snippetPacks') ? [c('ext-snip-packs', l === 'en' ? 'Snippet Packs (Global & Project)…' : '管理代码片段包…', 'snippet pack import project json 片段 片段包 导入', () => void this.openSnippetPacks())] : []),
-      ...(this.isExtEnabled('wordCount') ? [c('ext-wc', l === 'en' ? 'Word & Character Count' : '字数与篇幅统计', 'word count stats 字数 词数 统计', () => void this.openWordCountModal())] : []),
-      ...(this.isExtEnabled('patchImport') ? [c('ext-patch', l === 'en' ? 'Import Unified Diff (.patch)' : '导入外部补丁 (.patch)', 'patch diff import review 补丁 导入 审阅', () => void this.openPatchImport())] : []),
-      ...(this.isExtEnabled('labelRefactor') ? [c('ext-label', l === 'en' ? 'Rename Label Across Project' : '跨文件重命名标签', 'label ref cref rename refactor 标签 重命名', () => void this.openLabelRefactor(), 'F2')] : []),
-      ...(this.isExtEnabled('projectProfiles') ? [c('ext-prof', l === 'en' ? 'Project Profiles (.texline.json)' : '项目配置档 (.texline.json)', 'profile root recipe 项目 配置', () => void this.openProjectProfiles())] : []),
-      ...(this.isExtEnabled('submissionBundle') ? [c('ext-sub', l === 'en' ? 'Submission Clean Bundler' : '投稿干净打包与依赖检查', 'submission arxiv bundle package 投稿 打包', () => void this.openSubmissionBundle())] : []),
+      c('ext-settings', tr(l, 'app.extensionsOptionalFeatures'), 'extension plugin optional dark theme 扩展 可选 暗色', () => void this.openSettings('extensions')),
+      ...(this.isExtEnabled('appearanceThemes') ? [c('ext-themes', tr(l, 'app.appearanceThemesCustomCss'), 'theme dark palette css nord sepia slate 暗色 主题 色板 自定义', () => void this.openAppearanceThemes())] : []),
+      ...(this.isExtEnabled('snippetPacks') ? [c('ext-snip-packs', tr(l, 'app.snippetPacksGlobalProject'), 'snippet pack import project json 片段 片段包 导入', () => void this.openSnippetPacks())] : []),
+      ...(this.isExtEnabled('wordCount') ? [c('ext-wc', tr(l, 'wordCount.wordCharacterCount'), 'word count stats 字数 词数 统计', () => void this.openWordCountModal())] : []),
+      ...(this.isExtEnabled('patchImport') ? [c('ext-patch', tr(l, 'app.importUnifiedDiffPatch'), 'patch diff import review 补丁 导入 审阅', () => void this.openPatchImport())] : []),
+      ...(this.isExtEnabled('labelRefactor') ? [c('ext-label', tr(l, 'labelRef.renameLabelAcrossProject'), 'label ref cref rename refactor 标签 重命名', () => void this.openLabelRefactor(), 'F2')] : []),
+      ...(this.isExtEnabled('projectProfiles') ? [c('ext-prof', tr(l, 'profile.projectProfilesTexlineJson'), 'profile root recipe 项目 配置', () => void this.openProjectProfiles())] : []),
+      ...(this.isExtEnabled('submissionBundle') ? [c('ext-sub', tr(l, 'app.submissionCleanBundler'), 'submission arxiv bundle package 投稿 打包', () => void this.openSubmissionBundle())] : []),
       ...(this.isExtEnabled('customCommands') ? [
-        c('ext-cmd-mgr', l === 'en' ? 'Manage Custom Commands…' : '管理自定义命令…', 'custom command script filter 自定义 命令', () => void this.openCustomCommands()),
-        ...(this.settings.customCommands || []).map((cmd) => c(`ext-cmd-${cmd.id}`, `${l === 'en' ? 'Run' : '运行'}: ${cmd.name}`, `custom command ${cmd.name} ${cmd.executable}`, () => void this.runCustomCommand(cmd))),
+        c('ext-cmd-mgr', tr(l, 'app.manageCustomCommands'), 'custom command script filter 自定义 命令', () => void this.openCustomCommands()),
+        ...(this.settings.customCommands || []).map((cmd) => c(`ext-cmd-${cmd.id}`, `${tr(l, 'customCmd.run')}: ${cmd.name}`, `custom command ${cmd.name} ${cmd.executable}`, () => void this.runCustomCommand(cmd))),
       ] : []),
       c('outline', tr(l, 'menuSidebar'), 'outline toc sidebar 大纲', () => this.toggleSidebar(), 'Ctrl+Shift+O'),
       c('find', tr(l, 'menuFindReplace'), 'find replace 查找 替换', () => void this.openFindBar(false), 'Ctrl+F'),
@@ -4250,7 +4249,7 @@ class TeXEditorApp {
 
   private getFileSwitchItems(): CommandItem[] {
     const seen = new Set<string>(), items: CommandItem[] = [];
-    const curL = this.lang === 'en' ? 'Current' : '当前', openL = tr(this.lang, 'tabOpenBadge');
+    const curL = tr(this.lang, 'app.current'), openL = tr(this.lang, 'tabOpenBadge');
     for (const b of this.openBuffers) {
       const { base } = this.getBufferDisplayName(b); seen.add(b.filePath ? b.filePath.toLowerCase() : `buf:${b.id}`);
       items.push({ id: `open:${b.id}`, label: `${base}${this.isBufferDirty(b) ? ' *' : ''}`, detail: b.id === this.activeBufferId ? curL : openL, keywords: `${base} ${b.filePath}`, run: () => void this.switchToBuffer(b.id) });
@@ -4379,7 +4378,7 @@ class TeXEditorApp {
         this.settings.completionMode = 'manual';
         this.editor.setCompletionMode('manual');
         this.saveSettings({ completionMode: 'manual' });
-        this.showToast(this.lang === 'en' ? 'Switched completion to Manual (Alt+/)' : '已切换为手动补全 (Alt+/)');
+        this.showToast(tr(this.lang, 'app.switchedCompletionToManual'));
       },
       onChanged: () => { void this.syncSnippetPacksForActiveDoc(); },
       onToast: (m) => this.showToast(m),
@@ -4408,12 +4407,12 @@ class TeXEditorApp {
       },
       onRoutePatches: async (patches, expectedVersion) => {
         if (this.activeBufferId !== origBufId || this.docGeneration !== origGen || this.editor.getDocVersion() !== expectedVersion) {
-          this.showToast(this.lang === 'en' ? 'Document changed during patch preview; re-check diff' : '预览期间文档已变动，请重新校验补丁');
+          this.showToast(tr(this.lang, 'app.documentChangedDuringPatch'));
           return false;
         }
-        const res = await (await this.ensureCollabDrawer()).addBatchSuggestions(patches, 'agent', { id: 'patch-import', display: this.lang === 'en' ? 'Patch' : '外部补丁' });
+        const res = await (await this.ensureCollabDrawer()).addBatchSuggestions(patches, 'agent', { id: 'patch-import', display: tr(this.lang, 'app.patch') });
         if (!res.ok) return false;
-        this.showToast(this.lang === 'en' ? `Imported ${res.count} patch hunk(s) into Review` : `已将 ${res.count} 处补丁转为行内修订`);
+        this.showToast(tr(this.lang, 'app.importedPatchHunkS', { count: res.count }));
         await this.openCollabDrawer('changes');
         return true;
       },
@@ -4462,7 +4461,7 @@ class TeXEditorApp {
       },
       applyRename: async (oldKey, newKey, scan) => {
         if (this.activeBufferId !== origBufId || this.docGeneration !== origGen || this.editor.getDocVersion() !== scan.activeDocVersion) {
-          return { ok: false, updatedFiles: 0, error: this.lang === 'en' ? 'Active document changed since scan; rescan first' : '当前文档在扫描后已修改，请重新扫描' };
+          return { ok: false, updatedFiles: 0, error: tr(this.lang, 'app.activeDocumentChangedSince') };
         }
         const byFile = new Map<string, typeof scan.hits>();
         for (const h of scan.hits) {
@@ -4478,7 +4477,7 @@ class TeXEditorApp {
           if (bgBuf && this.isBufferDirty(bgBuf)) {
             return {
               ok: false, updatedFiles: 0,
-              error: this.lang === 'en' ? `Save unsaved tab ${fHits[0].relPath} before cross-file rename` : `请先保存已打开的未保存标签页 ${fHits[0].relPath}`,
+              error: tr(this.lang, 'app.saveUnsavedTabBefore', { relPath: fHits[0].relPath }),
             };
           }
           const scanSha = scan.fileHashes.get(k) || '';
@@ -4486,14 +4485,14 @@ class TeXEditorApp {
           if (!rd?.content || (scanSha && rd.sha256 && rd.sha256 !== scanSha)) {
             return {
               ok: false, updatedFiles: 0,
-              error: this.lang === 'en' ? `${fHits[0].relPath} changed on disk; rescan first` : `${fHits[0].relPath} 已在磁盘变动，请重新扫描`,
+              error: tr(this.lang, 'app.changedOnDiskRescan', { relPath: fHits[0].relPath }),
             };
           }
           const next = applyOccurrencesToText(rd.content, fHits, newKey, oldKey);
           if (next === null) {
             return {
               ok: false, updatedFiles: 0,
-              error: this.lang === 'en' ? `${fHits[0].relPath} offsets no longer match; rescan first` : `${fHits[0].relPath} 匹配位置已变化，请重新扫描`,
+              error: tr(this.lang, 'app.offsetsNoLongerMatch', { relPath: fHits[0].relPath }),
             };
           }
           if (next !== rd.content) {
@@ -4506,7 +4505,7 @@ class TeXEditorApp {
             path: job.filePath, content: job.nextContent, expectedSha256: job.expectedSha, preserveBom: job.preserveBom,
           }).catch(() => null);
           if (!wr?.ok) {
-            return { ok: false, updatedFiles: updated, error: this.lang === 'en' ? `Write conflict on ${job.relPath}` : `${job.relPath} 写入冲突` };
+            return { ok: false, updatedFiles: updated, error: tr(this.lang, 'app.writeConflictOn', { relPath: job.relPath }) };
           }
           const bgBuf = this.openBuffers.find((b) => b.filePath?.toLowerCase() === job.key);
           if (bgBuf && !this.isBufferDirty(bgBuf)) {
@@ -4524,14 +4523,14 @@ class TeXEditorApp {
         }
         this.clearExternalCaches();
         void this.refreshArticleAndSymbols();
-        this.showToast(this.lang === 'en' ? `Renamed label in ${updated} file(s)` : `已在 ${updated} 个文件中完成标签重命名`);
+        this.showToast(tr(this.lang, 'app.renamedLabelInFile', { updated }));
         return { ok: true, updatedFiles: updated };
       },
     });
   }
 
   public async openProjectProfiles(): Promise<void> {
-    if (!this.currentFilePath) { this.showToast(this.lang === 'en' ? 'Save file first' : '请先保存文件'); return; }
+    if (!this.currentFilePath) { this.showToast(tr(this.lang, 'app.saveFileFirst')); return; }
     const { openProjectProfilesModal, resolveProfileRootPath } = await import('./features/extensions/projectProfiles');
     const docDir = this.getDocDir();
     const curProf = this.projectProfilesByDir.get(docDir.toLowerCase()) ?? null;
@@ -4543,7 +4542,7 @@ class TeXEditorApp {
       activeProfileName: curProf?.name || '',
       onActivateProfile: (prof) => {
         this.projectProfilesByDir.set(docDir.toLowerCase(), { name: prof.name, rootPath: resolveProfileRootPath(docDir, prof.root), engine: prof.engine });
-        this.showToast(this.lang === 'en' ? `Active profile: ${prof.name}` : `已切换项目配置档：${prof.name}`);
+        this.showToast(tr(this.lang, 'app.activeProfile', { name: prof.name }));
       },
     });
   }
@@ -4556,7 +4555,7 @@ class TeXEditorApp {
       onSave: (next) => {
         this.settings.customCommands = next;
         this.saveSettings({ customCommands: next });
-        this.showToast(this.lang === 'en' ? 'Saved custom commands' : '已保存自定义命令');
+        this.showToast(tr(this.lang, 'app.savedCustomCommands'));
       },
       onRunNow: (spec) => this.runCustomCommand(spec),
     });
@@ -4564,7 +4563,7 @@ class TeXEditorApp {
 
   public async runCustomCommand(spec: CustomCommandSpec): Promise<boolean> {
     if (!this.isExtEnabled('customCommands')) {
-      this.showToast(this.lang === 'en' ? 'Custom commands extension is disabled' : '自定义外部命令扩展未启用');
+      this.showToast(tr(this.lang, 'app.customCommandsExtensionIs'));
       return false;
     }
     const origBufId = this.activeBufferId, origGen = this.docGeneration, origVer = this.editor.getDocVersion();
@@ -4575,13 +4574,13 @@ class TeXEditorApp {
     const { runCustomCommandSpec } = await import('./features/extensions/customCommandsModal');
     const guardSameDoc = (checkSelection: boolean): boolean => {
       if (this.activeBufferId !== origBufId || this.docGeneration !== origGen || this.editor.getDocVersion() !== origVer) {
-        this.showToast(this.lang === 'en' ? 'Document changed while command ran; replacement skipped' : '命令运行期间文档已变化，已跳过写回');
+        this.showToast(tr(this.lang, 'app.documentChangedWhileCommand'));
         return false;
       }
       if (checkSelection) {
         const curSel = this.editor.view.state.selection.main;
         if (curSel.from !== selFrom || curSel.to !== selTo) {
-          this.showToast(this.lang === 'en' ? 'Selection changed while command ran; replacement skipped' : '命令运行期间选区已移动，已跳过写回');
+          this.showToast(tr(this.lang, 'app.selectionChangedWhileCommand'));
           return false;
         }
       }
@@ -4600,7 +4599,7 @@ class TeXEditorApp {
   }
 
   public async openSubmissionBundle(): Promise<void> {
-    if (!this.currentFilePath) { this.showToast(this.lang === 'en' ? 'Save file first' : '请先保存文件'); return; }
+    if (!this.currentFilePath) { this.showToast(tr(this.lang, 'app.saveFileFirst')); return; }
     const { openSubmissionBundleModal } = await import('./features/extensions/submissionBundle');
     const extraCacheDir = this.localBuiltPdfPath ? this.localBuiltPdfPath.replace(/[\\/][^\\/]+$/, '') : '';
     openSubmissionBundleModal({
@@ -4896,14 +4895,14 @@ class TeXEditorApp {
       }
       if (snapGen !== this.docGeneration) return false;
       if (!copied.length) {
-        this.showToast(this.lang === 'en' ? 'Failed to copy dropped image' : '复制拖入图片失败');
+        this.showToast(tr(this.lang, 'app.failedToCopyDropped'));
         return false;
       }
       this.insertFiguresSnippet(copied, atPos);
       this.showToast(
         copied.length === 1
           ? tr(this.lang, 'toastImgInserted', { path: copied[0] })
-          : (this.lang === 'en' ? `Inserted ${copied.length} figures into figures/` : `已复制 ${copied.length} 张图片至 figures/`),
+          : (tr(this.lang, 'app.insertedFiguresIntoFigures', { count: copied.length })),
       );
       return true;
     }
@@ -4984,14 +4983,14 @@ class TeXEditorApp {
 
     if (snapGen !== this.docGeneration) return false;
     if (!copied.length) {
-      this.showToast(this.lang === 'en' ? 'Failed to copy dropped image' : '复制拖入图片失败');
+      this.showToast(tr(this.lang, 'app.failedToCopyDropped'));
       return false;
     }
     this.insertFiguresSnippet(copied, atPos);
     this.showToast(
       copied.length === 1
         ? tr(this.lang, 'toastImgInserted', { path: copied[0] })
-        : (this.lang === 'en' ? `Inserted ${copied.length} figures into figures/` : `已复制 ${copied.length} 张图片至 figures/`),
+        : (tr(this.lang, 'app.insertedFiguresIntoFigures', { count: copied.length })),
     );
     return true;
   }
@@ -5009,8 +5008,8 @@ class TeXEditorApp {
         const rel = norm.slice(docDir.length + 1).replace(/\\/g, '/').replace(/\.tex$/i, '');
         this.contextMenuPopover.innerHTML = '';
         this.contextMenuPopover.append(
-          this.mkMenuBtn(this.lang === 'en' ? `Insert \\input{${rel}}` : `插入 \\input{${rel}}`, '', () => { const s = this.editor.view.state.selection.main; this.editor.replaceRangeAtomic(s.from, s.to, `\\input{${rel}}\n`); }),
-          this.mkMenuBtn(this.lang === 'en' ? 'Open Document' : '打开该文档', '', () => void this.openFileByPath(droppedPath)),
+          this.mkMenuBtn(tr(this.lang, 'app.insert', { rel }), '', () => { const s = this.editor.view.state.selection.main; this.editor.replaceRangeAtomic(s.from, s.to, `\\input{${rel}}\n`); }),
+          this.mkMenuBtn(tr(this.lang, 'app.openDocument'), '', () => void this.openFileByPath(droppedPath)),
         );
         this.placePopover(this.contextMenuPopover, document.getElementById('btn-file-tree')!, false); return;
       }
@@ -5092,7 +5091,7 @@ class TeXEditorApp {
       ? await bridge.invoke<{ exists?: boolean; snapshotPath?: string; publishedAt?: number }>('tex.getLastPublishedSnapshot', { rootTexPath: targetTex, isolateCache: this.isDropboxDoc }).catch(() => null)
       : null;
     if (initialMode === 'published' && (!snap?.exists || !snap.snapshotPath)) {
-      this.showToast(this.lang === 'en' ? 'No published snapshot yet — publish PDF once first' : '尚无上次发布快照，请先发布一次 PDF');
+      this.showToast(tr(this.lang, 'app.noPublishedSnapshotYet'));
       return;
     }
     const { openLatexDiffModal } = await import('./features/collaboration/latexdiffModal');
@@ -5106,8 +5105,8 @@ class TeXEditorApp {
       onPublishDiffPdf: async (diffPdfPath) => {
         const dst = `${docDir}\\${stem}_diff.pdf`;
         const cp = await bridge.invoke<{ ok?: boolean; error?: string }>('file.exportCopy', { srcPath: diffPdfPath, dstPath: dst, overwrite: true }).catch(() => ({ ok: false, error: 'RPC error' }));
-        if (!cp?.ok) { this.showToast((cp?.error || (this.lang === 'en' ? 'Publish failed' : '发布失败')).replace(/\u3002+$/u, '')); return false; }
-        this.showToast(this.lang === 'en' ? `Published ${stem}_diff.pdf` : `已发布修订稿 ${stem}_diff.pdf 到同步目录`);
+        if (!cp?.ok) { this.showToast((cp?.error || (tr(this.lang, 'app.publishFailed'))).replace(/\u3002+$/u, '')); return false; }
+        this.showToast(tr(this.lang, 'app.publishedDiffPdf', { stem }));
         return true;
       },
       onOpenRevisionPdf: (pdfPath, title) => {
@@ -5254,7 +5253,7 @@ class TeXEditorApp {
         && (ex ? (origVer === this.editor.getDocVersion() || (ex.raw !== undefined && liveText.slice(ex.from, ex.to) === ex.raw)) : true);
       if (!sameTarget) {
         navigator.clipboard?.writeText(l).catch(() => {});
-        this.showToast(this.lang === 'en' ? 'Active document changed — generated LaTeX copied to clipboard' : '原文档已切换或变动，生成的 LaTeX 已复制至剪贴板');
+        this.showToast(tr(this.lang, 'app.activeDocumentChangedGenerated'));
         return;
       }
       this.editor.replaceRangeAtomic(ex ? ex.from : s.from, ex ? ex.to : s.to, l);
@@ -5277,7 +5276,7 @@ class TeXEditorApp {
   }
   public async openTemplates(): Promise<void> { (await import('./features/collaboration/templatesModal')).openTemplatesModal((p) => void this.openFileByPath(p)); }
   public async openGitModal(): Promise<void> {
-    if (IS_IPADOS) return this.showToast(this.lang === 'en' ? 'Git is unavailable remotely' : '远程工作区不支持 Git');
+    if (IS_IPADOS) return this.showToast(tr(this.lang, 'app.gitIsUnavailableRemotely'));
     (await import('./features/collaboration/gitModal')).openGitCollaborationModal({ workDir: this.getDocDir(), hasUnsavedEdits: () => this.editor.isDirty(), onAfterCheckoutOrMerge: () => { if (this.currentFilePath) void this.openFileByPath(this.currentFilePath, { forceReload: true }); } });
   }
   public async openEnvDiagnostics(): Promise<void> { (await import('./features/collaboration/envDiagModal')).openEnvDiagnosticsModal(); }
@@ -5285,9 +5284,9 @@ class TeXEditorApp {
   private updateReviewStatusBadge(comments: number, changes: number): void {
     this.lastReviewCounts = { comments, changes }; if (!this.statusReviewBtn) return;
     const en = this.lang === 'en', parts: string[] = [];
-    if (changes > 0) parts.push(en ? `${changes} edit` : `${changes} 修订`);
-    if (comments > 0) parts.push(en ? `${comments} note` : `${comments} 批注`);
-    this.statusReviewBtn.textContent = parts.length ? parts.join(' · ') : (en ? 'Review' : '审阅');
+    if (changes > 0) parts.push(tr(en ? 'en' : 'zh', 'app.edit', { changes }));
+    if (comments > 0) parts.push(tr(en ? 'en' : 'zh', 'app.note', { comments }));
+    this.statusReviewBtn.textContent = parts.length ? parts.join(' · ') : (tr(en ? 'en' : 'zh', 'agent.review'));
     this.statusReviewBtn.classList.toggle('has-pending', parts.length > 0);
     this.syncStatusChromeVisibility();
   }

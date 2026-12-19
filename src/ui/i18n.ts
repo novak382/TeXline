@@ -1,350 +1,126 @@
+import { zhCN, type MessageKey } from './locales/zh-CN';
+import { en } from './locales/en';
+
 export type Lang = 'zh' | 'en';
+export type LocaleId = 'zh-CN' | 'en';
+export type { MessageKey };
+export type I18nKey = MessageKey;
 
-export function isEnUi(): boolean {
-  return typeof document !== 'undefined' && document.documentElement.lang === 'en';
+export interface LocaleDescriptor {
+  readonly id: LocaleId;
+  readonly lang: Lang;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly messages: Readonly<Record<MessageKey, string>>;
 }
 
-export function L(zh: string, en: string): string {
-  return isEnUi() ? en : zh;
+export const LOCALE_REGISTRY: Readonly<Record<LocaleId, LocaleDescriptor>> = {
+  'zh-CN': { id: 'zh-CN', lang: 'zh', label: '简体中文', shortLabel: '中文', messages: zhCN },
+  en: { id: 'en', lang: 'en', label: 'English', shortLabel: 'EN', messages: en },
+};
+
+export const SUPPORTED_LOCALES: readonly LocaleDescriptor[] = Object.values(LOCALE_REGISTRY);
+
+let activeLangFallback: Lang = 'zh';
+const langListeners = new Set<(lang: Lang) => void>();
+
+export function resolveLocaleId(lang?: Lang | LocaleId): LocaleId {
+  if (lang === 'en') return 'en';
+  if (lang === 'zh' || lang === 'zh-CN') return 'zh-CN';
+  return getCurrentLang() === 'en' ? 'en' : 'zh-CN';
 }
 
-const PAIRS = {
-  untitled: ['未命名.tex', 'Untitled.tex'],
-  ready: ['就绪', 'Ready'],
-  saved: ['已保存', 'Saved'],
-  compiling: ['正在编译…', 'Typesetting…'],
-  compileStopped: ['已停止编译', 'Typesetting stopped'],
-  compileFailed: ['编译失败', 'Typesetting failed'],
-  compileFailedN: ['编译失败 · {n} 个错误', 'Failed · {n} errors'],
-  compileDone: ['编译完成 · {engine} · {sec}s', 'Typeset · {engine} · {sec}s'],
-  compileDoneWarn: ['编译完成 · {engine} · {sec}s · {w} 个警告', 'Typeset · {engine} · {sec}s · {w} warnings'],
-  compileStartErr: ['无法启动编译：{err}', 'Failed to launch TeX: {err}'],
-  compileBtn: ['编译', 'Typeset'],
-  stopBtn: ['停止', 'Stop'],
-  compileTitle: ['保存并编译 (Ctrl+T)', 'Save & Typeset (Ctrl+T)'],
-  stopTitle: ['停止编译', 'Stop typesetting'],
-  chooseEngineTitle: ['选择编译引擎', 'Select TeX Engine'],
-  pdfBtn: ['PDF', 'PDF'],
-  pdfBtnTitle: ['打开 PDF 窗口 (Ctrl+Shift+P)', 'Open PDF Window (Ctrl+Shift+P)'],
-  menuBtn: ['菜单', 'Menu'],
-  menuMoreTitle: ['菜单', 'Menu'],
-  fullDoc: ['全文', 'Full'],
-  scopeTitle: ['章节范围', 'Section Scope'],
-  scopeBannerPrefix: ['{title}（第 {from}–{to} 行）', '{title} (lines {from}–{to})'],
-  scopeReset: ['返回全文', 'Full Document'],
-  sidebarToggleTitle: ['大纲 (Ctrl+Shift+O)', 'Outline (Ctrl+Shift+O)'],
-  fileTreeTitle: ['项目文件', 'Project Files'],
-  findTitle: ['查找和替换 (Ctrl+F)', 'Find and Replace (Ctrl+F)'],
-  errorPill: ['错误 {n}', '{n} Errors'],
-  errorPillTitle: ['{n} 个错误', '{n} errors'],
-  extBannerText: ['文件已在外部修改', 'File changed on disk'],
-  extBannerDirty: ['文件已在外部修改 (+{add} / −{del})', 'File changed on disk (+{add} / −{del})'],
-  extSyncedStatus: ['已同步外部更改 (+{add} / −{del})', 'Synced external (+{add} / −{del})'],
-  extReviewDiff: ['查看差异', 'View Diff'],
-  extMerge: ['合并更改…', 'Merge Changes…'],
-  extKeep: ['保留本地', 'Keep Local'],
-  extReload: ['采用磁盘版本', 'Use Disk Version'],
-  tabSections: ['大纲', 'Outline'],
-  tabTheorems: ['定理', 'Thms'],
-  tabFiles: ['文件', 'Files'],
-  tabLabels: ['标签', 'Labels'],
-  filterPlaceholder: ['筛选…', 'Filter…'],
-  filterTitle: ['筛选', 'Filter'],
-  clearFilter: ['清除筛选', 'Clear Filter'],
-  emptySections: ['无大纲', 'No outline'],
-  emptySectionsFilter: ['无匹配项', 'No matches'],
-  emptyTheorems: ['无定理或证明', 'No theorems or proofs'],
-  emptyFiles: ['无项目文件', 'No project files'],
-  emptyLabels: ['无标签', 'No labels'],
-  preambleLabel: ['导言', 'Preamble'],
-  preambleFoldExpand: ['展开', 'Expand'],
-  preambleFoldCollapse: ['折叠导言', 'Fold preamble'],
-  preambleSummary: ['导言 · {meta} · {n} 行', 'Preamble · {meta} · {n} lines'],
-  linePos: ['行 {line} / {total}', 'Ln {line} / {total}'],
-  selChars: ['已选择 {chars} 个字符', '{chars} selected'],
-  selCharsLines: ['已选择 {chars} 个字符，{lines} 行', '{chars} selected, {lines} lines'],
-  engineAuto: ['自动', 'Auto'],
-  diagIssues: ['问题', 'Problems'],
-  diagLog: ['日志', 'Log'],
-  diagClose: ['关闭', 'Close'],
-  diagEmpty: ['无问题', 'No problems'],
-  diagNoLog: ['暂无日志', 'No log'],
-  diagErr: ['错误', 'Error'],
-  diagWarn: ['警告', 'Warning'],
-  diagLine: ['第 {n} 行', 'Ln {n}'],
-  findPlaceholder: ['查找', 'Find'],
-  replacePlaceholder: ['替换', 'Replace'],
-  findPrev: ['上一个匹配项 (Shift+Enter)', 'Previous Match (Shift+Enter)'],
-  findNext: ['下一个匹配项 (Enter)', 'Next Match (Enter)'],
-  findMatchCase: ['区分大小写', 'Match Case'],
-  findRegex: ['使用正则表达式', 'Use Regular Expression'],
-  findWholeWord: ['全字匹配', 'Match Whole Word'],
-  findToggleReplace: ['切换替换', 'Toggle Replace'],
-  replaceOne: ['替换', 'Replace'],
-  replaceAll: ['全部替换', 'Replace All'],
-  findNoMatch: ['无结果', 'No results'],
-  findClose: ['关闭 (Esc)', 'Close (Esc)'],
-  menuFile: ['文件', 'File'],
-  menuEdit: ['编辑', 'Edit'],
-  menuInsert: ['插入', 'Insert'],
-  menuView: ['查看', 'View'],
-  menuTypeset: ['排版与窗口', 'Typeset & Window'],
-  menuNewBlank: ['新建文件', 'New File'],
-  menuFromTemplate: ['从模板新建…', 'New from Template…'],
-  menuOpenFile: ['打开文件…', 'Open File…'],
-  menuQuickSwitch: ['转到文件…', 'Go to File…'],
-  menuSave: ['保存', 'Save'],
-  menuSaveAs: ['另存为…', 'Save As…'],
-  menuCloseTab: ['关闭编辑器', 'Close Editor'],
-  menuNextTab: ['下一个编辑器', 'Next Editor'],
-  menuFormatDoc: ['格式化文档', 'Format Document'],
-  menuGotoDef: ['转到定义', 'Go to Definition'],
-  tabCloseTitle: ['关闭 (Ctrl+W)', 'Close (Ctrl+W)'],
-  tabOpenBadge: ['已打开', 'Open'],
-  statusFormattedExt: ['已格式化 (latexindent)', 'Formatted (latexindent)'],
-  statusFormattedBuiltin: ['已格式化', 'Formatted'],
-  statusFormatUnchanged: ['格式无变化', 'Already formatted'],
-  toastNoDefFound: ['未找到定义', 'No definition found'],
-  menuProjectFiles: ['项目文件…', 'Project Files…'],
-  menuGit: ['源代码管理 (Git)…', 'Source Control (Git)…'],
-  menuReveal: ['在文件资源管理器中显示', 'Reveal in File Explorer'],
-  menuSameDir: ['项目文件', 'Project Files'],
-  menuScopeSection: ['仅查看单节', 'Focus Section'],
-  menuUndo: ['撤销', 'Undo'],
-  menuRedo: ['重做', 'Redo'],
-  menuFindReplace: ['查找和替换', 'Find and Replace'],
-  menuToggleComment: ['切换行注释', 'Toggle Line Comment'],
-  menuMoveUp: ['向上移动行', 'Move Line Up'],
-  menuMoveDown: ['向下移动行', 'Move Line Down'],
-  menuDupDown: ['向下复制行', 'Copy Line Down'],
-  menuDelLine: ['删除行', 'Delete Line'],
-  menuToggleMathMode: ['切换行内 / 行间公式', 'Toggle Inline / Display Math'],
-  menuDelimGrow: ['增大括号尺寸', 'Enlarge Delimiters'],
-  menuDelimShrink: ['减小括号尺寸', 'Shrink Delimiters'],
-  menuTogglePreamble: ['折叠 / 展开导言', 'Fold / Expand Preamble'],
-  menuPreflight: ['稿件检查…', 'Manuscript Check…'],
-  menuLatexDiff: ['文档对比 (latexdiff)…', 'Compare Document (latexdiff)…'],
-  menuCleanRebuild: ['清理缓存并重新编译', 'Clean Cache & Rebuild'],
-  menuReviewLastSync: ['查看上次外部更改…', 'View Last External Sync…'],
-  menuEditObject: ['编辑当前对象…', 'Edit Object at Cursor…'],
-  menuOverlay: ['逐步显示…', 'Overlays…'],
-  menuSnippets: ['用户代码片段…', 'User Snippets…'],
-  menuSelectAll: ['全选', 'Select All'],
-  menuBib: ['文献管理…', 'Bibliography…'],
-  menuTable: ['表格…', 'Table…'],
-  menuFormula: ['公式…', 'Formula…'],
-  menuFigure: ['多图排版…', 'Multi-Figure…'],
-  menuTikz: ['TikZ 绘图…', 'TikZ Drawing…'],
-  menuFocusMode: ['专注模式', 'Focus Mode'],
-  menuBeamerMode: ['Beamer 模式', 'Beamer Mode'],
-  menuSidebar: ['大纲', 'Outline'],
-  menuPinRef: ['固定查阅', 'Pin Reference'],
-  menuLiveMath: ['行内公式渲染', 'Inline Math Rendering'],
-  menuMathPreview: ['公式实时预览', 'Live Math Preview'],
-  menuLineNumbers: ['显示行号', 'Line Numbers'],
-  menuWordWrap: ['自动换行', 'Word Wrap'],
-  menuSpotlight: ['段落聚光', 'Spotlight Block'],
-  menuTypewriter: ['打字机模式', 'Typewriter Mode'],
-  menuCompile: ['保存并编译', 'Save & Typeset'],
-  menuForwardSync: ['转到 PDF', 'Go to PDF'],
-  menuShowLog: ['显示编译日志', 'Show Compile Log'],
-  menuEnvDiag: ['环境诊断…', 'Environment Diagnostics…'],
-  menuOpenPdf: ['打开 PDF 窗口', 'Open PDF Window'],
-  menuToggleSplitPdf: ['显示 / 隐藏 PDF 分栏', 'Toggle PDF Split Pane'],
-  menuLayoutDual: ['双窗独立', 'Dual Windows'],
-  menuLayoutSingle: ['单窗分栏', 'Single-Window Split'],
-  menuSwitchDual: ['切回双窗独立模式', 'Switch to Dual Windows'],
-  menuSwitchSingle: ['切入单窗分栏模式', 'Switch to Single-Window Split'],
-  menuSideBySide: ['并排显示源码与 PDF', 'Tile Source & PDF'],
-  menuCommandPalette: ['命令面板', 'Command Palette'],
-  menuOnboardingGuide: ['入门指南', 'Get Started'],
-  menuSettings: ['设置…', 'Settings…'],
-  ctxJumpPdf: ['转到 PDF', 'Go to PDF'],
-  ctxPinThm: ['固定查阅', 'Pin Reference'],
-  ctxEditTikz: ['在 TikZ 中编辑…', 'Edit in TikZ…'],
-  ctxEditTable: ['编辑表格…', 'Edit Table…'],
-  ctxEditFormula: ['编辑公式…', 'Edit Formula…'],
-  ctxEditFigure: ['编辑多图…', 'Edit Figures…'],
-  ctxCopy: ['复制', 'Copy'],
-  ctxCut: ['剪切', 'Cut'],
-  ctxPaste: ['粘贴', 'Paste'],
-  chipTikz: ['TikZ', 'TikZ'],
-  chipTable: ['表格', 'Table'],
-  chipFormula: ['公式', 'Formula'],
-  chipFigure: ['多图', 'Figure'],
-  chipPin: ['固定查阅', 'Pin'],
-  chipSwitchMath: ['切换公式', 'Toggle Math'],
-  peekJump: ['转到', 'Go to'],
-  peekPin: ['固定查阅', 'Pin'],
-  peekRefNotFound: ['未找到标签', 'Label not found'],
-  paletteCmdPlaceholder: ['输入命令…', 'Type a command…'],
-  paletteFilePlaceholder: ['转到文件…', 'Go to file…'],
-  welcomeTagline: ['LaTeX 编辑器', 'LaTeX Editor'],
-  welcomeNewBlank: ['新建文件', 'New File'],
-  welcomeOpenFile: ['打开文件', 'Open File'],
-  welcomeFromTemplate: ['从模板新建', 'New from Template'],
-  welcomeRecent: ['最近打开', 'Recent'],
-  welcomeOpenDemo: ['打开示例', 'Open Sample'],
-  focusPillTitle: ['双击退出专注模式', 'Double-click to exit Focus Mode'],
-  focusErrHint: ['编译出错', 'Typeset error'],
-  pdfSourceBtn: ['源码', 'Source'],
-  pdfSourceTitle: ["转到源码 (Ctrl+')", "Go to Source (Ctrl+')"],
-  pdfBackTitle: ['返回', 'Go Back'],
-  pdfViewBtn: ['查看', 'View'],
-  pdfFindTitle: ['查找 (Ctrl+F)', 'Find (Ctrl+F)'],
-  pdfFindPlaceholder: ['查找', 'Find'],
-  pdfFindGo: ['查找', 'Find'],
-  pdfOrig: ['原稿', 'Original'],
-  pdfAnnotated: ['批注稿', 'Annotated'],
-  pdfStalePill: ['源码已更新', 'Source updated'],
-  pdfSynced: ['已同步', 'Synced'],
-  pdfCompiling: ['正在编译…', 'Typesetting…'],
-  pdfZoomOut: ['缩小 (Ctrl+-)', 'Zoom Out (Ctrl+-)'],
-  pdfZoomIn: ['放大 (Ctrl++)', 'Zoom In (Ctrl++)'],
-  pdfPageInputTitle: ['转到页码', 'Go to page'],
-  pdfRecompileTitle: ['重新编译 (Ctrl+T)', 'Typeset (Ctrl+T)'],
-  pdfLoupeTitle: ['放大镜 (Alt)', 'Loupe (Alt)'],
-  pdfLoadErr: ['无法加载 PDF', 'Unable to load PDF'],
-  pdfNoSyncData: ['缺少 SyncTeX 数据，请重新编译', 'No SyncTeX data — typeset once first'],
-  pdfSplitEmptyTitle: ['尚未编译 PDF', 'No PDF compiled yet'],
-  pdfSplitEmptyAction: ['编译预览', 'Typeset Preview'],
-  pdfSplitShowTitle: ['显示 PDF 分栏 (Ctrl+Shift+P)', 'Show PDF Split Pane (Ctrl+Shift+P)'],
-  pdfSplitHideTitle: ['隐藏 PDF 分栏 (Ctrl+Shift+P)', 'Hide PDF Split Pane (Ctrl+Shift+P)'],
-  pdfDiffReturn: ['修订稿 · 返回正文', 'Diff · Back to Document'],
-  setWindowLayout: ['窗口布局', 'Window Layout'],
-  setLayoutDual: ['双窗独立', 'Dual Windows'],
-  setLayoutSingle: ['单窗分栏', 'Single-Window Split'],
-  engDropboxTitle: ['同步目录', 'Sync Folder'],
-  engDropboxCache: ['仅本机预览', 'Local Preview Only'],
-  engDropboxWriteBack: ['编译并写回同步目录', 'Auto Write-Back to Sync Folder'],
-  engDropboxPublishNow: ['发布当前 PDF 到同步目录', 'Publish PDF to Sync Folder'],
-  engDropboxIncludeSync: ['发布时连带 SyncTeX', 'Include SyncTeX on Publish'],
-  engDropboxDiffLast: ['对比上次发布生成修订稿', 'Diff Against Last Published'],
-  engDropboxMarkCustom: ['将当前目录标记为同步目录', 'Mark Folder as Sync Directory'],
-  engDropboxUnmarkCustom: ['取消同步目录标记', 'Unmark Custom Sync Directory'],
-  compileSyncTitle: ['编译并写回同步目录 (Ctrl+T)', 'Typeset & Sync (Ctrl+T)'],
-  statusPublishPending: ['待发布', 'Publish'],
-  toastPublishedSync: ['已发布 PDF 到同步目录', 'Published PDF to sync folder'],
-  toastNoPdfToPublish: ['请先编译生成本机 PDF', 'Typeset a local PDF first'],
-  engRemoteCompile: ['使用 SSH 远程编译', 'Compile via Remote SSH'],
-  engOthers: ['其他引擎', 'Other Engines'],
-  engResetAuto: ['自动识别', 'Auto Detect'],
-  engViewLog: ['编译日志', 'Compile Log'],
-  engCleanRebuild: ['清理缓存并重新编译', 'Clean Cache & Rebuild'],
-  engCheckEnv: ['环境诊断…', 'Environment Diagnostics…'],
-  setSearchPlaceholder: ['搜索设置', 'Search settings'],
-  setReset: ['重置', 'Reset'],
-  setCancel: ['取消', 'Cancel'],
-  setSave: ['保存', 'Save'],
-  setTabGeneral: ['常规', 'General'],
-  setTabWriting: ['编辑器', 'Editor'],
-  setTabPdf: ['PDF', 'PDF'],
-  setTabShortcuts: ['键盘快捷方式', 'Keyboard Shortcuts'],
-  setTabCompile: ['编译', 'Typeset'],
-  setTabExtensions: ['扩展', 'Extensions'],
-  setTabAdvanced: ['高级', 'Advanced'],
-  setSecUiBehavior: ['外观与行为', 'Appearance & Behavior'],
-  setLanguage: ['语言 / Language', 'Language / 语言'],
-  setReduceMotion: ['减少动画', 'Reduce Motion'],
-  setAutoSlides: ['自动识别 Beamer 幻灯片', 'Auto-detect Beamer Slides'],
-  setSecStartup: ['启动', 'Startup'],
-  setStartupAction: ['启动时打开', 'On Startup'],
-  setStartBlank: ['欢迎页', 'Welcome'],
-  setStartTemplate: ['模板', 'Templates'],
-  setStartOpen: ['打开文件', 'Open File'],
-  setOpenPdfStart: ['同时打开对应 PDF', 'Open matching PDF'],
-  setRememberLayout: ['记住窗口布局与阅读位置', 'Remember window layout & reading position'],
-  setShowRecentBlank: ['显示最近打开的文件', 'Show recent files'],
-  setSecTypo: ['字体', 'Font'],
-  setFontAndSize: ['字体与字号', 'Font & Size'],
-  setFontEditorialSans: ['Geist / Noto Sans SC', 'Geist'],
-  setFontEditorialSerif: ['Georgia / Noto Serif SC', 'Georgia'],
-  setFontGeistMono: ['Geist Mono', 'Geist Mono'],
-  setFontJetBrains: ['JetBrains Mono', 'JetBrains Mono'],
-  setFontConsolas: ['Consolas', 'Consolas'],
-  setLineHeight: ['行高', 'Line Height'],
-  setSecDefaults: ['默认选项', 'Defaults'],
-  setAutoFoldPreamble: ['打开时折叠导言', 'Fold preamble on open'],
-  setIndentSection: ['缩进', 'Indentation'],
-  setAutoIndent: ['自动缩进', 'Auto Indent'],
-  setIndentWidth: ['制表符大小', 'Tab Size'],
-  setSecWritingExp: ['写作与专注', 'Writing & Focus'],
-  setHighlightLine: ['突出显示当前行', 'Highlight Active Line'],
-  setFocusLineNum: ['专注模式显示行号', 'Line Numbers in Focus Mode'],
-  setFocusWarm: ['专注模式微暖纸面', 'Warm Paper in Focus Mode'],
-  setFocusSpotlight: ['专注模式段落聚光', 'Spotlight in Focus Mode'],
-  setAutoWrap: ['选区自动包裹引号与括号', 'Auto-wrap Selection'],
-  setLiveMath: ['行内公式渲染', 'Inline Math Rendering'],
-  setInflowMath: ['公式实时预览', 'Live Math Preview'],
-  setSecCompletion: ['补全与代码片段', 'Completion & Snippets'],
-  setCompletionMode: ['自动补全', 'Auto Completion'],
-  setCompOff: ['关闭', 'Off'],
-  setCompManual: ['手动 (Alt+/)', 'Manual (Alt+/)'],
-  setCompAuto: ['自动 (300 ms)', 'Auto (300 ms)'],
-  setManageSnippets: ['用户代码片段…', 'User Snippets…'],
-  setSecPdfPaper: ['纸面底色', 'Paper Tint'],
-  setPdfWhite: ['纯白', 'White'],
-  setPdfWarm: ['微暖', 'Warm'],
-  setPdfCool: ['浅灰', 'Cool'],
-  setPdfSage: ['护眼绿', 'Sage'],
-  setPdfNight: ['夜间反色', 'Night'],
-  setPdfFit: ['默认缩放', 'Default Fit'],
-  setFitWidth: ['适合页宽', 'Fit Width'],
-  setFitContent: ['适合内容', 'Fit Content'],
-  setFitPage: ['适合整页', 'Fit Page'],
-  setFitActual: ['实际大小', 'Actual Size'],
-  setSecCompile: ['编译', 'Typeset'],
-  setDefaultEngine: ['默认引擎', 'Default Engine'],
-  liveTexPreview: ['实时 TeX 预览', 'Live TeX Preview'],
-  previewLens: ['局部预览', 'Preview'],
-  setAutoCompileMode: ['自动编译', 'Auto Typeset'],
-  setAutoCompManual: ['手动', 'Manual'],
-  setAutoCompSave: ['保存时自动编译', 'On Save'],
-  setAutoCompPause: ['输入停顿后编译', 'After Pause'],
-  setAutoHideLog: ['编译成功后自动关闭日志', 'Auto-close log on success'],
-  setSecAdvanced: ['关于与存储', 'About & Storage'],
-  setAboutDesc: ['TeXline 2.1.0', 'TeXline 2.1.0'],
-  toastCompileFirst: ['请先编译生成 PDF', 'Typeset first to generate a PDF'],
-  toastNoSyncPage: ['未找到 SyncTeX 对应位置', 'No SyncTeX match found'],
-  toastNoThm: ['未找到定理、引理或证明环境', 'No theorem, lemma, or proof found'],
-  toastNotBeamer: ['当前文件不是 Beamer 文档', 'Current file is not a Beamer document'],
-  toastNoObj: ['光标处未检测到可编辑对象', 'No editable object at cursor'],
-  toastOpenErr: ['打开失败：{err}', 'Open failed: {err}'],
-  toastSaveErr: ['保存失败：{err}', 'Save failed: {err}'],
-  toastNoMathToToggle: ['请将光标置于公式内', 'Place cursor inside a math expression'],
-  toastNoDelim: ['请将光标置于成对括号内', 'Place cursor inside matching delimiters'],
-  toastCacheCleaned: ['正在清理缓存并重新编译…', 'Cleaning cache and rebuilding…'],
-  toastImgInserted: ['已保存图片至 {path}', 'Saved image to {path}'],
-  toastSaveBeforePaste: ['请先保存当前文件', 'Save this file first'],
-  toastMagicUpdated: ['已更新 % !TEX {key} = {val}', 'Updated % !TEX {key} = {val}'],
-  cmdNextReviewHunk: ['审阅：下一处待审修订', 'Review: Next Pending Edit'],
-  cmdPrevReviewHunk: ['审阅：上一处待审修订', 'Review: Previous Pending Edit'],
-  cmdAcceptReviewHunk: ['审阅：接受当前修订', 'Review: Accept Current Edit'],
-  cmdRejectReviewHunk: ['审阅：拒绝当前修订', 'Review: Reject Current Edit'],
-} as const;
-
-export type I18nKey = keyof typeof PAIRS;
-
-export function tr(lang: Lang, key: I18nKey, vars?: Record<string, string | number>): string {
-  const pair = PAIRS[key];
-  let s: string = pair ? pair[lang === 'en' ? 1 : 0] : key;
-  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
-  return s;
+export function getCurrentLang(): Lang {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    const attr = document.documentElement.lang;
+    if (attr === 'en' || attr.startsWith('en-')) return 'en';
+    if (attr === 'zh' || attr.startsWith('zh-')) return 'zh';
+  }
+  return activeLangFallback;
 }
 
-const DIAG_HINTS: [RegExp, string, string][] = [
-  [/Missing \$ inserted/i, '数学符号或 _ / ^ 未置于 $ 内', 'Math symbol, _, or ^ outside math mode'],
-  [/Undefined control sequence/i, '未定义命令：拼写有误或缺少 \\usepackage', 'Unknown macro — check spelling or \\usepackage'],
-  [/Extra \}|Too many \}'s|Missing \} inserted/i, '花括号 { } 未配对', 'Unbalanced braces { }'],
-  [/Environment .* undefined/i, '未定义环境：缺少 \\newtheorem 或宏包', 'Undefined environment — check \\newtheorem or packages'],
-  [/File `.*' not found/i, '找不到文件或宏包', 'Referenced file or package not found'],
-  [/Citation .* undefined/i, '文献键未找到，或需重编刷新引用', 'Citation key missing from .bib or pass needed'],
-  [/Reference .* undefined/i, '交叉引用未解析，核对 \\label 或重编', 'Unresolved reference — check \\label or re-typeset'],
-  [/Overfull \\hbox/i, '行宽超出页边距', 'Line overflows right margin'],
+export function setCurrentLang(lang: Lang): void {
+  const normalized: Lang = lang === 'en' ? 'en' : 'zh';
+  activeLangFallback = normalized;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = normalized;
+  }
+  for (const cb of langListeners) {
+    try { cb(normalized); } catch { /* ignore listener errors */ }
+  }
+}
+
+export function onLangChange(listener: (lang: Lang) => void): () => void {
+  langListeners.add(listener);
+  return () => { langListeners.delete(listener); };
+}
+
+function interpolate(template: string, vars?: Record<string, string | number>): string {
+  if (!vars) return template;
+  let out = template;
+  for (const [k, v] of Object.entries(vars)) {
+    out = out.replace(new RegExp(`\\{${k}\\}`, 'g'), () => String(v));
+  }
+  return out;
+}
+
+export function t(
+  key: MessageKey,
+  vars?: Record<string, string | number>,
+  langOverride?: Lang | LocaleId,
+): string {
+  const locale = LOCALE_REGISTRY[resolveLocaleId(langOverride)] ?? LOCALE_REGISTRY['zh-CN'];
+  const raw = locale.messages[key] ?? zhCN[key] ?? key;
+  return interpolate(raw, vars);
+}
+
+export function tr(
+  lang: Lang,
+  key: MessageKey,
+  vars?: Record<string, string | number>,
+): string {
+  return t(key, vars, lang);
+}
+
+/**
+ * Declaratively refreshes `[data-i18n]`, `[data-i18n-title]`, `[data-i18n-placeholder]`,
+ * and `[data-i18n-aria]` attributes within a DOM subtree.
+ */
+export function applyI18nToDom(root: ParentNode, langOverride?: Lang | LocaleId): void {
+  const loc = resolveLocaleId(langOverride);
+  root.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
+    const key = el.dataset.i18n as MessageKey | undefined;
+    if (key && key in zhCN) el.textContent = t(key, undefined, loc);
+  });
+  root.querySelectorAll<HTMLElement>('[data-i18n-title]').forEach((el) => {
+    const key = el.dataset.i18nTitle as MessageKey | undefined;
+    if (key && key in zhCN) el.title = t(key, undefined, loc);
+  });
+  root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-i18n-placeholder]').forEach((el) => {
+    const key = el.dataset.i18nPlaceholder as MessageKey | undefined;
+    if (key && key in zhCN) el.placeholder = t(key, undefined, loc);
+  });
+  root.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach((el) => {
+    const key = el.dataset.i18nAria as MessageKey | undefined;
+    if (key && key in zhCN) el.setAttribute('aria-label', t(key, undefined, loc));
+  });
+}
+
+const DIAG_HINTS: readonly [RegExp, MessageKey][] = [
+  [/Missing \$ inserted/i, 'diagHintMissingDollar'],
+  [/Undefined control sequence/i, 'diagHintUndefinedCmd'],
+  [/Extra \}|Too many \}'s|Missing \} inserted/i, 'diagHintUnbalancedBraces'],
+  [/Environment .* undefined/i, 'diagHintUndefinedEnv'],
+  [/File `.*' not found/i, 'diagHintFileNotFound'],
+  [/Citation .* undefined/i, 'diagHintUndefinedCite'],
+  [/Reference .* undefined/i, 'diagHintUndefinedRef'],
+  [/Overfull \\hbox/i, 'diagHintOverfullHbox'],
 ];
 
-export function explainTexDiagnostic(message: string, lang: Lang): string | null {
+export function explainTexDiagnostic(message: string, lang?: Lang): string | null {
   const m = message || '';
-  for (const [re, zh, en] of DIAG_HINTS) if (re.test(m)) return lang === 'en' ? en : zh;
+  for (const [re, key] of DIAG_HINTS) {
+    if (re.test(m)) return t(key, undefined, lang);
+  }
   return null;
 }

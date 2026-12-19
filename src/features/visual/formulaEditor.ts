@@ -1,6 +1,6 @@
 import { renderMathToElement } from '../../editor/mathPreview';
 import { mountModal, qs } from '../../ui/dom';
-import { L } from '../../ui/i18n';
+import { t } from '../../ui/i18n';
 
 export type FormulaEnvKind = 'pmatrix' | 'bmatrix' | 'Bmatrix' | 'vmatrix' | 'Vmatrix' | 'matrix' | 'cases' | 'aligned' | 'align' | 'align*';
 const SUPPORTED_ENVS: FormulaEnvKind[] = ['pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'matrix', 'cases', 'aligned', 'align', 'align*'];
@@ -27,15 +27,15 @@ export function openFormulaWorkbench(opts: { existingSource?: string; insideMath
   const undoStack: { env: FormulaEnvKind; rows: string[][] }[] = [];
 
   const { box, close } = mountModal({
-    html: `<div class="wb-header"><strong class="wb-header-title">${L('公式', 'Equation')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="fm-add-row">${L('+ 行', '+ Row')}</button><button class="btn-subtle" id="fm-del-row">${L('− 行', '− Row')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-add-col">${L('+ 列', '+ Col')}</button><button class="btn-subtle" id="fm-del-col">${L('− 列', '− Col')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-undo" disabled>${L('撤销', 'Undo')}</button></div></div>
+    html: `<div class="wb-header"><strong class="wb-header-title">${t('formula.equation')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="fm-add-row">${t('formula.row')}</button><button class="btn-subtle" id="fm-del-row">${t('formula.row2')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-add-col">${t('formula.col')}</button><button class="btn-subtle" id="fm-del-col">${t('formula.col2')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="fm-undo" disabled>${t('menuUndo')}</button></div></div>
       <div class="wb-split">
         <div class="workbench-preview" style="align-items:stretch;justify-content:flex-start;padding:18px;gap:14px"><div id="fm-katex-preview" style="min-height:84px;padding:16px;border-radius:10px;background:var(--bg-canvas);color:var(--ink-primary);box-shadow:var(--shadow-card);display:flex;align-items:center;justify-content:center;overflow-x:auto"></div><div id="fm-grid-wrap" class="wb-table-wrap"></div></div>
         <div class="workbench-inspector">
-          <div class="wb-section"><div class="wb-section-title">${L('环境', 'Environment')}</div><select class="settings-select" id="fm-env" style="width:100%">${SUPPORTED_ENVS.map((e) => `<option value="${e}" ${e === env ? 'selected' : ''}>${e}</option>`).join('')}</select></div>
+          <div class="wb-section"><div class="wb-section-title">${t('comp.environment')}</div><select class="settings-select" id="fm-env" style="width:100%">${SUPPORTED_ENVS.map((e) => `<option value="${e}" ${e === env ? 'selected' : ''}>${e}</option>`).join('')}</select></div>
           <div class="wb-section"><div class="wb-section-title">LaTeX</div><pre id="fm-code-prev" class="wb-code-preview"></pre></div>
         </div>
       </div>
-      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fm-cancel">${L('取消', 'Cancel')}</button><button class="btn-save" id="fm-apply">${L('应用', 'Apply')}</button></div></div>`,
+      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fm-cancel">${t('setCancel')}</button><button class="btn-save" id="fm-apply">${t('beamer.apply')}</button></div></div>`,
   });
 
   const katexEl = qs(box, '#fm-katex-preview');

@@ -1,4 +1,4 @@
-import { L } from '../../ui/i18n';
+import { t } from '../../ui/i18n';
 
 export type PreflightSeverity = 'error' | 'warning' | 'info';
 export type PreflightCategory = 'ref' | 'cite' | 'env' | 'math' | 'typography' | 'figure' | 'log' | 'draft';
@@ -437,7 +437,7 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
             severity: 'warning',
             category: 'draft',
             line: ln,
-            title: L(`草稿标记 ${tag}`, `Draft marker ${tag}`),
+            title: t('preflight.draftMarker', { tag }),
             detail: detailText.slice(0, 96),
           });
         }
@@ -455,8 +455,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
               severity: 'error',
               category: 'figure',
               line: ln,
-              title: L(`绝对图片目录：${gpVal}`, `Absolute graphicspath: ${gpVal}`),
-              detail: L('投稿前请改为相对路径以免 arXiv 编译失败', 'Use a relative path for arXiv uploads'),
+              title: t('preflight.absoluteGraphicspath', { gpVal }),
+              detail: t('preflight.useARelativePath'),
             });
           }
           graphicsPaths.push(gpVal.replace(/\\/g, '/'));
@@ -490,11 +490,11 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
           let mi = -1;
           for (let s = envStack.length - 1; s >= 0; s--) if (envStack[s].name === name) { mi = s; break; }
           if (mi === -1) {
-            push({ severity: 'error', category: 'env', line: ln, title: L(`多余的 \\end{${name}}`, `Extra \\end{${name}}`), detail: L(`未找到对应的 \\begin{${name}}`, `No matching \\begin{${name}}`) });
+            push({ severity: 'error', category: 'env', line: ln, title: t('preflight.extra', { name }), detail: t('preflight.noMatching', { name }) });
           } else {
             while (envStack.length - 1 > mi) {
               const u = envStack.pop()!;
-              push({ severity: 'error', category: 'env', line: u.line, title: L(`未闭合的 \\begin{${u.name}}`, `Unclosed \\begin{${u.name}}`), detail: L(`在第 ${ln} 行闭合 ${name} 前未闭合`, `Not closed before \\end{${name}} on line ${ln}`) });
+              push({ severity: 'error', category: 'env', line: u.line, title: t('preflight.unclosed', { name: u.name }), detail: t('preflight.notClosedBeforeOn', { ln, name }) });
             }
             envStack.pop();
           }
@@ -545,8 +545,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
             severity: 'warning',
             category: 'draft',
             line: ln,
-            title: L(`未清理的 \\${m[1]} 批注`, `Draft macro \\${m[1]}`),
-            detail: snippet ? snippet.slice(0, 96) : L('投稿前请移除草稿批注命令', 'Remove draft macro before submission'),
+            title: t('preflight.draftMacro', { v0: m[1] }),
+            detail: snippet ? snippet.slice(0, 96) : t('preflight.removeDraftMacroBefore'),
           });
         }
       }
@@ -557,8 +557,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
             severity: 'warning',
             category: 'draft',
             line: ln,
-            title: L(`红色审阅批注 \\textcolor{${m[1]}}`, `Red review markup \\textcolor{${m[1]}}`),
-            detail: snippet ? snippet.slice(0, 96) : L('投稿前请确认并清除修订标红', 'Resolve red review highlight before submission'),
+            title: t('preflight.redReviewMarkup', { v0: m[1] }),
+            detail: snippet ? snippet.slice(0, 96) : t('preflight.resolveRedReviewHighlight'),
           });
         }
         for (const m of code.matchAll(/\\color(?:\[[^\]]*\])?\{\s*(red|darkred|crimson|brickred)\s*\}/gi)) {
@@ -566,8 +566,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
             severity: 'warning',
             category: 'draft',
             line: ln,
-            title: L(`红色审阅标记 \\color{${m[1]}}`, `Red review markup \\color{${m[1]}}`),
-            detail: L('投稿前请确认并清除修订标红', 'Resolve red color switch before submission'),
+            title: t('preflight.redReviewMarkup2', { v0: m[1] }),
+            detail: t('preflight.resolveRedColorSwitch'),
           });
         }
       }
@@ -615,14 +615,14 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
           severity: 'warning',
           category: 'math',
           line: ln,
-          title: L(`算子未转义：${op}`, `Unescaped operator: ${op}`),
-          detail: L(`建议写作 \\${op}`, `Use \\${op}`),
-          fix: { label: L(`改为 \\${op}`, `Use \\${op}`), from, to: from + op.length, replacement: `\\${op}`, expectedOriginal: op },
+          title: t('preflight.unescapedOperator', { op }),
+          detail: t('preflight.use', { op }),
+          fix: { label: t('preflight.use2', { op }), from, to: from + op.length, replacement: `\\${op}`, expectedOriginal: op },
         });
       }
       if (CJK_RE.test(masked)) {
-        const sample = masked.match(/[\u4e00-\u9fff\u3400-\u4dbf]+/)?.[0] || L('中文', 'CJK');
-        push({ severity: 'warning', category: 'math', line: ln, title: L(`公式内裸中文：${sample}`, `Bare CJK text in math: ${sample}`), detail: L(`建议包裹为 \\text{${sample}}`, `Wrap with \\text{${sample}}`) });
+        const sample = masked.match(/[\u4e00-\u9fff\u3400-\u4dbf]+/)?.[0] || t('preflight.cjk');
+        push({ severity: 'warning', category: 'math', line: ln, title: t('preflight.bareCjkTextIn', { sample }), detail: t('preflight.wrapWith', { sample }) });
       }
     }
 
@@ -652,8 +652,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
           severity: 'warning',
           category: 'draft',
           line: ln,
-          title: L(`正文残留 ${bareDraftM[1]}:`, `Visible ${bareDraftM[1]}: in body`),
-          detail: (bareDraftM[2] || '').trim().slice(0, 96) || L('投稿前请清理正文草稿标记', 'Remove visible draft marker from body'),
+          title: t('preflight.visibleInBody', { v0: bareDraftM[1] }),
+          detail: (bareDraftM[2] || '').trim().slice(0, 96) || t('preflight.removeVisibleDraftMarker'),
         });
       }
     }
@@ -671,9 +671,9 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
           severity: 'warning',
           category: 'typography',
           line: ln,
-          title: L(`直引号 "${inner.slice(0, 28)}"`, `Straight quotes "${inner.slice(0, 28)}"`),
-          detail: L(`建议使用 \`\`...''`, `Use \`\`...''`),
-          fix: { label: L(`改为 \`\`...''`, `Use \`\`...''`), from: lineOff + qsIdx, to: lineOff + qeIdx, replacement: `\`\`${inner}''`, expectedOriginal: orig },
+          title: t('preflight.straightQuotes', { v0: inner.slice(0, 28) }),
+          detail: t('preflight.use3'),
+          fix: { label: t('preflight.use4'), from: lineOff + qsIdx, to: lineOff + qeIdx, replacement: `\`\`${inner}''`, expectedOriginal: orig },
         });
       }
     }
@@ -693,7 +693,7 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
   }
 
   for (const u of envStack) {
-    push({ severity: 'error', category: 'env', line: u.line, title: L(`未闭合的 \\begin{${u.name}}`, `Unclosed \\begin{${u.name}}`), detail: L('至文末未闭合', 'Still open at end of document') });
+    push({ severity: 'error', category: 'env', line: u.line, title: t('preflight.unclosed', { name: u.name }), detail: t('preflight.stillOpenAtEnd') });
   }
 
   // (a) Unresolved \ref/\eqref/\cref against document \label and/or .aux
@@ -705,14 +705,14 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
         severity: 'error',
         category: 'ref',
         line: r.line,
-        title: L(`未定义引用 ${r.cmd}{${r.key}}`, `Undefined reference ${r.cmd}{${r.key}}`),
-        detail: L(`未找到 \\label{${r.key}}`, `\\label{${r.key}} not found`),
+        title: t('preflight.undefinedReference', { cmd: r.cmd, key: r.key }),
+        detail: t('preflight.notFound', { key: r.key }),
       });
     }
   }
   for (const [k, ln] of definedLabels) {
     if (ln > 0 && !usedLabels.has(k)) {
-      push({ severity: 'info', category: 'ref', line: ln, title: L(`未使用的标签 \\label{${k}}`, `Unused label \\label{${k}}`), detail: L('未被引用', 'Never referenced') });
+      push({ severity: 'info', category: 'ref', line: ln, title: t('preflight.unusedLabel', { k }), detail: t('preflight.neverReferenced') });
     }
   }
 
@@ -728,8 +728,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
         severity: 'error',
         category: 'cite',
         line: c.line,
-        title: L(`未定义文献 \\cite{${c.key}}`, `Undefined citation \\cite{${c.key}}`),
-        detail: L(`文献库中未找到 "${c.key}"`, `"${c.key}" not found in bibliography`),
+        title: t('preflight.undefinedCitation', { key: c.key }),
+        detail: t('preflight.notFoundInBibliography', { key: c.key }),
       });
     }
   }
@@ -741,13 +741,13 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
       if (h.kind === 'overfull-hbox') {
         const ptStr = (h.pt ?? 0).toFixed(1);
         const span = h.endLine && h.endLine > h.line
-          ? L(`第 ${h.line}–${h.endLine} 行溢出页边距`, `Overflows margin at lines ${h.line}–${h.endLine}`)
-          : L(`第 ${h.line} 行溢出页边距`, `Overflows margin at line ${h.line}`);
+          ? t('preflight.overflowsMarginAtLines', { line: h.line, endLine: h.endLine })
+          : t('preflight.overflowsMarginAtLine', { line: h.line });
         push({
           severity: 'warning',
           category: 'log',
           line: h.line,
-          title: L(`行溢出 Overfull \\hbox (+${ptStr} pt)`, `Overfull \\hbox (+${ptStr} pt)`),
+          title: t('preflight.overfullPt', { ptStr }),
           detail: span,
         });
       } else if (h.kind === 'missing-char') {
@@ -756,8 +756,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
           severity: 'warning',
           category: 'log',
           line: h.line,
-          title: L(`字体缺字：${h.char}${cpTag}`, `Missing character: ${h.char}${cpTag}`),
-          detail: L(`字体 ${h.font || 'unknown'} 不含该字形`, `Not present in font ${h.font || 'unknown'}`),
+          title: t('preflight.missingCharacter', { char: h.char || '', cpTag }),
+          detail: t('preflight.notPresentInFont', { v0: h.font || 'unknown' }),
         });
       }
     }
@@ -772,8 +772,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
         severity: 'error',
         category: 'figure',
         line: inc.line,
-        title: L(`绝对图片路径：${inc.raw}`, `Absolute image path: ${inc.raw}`),
-        detail: L('请改用项目相对路径以适配 arXiv 上传', 'Use a project-relative path for arXiv uploads'),
+        title: t('preflight.absoluteImagePath', { raw: inc.raw }),
+        detail: t('preflight.useAProjectRelative'),
       });
     }
   }
@@ -807,8 +807,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
           severity: 'error',
           category: 'figure',
           line: inc.line,
-          title: L(`缺失图片：${inc.raw}`, `Missing figure: ${inc.raw}`),
-          detail: L('未在项目目录中找到', 'Not found in project directory'),
+          title: t('preflight.missingFigure', { raw: inc.raw }),
+          detail: t('preflight.notFoundInProject'),
         });
       }
     }
@@ -825,8 +825,8 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
           severity: 'warning',
           category: 'figure',
           line: fallbackFigLine,
-          title: L(`未引用图片：${f}`, `Unreferenced figure: ${f}`),
-          detail: L('位于 figures/ 但未被引用，上传 arXiv 前建议清理', 'In figures/ but unreferenced — clean up before arXiv upload'),
+          title: t('preflight.unreferencedFigure', { f }),
+          detail: t('preflight.inFiguresButUnreferenced'),
         });
       }
     }

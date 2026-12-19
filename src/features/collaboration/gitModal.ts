@@ -1,7 +1,7 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { IS_WINDOWS, joinPlatformPath } from '../../bridge/platform';
 import { mountModal, qs } from '../../ui/dom';
-import { L } from '../../ui/i18n';
+import { t } from '../../ui/i18n';
 import { computeLineDiffHunks, buildMergedFromHunks, HunkChoice } from './hunkDiff';
 import { escHtml } from './reviewModel';
 
@@ -53,27 +53,27 @@ export function openGitCollaborationModal(opts: {
     html: `
       <div class="wb-header">
         <div style="display:flex;align-items:center;gap:12px">
-          <strong class="wb-header-title" id="gt-dlg-title">${L('源代码管理 (Git)', 'Source Control (Git)')}</strong>
-          <div class="seg-control" role="tablist" aria-label="${L('Git 视图', 'Git views')}">
-            <button type="button" class="active" id="gt-changes">${L('更改', 'Changes')}</button>
-            <button type="button" id="gt-history">${L('历史', 'History')}</button>
-            <button type="button" id="gt-branches">${L('分支', 'Branches')}</button>
-            <button type="button" id="gt-merge">${L('合并冲突', 'Merge Conflicts')}</button>
+          <strong class="wb-header-title" id="gt-dlg-title">${t('git.sourceControlGit')}</strong>
+          <div class="seg-control" role="tablist" aria-label="${t('git.gitViews')}">
+            <button type="button" class="active" id="gt-changes">${t('git.changes')}</button>
+            <button type="button" id="gt-history">${t('review.history')}</button>
+            <button type="button" id="gt-branches">${t('git.branches')}</button>
+            <button type="button" id="gt-merge">${t('git.mergeConflicts')}</button>
           </div>
         </div>
         <div class="wb-toolbar">
-          <button class="btn-subtle" id="gt-fetch">${L('提取', 'Fetch')}</button>
-          <button class="btn-subtle" id="gt-pull">${L('拉取', 'Pull')}</button>
-          <button class="btn-subtle" id="gt-push">${L('推送', 'Push')}</button>
-          <button class="btn-subtle" id="gt-stash">${L('储藏', 'Stash')}</button>
+          <button class="btn-subtle" id="gt-fetch">${t('git.fetch')}</button>
+          <button class="btn-subtle" id="gt-pull">${t('review.pull')}</button>
+          <button class="btn-subtle" id="gt-push">${t('review.push')}</button>
+          <button class="btn-subtle" id="gt-stash">${t('git.stash')}</button>
         </div>
       </div>
       <div class="workbench-body" id="gt-body"></div>
       <div class="workbench-foot">
         <span id="gt-status" style="font-size:12px;color:var(--ink-secondary)"></span>
         <div style="display:flex;gap:8px">
-          <button class="btn-subtle" id="gt-refresh">${L('刷新', 'Refresh')}</button>
-          <button class="btn-subtle" id="gt-close">${L('关闭', 'Close')}</button>
+          <button class="btn-subtle" id="gt-refresh">${t('agent.refresh')}</button>
+          <button class="btn-subtle" id="gt-close">${t('diagClose')}</button>
         </div>
       </div>`,
   });
@@ -93,12 +93,12 @@ export function openGitCollaborationModal(opts: {
     if (seq !== renderSeq || !modal.backdrop.isConnected) return false;
     if (!r.ok) {
       bodyEl.innerHTML = `<div style="padding:28px;display:flex;flex-direction:column;gap:12px">
-        <div style="font-size:13.5px;font-weight:600">${L('当前目录不是 Git 仓库', 'Not a Git repository')}</div>
+        <div style="font-size:13.5px;font-weight:600">${t('git.notAGitRepository')}</div>
         <div style="font-size:12.5px;color:var(--ink-secondary)">${escHtml(r.stderr || '')}</div>
-        <div><button class="btn-save" id="gt-init-repo">${L('初始化仓库', 'Initialize Repository')}</button></div></div>`;
+        <div><button class="btn-save" id="gt-init-repo">${t('git.initializeRepository')}</button></div></div>`;
       bodyEl.querySelector('#gt-init-repo')?.addEventListener('click', async () => {
         const ir = await git(['init'], '', opts.workDir);
-        statusEl.textContent = ir.ok ? L('已初始化 Git 仓库', 'Initialized Git repository') : ir.stderr;
+        statusEl.textContent = ir.ok ? t('git.initializedGitRepository') : ir.stderr;
         if (ir.ok) renderActiveTab();
       });
       return false;
@@ -113,8 +113,8 @@ export function openGitCollaborationModal(opts: {
     bodyEl.innerHTML = `
       <div style="width:276px;border-right:1px solid var(--border);display:flex;flex-direction:column;background:var(--bg-sidebar)">
         <div style="padding:8px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
-          <textarea id="gt-msg" placeholder="${L('消息', 'Message')}" style="width:100%;height:58px;border:1px solid var(--border-strong);border-radius:6px;padding:6px;font-size:12.5px;background:var(--bg-canvas);color:var(--ink-primary);resize:none;outline:none"></textarea>
-          <button class="btn-save" id="gt-commit">${L('提交', 'Commit')}</button>
+          <textarea id="gt-msg" placeholder="${t('git.message')}" style="width:100%;height:58px;border:1px solid var(--border-strong);border-radius:6px;padding:6px;font-size:12.5px;background:var(--bg-canvas);color:var(--ink-primary);resize:none;outline:none"></textarea>
+          <button class="btn-save" id="gt-commit">${t('git.commit')}</button>
         </div>
         <div id="gt-file-list" style="flex:1;overflow-y:auto;padding:6px"></div>
       </div>
@@ -123,8 +123,8 @@ export function openGitCollaborationModal(opts: {
     const diffPane = qs(bodyEl, '#gt-diff-pane');
 
     if (!files.length) {
-      listEl.innerHTML = `<div style="padding:12px;font-size:12px;color:var(--ink-muted)">${L('无更改', 'No changes')}</div>`;
-      diffPane.innerHTML = `<div style="padding:20px;font-size:12.5px;color:var(--ink-muted)">${L('无差异', 'No diff')}</div>`;
+      listEl.innerHTML = `<div style="padding:12px;font-size:12px;color:var(--ink-muted)">${t('git.noChanges')}</div>`;
+      diffPane.innerHTML = `<div style="padding:20px;font-size:12.5px;color:var(--ink-muted)">${t('git.noDiff')}</div>`;
     } else {
       for (const f of files) {
         const row = document.createElement('div');
@@ -140,7 +140,7 @@ export function openGitCollaborationModal(opts: {
         row.querySelector('input')!.addEventListener('change', async (ev) => {
           ev.stopPropagation();
           const ar = await git((ev.target as HTMLInputElement).checked ? ['add', '--', f.path] : ['reset', 'HEAD', '--', f.path]);
-          if (!ar.ok) statusEl.textContent = ar.stderr || L('操作失败', 'Operation failed');
+          if (!ar.ok) statusEl.textContent = ar.stderr || t('git.operationFailed');
           renderActiveTab();
         });
         row.addEventListener('click', () => { selectedFile = f.path; renderActiveTab(); });
@@ -151,7 +151,7 @@ export function openGitCollaborationModal(opts: {
         const rawDiff = dr.stdout.trim() ? dr.stdout : (await git(['diff', '--cached', '--', selectedFile])).stdout;
         if (seq !== renderSeq || activeTab !== 'changes' || !bodyEl.contains(diffPane)) return;
         if (!rawDiff.trim()) {
-          diffPane.innerHTML = `<div style="font-size:12.5px;color:var(--ink-muted)">${L(`新文件或无文本差异：${escHtml(selectedFile)}`, `New file or no text diff: ${escHtml(selectedFile)}`)}</div>`;
+          diffPane.innerHTML = `<div style="font-size:12.5px;color:var(--ink-muted)">${t('git.newFileOrNo', { v0: escHtml(selectedFile) })}</div>`;
         } else {
           diffPane.innerHTML = '';
           parseDiffHunks(rawDiff).hunks.forEach((h, idx) => {
@@ -160,12 +160,12 @@ export function openGitCollaborationModal(opts: {
             card.innerHTML = `
               <div class="git-hunk-head">
                 <span style="font-family:var(--editor-font);font-size:11.5px;color:var(--ink-muted)">${escHtml(h.header)}</span>
-                <button class="btn-subtle" style="height:22px;font-size:11.5px">${L(`暂存此块 #${idx + 1}`, `Stage Hunk #${idx + 1}`)}</button>
+                <button class="btn-subtle" style="height:22px;font-size:11.5px">${t('git.stageHunk', { v0: idx + 1 })}</button>
               </div>
               <pre class="git-hunk-pre">${h.lines.map((ln) => `<span class="${ln.startsWith('+') ? 'diff-add' : ln.startsWith('-') ? 'diff-del' : ''}">${escHtml(ln)}</span>`).join('\n')}</pre>`;
             card.querySelector('button')!.addEventListener('click', async () => {
               const ap = await git(['apply', '--cached', '--unidiff-zero', '-'], h.rawPatch);
-              statusEl.textContent = ap.ok ? L(`已暂存差异块 #${idx + 1}`, `Staged hunk #${idx + 1}`) : L(`暂存失败：${ap.stderr}`, `Failed to stage hunk: ${ap.stderr}`);
+              statusEl.textContent = ap.ok ? t('git.stagedHunk', { v0: idx + 1 }) : t('git.failedToStageHunk', { stderr: ap.stderr });
               if (ap.ok) renderActiveTab();
             });
             diffPane.appendChild(card);
@@ -174,11 +174,11 @@ export function openGitCollaborationModal(opts: {
       }
     }
     bodyEl.querySelector('#gt-commit')?.addEventListener('click', async () => {
-      if (opts.hasUnsavedEdits()) { statusEl.textContent = L('请先保存更改后再提交', 'Save pending edits before committing'); return; }
+      if (opts.hasUnsavedEdits()) { statusEl.textContent = t('git.savePendingEditsBefore'); return; }
       const msg = (bodyEl.querySelector('#gt-msg') as HTMLTextAreaElement | null)?.value.trim() || '';
-      if (!msg) { statusEl.textContent = L('请填写提交说明', 'Enter a commit message'); return; }
+      if (!msg) { statusEl.textContent = t('git.enterACommitMessage'); return; }
       const cr = await git(['commit', '-m', msg]);
-      statusEl.textContent = cr.ok ? L('提交成功', 'Committed') : L(`提交失败：${cr.stderr || cr.stdout}`, `Commit failed: ${cr.stderr || cr.stdout}`);
+      statusEl.textContent = cr.ok ? t('git.committed') : t('git.commitFailed', { stdout: cr.stderr || cr.stdout });
       if (cr.ok) renderActiveTab();
     });
   };
@@ -188,7 +188,7 @@ export function openGitCollaborationModal(opts: {
     if (seq !== renderSeq || !modal.backdrop.isConnected) return;
     bodyEl.innerHTML = `<div style="flex:1;overflow:auto;padding:12px" id="gt-hist-list"></div>`;
     const list = qs(bodyEl, '#gt-hist-list');
-    if (!r.ok || !r.stdout.trim()) { list.textContent = L('暂无提交历史', 'No commit history'); return; }
+    if (!r.ok || !r.stdout.trim()) { list.textContent = t('git.noCommitHistory'); return; }
     list.innerHTML = r.stdout.trim().split('\n').map((line) => {
       const [hash, date, author, subj] = line.split('\t');
       return `<div style="display:flex;gap:12px;padding:7px 8px;border-bottom:1px solid var(--border);font-size:12.5px">
@@ -202,7 +202,7 @@ export function openGitCollaborationModal(opts: {
     const r = await git(['branch', '--format=%(HEAD)\t%(refname:short)']);
     if (seq !== renderSeq || !modal.backdrop.isConnected) return;
     bodyEl.innerHTML = `<div style="flex:1;padding:16px;display:flex;flex-direction:column;gap:10px;overflow:auto">
-      <div style="display:flex;gap:8px"><input class="settings-search" id="gb-new" placeholder="${L('新分支名称…', 'New branch name…')}" /><button class="btn-save" id="gb-create">${L('创建并切换', 'Create & Switch')}</button></div>
+      <div style="display:flex;gap:8px"><input class="settings-search" id="gb-new" placeholder="${t('git.newBranchName')}" /><button class="btn-save" id="gb-create">${t('git.createSwitch')}</button></div>
       <div id="gb-list"></div></div>`;
     const list = qs(bodyEl, '#gb-list');
     for (const line of r.stdout.replace(/\r/g, '').split('\n').filter((l) => l.includes('\t'))) {
@@ -212,12 +212,12 @@ export function openGitCollaborationModal(opts: {
       const isCur = line.slice(0, tab).trim() === '*';
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-bottom:1px solid var(--border)';
-      row.innerHTML = `<span style="font-weight:${isCur ? '600' : '400'}">${isCur ? '✓ ' : ''}${escHtml(name)}</span>${isCur ? `<span style="font-size:12px;color:var(--ink-muted)">${L('当前分支', 'Current')}</span>` : `<button class="btn-subtle" style="height:24px;font-size:12px">${L('切换', 'Switch')}</button>`}`;
+      row.innerHTML = `<span style="font-weight:${isCur ? '600' : '400'}">${isCur ? '✓ ' : ''}${escHtml(name)}</span>${isCur ? `<span style="font-size:12px;color:var(--ink-muted)">${t('git.current')}</span>` : `<button class="btn-subtle" style="height:24px;font-size:12px">${t('git.switch')}</button>`}`;
       row.querySelector('button')?.addEventListener('click', async () => {
-        if (opts.hasUnsavedEdits()) { statusEl.textContent = L('请先保存更改后再切换分支', 'Save pending edits before switching branches'); return; }
-        if (name.startsWith('-')) { statusEl.textContent = L('无效分支名', 'Invalid branch name'); return; }
+        if (opts.hasUnsavedEdits()) { statusEl.textContent = t('git.savePendingEditsBefore2'); return; }
+        if (name.startsWith('-')) { statusEl.textContent = t('git.invalidBranchName'); return; }
         const sw = await git(['switch', name]);
-        statusEl.textContent = sw.ok ? L(`已切换到分支 ${name}`, `Switched to ${name}`) : sw.stderr;
+        statusEl.textContent = sw.ok ? t('git.switchedTo', { name }) : sw.stderr;
         if (sw.ok) { opts.onAfterCheckoutOrMerge(); renderActiveTab(); }
       });
       list.appendChild(row);
@@ -225,9 +225,9 @@ export function openGitCollaborationModal(opts: {
     qs(bodyEl, '#gb-create').addEventListener('click', async () => {
       const name = qs<HTMLInputElement>(bodyEl, '#gb-new').value.trim();
       if (!name || name.startsWith('-')) return;
-      if (opts.hasUnsavedEdits()) { statusEl.textContent = L('请先保存更改后再创建分支', 'Save pending edits before creating a branch'); return; }
+      if (opts.hasUnsavedEdits()) { statusEl.textContent = t('git.savePendingEditsBefore3'); return; }
       const sw = await git(['checkout', '-b', name]);
-      statusEl.textContent = sw.ok ? L(`已创建并切换到 ${name}`, `Created and switched to ${name}`) : sw.stderr;
+      statusEl.textContent = sw.ok ? t('git.createdAndSwitchedTo', { name }) : sw.stderr;
       if (sw.ok) renderActiveTab();
     });
   };
@@ -235,11 +235,11 @@ export function openGitCollaborationModal(opts: {
   const renderMerge = async (seq: number) => {
     if (!(await loadStatus(seq))) return;
     const conflicts = files.filter((f) => f.conflict);
-    if (!conflicts.length) { bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-muted)">${L('无合并冲突', 'No merge conflicts')}</div>`; return; }
+    if (!conflicts.length) { bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-muted)">${t('git.noMergeConflicts')}</div>`; return; }
     const target = conflicts[0].path;
     const isBinaryExt = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|tar|exe|dll|woff2?|ttf|otf|eps)$/i.test(target);
     if (isBinaryExt) {
-      bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-secondary)">${L(`二进制文件冲突：<code>${escHtml(target)}</code>，请使用 <code>git checkout --ours/--theirs</code> 处理`, `Binary conflict: <code>${escHtml(target)}</code> — resolve with <code>git checkout --ours/--theirs</code>`)}</div>`;
+      bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-secondary)">${t('git.binaryConflictCodeCode', { v0: escHtml(target) })}</div>`;
       return;
     }
     const fullPath = joinPlatformPath(repoRoot, target);
@@ -249,7 +249,7 @@ export function openGitCollaborationModal(opts: {
     ]);
     if (seq !== renderSeq || !modal.backdrop.isConnected) return;
     if ([baseR.stdout, oursR.stdout, theirsR.stdout, workFileR?.content || ''].some((s) => s.includes('\0'))) {
-      bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-secondary)">${L(`非文本文件：<code>${escHtml(target)}</code>，不支持文本合并`, `Non-text file: <code>${escHtml(target)}</code> — text merge unavailable`)}</div>`;
+      bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-secondary)">${t('git.nonTextFileCode', { v0: escHtml(target) })}</div>`;
       return;
     }
     const workingSha = workFileR?.sha256 || '__ABSENT__';
@@ -257,12 +257,12 @@ export function openGitCollaborationModal(opts: {
     const taStyle = 'border:1px solid var(--border);border-radius:6px;padding:6px;font-family:var(--editor-font);font-size:11.5px;background:var(--bg-sidebar);color:var(--ink-primary)';
     bodyEl.innerHTML = `<div style="flex:1;padding:12px;display:flex;flex-direction:column;gap:8px;min-height:0">
       <div style="display:flex;align-items:center;justify-content:space-between">
-        <strong>${L('合并冲突：', 'Merge conflict: ')}${escHtml(target)}</strong>
+        <strong>${t('git.mergeConflict')}${escHtml(target)}</strong>
         <div style="display:flex;gap:6px">
-          <button class="btn-subtle" id="gm-ours" ${!oursR.ok ? 'disabled' : ''}>${L('采用当前更改', 'Accept Current')}</button>
-          <button class="btn-subtle" id="gm-theirs" ${!theirsR.ok ? 'disabled' : ''}>${L('采用传入更改', 'Accept Incoming')}</button>
-          <button class="btn-subtle" id="gm-both" ${isDeleteModify ? 'disabled' : ''}>${L('保留双方更改', 'Accept Both')}</button>
-          <button class="btn-save" id="gm-save">${L('完成合并', 'Complete Merge')}</button>
+          <button class="btn-subtle" id="gm-ours" ${!oursR.ok ? 'disabled' : ''}>${t('git.acceptCurrent')}</button>
+          <button class="btn-subtle" id="gm-theirs" ${!theirsR.ok ? 'disabled' : ''}>${t('git.acceptIncoming')}</button>
+          <button class="btn-subtle" id="gm-both" ${isDeleteModify ? 'disabled' : ''}>${t('git.acceptBoth')}</button>
+          <button class="btn-save" id="gm-save">${t('git.completeMerge')}</button>
         </div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;height:190px">
@@ -270,12 +270,12 @@ export function openGitCollaborationModal(opts: {
         <textarea id="gm-ours-ta" readonly style="${taStyle}"></textarea>
         <textarea id="gm-theirs-ta" readonly style="${taStyle}"></textarea>
       </div>
-      <div style="font-size:12px;color:var(--ink-muted)">${L('合并结果', 'Merged Result')}</div>
+      <div style="font-size:12px;color:var(--ink-muted)">${t('git.mergedResult')}</div>
       <textarea id="gm-result" style="flex:1;border:1px solid var(--border-strong);border-radius:6px;padding:8px;font-family:var(--editor-font);font-size:12.5px;background:var(--bg-canvas);color:var(--ink-primary)"></textarea>
     </div>`;
-    qs<HTMLTextAreaElement>(bodyEl, '#gm-base-ta').value = baseR.ok ? baseR.stdout : L('无共同基础版本', 'No common base');
-    qs<HTMLTextAreaElement>(bodyEl, '#gm-ours-ta').value = oursR.ok ? oursR.stdout : L('当前分支已删除或不可读', 'Deleted or unreadable in current branch');
-    qs<HTMLTextAreaElement>(bodyEl, '#gm-theirs-ta').value = theirsR.ok ? theirsR.stdout : L('传入分支已删除或不可读', 'Deleted or unreadable in incoming branch');
+    qs<HTMLTextAreaElement>(bodyEl, '#gm-base-ta').value = baseR.ok ? baseR.stdout : t('git.noCommonBase');
+    qs<HTMLTextAreaElement>(bodyEl, '#gm-ours-ta').value = oursR.ok ? oursR.stdout : t('git.deletedOrUnreadableIn');
+    qs<HTMLTextAreaElement>(bodyEl, '#gm-theirs-ta').value = theirsR.ok ? theirsR.stdout : t('git.deletedOrUnreadableIn2');
     const resTa = qs<HTMLTextAreaElement>(bodyEl, '#gm-result');
     resTa.value = oursR.ok ? oursR.stdout : theirsR.ok ? theirsR.stdout : (workFileR?.content || '');
 
@@ -287,14 +287,14 @@ export function openGitCollaborationModal(opts: {
       resTa.value = buildMergedFromHunks(sum, new Map(sum.hunks.map((h) => [h.id, 'both' as HunkChoice])));
     });
     qs(bodyEl, '#gm-save').addEventListener('click', async () => {
-      if (opts.hasUnsavedEdits()) { statusEl.textContent = L('请先保存更改后再完成合并', 'Save or discard pending editor changes first'); return; }
+      if (opts.hasUnsavedEdits()) { statusEl.textContent = t('git.saveOrDiscardPending'); return; }
       const wr = await bridge.invoke<{ ok?: boolean; conflict?: boolean }>('file.write', { path: fullPath, content: resTa.value, expectedSha256: workingSha })
         .catch(() => ({ ok: false, conflict: false }));
-      if (wr?.conflict) { statusEl.textContent = L('磁盘文件已变更，请刷新后重试', 'File changed on disk — refresh and try again'); return; }
-      if (wr?.ok === false) { statusEl.textContent = L(`写入合并结果失败：${target}`, `Failed writing merged file: ${target}`); return; }
+      if (wr?.conflict) { statusEl.textContent = t('git.fileChangedOnDisk'); return; }
+      if (wr?.ok === false) { statusEl.textContent = t('git.failedWritingMergedFile', { target }); return; }
       const addR = await git(['add', '--', target]);
-      if (!addR.ok) { statusEl.textContent = L(`暂存失败：${addR.stderr || addR.stdout}`, `Stage failed: ${addR.stderr || addR.stdout}`); return; }
-      statusEl.textContent = L(`已解决冲突并暂存 ${target}`, `Resolved and staged ${target}`);
+      if (!addR.ok) { statusEl.textContent = t('git.stageFailed', { stdout: addR.stderr || addR.stdout }); return; }
+      statusEl.textContent = t('git.resolvedAndStaged', { target });
       opts.onAfterCheckoutOrMerge();
       renderActiveTab();
     });
@@ -313,11 +313,11 @@ export function openGitCollaborationModal(opts: {
     qs(modal.box, `#gt-${t}`).addEventListener('click', () => { activeTab = t; renderActiveTab(); })
   );
   qs(modal.box, '#gt-refresh').addEventListener('click', renderActiveTab);
-  qs(modal.box, '#gt-fetch').addEventListener('click', async () => { const r = await git(['fetch']); statusEl.textContent = r.ok ? L('已提取远程更新', 'Fetched remote updates') : r.stderr; });
-  qs(modal.box, '#gt-push').addEventListener('click', async () => { const r = await git(['push']); statusEl.textContent = r.ok ? L('推送成功', 'Pushed') : r.stderr; });
+  qs(modal.box, '#gt-fetch').addEventListener('click', async () => { const r = await git(['fetch']); statusEl.textContent = r.ok ? t('git.fetchedRemoteUpdates') : r.stderr; });
+  qs(modal.box, '#gt-push').addEventListener('click', async () => { const r = await git(['push']); statusEl.textContent = r.ok ? t('git.pushed') : r.stderr; });
   for (const [id, args, okMsg, dirtyMsg] of [
-    ['#gt-pull', ['pull', '--no-rebase'], L('拉取完成', 'Pulled'), L('请先保存文档再拉取', 'Save pending edits before pulling')],
-    ['#gt-stash', ['stash', 'push'], L('已储藏更改', 'Stashed changes'), L('请先保存文档再储藏', 'Save pending edits before stashing')],
+    ['#gt-pull', ['pull', '--no-rebase'], t('git.pulled'), t('git.savePendingEditsBefore4')],
+    ['#gt-stash', ['stash', 'push'], t('git.stashedChanges'), t('git.savePendingEditsBefore5')],
   ] as const) {
     qs(modal.box, id).addEventListener('click', async () => {
       if (opts.hasUnsavedEdits()) { statusEl.textContent = dirtyMsg; return; }
@@ -348,19 +348,19 @@ export function openExternalMergeModal(opts: {
     html: `
       <div class="wb-header">
         <div style="display:flex;align-items:center;gap:10px;min-width:0">
-          <strong class="wb-header-title" id="em-dlg-title">${isReview ? L('外部更改', 'External Changes') : L('合并更改', 'Merge Changes')} · ${escHtml(opts.fileName)}</strong>
+          <strong class="wb-header-title" id="em-dlg-title">${isReview ? t('git.externalChanges') : t('git.mergeChanges')} · ${escHtml(opts.fileName)}</strong>
           <span class="diff-stat-tag" id="em-stat-tag">+${summary.addedLines} / −${summary.removedLines}</span>
         </div>
         <div class="wb-toolbar">
-          <button class="btn-subtle" id="em-use-disk">${isReview ? L('全部保留', 'Keep All') : L('全部采用外部', 'Accept All External')}</button>
-          <button class="btn-subtle" id="em-use-cur">${isReview ? L('全部还原', 'Revert All') : L('全部保留本地', 'Keep All Local')}</button>
+          <button class="btn-subtle" id="em-use-disk">${isReview ? t('git.keepAll') : t('git.acceptAllExternal')}</button>
+          <button class="btn-subtle" id="em-use-cur">${isReview ? t('git.revertAll') : t('git.keepAllLocal')}</button>
         </div>
       </div>
       <div class="workbench-body em-hunk-scroll" id="em-hunk-list"></div>
       <div class="workbench-foot" style="justify-content:flex-end">
         <div style="display:flex;gap:8px">
-          <button class="btn-subtle" id="em-cancel">${L('关闭', 'Close')}</button>
-          <button class="btn-save" id="em-apply">${isReview ? L('应用', 'Apply') : L('应用合并', 'Apply Merge')}</button>
+          <button class="btn-subtle" id="em-cancel">${t('diagClose')}</button>
+          <button class="btn-save" id="em-apply">${isReview ? t('beamer.apply') : t('git.applyMerge')}</button>
         </div>
       </div>`,
   });
@@ -370,16 +370,16 @@ export function openExternalMergeModal(opts: {
     lines.map((l) => `<div class="hunk-line ${cls}"><span class="hunk-sig">${sig}</span><span>${escHtml(l) || ' '}</span></div>`).join('');
 
   const renderHunks = () => {
-    if (!summary.hunks.length) { listEl.innerHTML = `<div style="padding:36px;text-align:center;color:var(--ink-muted);font-size:13px">${L('无差异', 'No differences')}</div>`; return; }
+    if (!summary.hunks.length) { listEl.innerHTML = `<div style="padding:36px;text-align:center;color:var(--ink-muted);font-size:13px">${t('git.noDifferences')}</div>`; return; }
     listEl.innerHTML = summary.hunks.map((h) => {
       const ch = choices.get(h.id) || 'next';
       return `<div class="hunk-card" data-hid="${h.id}">
         <div class="hunk-card-head">
-          <button type="button" class="hunk-loc-btn" data-jump="${h.nextStart}">${L(`改动 #${h.id} · 第 ${h.nextStart} 行 · −${h.removed.length} / +${h.added.length}`, `Change #${h.id} · Line ${h.nextStart} · −${h.removed.length} / +${h.added.length}`)}</button>
+          <button type="button" class="hunk-loc-btn" data-jump="${h.nextStart}">${t('git.changeLine', { id: h.id, nextStart: h.nextStart, count: h.removed.length, count2: h.added.length })}</button>
           <div class="hunk-choice-seg" role="group">
-            <button type="button" class="hunk-seg-btn${ch === 'next' ? ' active' : ''}" data-hid="${h.id}" data-ch="next">${isReview ? L('保留', 'Keep') : L('采用外部', 'External')}</button>
-            <button type="button" class="hunk-seg-btn${ch === 'base' ? ' active' : ''}" data-hid="${h.id}" data-ch="base">${isReview ? L('还原', 'Revert') : L('保留本地', 'Local')}</button>
-            ${isReview ? '' : `<button type="button" class="hunk-seg-btn${ch === 'both' ? ' active' : ''}" data-hid="${h.id}" data-ch="both">${L('保留双方', 'Both')}</button>`}
+            <button type="button" class="hunk-seg-btn${ch === 'next' ? ' active' : ''}" data-hid="${h.id}" data-ch="next">${isReview ? t('git.keep') : t('git.external')}</button>
+            <button type="button" class="hunk-seg-btn${ch === 'base' ? ' active' : ''}" data-hid="${h.id}" data-ch="base">${isReview ? t('git.revert') : t('git.local')}</button>
+            ${isReview ? '' : `<button type="button" class="hunk-seg-btn${ch === 'both' ? ' active' : ''}" data-hid="${h.id}" data-ch="both">${t('git.both')}</button>`}
           </div>
         </div>
         <div class="hunk-code">${lineHtml(h.beforeContext, 'is-ctx', ' ')}${lineHtml(h.removed, `is-del${ch === 'next' ? ' is-dim' : ''}`, '−')}${lineHtml(h.added, `is-add${ch === 'base' ? ' is-dim' : ''}`, '+')}${lineHtml(h.afterContext, 'is-ctx', ' ')}</div>

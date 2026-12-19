@@ -1,6 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { escHtml, mountModal, qs } from '../../ui/dom';
-import { L } from '../../ui/i18n';
+import { t } from '../../ui/i18n';
 
 export interface GitCommitItem {
   hash: string;
@@ -84,11 +84,11 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
     boxStyle: 'width:700px;height:auto;max-height:540px',
     html: `
       <div class="wb-header">
-        <strong class="wb-header-title" id="ld-dlg-title">${L('文档对比 (latexdiff)', 'Compare Revisions (latexdiff)')} · ${escHtml(fileName)}</strong>
+        <strong class="wb-header-title" id="ld-dlg-title">${t('latexdiff.compareRevisionsLatexdiff')} · ${escHtml(fileName)}</strong>
         <div class="seg-control" role="tablist">
-          ${hasPublished ? `<button type="button" id="ld-tab-pub"${sourceMode === 'published' ? ' class="active"' : ''}>${L('上次发布', 'Last Published')}</button>` : ''}
-          <button type="button" id="ld-tab-git"${sourceMode === 'git' ? ' class="active"' : ''}>${L('Git 提交', 'Git Commit')}</button>
-          <button type="button" id="ld-tab-file"${sourceMode === 'file' ? ' class="active"' : ''}>${L('本地文件', 'Local File')}</button>
+          ${hasPublished ? `<button type="button" id="ld-tab-pub"${sourceMode === 'published' ? ' class="active"' : ''}>${t('latexdiff.lastPublished')}</button>` : ''}
+          <button type="button" id="ld-tab-git"${sourceMode === 'git' ? ' class="active"' : ''}>${t('latexdiff.gitCommit')}</button>
+          <button type="button" id="ld-tab-file"${sourceMode === 'file' ? ' class="active"' : ''}>${t('latexdiff.localFile')}</button>
         </div>
       </div>
       <div class="workbench-body" style="flex-direction:column;padding:16px;gap:12px;background:var(--bg-gallery)">
@@ -97,13 +97,13 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
       </div>
       <div class="workbench-foot">
         <div style="display:flex;gap:8px;align-items:center">
-          <button class="btn-subtle" id="ld-pub-diff" style="display:none">${L('发布修订稿到同步目录', 'Publish Diff PDF')}</button>
-          <button class="btn-subtle" id="ld-export-pdf" style="display:none">${L('另存 PDF…', 'Save PDF…')}</button>
-          <button class="btn-subtle" id="ld-export-tex" style="display:none">${L('另存 .tex…', 'Save .tex…')}</button>
+          <button class="btn-subtle" id="ld-pub-diff" style="display:none">${t('latexdiff.publishDiffPdf')}</button>
+          <button class="btn-subtle" id="ld-export-pdf" style="display:none">${t('latexdiff.savePdf')}</button>
+          <button class="btn-subtle" id="ld-export-tex" style="display:none">${t('latexdiff.saveTex')}</button>
         </div>
         <div style="display:flex;gap:8px">
-          <button class="btn-subtle" id="ld-close">${L('关闭', 'Close')}</button>
-          <button class="btn-save" id="ld-run">${L('生成对比 PDF', 'Build Diff PDF')}</button>
+          <button class="btn-subtle" id="ld-close">${t('diagClose')}</button>
+          <button class="btn-save" id="ld-run">${t('latexdiff.buildDiffPdf')}</button>
         </div>
       </div>`,
   });
@@ -126,29 +126,29 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
     }
     if ((sourceMode === 'git' && !selectedRef) || (sourceMode === 'file' && !selectedOldPath) || (sourceMode === 'published' && !opts.lastPublished?.snapshotPath)) {
       statusEl.style.display = 'block';
-      statusEl.textContent = sourceMode === 'git' ? L('请选择一个提交', 'Select a commit first') : L('请选择旧版 .tex 文件', 'Choose an older .tex file');
+      statusEl.textContent = sourceMode === 'git' ? t('latexdiff.selectACommitFirst') : t('latexdiff.chooseAnOlderTex');
       return;
     }
-    running = true; runBtn.disabled = true; runBtn.textContent = L('正在生成…', 'Building…');
-    statusEl.style.display = 'block'; statusEl.textContent = L('正在生成修订 PDF…', 'Building revision diff PDF…');
+    running = true; runBtn.disabled = true; runBtn.textContent = t('latexdiff.building');
+    statusEl.style.display = 'block'; statusEl.textContent = t('latexdiff.buildingRevisionDiffPdf');
     try {
       const oldPath = sourceMode === 'published' ? (opts.lastPublished?.snapshotPath || '') : (sourceMode === 'file' ? selectedOldPath : '');
       const res = await bridge.invoke<{ ok: boolean; error?: string; pdfPath?: string; texPath?: string; diffTexPath?: string; engine?: string; durationMs?: number }>('tex.runLatexDiff', {
         workDir, newPath: opts.currentFilePath, oldPath, gitRef: sourceMode === 'git' ? selectedRef : '', engine: opts.preferredEngine, isolateCache: Boolean(opts.isSyncDoc),
       });
-      if (!res.ok || !res.pdfPath) { statusEl.textContent = L(`生成失败：${(res.error || '未知错误').replace(/\u3002+$/u, '')}`, `Failed: ${(res.error || 'Unknown error').replace(/\u3002+$/u, '')}`); return; }
+      if (!res.ok || !res.pdfPath) { statusEl.textContent = t('latexdiff.buildFailed', { error: (res.error || t('latexdiff.unknownError')).replace(/\u3002+$/u, '') }); return; }
       const texOut = res.diffTexPath || res.texPath || '';
       lastResult = { ...res, diffTexPath: texOut };
-      statusEl.textContent = L(`已生成修订稿（${res.engine || 'TeX'} · ${((res.durationMs || 0) / 1000).toFixed(1)}s）`, `Revision built (${res.engine || 'TeX'} · ${((res.durationMs || 0) / 1000).toFixed(1)}s)`);
+      statusEl.textContent = t('latexdiff.revisionBuiltS', { v0: res.engine || 'TeX', v1: ((res.durationMs || 0) / 1000).toFixed(1) });
       pubDiffBtn.style.display = (opts.isSyncDoc && opts.onPublishDiffPdf) ? 'inline-flex' : 'none';
       exportPdfBtn.style.display = 'inline-flex';
       exportTexBtn.style.display = texOut ? 'inline-flex' : 'none';
-      const baseLabel = sourceMode === 'published' ? L('上次发布', 'Last Published') : (sourceMode === 'git' ? selectedRef.slice(0, 7) : (selectedOldPath.split(/[\\/]/).pop() || 'old'));
-      opts.onOpenRevisionPdf(res.pdfPath, `[${L('修订稿', 'Diff')} vs ${baseLabel}] ${fileName.replace(/\.tex$/i, '.pdf')}`);
+      const baseLabel = sourceMode === 'published' ? t('latexdiff.lastPublished') : (sourceMode === 'git' ? selectedRef.slice(0, 7) : (selectedOldPath.split(/[\\/]/).pop() || 'old'));
+      opts.onOpenRevisionPdf(res.pdfPath, `[${t('latexdiff.diff')} vs ${baseLabel}] ${fileName.replace(/\.tex$/i, '.pdf')}`);
     } catch (e: unknown) {
-      statusEl.textContent = L(`调用失败：${(e as { message?: string })?.message || e}`, `Error: ${(e as { message?: string })?.message || e}`);
+      statusEl.textContent = t('latexdiff.error', { e: String((e as { message?: string })?.message || e) });
     } finally {
-      running = false; runBtn.disabled = false; runBtn.textContent = L('生成对比 PDF', 'Build Diff PDF');
+      running = false; runBtn.disabled = false; runBtn.textContent = t('latexdiff.buildDiffPdf');
     }
   };
 
@@ -161,11 +161,11 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
       if (trimmedFilter && SAFE_GIT_REF_RE.test(trimmedFilter)) {
         listEl.innerHTML = `<div class="ld-commit-row${selectedRef === trimmedFilter ? ' selected' : ''}" data-ref="${escHtml(trimmedFilter)}" role="button" tabindex="0">
           <span class="ld-commit-hash">${escHtml(trimmedFilter.slice(0, 12))}</span>
-          <span class="ld-commit-msg">${L(`对比指定引用 ${escHtml(trimmedFilter)}`, `Diff against ref ${escHtml(trimmedFilter)}`)}</span>
-          <button type="button" class="btn-subtle ld-commit-quick-btn" data-quick-ref="${escHtml(trimmedFilter)}">${L('对比', 'Diff')}</button>
+          <span class="ld-commit-msg">${t('latexdiff.diffAgainstRef', { v0: escHtml(trimmedFilter) })}</span>
+          <button type="button" class="btn-subtle ld-commit-quick-btn" data-quick-ref="${escHtml(trimmedFilter)}">${t('review.diff')}</button>
         </div>`;
       } else {
-        listEl.innerHTML = `<div style="padding:12px 6px;font-size:12.5px;color:var(--ink-muted)">${L('无匹配的提交记录', 'No matching commits')}</div>`;
+        listEl.innerHTML = `<div style="padding:12px 6px;font-size:12.5px;color:var(--ink-muted)">${t('latexdiff.noMatchingCommits')}</div>`;
       }
     } else {
       listEl.innerHTML = filtered.map((c) => {
@@ -174,7 +174,7 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
           <span class="ld-commit-hash">${escHtml(c.shortHash)}</span>
           <span class="ld-commit-msg">${escHtml(c.subject || c.shortHash)}${metaText ? `<span class="ld-commit-meta">${escHtml(metaText)}</span>` : ''}</span>
           <span class="ld-commit-date">${escHtml(c.date)}</span>
-          <button type="button" class="btn-subtle ld-commit-quick-btn" data-quick-ref="${escHtml(c.hash)}">${L('对比', 'Diff')}</button>
+          <button type="button" class="btn-subtle ld-commit-quick-btn" data-quick-ref="${escHtml(c.hash)}">${t('review.diff')}</button>
         </div>`;
       }).join('');
     }
@@ -216,28 +216,28 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
     if (sourceMode === 'published' && opts.lastPublished) {
       const dt = opts.lastPublished.publishedAt ? new Date(opts.lastPublished.publishedAt).toLocaleString() : '';
       panelEl.innerHTML = `<div class="wb-section" style="padding:16px;gap:6px">
-        <div style="font-size:13px;color:var(--ink-primary);font-weight:500">${L('上次发布到同步目录的快照', 'Last published snapshot')}</div>
-        <div style="font-size:12px;color:var(--ink-muted)">${dt ? `${L('发布时间：', 'Published: ')}${escHtml(dt)}` : escHtml(opts.lastPublished.snapshotPath)}</div>
+        <div style="font-size:13px;color:var(--ink-primary);font-weight:500">${t('latexdiff.lastPublishedSnapshot')}</div>
+        <div style="font-size:12px;color:var(--ink-muted)">${dt ? `${t('latexdiff.published')}${escHtml(dt)}` : escHtml(opts.lastPublished.snapshotPath)}</div>
       </div>`;
       return;
     }
     if (sourceMode === 'git') {
       if (loadingCommits) {
-        panelEl.innerHTML = `<div class="wb-section" style="padding:18px"><div style="font-size:13px;color:var(--ink-muted)">${L('正在加载近期 Git 提交…', 'Loading recent Git commits…')}</div></div>`;
+        panelEl.innerHTML = `<div class="wb-section" style="padding:18px"><div style="font-size:13px;color:var(--ink-muted)">${t('latexdiff.loadingRecentGitCommits')}</div></div>`;
         return;
       }
       if (!commits.length) {
         panelEl.innerHTML = `<div class="wb-section" style="padding:18px;display:flex;align-items:center;justify-content:space-between;gap:10px">
-          <div style="font-size:13px;color:var(--ink-muted)">${L('无 Git 提交记录', 'No Git commits found')}</div>
-          <button type="button" class="btn-subtle" id="ld-git-reload">${L('刷新', 'Refresh')}</button>
+          <div style="font-size:13px;color:var(--ink-muted)">${t('latexdiff.noGitCommitsFound')}</div>
+          <button type="button" class="btn-subtle" id="ld-git-reload">${t('agent.refresh')}</button>
         </div>`;
         panelEl.querySelector('#ld-git-reload')?.addEventListener('click', () => void loadGitCommits(false));
         return;
       }
       panelEl.innerHTML = `<div class="wb-section" style="flex:1;min-height:0;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
         <div class="ld-commit-filter-row" style="display:flex;gap:8px;align-items:center">
-          <input class="settings-search" id="ld-commit-filter" value="${escHtml(commitFilter)}" placeholder="${L('筛选提交信息、作者或短哈希…', 'Filter commits by message, author, or hash…')}" style="flex:1;height:28px" />
-          <button type="button" class="btn-subtle" id="ld-git-reload" style="height:28px;padding:0 10px">${L('刷新', 'Refresh')}</button>
+          <input class="settings-search" id="ld-commit-filter" value="${escHtml(commitFilter)}" placeholder="${t('latexdiff.filterCommitsByMessage')}" style="flex:1;height:28px" />
+          <button type="button" class="btn-subtle" id="ld-git-reload" style="height:28px;padding:0 10px">${t('agent.refresh')}</button>
         </div>
         <div class="ld-commit-list" id="ld-commit-list"></div>
       </div>`;
@@ -253,8 +253,8 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
       renderCommitRows();
     } else {
       panelEl.innerHTML = `<div class="wb-section" style="padding:16px;gap:10px"><div style="display:flex;gap:8px;align-items:center">
-        <input class="settings-search" id="ld-old-path" readonly value="${escHtml(selectedOldPath)}" placeholder="${L('选择旧版 .tex…', 'Choose older .tex…')}" style="flex:1;background:#ffffff" />
-        <button type="button" class="btn-subtle" id="ld-pick-old">${L('选择…', 'Browse…')}</button>
+        <input class="settings-search" id="ld-old-path" readonly value="${escHtml(selectedOldPath)}" placeholder="${t('latexdiff.chooseOlderTex')}" style="flex:1;background:#ffffff" />
+        <button type="button" class="btn-subtle" id="ld-pick-old">${t('latexdiff.browse')}</button>
       </div></div>`;
       qs(panelEl, '#ld-pick-old').addEventListener('click', async () => {
         const r = await bridge.invoke<{ path: string }>('file.openDialog').catch(() => ({ path: '' }));
@@ -305,7 +305,7 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
     const dst = await bridge.invoke<{ path: string }>('file.saveDialog', { defaultName: fileName.replace(/\.tex$/i, suffix) }).catch(() => ({ path: '' }));
     if (!dst?.path) return;
     const cp = await bridge.invoke<{ ok: boolean; error?: string }>('file.exportCopy', { srcPath, dstPath: dst.path, overwrite: true });
-    statusEl.textContent = cp.ok ? L(`已导出${label}：${dst.path}`, `Exported ${label}: ${dst.path}`) : L(`导出失败：${cp.error || ''}`, `Export failed: ${cp.error || ''}`);
+    statusEl.textContent = cp.ok ? t('latexdiff.exported', { label, path: dst.path }) : t('latexdiff.exportFailed', { v0: cp.error || '' });
   };
 
   tabPub?.addEventListener('click', () => { sourceMode = 'published'; renderPanel(); });
@@ -314,9 +314,9 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
   pubDiffBtn.addEventListener('click', async () => {
     if (!lastResult?.pdfPath || !opts.onPublishDiffPdf) return;
     const ok = await opts.onPublishDiffPdf(lastResult.pdfPath);
-    if (ok) statusEl.textContent = L('已将修订稿 PDF 发布到同步目录', 'Published diff PDF to sync folder');
+    if (ok) statusEl.textContent = t('latexdiff.publishedDiffPdfTo');
   });
-  exportPdfBtn.addEventListener('click', () => void exportFile(lastResult?.pdfPath, '-diff.pdf', L('修订 PDF', 'Diff PDF')));
+  exportPdfBtn.addEventListener('click', () => void exportFile(lastResult?.pdfPath, '-diff.pdf', t('review.diffPdf')));
   exportTexBtn.addEventListener('click', () => void exportFile(lastResult?.diffTexPath, '-diff.tex', ' diff.tex'));
   qs(modal.box, '#ld-close').addEventListener('click', modal.close);
   runBtn.addEventListener('click', () => void runDiffBuild());

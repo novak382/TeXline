@@ -1,5 +1,5 @@
 import { createModalShell, escHtml } from '../../ui/dom';
-import type { Lang } from '../../ui/i18n';
+import { type Lang, tr } from '../../ui/i18n';
 
 export interface LabelRefOccurrence {
   filePath: string;
@@ -405,16 +405,16 @@ export function openLabelRefactorModal(opts: {
   let currentScan: LabelScanResult | null = null;
   let scannedKey = '';
   const { body, footer, close } = createModalShell({
-    title: en ? 'Rename Label Across Project' : '跨文件重命名标签',
+    title: tr(en ? 'en' : 'zh', 'labelRef.renameLabelAcrossProject'),
     width: 560,
     bodyHtml: `
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-secondary)">
-          <span>${en ? 'Current label' : '原标签名'}</span>
+          <span>${tr(en ? 'en' : 'zh', 'labelRef.currentLabel')}</span>
           <input id="lr-old" class="settings-num" style="width:100%;text-align:left" value="${escHtml(opts.initialKey)}" autocomplete="off" spellcheck="false" />
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-secondary)">
-          <span>${en ? 'New label' : '新标签名'}</span>
+          <span>${tr(en ? 'en' : 'zh', 'labelRef.newLabel')}</span>
           <input id="lr-new" class="settings-num" style="width:100%;text-align:left" value="${escHtml(opts.initialKey)}" autocomplete="off" spellcheck="false" />
         </label>
       </div>
@@ -422,8 +422,8 @@ export function openLabelRefactorModal(opts: {
       <div id="lr-list" class="ext-diff-list"></div>
     `,
     footerHtml: `
-      <button type="button" class="btn-subtle" data-close>${en ? 'Cancel' : '取消'}</button>
-      <button type="button" class="btn-save" id="lr-apply" disabled>${en ? 'Apply Rename' : '应用重命名'}</button>
+      <button type="button" class="btn-subtle" data-close>${tr(en ? 'en' : 'zh', 'setCancel')}</button>
+      <button type="button" class="btn-save" id="lr-apply" disabled>${tr(en ? 'en' : 'zh', 'labelRef.applyRename')}</button>
     `,
   });
 
@@ -447,17 +447,15 @@ export function openLabelRefactorModal(opts: {
     scannedKey = '';
     syncBtn();
     if (!oldKey) { sumEl.textContent = ''; listEl.innerHTML = ''; return; }
-    sumEl.textContent = en ? 'Scanning project…' : '正在扫描项目…';
+    sumEl.textContent = tr(en ? 'en' : 'zh', 'labelRef.scanningProject');
     const res = await opts.scanProject(oldKey);
     if (seq !== scanSeq) return;
     currentScan = res;
     scannedKey = oldKey;
     const truncNote = res.truncatedFiles
-      ? (en ? ` (${res.truncatedFiles} extra .tex files skipped)` : `（已略过超出上限的 ${res.truncatedFiles} 个 .tex 文件）`)
+      ? (tr(en ? 'en' : 'zh', 'labelRef.extraTexFilesSkipped', { truncatedFiles: res.truncatedFiles }))
       : '';
-    sumEl.textContent = (en
-      ? `Found ${res.hits.length} reference(s) across ${res.fileCount} file(s)`
-      : `在 ${res.fileCount} 个文件中找到 ${res.hits.length} 处匹配`) + truncNote;
+    sumEl.textContent = (tr(en ? 'en' : 'zh', 'labelRef.foundReferenceSAcross', { fileCount: res.fileCount, count: res.hits.length })) + truncNote;
     listEl.innerHTML = res.hits.slice(0, 80).map((h) => `
       <div class="ext-diff-item">
         <div class="ext-diff-file">${escHtml(h.relPath)} · L${h.line} (\\${escHtml(h.cmd)})</div>
@@ -483,7 +481,7 @@ export function openLabelRefactorModal(opts: {
     applyBtn.disabled = true;
     const res = await opts.applyRename(oldKey, newKey, currentScan);
     if (res.ok) close();
-    else { sumEl.textContent = res.error || (en ? 'Rename failed' : '重命名失败'); applyBtn.disabled = false; }
+    else { sumEl.textContent = res.error || (tr(en ? 'en' : 'zh', 'labelRef.renameFailed')); applyBtn.disabled = false; }
   });
 
   if (opts.initialKey) void runScan();

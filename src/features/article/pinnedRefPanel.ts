@@ -1,7 +1,7 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { dirnamePath } from '../../bridge/platform';
 import { parseAuxLabels, type AuxLabelRecord } from '../../pdf/pointToCite';
-import { L } from '../../ui/i18n';
+import { t } from '../../ui/i18n';
 import type { ArticleTheoremObj } from './articleManager';
 
 export interface PinnedRefTarget {
@@ -71,14 +71,14 @@ export function formatPinnedRefHeaderParts(
 ): PinnedRefHeaderParts {
   if (!target) {
     return {
-      heading: L('固定查阅', 'Pinned Reference'),
+      heading: t('pinRef.pinnedReference'),
       auxBadge: '',
       labelText: '',
     };
   }
   const kind = target.kind.trim();
   const title = target.title.trim();
-  const heading = kind && title ? `${kind} · ${title}` : kind || title || L('固定查阅', 'Pinned Reference');
+  const heading = kind && title ? `${kind} · ${title}` : kind || title || t('pinRef.pinnedReference');
   const resolvedNum = auxNumber.trim() || (target.auxNumber ? formatPinnedAuxNumber(target.auxNumber, target.kind, target.label) : '');
   return {
     heading,
@@ -113,17 +113,17 @@ export class PinnedReferencePanel {
   };
 
   constructor(private rootEl: HTMLElement, private onJump: (filePath: string, line: number) => void) {
-    this.rootEl.innerHTML = `<div class="pinned-ref-resizer" id="pinned-ref-resizer" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="${L('拖动调整固定查阅高度', 'Resize pinned reference')}" title="${L('拖动调整高度', 'Drag to resize')}"></div>
+    this.rootEl.innerHTML = `<div class="pinned-ref-resizer" id="pinned-ref-resizer" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="${t('pinRef.resizePinnedReference')}" title="${t('pinRef.dragToResize')}"></div>
       <div class="pinned-ref-head">
         <div class="pinned-ref-meta">
-          <span class="pinned-ref-title" id="pinned-ref-title">${L('固定查阅', 'Pinned Reference')}</span>
+          <span class="pinned-ref-title" id="pinned-ref-title">${t('pinRef.pinnedReference')}</span>
           <span class="pinned-ref-aux" id="pinned-ref-aux" hidden></span>
           <span class="pinned-ref-label" id="pinned-ref-label" hidden></span>
-          <span class="pinned-ref-badge" id="pinned-ref-badge">${L('源码', 'Source')}</span>
+          <span class="pinned-ref-badge" id="pinned-ref-badge">${t('pdfSourceBtn')}</span>
         </div>
         <div class="pinned-ref-actions">
-          <button type="button" class="tb-btn" id="pinned-ref-jump" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('转到源码', 'Source')}</button>
-          <button type="button" class="tb-btn" id="pinned-ref-close" aria-label="${L('关闭', 'Close')}" title="${L('关闭 (Esc)', 'Close (Esc)')}" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('关闭', 'Close')}</button>
+          <button type="button" class="tb-btn" id="pinned-ref-jump" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${t('pinRef.source')}</button>
+          <button type="button" class="tb-btn" id="pinned-ref-close" aria-label="${t('diagClose')}" title="${t('findClose')}" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${t('diagClose')}</button>
         </div>
       </div>
       <div class="pinned-ref-body" id="pinned-ref-body"></div>`;
@@ -209,13 +209,13 @@ export class PinnedReferencePanel {
   public refreshLanguage(): void {
     const resizer = this.rootEl.querySelector<HTMLElement>('#pinned-ref-resizer');
     if (resizer) {
-      resizer.setAttribute('aria-label', L('拖动调整固定查阅高度', 'Resize pinned reference'));
-      resizer.title = L('拖动调整高度', 'Drag to resize');
+      resizer.setAttribute('aria-label', t('pinRef.resizePinnedReference'));
+      resizer.title = t('pinRef.dragToResize');
     }
-    this.jumpBtn.textContent = L('转到源码', 'Source');
-    this.closeBtn.textContent = L('关闭', 'Close');
-    this.closeBtn.setAttribute('aria-label', L('关闭', 'Close'));
-    this.closeBtn.title = L('关闭 (Esc)', 'Close (Esc)');
+    this.jumpBtn.textContent = t('pinRef.source');
+    this.closeBtn.textContent = t('diagClose');
+    this.closeBtn.setAttribute('aria-label', t('diagClose'));
+    this.closeBtn.title = t('findClose');
     this.syncHeaderDom();
   }
 
@@ -250,9 +250,9 @@ export class PinnedReferencePanel {
     if (!this.isOpen() || !this.target) return;
     this.renderToken++;
     if (!updatedObj) {
-      this.badgeEl.textContent = L('不可用', 'Unavailable');
+      this.badgeEl.textContent = t('pinRef.unavailable');
       this.jumpBtn.disabled = true;
-      this.bodyEl.innerHTML = `<div style="color:var(--ink-muted);padding:10px">${L('未找到查阅对象，它可能已被删除或改名', 'Reference target not found — it may have been removed or renamed')}</div>`;
+      this.bodyEl.innerHTML = `<div style="color:var(--ink-muted);padding:10px">${t('pinRef.referenceTargetNotFound')}</div>`;
       return;
     }
     Object.assign(this.target, {
@@ -264,7 +264,7 @@ export class PinnedReferencePanel {
     this.resolvedAuxNumber = resolvePinnedAuxNumber(this.target.label, this.auxLabels, this.target.kind) || this.resolvedAuxNumber;
     this.syncHeaderDom();
     this.jumpBtn.disabled = false;
-    this.showSourceFallback(L('源码 · 已编辑', 'Source · Edited'));
+    this.showSourceFallback(t('pinRef.sourceEdited'));
   }
 
   public async refreshAfterCompile(
@@ -311,7 +311,7 @@ export class PinnedReferencePanel {
   private async refreshContent(pdfPath: string, isCertifiedClean: boolean, shouldFetchAux = false): Promise<void> {
     if (!this.target) return;
     const token = ++this.renderToken;
-    this.showSourceFallback(L('源码', 'Source'));
+    this.showSourceFallback(t('pdfSourceBtn'));
     if (shouldFetchAux && this.target.label) {
       void this.fetchLiveAuxNumber(pdfPath, token);
     }

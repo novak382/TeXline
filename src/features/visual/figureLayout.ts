@@ -1,6 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { escHtml, mountModal, qs } from '../../ui/dom';
-import { L } from '../../ui/i18n';
+import { t } from '../../ui/i18n';
 
 export interface FigureEntry {
   srcPath: string;
@@ -95,20 +95,20 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
   let selectedIdx = 0;
 
   const { box, close } = mountModal({
-    html: `<div class="wb-header"><strong class="wb-header-title">${L('多图排版', 'Figure Layout')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="fig-add">${L('添加图片…', 'Add Images…')}</button></div></div>
+    html: `<div class="wb-header"><strong class="wb-header-title">${t('figure.figureLayout')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="fig-add">${t('figure.addImages')}</button></div></div>
       <div class="wb-split">
         <div class="workbench-preview" style="align-items:stretch;justify-content:flex-start;padding:16px"><div id="fig-grid" class="fig-preview-grid"></div></div>
         <div class="workbench-inspector">
-          <div class="wb-section"><div class="wb-section-title">${L('整体排版', 'Layout')}</div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('列数', 'Columns')}</span><input type="number" id="fig-cols" class="settings-num" min="1" max="4" value="${columns}" /></div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('子图宽', 'Width')}</span><div class="settings-field-controls"><input type="number" id="fig-width" class="settings-num" min="0.15" max="1" step="0.02" value="${uniformWidth}" /><span style="font-size:11.5px;color:var(--ink-muted)">\\linewidth</span></div></div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('总标题', 'Caption')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mcap" value="${escHtml(mainCaption)}" /></div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${L('标签', 'Label')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mlbl" value="${escHtml(mainLabel)}" placeholder="fig:comparison" /></div>
+          <div class="wb-section"><div class="wb-section-title">${t('figure.layout')}</div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('figure.columns')}</span><input type="number" id="fig-cols" class="settings-num" min="1" max="4" value="${columns}" /></div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('figure.width')}</span><div class="settings-field-controls"><input type="number" id="fig-width" class="settings-num" min="0.15" max="1" step="0.02" value="${uniformWidth}" /><span style="font-size:11.5px;color:var(--ink-muted)">\\linewidth</span></div></div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('figure.caption')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mcap" value="${escHtml(mainCaption)}" /></div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('comp.label')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mlbl" value="${escHtml(mainLabel)}" placeholder="fig:comparison" /></div>
           </div>
-          <div class="wb-section"><div class="wb-section-title">${L('选中图片', 'Selected')}</div><div id="fig-sel-panel" style="display:flex;flex-direction:column;gap:8px"></div></div>
+          <div class="wb-section"><div class="wb-section-title">${t('figure.selected')}</div><div id="fig-sel-panel" style="display:flex;flex-direction:column;gap:8px"></div></div>
         </div>
       </div>
-      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fig-cancel">${L('取消', 'Cancel')}</button><button class="btn-save" id="fig-apply">${L('应用', 'Apply')}</button></div></div>`,
+      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fig-cancel">${t('setCancel')}</button><button class="btn-save" id="fig-apply">${t('beamer.apply')}</button></div></div>`,
   });
 
   const gridEl = qs(box, '#fig-grid');
@@ -122,7 +122,7 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
       empty.className = 'wb-empty';
       empty.style.gridColumn = '1/-1';
       empty.style.padding = '42px';
-      empty.textContent = L('暂无图片', 'No images');
+      empty.textContent = t('figure.noImages');
       gridEl.appendChild(empty);
     }
 
@@ -165,7 +165,7 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
       const emptySel = document.createElement('span');
       emptySel.style.fontSize = '12px';
       emptySel.style.color = 'var(--ink-muted)';
-      emptySel.textContent = L('未选中图片', 'No image selected');
+      emptySel.textContent = t('figure.noImageSelected');
       selPanel.appendChild(emptySel);
       return;
     }
@@ -188,8 +188,8 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
       return inp;
     };
 
-    const capInp = mkField(L('子图标题', 'Subcaption'), 'fs-cap', cur.caption);
-    const trimInp = mkField(L('裁剪', 'Trim'), 'fs-trim', cur.trim, L('左 下 右 上', 'l b r t'));
+    const capInp = mkField(t('figure.subcaption'), 'fs-cap', cur.caption);
+    const trimInp = mkField(t('figure.trim'), 'fs-trim', cur.trim, t('figure.lBRT'));
 
     const btnRow = document.createElement('div');
     btnRow.style.display = 'flex';
@@ -203,9 +203,9 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
       if (danger) b.style.color = 'var(--accent-danger)';
       return b;
     };
-    const prevBtn = mkBtn('fs-prev', L('前移', 'Move Left'));
-    const nextBtn = mkBtn('fs-next', L('后移', 'Move Right'));
-    const delBtn = mkBtn('fs-del', L('移除', 'Remove'), true);
+    const prevBtn = mkBtn('fs-prev', t('figure.moveLeft'));
+    const nextBtn = mkBtn('fs-next', t('figure.moveRight'));
+    const delBtn = mkBtn('fs-del', t('profile.remove'), true);
     btnRow.append(prevBtn, nextBtn, delBtn);
     selPanel.appendChild(btnRow);
 

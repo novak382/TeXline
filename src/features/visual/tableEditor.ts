@@ -1,5 +1,5 @@
 import { escHtml, mountModal, qs } from '../../ui/dom';
-import { L, isEnUi } from '../../ui/i18n';
+import { t } from '../../ui/i18n';
 
 export type BasicColumnAlign = 'l' | 'c' | 'r';
 export type ColumnAlign = BasicColumnAlign | 'S';
@@ -613,9 +613,11 @@ interface TableUndoSnapshot {
 export function openTableWorkbench(opts: { existingSource?: string; initialRows?: string[][]; onApply: (latex: string) => void }): void {
   const parsed = opts.existingSource ? parseExistingTabular(opts.existingSource) : null;
   const parseFailed = Boolean(opts.existingSource && !parsed);
-  let rows = parsed?.rows || opts.initialRows || (isEnUi()
-    ? [['Method', 'Accuracy (%)', 'Time (s)'], ['Baseline', '91.4', '2.1'], ['Ours', '95.8', '1.4']]
-    : [['方法', '精度 (%)', '耗时 (s)'], ['基线', '91.4', '2.1'], ['本文方法', '95.8', '1.4']]);
+  let rows = parsed?.rows || opts.initialRows || [
+    [t('table.sampleMethod'), t('table.sampleAccuracy'), t('table.sampleTime')],
+    [t('table.sampleBaseline'), '91.4', '2.1'],
+    [t('table.sampleOurs'), '95.8', '1.4'],
+  ];
   let hasHeader = parsed ? parsed.hasHeader : detectHeaderRow(rows);
   let siunitx = parsed ? parsed.aligns.includes('S') : false;
   let aligns: ColumnAlign[] = parsed?.aligns || inferColumnAlignments(rows, { hasHeader, siunitx });
@@ -642,16 +644,16 @@ export function openTableWorkbench(opts: { existingSource?: string; initialRows?
   };
 
   const { backdrop, box, close } = mountModal({
-    html: `<div class="wb-header"><div style="display:flex;align-items:center;gap:8px;min-width:0"><strong class="wb-header-title">${L('表格', 'Table')}</strong><span class="tb-paste-meta" id="tb-paste-meta" hidden></span></div><div class="wb-toolbar"><button class="btn-subtle" id="tb-paste">${L('粘贴表格', 'Paste')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="tb-add-row">${L('+ 行', '+ Row')}</button><button class="btn-subtle" id="tb-del-row">${L('− 行', '− Row')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="tb-add-col">${L('+ 列', '+ Col')}</button><button class="btn-subtle" id="tb-del-col">${L('− 列', '− Col')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="tb-undo" disabled>${L('撤销', 'Undo')}</button></div></div>
+    html: `<div class="wb-header"><div style="display:flex;align-items:center;gap:8px;min-width:0"><strong class="wb-header-title">${t('chipTable')}</strong><span class="tb-paste-meta" id="tb-paste-meta" hidden></span></div><div class="wb-toolbar"><button class="btn-subtle" id="tb-paste">${t('table.paste')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="tb-add-row">${t('formula.row')}</button><button class="btn-subtle" id="tb-del-row">${t('formula.row2')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="tb-add-col">${t('formula.col')}</button><button class="btn-subtle" id="tb-del-col">${t('formula.col2')}</button><span class="studio-dock-sep" aria-hidden="true"></span><button class="btn-subtle" id="tb-undo" disabled>${t('menuUndo')}</button></div></div>
       <div class="wb-split">
         <div class="workbench-preview" style="align-items:stretch;justify-content:flex-start;padding:16px;gap:12px"><div id="tb-grid-wrap" class="wb-table-wrap"></div><pre id="tb-code-preview" class="wb-code-preview"></pre></div>
         <div class="workbench-inspector">
-          <div class="wb-section"><div class="wb-section-title">${L('属性', 'Options')}</div><label class="toggle-row"><span>${L('三线表', 'Booktabs')}</span><input type="checkbox" id="tb-booktabs" ${booktabs ? 'checked' : ''} /></label><label class="toggle-row"><span>${L('表头分隔线', 'Header rule')}</span><input type="checkbox" id="tb-header" ${hasHeader ? 'checked' : ''} /></label><label class="toggle-row"><span>${L('table 环境', 'Table wrapper')}</span><input type="checkbox" id="tb-wrap" ${wrapTableEnv ? 'checked' : ''} /></label><label class="toggle-row"><span>${L('转义特殊字符', 'Escape specials')}</span><input type="checkbox" id="tb-escape" ${escapeCells ? 'checked' : ''} /></label><label class="toggle-row"><span>${L('siunitx S 列', 'siunitx S cols')}</span><input type="checkbox" id="tb-siunitx" ${siunitx ? 'checked' : ''} /></label></div>
-          <div class="wb-section"><div class="wb-section-title">${L('标题与标签', 'Caption & Label')}</div><div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 54px">${L('标题', 'Caption')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="tb-cap" value="${escHtml(caption)}" placeholder="${L('表题', 'Table caption')}" /></div><div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 54px">${L('标签', 'Label')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="tb-lbl" value="${escHtml(label)}" placeholder="tab:results" /></div></div>
-          <div class="wb-section"><div class="wb-section-title">${L('列对齐', 'Alignment')}</div><div id="tb-align-row" style="display:flex;flex-wrap:wrap;gap:5px"></div></div>
+          <div class="wb-section"><div class="wb-section-title">${t('table.options')}</div><label class="toggle-row"><span>${t('table.booktabs')}</span><input type="checkbox" id="tb-booktabs" ${booktabs ? 'checked' : ''} /></label><label class="toggle-row"><span>${t('table.headerRule')}</span><input type="checkbox" id="tb-header" ${hasHeader ? 'checked' : ''} /></label><label class="toggle-row"><span>${t('table.tableWrapper')}</span><input type="checkbox" id="tb-wrap" ${wrapTableEnv ? 'checked' : ''} /></label><label class="toggle-row"><span>${t('table.escapeSpecials')}</span><input type="checkbox" id="tb-escape" ${escapeCells ? 'checked' : ''} /></label><label class="toggle-row"><span>${t('table.siunitxSCols')}</span><input type="checkbox" id="tb-siunitx" ${siunitx ? 'checked' : ''} /></label></div>
+          <div class="wb-section"><div class="wb-section-title">${t('table.captionLabel')}</div><div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 54px">${t('table.caption')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="tb-cap" value="${escHtml(caption)}" placeholder="${t('table.tableCaption')}" /></div><div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 54px">${t('comp.label')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="tb-lbl" value="${escHtml(label)}" placeholder="tab:results" /></div></div>
+          <div class="wb-section"><div class="wb-section-title">${t('table.alignment')}</div><div id="tb-align-row" style="display:flex;flex-wrap:wrap;gap:5px"></div></div>
         </div>
       </div>
-      <div class="workbench-foot"><span style="font-size:12px;color:var(--accent-danger)">${parseFailed ? L('未能完整解析当前表格环境，已禁用直接覆写以保护原源码', 'Could not fully parse this table — overwrite disabled to protect source') : ''}</span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tb-cancel">${L('取消', 'Cancel')}</button><button class="btn-save" id="tb-apply" ${parseFailed ? 'disabled' : ''}>${L('应用', 'Apply')}</button></div></div>`,
+      <div class="workbench-foot"><span style="font-size:12px;color:var(--accent-danger)">${parseFailed ? t('table.couldNotFullyParse') : ''}</span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tb-cancel">${t('setCancel')}</button><button class="btn-save" id="tb-apply" ${parseFailed ? 'disabled' : ''}>${t('beamer.apply')}</button></div></div>`,
   });
 
   const gridWrap = qs(box, '#tb-grid-wrap');
@@ -720,7 +722,7 @@ export function openTableWorkbench(opts: { existingSource?: string; initialRows?
 
   const alignLabel = (al: ColumnAlign): string => {
     if (al === 'S') return 'S';
-    return al === 'l' ? L('左', 'L') : al === 'c' ? L('中', 'C') : L('右', 'R');
+    return al === 'l' ? t('table.l') : al === 'c' ? t('table.c') : t('table.r');
   };
   const nextAlign = (al: ColumnAlign): ColumnAlign => (al === 'l' ? 'c' : al === 'c' ? 'r' : al === 'r' ? 'S' : 'l');
 
@@ -756,7 +758,7 @@ export function openTableWorkbench(opts: { existingSource?: string; initialRows?
       const b = document.createElement('button');
       b.className = `btn-subtle tb-align-btn${al === 'S' ? ' is-siunitx' : ''}`;
       b.style.height = '26px';
-      b.textContent = L(`列 ${c + 1}: ${alignLabel(al)}`, `Col ${c + 1}: ${alignLabel(al)}`);
+      b.textContent = t('table.col', { v0: c + 1, v1: alignLabel(al) });
       b.onclick = () => {
         pushUndo();
         aligns[c] = nextAlign(al);

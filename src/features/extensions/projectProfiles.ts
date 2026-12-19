@@ -1,7 +1,7 @@
 import { joinPlatformPath } from '../../bridge/platform';
 import { bridge, AppSettings } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
-import type { Lang } from '../../ui/i18n';
+import { type Lang, tr } from '../../ui/i18n';
 
 export interface ProjectBuildProfile {
   name: string;
@@ -57,26 +57,26 @@ export function openProjectProfilesModal(opts: {
   let manifest: ProjectProfileManifest = { version: 1, profiles: [] };
 
   const { body, footer, close } = createModalShell({
-    title: en ? 'Project Profiles (.texline.json)' : '项目配置档 (.texline.json)',
+    title: tr(en ? 'en' : 'zh', 'profile.projectProfilesTexlineJson'),
     width: 540,
     bodyHtml: `
       <div id="pp-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px"></div>
       <div style="display:grid;grid-template-columns:1fr 1.2fr 110px auto;gap:6px;align-items:center">
-        <input id="pp-name" class="settings-num" style="width:100%;text-align:left" placeholder="${en ? 'Profile name' : '配置名称'}" />
+        <input id="pp-name" class="settings-num" style="width:100%;text-align:left" placeholder="${tr(en ? 'en' : 'zh', 'profile.profileName')}" />
         <input id="pp-root" class="settings-num" style="width:100%;text-align:left" placeholder="main.tex" value="${escHtml(opts.activeRelFile || 'main.tex')}" />
         <select id="pp-eng" class="settings-select" style="width:100%">
-          <option value="auto">${en ? 'Auto' : '自动'}</option>
+          <option value="auto">${tr(en ? 'en' : 'zh', 'engineAuto')}</option>
           <option value="xelatex">XeLaTeX</option>
           <option value="pdflatex">pdfLaTeX</option>
           <option value="lualatex">LuaLaTeX</option>
           <option value="latexmk">Latexmk</option>
         </select>
-        <button type="button" class="btn-subtle" id="pp-add">${en ? 'Add' : '添加'}</button>
+        <button type="button" class="btn-subtle" id="pp-add">${tr(en ? 'en' : 'zh', 'bib.add')}</button>
       </div>
     `,
     footerHtml: `
-      <button type="button" class="btn-subtle" data-close>${en ? 'Cancel' : '取消'}</button>
-      <button type="button" class="btn-save" id="pp-save">${en ? 'Save .texline.json' : '保存配置档'}</button>
+      <button type="button" class="btn-subtle" data-close>${tr(en ? 'en' : 'zh', 'setCancel')}</button>
+      <button type="button" class="btn-save" id="pp-save">${tr(en ? 'en' : 'zh', 'profile.saveTexlineJson')}</button>
     `,
   });
 
@@ -94,22 +94,22 @@ export function openProjectProfilesModal(opts: {
 
   const render = () => {
     if (!loaded) {
-      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:8px 2px">${en ? 'Loading .texline.json…' : '正在读取项目配置档…'}</div>`;
+      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:8px 2px">${tr(en ? 'en' : 'zh', 'profile.loadingTexlineJson')}</div>`;
       return;
     }
     if (!manifest.profiles.length) {
-      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:8px 2px">${en ? 'No profiles' : '暂无项目配置档'}</div>`;
+      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:8px 2px">${tr(en ? 'en' : 'zh', 'profile.noProfiles')}</div>`;
       return;
     }
     listEl.innerHTML = manifest.profiles.map((p, idx) => `
       <div class="ext-cmd-row">
         <div class="ext-row-meta">
-          <span class="ext-row-title">${escHtml(p.name)}${p.name === opts.activeProfileName ? (en ? ' · Active' : ' · 当前') : ''}</span>
+          <span class="ext-row-title">${escHtml(p.name)}${p.name === opts.activeProfileName ? (tr(en ? 'en' : 'zh', 'profile.active')) : ''}</span>
           <span class="ext-row-sub">${escHtml(p.root)} · ${escHtml(p.engine)}</span>
         </div>
         <div class="ext-row-actions">
-          <button type="button" class="btn-subtle" data-use="${idx}">${en ? 'Use' : '切换'}</button>
-          <button type="button" class="btn-link-muted" data-del="${idx}">${en ? 'Remove' : '移除'}</button>
+          <button type="button" class="btn-subtle" data-use="${idx}">${tr(en ? 'en' : 'zh', 'profile.use')}</button>
+          <button type="button" class="btn-link-muted" data-del="${idx}">${tr(en ? 'en' : 'zh', 'profile.remove')}</button>
         </div>
       </div>
     `).join('');
@@ -145,7 +145,7 @@ export function openProjectProfilesModal(opts: {
       expectedSha256: loadedSha,
     }).catch((e): WrRes => ({ ok: false, error: String(e) }));
     if (!wr?.ok) {
-      listEl.insertAdjacentHTML('afterbegin', `<div style="color:var(--accent-danger);font-size:12px;margin-bottom:6px">${escHtml(wr?.conflict ? (en ? '.texline.json changed externally; reopen to merge' : '.texline.json 已被外部修改，请重新打开') : (wr?.error || (en ? 'Failed to save .texline.json' : '保存项目配置档失败')))}</div>`);
+      listEl.insertAdjacentHTML('afterbegin', `<div style="color:var(--accent-danger);font-size:12px;margin-bottom:6px">${escHtml(wr?.conflict ? (tr(en ? 'en' : 'zh', 'profile.texlineJsonChangedExternally')) : (wr?.error || (tr(en ? 'en' : 'zh', 'profile.failedToSaveTexline'))))}</div>`);
       saveBtn.disabled = false;
       return;
     }

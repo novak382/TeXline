@@ -427,9 +427,11 @@ test('Wave 3 safe CSS containment, Find Bar / Welcome / iPad polish, and cross-t
   assert.ok(findBarSrc.includes('syncLiquidGlassElement'), 'findBar.ts should sync liquid glass on open/expand');
   assert.ok(findBarSrc.includes('tl-find-sep'), 'findBar.ts should render vertical hairline divider');
   assert.ok(findBarSrc.includes('is-empty'), 'findBar.ts should toggle is-empty on 0 matches');
-  assert.ok(embeddedPdfPaneSrc.includes('${r.currentIdx} / ${r.matches}'), 'embeddedPdfPane.ts should render spaced tabular match counter');
+  const zhLocale = fs.readFileSync(path.join(ROOT, 'src/ui/locales/zh-CN.ts'), 'utf8');
+  const enLocale = fs.readFileSync(path.join(ROOT, 'src/ui/locales/en.ts'), 'utf8');
+  assert.ok(embeddedPdfPaneSrc.includes('pdfPane.p') && zhLocale.includes('{currentIdx} / {matches}') && enLocale.includes('{currentIdx} / {matches}'), 'embeddedPdfPane.ts should render spaced tabular match counter');
   assert.ok(embeddedPdfPaneSrc.includes('onPinLinkDest'), 'embeddedPdfPane.ts should forward optional onPinLinkDest callback');
-  assert.ok(pdfWindowSrc.includes('${r.currentIdx} / ${r.matches}'), 'pdfWindow.ts should render spaced tabular match counter');
+  assert.ok(pdfWindowSrc.includes('pdfWin.p') && pdfWindowSrc.includes('pdfPane.p'), 'pdfWindow.ts should render spaced tabular match counter');
   assert.ok(ipadCss.includes('.tl-find-icon-btn'), 'ipad.css should upgrade find bar touch targets');
   assert.ok(ipadCss.includes('.pdf-lp-pin'), 'ipad.css should upgrade PDF link preview touch targets');
 });

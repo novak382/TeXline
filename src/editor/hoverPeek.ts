@@ -6,7 +6,7 @@ import {
   ghostLabelStateField, normalizeAuxLabelMap, stripLatexCommentsAndVerb,
 } from './ghostLabels';
 import type { ArticleStructure, ArticleTheoremObj } from '../features/article/articleManager';
-import { tr, Lang } from '../ui/i18n';
+import { tr, type Lang, type MessageKey } from '../ui/i18n';
 
 export interface BibPeekEntry { key: string; title: string; author: string; year: string; venue: string; }
 export interface ResolvedLabelTarget {
@@ -248,27 +248,27 @@ function renderMixedTheoremBody(body: HTMLElement, rawExcerpt: string): void {
   if (last < clean.length) body.appendChild(document.createTextNode(clean.slice(last)));
 }
 
-const FULL_THEOREM_NAMES: Record<string, [string, string]> = {
-  thm: ['定理', 'Theorem'],
-  theorem: ['定理', 'Theorem'],
-  lem: ['引理', 'Lemma'],
-  lemma: ['引理', 'Lemma'],
-  prop: ['命题', 'Proposition'],
-  proposition: ['命题', 'Proposition'],
-  cor: ['推论', 'Corollary'],
-  corollary: ['推论', 'Corollary'],
-  def: ['定义', 'Definition'],
-  defn: ['定义', 'Definition'],
-  definition: ['定义', 'Definition'],
-  rem: ['注', 'Remark'],
-  remark: ['注', 'Remark'],
-  ex: ['例', 'Example'],
-  example: ['例', 'Example'],
-  assump: ['假设', 'Assumption'],
-  assumption: ['假设', 'Assumption'],
-  conj: ['猜想', 'Conjecture'],
-  conjecture: ['猜想', 'Conjecture'],
-  claim: ['断言', 'Claim'],
+const FULL_THEOREM_NAME_KEYS: Record<string, MessageKey> = {
+  thm: 'peek.thm',
+  theorem: 'peek.thm',
+  lem: 'peek.lem',
+  lemma: 'peek.lem',
+  prop: 'peek.prop',
+  proposition: 'peek.prop',
+  cor: 'peek.cor',
+  corollary: 'peek.cor',
+  def: 'peek.def',
+  defn: 'peek.def',
+  definition: 'peek.def',
+  rem: 'peek.rem',
+  remark: 'peek.rem',
+  ex: 'peek.ex',
+  example: 'peek.ex',
+  assump: 'peek.assump',
+  assumption: 'peek.assump',
+  conj: 'peek.conj',
+  conjecture: 'peek.conj',
+  claim: 'peek.claim',
 };
 
 const HOVER_PREFIXED_RE = /^(?:Theorem|Lemma|Proposition|Corollary|Definition|Remark|Example|Assumption|Conjecture|Claim|Figure|Table|Thm|Lem|Prop|Cor|Def|Rem|Ex|Fig|Tab|定理|引理|命题|推论|定义|注|例|图|表)\b/i;
@@ -286,16 +286,16 @@ export function formatHoverAuxBadge(
 
   if (entry.kind === 'equation') return num.startsWith('(') && num.endsWith(')') ? num : `(${num})`;
   if (entry.kind === 'section') return num.startsWith('§') ? num : `§${num}`;
-  if (entry.kind === 'figure') return HOVER_PREFIXED_RE.test(num) ? num : `${en ? 'Figure' : '图'} ${num}`;
-  if (entry.kind === 'table') return HOVER_PREFIXED_RE.test(num) ? num : `${en ? 'Table' : '表'} ${num}`;
+  if (entry.kind === 'figure') return HOVER_PREFIXED_RE.test(num) ? num : `${tr(en ? 'en' : 'zh', 'peek.figure')} ${num}`;
+  if (entry.kind === 'table') return HOVER_PREFIXED_RE.test(num) ? num : `${tr(en ? 'en' : 'zh', 'peek.table')} ${num}`;
   if (entry.kind === 'theorem') {
     if (HOVER_PREFIXED_RE.test(num)) return num;
     if (thm?.displayKind) return `${thm.displayKind} ${num}`;
     const prefixM = /^([a-zA-Z]+)[\s:._-]/.exec(label.trim());
     const keyTok = prefixM ? prefixM[1].toLowerCase() : '';
     const rawTok = entry.rawKind?.replace(/\*$/, '') ?? '';
-    const names = FULL_THEOREM_NAMES[keyTok] || FULL_THEOREM_NAMES[rawTok];
-    if (names) return `${en ? names[1] : names[0]} ${num}`;
+    const nameKey = FULL_THEOREM_NAME_KEYS[keyTok] || FULL_THEOREM_NAME_KEYS[rawTok];
+    if (nameKey) return `${tr(lang, nameKey)} ${num}`;
     return formatGhostLabelText(label, entry);
   }
   return num;
@@ -328,10 +328,10 @@ function formatLabelHeader(
   }
   if (!target) return hasAuxBadge ? label : tr(lang, 'peekRefNotFound');
   const en = lang === 'en';
-  if (target.kind === 'equation') return hasAuxBadge ? label : (en ? `Equation · ${label}` : `公式 · ${label}`);
+  if (target.kind === 'equation') return hasAuxBadge ? label : (tr(en ? 'en' : 'zh', 'peek.equation', { label }));
   if (target.kind === 'section') return target.title || label;
-  if (target.kind === 'figure') return hasAuxBadge ? (target.title || label) : `${en ? 'Figure' : '图'} · ${target.title || label}`;
-  if (target.kind === 'table') return hasAuxBadge ? (target.title || label) : `${en ? 'Table' : '表'} · ${target.title || label}`;
+  if (target.kind === 'figure') return hasAuxBadge ? (target.title || label) : `${tr(en ? 'en' : 'zh', 'peek.figure')} · ${target.title || label}`;
+  if (target.kind === 'table') return hasAuxBadge ? (target.title || label) : `${tr(en ? 'en' : 'zh', 'peek.table')} · ${target.title || label}`;
   return `\\label{${label}}`;
 }
 

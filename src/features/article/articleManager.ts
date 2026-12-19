@@ -1,6 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { dirnamePath, joinPlatformPath, normalizePathForCompare } from '../../bridge/platform';
-import { L, isEnUi } from '../../ui/i18n';
+import { getCurrentLang, t } from '../../ui/i18n';
 
 export interface ArticleSection {
   title: string; level: 1 | 2 | 3; filePath: string; line: number; endLine: number;
@@ -200,12 +200,12 @@ function parseSingleArticleFile(
   const events: ParsedFileEvent[] = [];
   const fileSections: ArticleSection[] = [];
   let literalEnv: string | null = null;
-  let localSection: string | null = isRoot ? L('导言', 'Preamble') : null;
+  let localSection: string | null = isRoot ? t('preambleLabel') : null;
   let hasIncludes = false;
 
   if (isRoot && rootHasDocClass) {
     const preSec: ArticleSection = {
-      title: L('导言', 'Preamble'),
+      title: t('preambleLabel'),
       level: 1,
       filePath,
       line: 1,
@@ -251,7 +251,7 @@ function parseSingleArticleFile(
         events.push({
           kind: 'section',
           section: {
-            title: L('摘要', 'Abstract'),
+            title: t('article.abstract'),
             level: 1,
             filePath,
             line: i + 1,
@@ -289,7 +289,7 @@ function parseSingleArticleFile(
             filePath,
             startLine: i + 1,
             endLine: endLn,
-            sectionTitle: localSection ?? L('导言', 'Preamble'),
+            sectionTitle: localSection ?? t('preambleLabel'),
             sourceExcerpt: lines.slice(i, Math.min(endLn, i + 40)).join('\n'),
           },
         });
@@ -303,7 +303,7 @@ function parseSingleArticleFile(
       const sm = SEC_RE.exec(code);
       if (sm) {
         const level: 1 | 2 | 3 = sm[1] === 'part' || sm[1] === 'chapter' || sm[1] === 'section' ? 1 : sm[1] === 'subsection' ? 2 : 3;
-        const title = sm[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || L('(无标题)', '(Untitled)');
+        const title = sm[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || t('editor.untitled');
         localSection = title;
         const secObj: ArticleSection = {
           title,
@@ -581,7 +581,7 @@ async function runAnalyzeArticleStructure(
     }
   };
 
-  await scanFile(activeFilePath, activeContent, true, 0, L('导言', 'Preamble'));
+  await scanFile(activeFilePath, activeContent, true, 0, t('preambleLabel'));
   return {
     isMultiUnitArticle: !isBeamer && sections.filter((s) => !s.isPreamble && !s.isAbstract && s.level === 1).length >= 2,
     isMultiFile: files.length > 1,
@@ -598,7 +598,7 @@ export async function analyzeArticleStructure(
   activeContent: string,
   readFileFn?: (absPath: string) => Promise<string | null>,
 ): Promise<ArticleStructure> {
-  const langKey: 'en' | 'zh' = isEnUi() ? 'en' : 'zh';
+  const langKey: 'en' | 'zh' = getCurrentLang();
   const inflightKey = activeFilePath ? `${activeFilePath.toLowerCase()}|${langKey}` : '';
   if (inflightKey) {
     const active = inFlightStructureCalls.get(inflightKey);

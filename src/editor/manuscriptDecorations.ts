@@ -57,9 +57,7 @@ class PreambleFoldWidget extends WidgetType {
     chev.className = 'cm-preamble-chev';
     chev.textContent = '▸';
     const metaLabel = document.createElement('span');
-    metaLabel.textContent = this.lang === 'en'
-      ? `Preamble · ${this.info.docClass || 'LaTeX'} · ${this.info.lineCount} lines`
-      : `导言 · ${this.info.docClass || 'LaTeX'} · ${this.info.lineCount} 行`;
+    metaLabel.textContent = tr(this.lang, 'manuscript.preambleLines', { v0: this.info.docClass || 'LaTeX', lineCount: this.info.lineCount });
     left.append(chev, metaLabel);
 
     const mkMagic = (action: 'program' | 'root', title: string, text: string) => {

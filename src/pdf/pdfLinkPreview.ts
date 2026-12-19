@@ -1,5 +1,5 @@
 import type * as pdfjsLib from 'pdfjs-dist';
-import type { Lang } from '../ui/i18n';
+import { type Lang, type MessageKey, tr } from '../ui/i18n';
 
 export type PdfLinkKind = 'equation' | 'theorem' | 'cite' | 'figure' | 'section' | 'link';
 
@@ -254,17 +254,16 @@ export async function renderCroppedDestPreview(
 }
 
 function formatDestLabel(dest: PdfResolvedDest, lang: Lang): string {
-  const en = lang === 'en';
-  const map: Record<PdfLinkKind, [string, string]> = {
-    equation: ['公式', 'Equation'],
-    theorem: ['定理', 'Theorem'],
-    cite: ['参考文献', 'Reference'],
-    figure: ['图表', 'Figure / Table'],
-    section: ['章节', 'Section'],
-    link: ['目标位置', 'Target'],
+  const kindKeys: Record<PdfLinkKind, MessageKey> = {
+    equation: 'pdfLink.kindEquation',
+    theorem: 'pdfLink.kindTheorem',
+    cite: 'pdfLink.kindCite',
+    figure: 'pdfLink.kindFigure',
+    section: 'pdfLink.kindSection',
+    link: 'pdfLink.kindLink',
   };
-  const label = map[dest.kind][en ? 1 : 0];
-  return en ? `${label} · p.${dest.pageNum}` : `${label} · 第 ${dest.pageNum} 页`;
+  const label = tr(lang, kindKeys[dest.kind]);
+  return tr(lang, 'pdfLink.p', { label, pageNum: dest.pageNum });
 }
 
 export const PDF_LINK_HOVER_INTENT_MS = 140;
@@ -412,11 +411,11 @@ export class PdfLinkHoverPopover {
     const canPin = typeof this.hooks.onPinDest === 'function';
     this.pinBtn.hidden = !canPin;
     if (canPin) {
-      this.pinBtn.textContent = lang === 'en' ? 'Pin' : '固定';
-      this.pinBtn.title = lang === 'en' ? 'Pin to sidebar' : '固定到侧栏';
+      this.pinBtn.textContent = tr(lang, 'pdfLink.pin');
+      this.pinBtn.title = tr(lang, 'pdfLink.pinToSidebar');
       this.pinBtn.setAttribute('aria-label', this.pinBtn.title);
     }
-    this.jumpBtn.textContent = lang === 'en' ? 'Jump' : '跳转';
+    this.jumpBtn.textContent = tr(lang, 'pdfLink.jump');
     this.bodyEl.innerHTML = '';
     this.bodyEl.style.width = `${preview.cssWidth}px`;
     this.bodyEl.style.height = `${preview.cssHeight}px`;

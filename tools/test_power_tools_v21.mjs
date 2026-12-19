@@ -22,7 +22,7 @@ function loadTsModuleUrl(absFilePath) {
     },
   });
 
-  const specRe = /(\b(?:from|import)\s*)(['"])([^'"]+)\2/g;
+  const specRe = /(^\s*(?:import|export)\b[^\n;]*?\b(?:from|import)\s*)(['"])([^'"]+)\2/gm;
   outputText = outputText.replace(specRe, (_full, prefix, quote, spec) => {
     if (spec.includes('?url')) {
       return `${prefix}${quote}data:text/javascript,export default "";${quote}`;

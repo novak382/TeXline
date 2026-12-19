@@ -20,7 +20,7 @@ import { findMathAtCursorInDoc, liveMathExtension, setLiveMathConfigEffect, bump
 import { createHoverPeekExtension, HoverPeekProvider } from './hoverPeek';
 import { createInlineDiagnosticsExtension, setDiagnosticsEffect } from './diagnostics';
 import { cycleLatexDelimiterSize } from './delimiterCycle';
-import { L } from '../ui/i18n';
+import { t } from '../ui/i18n';
 import { CompletionController, CompletionMode, snippetHighlightField } from '../features/completion/completionEngine';
 import {
   ActiveCommentMarker, ActiveSuggestionItem, CapturedSuggestChange, ReviewExtensionHost,
@@ -503,12 +503,12 @@ export function extractOutlineAndLabelsFromDoc(doc: Text): { headings: OutlineHe
     if (!pastPreamble && line.includes('\\begin{document}')) pastPreamble = true;
     if (!pastPreamble && !hasDocClass && line.includes('\\documentclass')) {
       hasDocClass = true;
-      headings.push({ title: L('导言', 'Preamble'), level: 1, line: 1, endLine: totalLines, isPreamble: true });
+      headings.push({ title: t('preambleLabel'), level: 1, line: 1, endLine: totalLines, isPreamble: true });
     }
     const m = OUTLINE_LINE_RE.exec(line);
     if (m) {
       const level: 1 | 2 | 3 = m[1] === 'part' || m[1] === 'chapter' || m[1] === 'section' ? 1 : m[1] === 'subsection' ? 2 : 3;
-      const title = m[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || L('(无标题)', '(Untitled)');
+      const title = m[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || t('editor.untitled');
       headings.push({ title, level, line: ln, endLine: totalLines, cmd: m[1], starred: Boolean(m[2]) });
     }
     if (line.includes('\\label{')) {

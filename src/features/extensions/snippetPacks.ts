@@ -1,6 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
-import { L, type Lang } from '../../ui/i18n';
+import { type Lang, t, tr } from '../../ui/i18n';
 import { CompletionMode, UserSnippet, validateUserSnippet } from '../completion/completionEngine';
 
 export interface SnippetPack {
@@ -20,73 +20,73 @@ export interface SnippetPackStoreData {
 }
 
 export function getBuiltinSnippetPacks(lang?: Lang): SnippetPack[] {
-  const en = lang ? lang === 'en' : L('zh', 'en') === 'en';
+  const en = lang ? lang === 'en' : t('snipPack.en') === 'en';
   return [
     {
       id: 'builtin-math-core',
-      name: en ? 'Math Theorems & Equations' : '数学定理与公式',
-      description: en ? 'Theorems, propositions, proofs, aligned equations, matrices, and probability' : '定理/命题/引理/证明、联立方程、矩阵与概率期望',
+      name: tr(en ? 'en' : 'zh', 'snipPack.mathTheoremsEquations'),
+      description: tr(en ? 'en' : 'zh', 'snipPack.theoremsPropositionsProofsAligned'),
       enabledGlobal: true,
       snippets: [
-        { prefix: 'thm', body: '\\begin{theorem}[${1:Title}]\\label{thm:${2:key}}\n  $3\n\\end{theorem}\n$0', description: en ? 'Theorem' : '定理环境' },
-        { prefix: 'lem', body: '\\begin{lemma}\\label{lem:${1:key}}\n  $2\n\\end{lemma}\n$0', description: en ? 'Lemma' : '引理环境' },
-        { prefix: 'prop', body: '\\begin{proposition}\\label{prop:${1:key}}\n  $2\n\\end{proposition}\n$0', description: en ? 'Proposition' : '命题环境' },
-        { prefix: 'cor', body: '\\begin{corollary}\\label{cor:${1:key}}\n  $2\n\\end{corollary}\n$0', description: en ? 'Corollary' : '推论环境' },
-        { prefix: 'defn', body: '\\begin{definition}[${1:Term}]\\label{def:${2:key}}\n  $3\n\\end{definition}\n$0', description: en ? 'Definition' : '定义环境' },
-        { prefix: 'rem', body: '\\begin{remark}\\label{rem:${1:key}}\n  $2\n\\end{remark}\n$0', description: en ? 'Remark' : '注记环境' },
-        { prefix: 'pf', body: '\\begin{proof}\n  $1\n\\end{proof}\n$0', description: en ? 'Proof' : '证明环境' },
-        { prefix: 'eq', body: '\\begin{equation}\\label{eq:${1:key}}\n  $2\n\\end{equation}\n$0', description: en ? 'Numbered equation' : '编号公式' },
-        { prefix: 'ali', body: '\\begin{align}\\label{eq:${1:key}}\n  $2 &= $3\n\\end{align}\n$0', description: en ? 'Aligned equations' : '编号联立方程' },
-        { prefix: 'alis', body: '\\begin{align*}\n  $1 &= $2 \\\\\n  &= $3\n\\end{align*}\n$0', description: en ? 'Unnumbered align*' : '无编号多行公式' },
-        { prefix: 'pmat', body: '\\begin{pmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{pmatrix}$0', description: en ? 'Parenthesized matrix' : '圆括号矩阵' },
-        { prefix: 'bmat', body: '\\begin{bmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{bmatrix}$0', description: en ? 'Bracketed matrix' : '方括号矩阵' },
-        { prefix: 'cases', body: '\\begin{cases}\n  ${1:x}, & \\text{if } ${2:x > 0}, \\\\\n  ${3:0}, & \\text{otherwise}.\n\\end{cases}$0', description: en ? 'Piecewise cases' : '分段函数' },
-        { prefix: 'norm', body: '\\left\\| ${1:${TM_SELECTED_TEXT}} \\right\\|_{${2:2}}$0', description: en ? 'Norm' : '范数' },
-        { prefix: 'ip', body: '\\langle ${1:u}, ${2:v} \\rangle$0', description: en ? 'Inner product' : '内积' },
-        { prefix: 'expv', body: '\\mathbb{E}\\left[ ${1:X} \\right]$0', description: en ? 'Expectation' : '数学期望' },
-        { prefix: 'prob', body: '\\mathbb{P}\\left( ${1:A} \\right)$0', description: en ? 'Probability' : '概率记号' },
+        { prefix: 'thm', body: '\\begin{theorem}[${1:Title}]\\label{thm:${2:key}}\n  $3\n\\end{theorem}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.theorem') },
+        { prefix: 'lem', body: '\\begin{lemma}\\label{lem:${1:key}}\n  $2\n\\end{lemma}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.lemma') },
+        { prefix: 'prop', body: '\\begin{proposition}\\label{prop:${1:key}}\n  $2\n\\end{proposition}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.proposition') },
+        { prefix: 'cor', body: '\\begin{corollary}\\label{cor:${1:key}}\n  $2\n\\end{corollary}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.corollary') },
+        { prefix: 'defn', body: '\\begin{definition}[${1:Term}]\\label{def:${2:key}}\n  $3\n\\end{definition}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.definition') },
+        { prefix: 'rem', body: '\\begin{remark}\\label{rem:${1:key}}\n  $2\n\\end{remark}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.remark') },
+        { prefix: 'pf', body: '\\begin{proof}\n  $1\n\\end{proof}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.proof') },
+        { prefix: 'eq', body: '\\begin{equation}\\label{eq:${1:key}}\n  $2\n\\end{equation}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.numberedEquation') },
+        { prefix: 'ali', body: '\\begin{align}\\label{eq:${1:key}}\n  $2 &= $3\n\\end{align}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.alignedEquations') },
+        { prefix: 'alis', body: '\\begin{align*}\n  $1 &= $2 \\\\\n  &= $3\n\\end{align*}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.unnumberedAlign') },
+        { prefix: 'pmat', body: '\\begin{pmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{pmatrix}$0', description: tr(en ? 'en' : 'zh', 'snipPack.parenthesizedMatrix') },
+        { prefix: 'bmat', body: '\\begin{bmatrix}\n  ${1:a} & ${2:b} \\\\\n  ${3:c} & ${4:d}\n\\end{bmatrix}$0', description: tr(en ? 'en' : 'zh', 'snipPack.bracketedMatrix') },
+        { prefix: 'cases', body: '\\begin{cases}\n  ${1:x}, & \\text{if } ${2:x > 0}, \\\\\n  ${3:0}, & \\text{otherwise}.\n\\end{cases}$0', description: tr(en ? 'en' : 'zh', 'snipPack.piecewiseCases') },
+        { prefix: 'norm', body: '\\left\\| ${1:${TM_SELECTED_TEXT}} \\right\\|_{${2:2}}$0', description: tr(en ? 'en' : 'zh', 'snipPack.norm') },
+        { prefix: 'ip', body: '\\langle ${1:u}, ${2:v} \\rangle$0', description: tr(en ? 'en' : 'zh', 'snipPack.innerProduct') },
+        { prefix: 'expv', body: '\\mathbb{E}\\left[ ${1:X} \\right]$0', description: tr(en ? 'en' : 'zh', 'snipPack.expectation') },
+        { prefix: 'prob', body: '\\mathbb{P}\\left( ${1:A} \\right)$0', description: tr(en ? 'en' : 'zh', 'snipPack.probability') },
       ],
     },
     {
       id: 'builtin-physics-q',
-      name: en ? 'Physics & Quantum Notation' : '物理与量子记号',
-      description: en ? 'Dirac bra-ket, commutators, partial/total derivatives, and evaluation bars' : '狄拉克记号、对易子、偏导、全导与求值竖线',
+      name: tr(en ? 'en' : 'zh', 'snipPack.physicsQuantumNotation'),
+      description: tr(en ? 'en' : 'zh', 'snipPack.diracBraKetCommutators'),
       enabledGlobal: false,
       snippets: [
-        { prefix: 'bra', body: '\\langle ${1:\\psi} |$0', description: en ? 'Bra vector' : '左矢 bra' },
-        { prefix: 'ket', body: '| ${1:\\psi} \\rangle$0', description: en ? 'Ket vector' : '右矢 ket' },
-        { prefix: 'braket', body: '\\langle ${1:\\phi} | ${2:\\psi} \\rangle$0', description: en ? 'Bra-ket inner product' : '内积 braket' },
-        { prefix: 'ketbra', body: '| ${1:\\psi} \\rangle\\langle ${2:\\phi} |$0', description: en ? 'Outer product ket-bra' : '外积 ket-bra' },
-        { prefix: 'comm', body: '\\left[ ${1:A}, ${2:B} \\right]$0', description: en ? 'Commutator' : '对易子' },
-        { prefix: 'pdv', body: '\\frac{\\partial ${1:f}}{\\partial ${2:x}}$0', description: en ? 'Partial derivative' : '一阶偏导' },
-        { prefix: 'dv', body: '\\frac{\\mathrm{d}${1:y}}{\\mathrm{d}${2:x}}$0', description: en ? 'Total derivative' : '全导数' },
-        { prefix: 'eval', body: '\\left. ${1:${TM_SELECTED_TEXT}} \\right|_{${2:0}}^{${3:1}}$0', description: en ? 'Evaluation bar' : '上下限求值' },
+        { prefix: 'bra', body: '\\langle ${1:\\psi} |$0', description: tr(en ? 'en' : 'zh', 'snipPack.braVector') },
+        { prefix: 'ket', body: '| ${1:\\psi} \\rangle$0', description: tr(en ? 'en' : 'zh', 'snipPack.ketVector') },
+        { prefix: 'braket', body: '\\langle ${1:\\phi} | ${2:\\psi} \\rangle$0', description: tr(en ? 'en' : 'zh', 'snipPack.braKetInnerProduct') },
+        { prefix: 'ketbra', body: '| ${1:\\psi} \\rangle\\langle ${2:\\phi} |$0', description: tr(en ? 'en' : 'zh', 'snipPack.outerProductKetBra') },
+        { prefix: 'comm', body: '\\left[ ${1:A}, ${2:B} \\right]$0', description: tr(en ? 'en' : 'zh', 'snipPack.commutator') },
+        { prefix: 'pdv', body: '\\frac{\\partial ${1:f}}{\\partial ${2:x}}$0', description: tr(en ? 'en' : 'zh', 'snipPack.partialDerivative') },
+        { prefix: 'dv', body: '\\frac{\\mathrm{d}${1:y}}{\\mathrm{d}${2:x}}$0', description: tr(en ? 'en' : 'zh', 'snipPack.totalDerivative') },
+        { prefix: 'eval', body: '\\left. ${1:${TM_SELECTED_TEXT}} \\right|_{${2:0}}^{${3:1}}$0', description: tr(en ? 'en' : 'zh', 'snipPack.evaluationBar') },
       ],
     },
     {
       id: 'builtin-paper-fig',
-      name: en ? 'Figures & Booktabs Tables' : '插图与三线表',
-      description: en ? 'Single figure, two-column subfigures, and booktabs tables' : '单图、双子图与单双栏三线表',
+      name: tr(en ? 'en' : 'zh', 'snipPack.figuresBooktabsTables'),
+      description: tr(en ? 'en' : 'zh', 'snipPack.singleFigureTwoColumn'),
       enabledGlobal: true,
       snippets: [
-        { prefix: 'fig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=${1:0.78}\\linewidth]{${2:figures/fig1}}\n  \\caption{${3:Caption}}\n  \\label{fig:${4:key}}\n\\end{figure}\n$0', description: en ? 'Figure' : '单图环境' },
-        { prefix: 'subfig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${1:figures/a}}\n    \\caption{${2:Sub A}}\n  \\end{subfigure}\\hfill\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${3:figures/b}}\n    \\caption{${4:Sub B}}\n  \\end{subfigure}\n  \\caption{${5:Main caption}}\n  \\label{fig:${6:key}}\n\\end{figure}\n$0', description: en ? 'Two subfigures' : '双子图环境' },
-        { prefix: 'tbl', body: '\\begin{table}[htbp]\n  \\centering\n  \\caption{${1:Table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcc}}\n    \\toprule\n    ${4:Method} & ${5:Metric 1} & ${6:Metric 2} \\\\\n    \\midrule\n    $7 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n$0', description: en ? 'Booktabs table' : 'booktabs 三线表' },
-        { prefix: 'tblw', body: '\\begin{table*}[t]\n  \\centering\n  \\caption{${1:Wide table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcccc}}\n    \\toprule\n    ${4:Method} & ${5:M1} & ${6:M2} & ${7:M3} & ${8:M4} \\\\\n    \\midrule\n    $9 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table*}\n$0', description: en ? 'Two-column spanning table*' : '跨栏三线表' },
+        { prefix: 'fig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=${1:0.78}\\linewidth]{${2:figures/fig1}}\n  \\caption{${3:Caption}}\n  \\label{fig:${4:key}}\n\\end{figure}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.figure') },
+        { prefix: 'subfig', body: '\\begin{figure}[htbp]\n  \\centering\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${1:figures/a}}\n    \\caption{${2:Sub A}}\n  \\end{subfigure}\\hfill\n  \\begin{subfigure}{0.48\\linewidth}\n    \\includegraphics[width=\\linewidth]{${3:figures/b}}\n    \\caption{${4:Sub B}}\n  \\end{subfigure}\n  \\caption{${5:Main caption}}\n  \\label{fig:${6:key}}\n\\end{figure}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.twoSubfigures') },
+        { prefix: 'tbl', body: '\\begin{table}[htbp]\n  \\centering\n  \\caption{${1:Table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcc}}\n    \\toprule\n    ${4:Method} & ${5:Metric 1} & ${6:Metric 2} \\\\\n    \\midrule\n    $7 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.booktabsTable') },
+        { prefix: 'tblw', body: '\\begin{table*}[t]\n  \\centering\n  \\caption{${1:Wide table title}}\n  \\label{tab:${2:key}}\n  \\begin{tabular}{${3:lcccc}}\n    \\toprule\n    ${4:Method} & ${5:M1} & ${6:M2} & ${7:M3} & ${8:M4} \\\\\n    \\midrule\n    $9 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table*}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.twoColumnSpanningTable') },
       ],
     },
     {
       id: 'builtin-tikz-plots',
-      name: en ? 'TikZ & PGFPlots' : 'TikZ 与绘图',
-      description: en ? 'TikZ diagrams, commutative diagrams, PGFPlots axes, nodes, and arrows' : 'TikZ 图形、交换图、PGFPlots 坐标系与节点连线',
+      name: tr(en ? 'en' : 'zh', 'snipPack.tikzPgfplots'),
+      description: tr(en ? 'en' : 'zh', 'snipPack.tikzDiagramsCommutativeDiagrams'),
       enabledGlobal: false,
       snippets: [
-        { prefix: 'tikz', body: '\\begin{tikzpicture}[>=stealth, thick]\n  $1\n\\end{tikzpicture}\n$0', description: en ? 'TikZ picture' : 'TikZ 画布' },
-        { prefix: 'tikzcd', body: '\\begin{tikzcd}\n  ${1:A} \\arrow[r, "${2:f}"] \\arrow[d, "${3:g}"\'] & ${4:B} \\arrow[d, "${5:h}"] \\\\\n  ${6:C} \\arrow[r, "${7:k}"\'] & ${8:D}\n\\end{tikzcd}\n$0', description: en ? 'Commutative diagram (tikz-cd)' : 'tikz-cd 交换图' },
-        { prefix: 'taxis', body: '\\begin{tikzpicture}\n  \\begin{axis}[\n    width=${1:0.82}\\linewidth,\n    height=${2:5.6cm},\n    xlabel={${3:x}},\n    ylabel={${4:y}},\n    grid=major,\n  ]\n    \\addplot+[thick] coordinates {${5:(0,0) (1,1)}};\n  \\end{axis}\n\\end{tikzpicture}\n$0', description: en ? 'PGFPlots axis chart' : 'PGFPlots 坐标图' },
-        { prefix: 'tnode', body: '\\node[${1:draw, rounded corners}] (${2:n1}) at (${3:0,0}) {${4:Label}};$0', description: en ? 'TikZ node' : 'TikZ 节点' },
-        { prefix: 'tdraw', body: '\\draw[${1:->, thick}] (${2:a}) -- node[${3:above}] {${4:label}} (${5:b});$0', description: en ? 'TikZ labeled arrow' : 'TikZ 带标注箭头' },
-        { prefix: 'tscope', body: '\\begin{scope}[shift={(${1:0,0})}]\n  $2\n\\end{scope}\n$0', description: en ? 'TikZ shifted scope' : 'TikZ 局部作用域' },
+        { prefix: 'tikz', body: '\\begin{tikzpicture}[>=stealth, thick]\n  $1\n\\end{tikzpicture}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.tikzPicture') },
+        { prefix: 'tikzcd', body: '\\begin{tikzcd}\n  ${1:A} \\arrow[r, "${2:f}"] \\arrow[d, "${3:g}"\'] & ${4:B} \\arrow[d, "${5:h}"] \\\\\n  ${6:C} \\arrow[r, "${7:k}"\'] & ${8:D}\n\\end{tikzcd}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.commutativeDiagramTikzCd') },
+        { prefix: 'taxis', body: '\\begin{tikzpicture}\n  \\begin{axis}[\n    width=${1:0.82}\\linewidth,\n    height=${2:5.6cm},\n    xlabel={${3:x}},\n    ylabel={${4:y}},\n    grid=major,\n  ]\n    \\addplot+[thick] coordinates {${5:(0,0) (1,1)}};\n  \\end{axis}\n\\end{tikzpicture}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.pgfplotsAxisChart') },
+        { prefix: 'tnode', body: '\\node[${1:draw, rounded corners}] (${2:n1}) at (${3:0,0}) {${4:Label}};$0', description: tr(en ? 'en' : 'zh', 'snipPack.tikzNode') },
+        { prefix: 'tdraw', body: '\\draw[${1:->, thick}] (${2:a}) -- node[${3:above}] {${4:label}} (${5:b});$0', description: tr(en ? 'en' : 'zh', 'snipPack.tikzLabeledArrow') },
+        { prefix: 'tscope', body: '\\begin{scope}[shift={(${1:0,0})}]\n  $2\n\\end{scope}\n$0', description: tr(en ? 'en' : 'zh', 'snipPack.tikzShiftedScope') },
       ],
     },
   ];
@@ -152,10 +152,10 @@ function stripJsoncComments(raw: string): string {
   return out.replace(/,\s*([}\]])/g, '$1');
 }
 
-export function parseImportedSnippetPackJson(rawJson: string, fallbackName = L('导入片段包', 'Imported Pack')): { ok: boolean; packs: SnippetPack[]; error?: string } {
+export function parseImportedSnippetPackJson(rawJson: string, fallbackName = t('snipPack.importedPack')): { ok: boolean; packs: SnippetPack[]; error?: string } {
   let parsed: any;
-  try { parsed = JSON.parse(stripJsoncComments(rawJson)); } catch { return { ok: false, packs: [], error: L('JSON 解析失败', 'Invalid JSON') }; }
-  if (!parsed || typeof parsed !== 'object') return { ok: false, packs: [], error: L('格式无效', 'Invalid format') };
+  try { parsed = JSON.parse(stripJsoncComments(rawJson)); } catch { return { ok: false, packs: [], error: t('snipPack.invalidJson') }; }
+  if (!parsed || typeof parsed !== 'object') return { ok: false, packs: [], error: t('snipPack.invalidFormat') };
 
   const packs: SnippetPack[] = [];
   if (Array.isArray(parsed)) {
@@ -202,7 +202,7 @@ export function parseImportedSnippetPackJson(rawJson: string, fallbackName = L('
       packs.push({ id: sanitizePackId('', fallbackName), name: fallbackName.slice(0, 60), enabledGlobal: true, snippets });
     }
   }
-  if (!packs.length) return { ok: false, packs: [], error: L('未识别到有效的代码片段条目', 'No valid snippet entries found') };
+  if (!packs.length) return { ok: false, packs: [], error: t('snipPack.noValidSnippetEntries') };
   return { ok: true, packs };
 }
 
@@ -255,7 +255,7 @@ export async function loadSnippetPackStore(): Promise<{ ok: boolean; data: Snipp
       if (!p || typeof p !== 'object' || !Array.isArray(p.snippets)) continue;
       const snippets = normalizeSnippetList(p.snippets);
       if (!snippets.length) continue;
-      const name = typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 60) : L('片段包', 'Snippet Pack');
+      const name = typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 60) : t('snipPack.snippetPack');
       packs.push({
         id: sanitizePackId(typeof p.id === 'string' ? p.id : '', name),
         name,
@@ -296,7 +296,7 @@ export async function loadProjectLocalSnippetPacks(docDir: string): Promise<Snip
   if (!bridge.isNative || !docDir) return [];
   const res = await bridge.invoke<{ exists?: boolean; ok?: boolean; content?: string }>('project.readLocalSnippets', { docDir }).catch(() => null);
   if (!res?.exists || !res?.ok || !res.content) return [];
-  const parsed = parseImportedSnippetPackJson(res.content, L('项目共享片段', 'Project Snippets'));
+  const parsed = parseImportedSnippetPackJson(res.content, t('snipPack.projectSnippets'));
   return parsed.ok ? parsed.packs : [];
 }
 
@@ -317,12 +317,12 @@ export function openSnippetPacksModal(opts: {
   let loaded = false;
 
   const { body, footer, close } = createModalShell({
-    title: en ? 'Snippet Packs' : '代码片段包',
+    title: tr(en ? 'en' : 'zh', 'snipPack.snippetPacks'),
     width: 620,
     bodyHtml: `
       ${opts.completionMode === 'off' ? `<div id="sp-comp-warn" class="ext-cmd-row" style="margin-bottom:10px;background:var(--bg-subtle)">
-        <span style="font-size:12px;color:var(--ink-secondary)">${en ? 'Completion is off' : '智能补全已关闭'}</span>
-        <button type="button" class="btn-subtle" id="sp-enable-comp" style="height:24px;padding:0 10px;font-size:11.6px">${en ? 'Enable Manual (Alt+/)' : '切为手动补全 (Alt+/)'}</button>
+        <span style="font-size:12px;color:var(--ink-secondary)">${tr(en ? 'en' : 'zh', 'snipPack.completionIsOff')}</span>
+        <button type="button" class="btn-subtle" id="sp-enable-comp" style="height:24px;padding:0 10px;font-size:11.6px">${tr(en ? 'en' : 'zh', 'snipPack.enableManualAlt')}</button>
       </div>` : ''}
       <div id="sp-local-banner" style="display:none;margin-bottom:8px"></div>
       <div id="sp-list" style="display:flex;flex-direction:column;gap:7px;max-height:290px;overflow-y:auto;margin-bottom:12px"></div>
@@ -330,14 +330,14 @@ export function openSnippetPacksModal(opts: {
         <select id="sp-builtin-sel" class="settings-select" style="flex:1 1 200px">
           ${builtinPacks.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)} (${p.snippets.length})</option>`).join('')}
         </select>
-        <button type="button" class="btn-subtle" id="sp-add-builtin" disabled>${en ? 'Add Built-In Pack' : '导入内置包'}</button>
-        <button type="button" class="btn-subtle" id="sp-import-json" disabled>${en ? 'Import .json…' : '导入 .json…'}</button>
+        <button type="button" class="btn-subtle" id="sp-add-builtin" disabled>${tr(en ? 'en' : 'zh', 'snipPack.addBuiltInPack')}</button>
+        <button type="button" class="btn-subtle" id="sp-import-json" disabled>${tr(en ? 'en' : 'zh', 'snipPack.importJson')}</button>
       </div>
       <div id="sp-err" style="font-size:12px;color:var(--accent-danger);margin-top:6px;min-height:16px"></div>
     `,
     footerHtml: `
-      <button type="button" class="btn-subtle" data-close>${en ? 'Cancel' : '取消'}</button>
-      <button type="button" class="btn-save" id="sp-save" disabled>${en ? 'Save' : '保存'}</button>
+      <button type="button" class="btn-subtle" data-close>${tr(en ? 'en' : 'zh', 'setCancel')}</button>
+      <button type="button" class="btn-save" id="sp-save" disabled>${tr(en ? 'en' : 'zh', 'menuSave')}</button>
     `,
   });
 
@@ -368,16 +368,16 @@ export function openSnippetPacksModal(opts: {
 
   const render = () => {
     if (!loaded) {
-      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:10px 2px">${en ? 'Loading snippet packs…' : '正在读取代码片段包…'}</div>`;
+      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:10px 2px">${tr(en ? 'en' : 'zh', 'snipPack.loadingSnippetPacks')}</div>`;
       return;
     }
     if (localPacks.length) {
       const totalLocal = localPacks.reduce((s, p) => s + p.snippets.length, 0);
       localBanner.style.display = 'block';
-      localBanner.innerHTML = `<div class="ext-cmd-row" style="background:var(--bg-subtle)"><div class="ext-row-meta"><span class="ext-row-title">.texline-snippets.json · ${escHtml(localPacks.map((p) => p.name).join(' / '))}</span><span class="ext-row-sub">${en ? `${totalLocal} project-shared snippet(s) active` : `已自动加载当前项目共享片段（${totalLocal} 条）`}</span></div></div>`;
+      localBanner.innerHTML = `<div class="ext-cmd-row" style="background:var(--bg-subtle)"><div class="ext-row-meta"><span class="ext-row-title">.texline-snippets.json · ${escHtml(localPacks.map((p) => p.name).join(' / '))}</span><span class="ext-row-sub">${tr(en ? 'en' : 'zh', 'snipPack.projectSharedSnippetS', { totalLocal })}</span></div></div>`;
     }
     if (!store.packs.length) {
-      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:10px 2px">${en ? 'No snippet packs imported' : '暂无代码片段包'}</div>`;
+      listEl.innerHTML = `<div style="color:var(--ink-muted);font-size:12.2px;padding:10px 2px">${tr(en ? 'en' : 'zh', 'snipPack.noSnippetPacksImported')}</div>`;
       return;
     }
     listEl.innerHTML = store.packs.map((p, idx) => {
@@ -391,15 +391,15 @@ export function openSnippetPacksModal(opts: {
         <div class="ext-row-actions">
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.6px;color:var(--ink-secondary);cursor:pointer">
             <input type="checkbox" data-glob="${idx}" ${p.enabledGlobal ? 'checked' : ''} />
-            <span>${en ? 'Global' : '全局'}</span>
+            <span>${tr(en ? 'en' : 'zh', 'snipPack.global')}</span>
           </label>
           <select class="settings-select" style="width:104px;height:25px;font-size:11.5px" data-proj="${idx}" ${dirKey ? '' : 'disabled'}>
-            <option value="inherit"${ov === 'inherit' ? ' selected' : ''}>${en ? 'Follow Global' : '跟随全局'}</option>
-            <option value="enable"${ov === 'enable' ? ' selected' : ''}>${en ? 'On Here' : '本项目启用'}</option>
-            <option value="disable"${ov === 'disable' ? ' selected' : ''}>${en ? 'Off Here' : '本项目禁用'}</option>
+            <option value="inherit"${ov === 'inherit' ? ' selected' : ''}>${tr(en ? 'en' : 'zh', 'snipPack.followGlobal')}</option>
+            <option value="enable"${ov === 'enable' ? ' selected' : ''}>${tr(en ? 'en' : 'zh', 'snipPack.onHere')}</option>
+            <option value="disable"${ov === 'disable' ? ' selected' : ''}>${tr(en ? 'en' : 'zh', 'snipPack.offHere')}</option>
           </select>
-          <button type="button" class="btn-subtle" style="height:25px;padding:0 8px;font-size:11.5px" data-exp="${idx}">${en ? 'Export' : '导出'}</button>
-          <button type="button" class="btn-link-muted" data-del="${idx}">${en ? 'Remove' : '移除'}</button>
+          <button type="button" class="btn-subtle" style="height:25px;padding:0 8px;font-size:11.5px" data-exp="${idx}">${tr(en ? 'en' : 'zh', 'beamer.export')}</button>
+          <button type="button" class="btn-link-muted" data-del="${idx}">${tr(en ? 'en' : 'zh', 'profile.remove')}</button>
         </div>
       </div>`;
     }).join('');
@@ -423,7 +423,7 @@ export function openSnippetPacksModal(opts: {
         content: JSON.stringify({ id: p.id, name: p.name, description: p.description, snippets: p.snippets }, null, 2) + '\n',
         expectedSha256: existing?.sha256 || '__ABSENT__',
       }).catch(() => null);
-      opts.onToast(wr?.ok ? (en ? 'Exported snippet pack' : '已导出代码片段包') : (en ? 'Export failed' : '导出失败'));
+      opts.onToast(wr?.ok ? (tr(en ? 'en' : 'zh', 'snipPack.exportedSnippetPack')) : (tr(en ? 'en' : 'zh', 'snipPack.exportFailed')));
     }));
     listEl.querySelectorAll<HTMLButtonElement>('[data-del]').forEach((b) => b.addEventListener('click', () => {
       const idx = parseInt(b.dataset.del || '-1', 10);
@@ -442,10 +442,10 @@ export function openSnippetPacksModal(opts: {
     const tpl = builtinPacks.find((p) => p.id === builtinSel.value);
     if (!tpl) return;
     if (store.packs.some((p) => p.id === tpl.id)) {
-      errEl.textContent = en ? 'Pack already imported' : '该内置片段包已在列表中';
+      errEl.textContent = tr(en ? 'en' : 'zh', 'snipPack.packAlreadyImported');
       return;
     }
-    if (store.packs.length >= 32) { errEl.textContent = en ? 'Maximum 32 packs reached' : '最多导入 32 个片段包'; return; }
+    if (store.packs.length >= 32) { errEl.textContent = tr(en ? 'en' : 'zh', 'snipPack.maximum32PacksReached'); return; }
     store.packs.push({ ...tpl, snippets: tpl.snippets.map((s) => ({ ...s })) });
     render();
   });
@@ -456,12 +456,12 @@ export function openSnippetPacksModal(opts: {
     const picked = await bridge.invoke<{ path?: string }>('file.openDialog').catch(() => null);
     if (!picked?.path) return;
     const rd = await bridge.invoke<{ content?: string }>('file.read', { path: picked.path }).catch(() => null);
-    if (!rd?.content) { errEl.textContent = en ? 'Failed reading file' : '读取片段包文件失败'; return; }
+    if (!rd?.content) { errEl.textContent = tr(en ? 'en' : 'zh', 'snipPack.failedReadingFile'); return; }
     const stem = (picked.path.split(/[\\/]/).pop() || 'snippets').replace(/\.(json|code-snippets)$/i, '');
     const parsed = parseImportedSnippetPackJson(rd.content, stem);
-    if (!parsed.ok) { errEl.textContent = parsed.error || (en ? 'Invalid snippet pack' : '片段包格式无效'); return; }
+    if (!parsed.ok) { errEl.textContent = parsed.error || (tr(en ? 'en' : 'zh', 'snipPack.invalidSnippetPack')); return; }
     for (const np of parsed.packs) {
-      if (store.packs.length >= 32) { errEl.textContent = en ? 'Maximum 32 packs reached' : '最多导入 32 个片段包'; break; }
+      if (store.packs.length >= 32) { errEl.textContent = tr(en ? 'en' : 'zh', 'snipPack.maximum32PacksReached'); break; }
       let uid = np.id, seq = 2;
       while (store.packs.some((x) => x.id === uid)) uid = `${np.id}-${seq++}`;
       store.packs.push({ ...np, id: uid });
@@ -474,12 +474,12 @@ export function openSnippetPacksModal(opts: {
     saveBtn.disabled = true;
     const ok = await saveSnippetPackStore(store, loadedSha);
     if (!ok) {
-      errEl.textContent = en ? 'Failed saving snippet packs' : '保存失败，文件已变动或超出上限';
+      errEl.textContent = tr(en ? 'en' : 'zh', 'snipPack.failedSavingSnippetPacks');
       saveBtn.disabled = false;
       return;
     }
     opts.onChanged(store);
-    opts.onToast(en ? 'Saved snippet packs' : '已保存代码片段包');
+    opts.onToast(tr(en ? 'en' : 'zh', 'snipPack.savedSnippetPacks'));
     close();
   });
 
@@ -487,7 +487,7 @@ export function openSnippetPacksModal(opts: {
   void Promise.all([loadSnippetPackStore(), loadProjectLocalSnippetPacks(opts.docDir)]).then(([res, lp]) => {
     if (!body.isConnected) return;
     if (!res.ok) {
-      errEl.textContent = en ? 'Failed reading snippet-packs.json; saving disabled to prevent overwrite' : '读取片段包配置失败，已阻止覆盖保存';
+      errEl.textContent = tr(en ? 'en' : 'zh', 'snipPack.failedReadingSnippetPacks');
       return;
     }
     store = res.data;

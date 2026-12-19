@@ -1,5 +1,5 @@
 import type { Diagnostic } from '../bridge/nativeBridge';
-import type { Lang } from './i18n';
+import { type Lang, tr } from './i18n';
 import { escHtml } from './dom';
 
 export interface TranslatedDiagnostic {
@@ -33,123 +33,70 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
     pattern: /Undefined control sequence(?:\.?\s*(?:.*?\\([A-Za-z@]+)))?/i,
     translate: (m, lang) => {
       const cmd = m[1] ? `\\${m[1]}` : '';
-      return lang === 'en'
-        ? {
-            title: cmd ? `Undefined control sequence ${cmd}` : 'Undefined control sequence',
-            hint: 'Check macro spelling or load the required \\usepackage in the preamble',
-          }
-        : {
-            title: cmd ? `未定义命令 ${cmd}` : '未定义命令',
-            hint: '拼写错误或缺少 \\usepackage',
-          };
+      return {
+        title: cmd ? tr(lang, 'diagFix.undefCmdTitle', { cmd }) : tr(lang, 'diagFix.undefCmdTitleBare'),
+        hint: tr(lang, 'diagFix.undefCmdHint'),
+      };
     },
   },
   {
     code: 'missing-dollar',
     pattern: /Missing \$ inserted/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Missing $ inserted',
-            hint: 'Math symbol, _, or ^ used outside math mode — wrap with $…$',
-          }
-        : {
-            title: '缺少数学定界符 $',
-            hint: '数学符号或 _ / ^ 未置于 $…$ 内',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.missingDollarTitle'),
+      hint: tr(lang, 'diagFix.missingDollarHint'),
+    }),
   },
   {
     code: 'runaway-argument',
     pattern: /Runaway argument\??/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Runaway argument',
-            hint: 'Missing closing brace } or unexpected paragraph break inside an argument',
-          }
-        : {
-            title: '参数未闭合',
-            hint: '缺少右花括号 } 或参数内出现空行',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.runawayTitle'),
+      hint: tr(lang, 'diagFix.runawayHint'),
+    }),
   },
   {
     code: 'env-mismatch',
     pattern: /\\begin\{([^}]+)\}(?:\s+on input line \d+)?\s+ended by \\end\{([^}]+)\}/i,
-    translate: (m, lang) => {
-      const b = m[1]?.trim() || '…';
-      const e = m[2]?.trim() || '…';
-      return lang === 'en'
-        ? {
-            title: 'Mismatched \\begin / \\end',
-            hint: `\\begin{${b}} closed by \\end{${e}} — match both environment names`,
-          }
-        : {
-            title: '环境不匹配',
-            hint: `\\begin{${b}} 与 \\end{${e}} 不一致`,
-          };
-    },
+    translate: (m, lang) => ({
+      title: tr(lang, 'diagFix.envMismatchTitle'),
+      hint: tr(lang, 'diagFix.envMismatchHint', { beginEnv: m[1]?.trim() || '…', endEnv: m[2]?.trim() || '…' }),
+    }),
   },
   {
     code: 'file-not-found',
     pattern: /File\s+[`'"]([^`'"]+)[`'"]\s+not found/i,
     translate: (m, lang) => {
       const file = m[1]?.trim() || '';
-      return lang === 'en'
-        ? {
-            title: 'File or package not found',
-            hint: file
-              ? `Could not locate ${file} — verify relative path or TeX package`
-              : 'Verify the referenced file path or TeX package installation',
-          }
-        : {
-            title: '找不到文件或宏包',
-            hint: file
-              ? `未找到 ${file}`
-              : '路径无效或本地缺少宏包',
-          };
+      return {
+        title: tr(lang, 'diagFix.fileNotFoundTitle'),
+        hint: file ? tr(lang, 'diagFix.fileNotFoundHintFile', { file }) : tr(lang, 'diagFix.fileNotFoundHintBare'),
+      };
     },
   },
   {
     code: 'extra-alignment-tab',
     pattern: /Extra alignment tab has been changed to \\cr/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Extra alignment tab (&)',
-            hint: 'More & separators than declared columns, or missing \\\\ on previous row',
-          }
-        : {
-            title: '表格列数越界',
-            hint: '& 数量超过列定义，或上一行漏写 \\\\',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.extraTabTitle'),
+      hint: tr(lang, 'diagFix.extraTabHint'),
+    }),
   },
   {
     code: 'misplaced-noalign',
     pattern: /Misplaced \\noalign/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Misplaced \\noalign',
-            hint: 'Table rule (\\hline / \\toprule) must follow \\\\ or start a new row',
-          }
-        : {
-            title: '表线位置有误',
-            hint: '\\hline / \\toprule 前缺少 \\\\',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.noalignTitle'),
+      hint: tr(lang, 'diagFix.noalignHint'),
+    }),
   },
   {
     code: 'missing-brace',
     pattern: /Missing \} inserted|Extra \}|Too many \}'s|Missing \{ inserted/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Unbalanced braces',
-            hint: 'Missing or extra { or } on or just above this line',
-          }
-        : {
-            title: '花括号未配对',
-            hint: '本行或上方缺少配对的 { 或 }',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.bracesTitle'),
+      hint: tr(lang, 'diagFix.bracesHint'),
+    }),
   },
   {
     code: 'package-error',
@@ -157,15 +104,10 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
     translate: (m, lang) => {
       const pkg = m[1]?.trim() || 'package';
       const detail = compactText((m[2] || '').replace(/\.$/, ''), 96);
-      return lang === 'en'
-        ? {
-            title: `Package ${pkg} error`,
-            hint: detail || `Check ${pkg} package options and syntax`,
-          }
-        : {
-            title: `宏包 ${pkg} 报错`,
-            hint: detail ? stripZhPeriods(detail, lang) : `检查 ${pkg} 宏包选项与调用语法`,
-          };
+      return {
+        title: tr(lang, 'diagFix.pkgErrTitle', { pkg }),
+        hint: detail ? stripZhPeriods(detail, lang) : tr(lang, 'diagFix.pkgErrHint', { pkg }),
+      };
     },
   },
   {
@@ -173,102 +115,62 @@ export const LATEX_ERROR_RULES: readonly TranslatorRule[] = [
     pattern: /Double (superscript|subscript)/i,
     translate: (m, lang) => {
       const isSup = (m[1] || '').toLowerCase() === 'superscript';
-      return lang === 'en'
-        ? {
-            title: isSup ? 'Double superscript' : 'Double subscript',
-            hint: 'Group stacked scripts with braces, e.g. a^{b^c} or x_{i_1}',
-          }
-        : {
-            title: isSup ? '重复上标' : '重复下标',
-            hint: '连续 ^ / _ 需用花括号分组，如 a^{b^c}',
-          };
+      return {
+        title: tr(lang, isSup ? 'diagFix.doubleSupTitle' : 'diagFix.doubleSubTitle'),
+        hint: tr(lang, 'diagFix.doubleScriptHint'),
+      };
     },
   },
   {
     code: 'emergency-stop',
     pattern: /Emergency stop|Fatal error occurred/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Emergency stop',
-            hint: 'Fatal syntax error or missing \\end{document} — inspect the first error',
-          }
-        : {
-            title: '编译中止',
-            hint: '语法错误或缺少 \\end{document}，先查首条报错',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.emergencyTitle'),
+      hint: tr(lang, 'diagFix.emergencyHint'),
+    }),
   },
   {
     code: 'env-undefined',
     pattern: /Environment\s+([^\s]+)\s+undefined/i,
     translate: (m, lang) => {
       const env = m[1]?.trim() || '';
-      return lang === 'en'
-        ? {
-            title: env ? `Undefined environment ${env}` : 'Undefined environment',
-            hint: 'Check \\newtheorem declarations or load amsmath / amsthm',
-          }
-        : {
-            title: env ? `未定义环境 ${env}` : '未定义环境',
-            hint: '缺少 \\newtheorem 或 amsmath / amsthm',
-          };
+      return {
+        title: env ? tr(lang, 'diagFix.undefEnvTitle', { env }) : tr(lang, 'diagFix.undefEnvTitleBare'),
+        hint: tr(lang, 'diagFix.undefEnvHint'),
+      };
     },
   },
   {
     code: 'missing-begin-document',
     pattern: /Missing \\begin\{document\}/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Missing \\begin{document}',
-            hint: 'Stray text appeared in the preamble or \\begin{document} is missing',
-          }
-        : {
-            title: '导言区出现正文内容',
-            hint: '导言区误入普通文本，或漏写 \\begin{document}',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.missingBeginDocTitle'),
+      hint: tr(lang, 'diagFix.missingBeginDocHint'),
+    }),
   },
   {
     code: 'missing-item',
     pattern: /Something's wrong--perhaps a missing \\item/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Missing \\item',
-            hint: 'List environments such as itemize or enumerate require at least one \\item',
-          }
-        : {
-            title: '列表缺少 \\item',
-            hint: 'itemize / enumerate 等列表环境内须以 \\item 开头',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.missingItemTitle'),
+      hint: tr(lang, 'diagFix.missingItemHint'),
+    }),
   },
   {
     code: 'math-delimiter-mismatch',
     pattern: /Extra \\right|Missing \\right\. inserted|Missing delimiter|You can't use `\\eqno'/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Unmatched math delimiter',
-            hint: 'Pair every \\left with a matching \\right (use \\right. for an invisible delimiter)',
-          }
-        : {
-            title: '定界符不配对',
-            hint: '\\left 与 \\right 未闭合（空侧用 \\right.）',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.mathDelimTitle'),
+      hint: tr(lang, 'diagFix.mathDelimHint'),
+    }),
   },
   {
     code: 'missing-number',
     pattern: /Missing number, treated as zero|Illegal unit of measure/i,
-    translate: (_m, lang) =>
-      lang === 'en'
-        ? {
-            title: 'Missing number or illegal unit',
-            hint: 'Expected a numeric value or valid TeX unit (pt, cm, em, \\textwidth)',
-          }
-        : {
-            title: '缺少数值或非法单位',
-            hint: '长度或数值参数格式有误，检查 pt / cm / em 等单位',
-          },
+    translate: (_m, lang) => ({
+      title: tr(lang, 'diagFix.missingNumTitle'),
+      hint: tr(lang, 'diagFix.missingNumHint'),
+    }),
   },
 ];
 
@@ -296,8 +198,8 @@ export function translateTexDiagnostic(
   }
   return {
     code: 'generic-error',
-    title: lang === 'en' ? 'Compile error' : '编译错误',
-    hint: stripZhPeriods(compactText(rawMessage, 110) || (lang === 'en' ? 'Inspect compile log for details' : '查看编译日志定位原因'), lang),
+    title: tr(lang, 'diagFix.compileError'),
+    hint: stripZhPeriods(compactText(rawMessage, 110) || (tr(lang, 'diagFix.inspectCompileLogFor')), lang),
     rawMessage,
     line,
     file,
@@ -335,14 +237,11 @@ export function buildDiagQuickFixPrompt(
   lang: Lang,
   range?: { startLine: number; endLine: number },
 ): string {
-  const lineTag = diag.line > 0 ? (lang === 'en' ? `line ${diag.line}` : `第 ${diag.line} 行`) : (lang === 'en' ? 'current document' : '当前文档');
+  const lineTag = diag.line > 0 ? (tr(lang, 'diagFix.line', { line: diag.line })) : (tr(lang, 'diagFix.currentDocument'));
   const spanTag = range
-    ? (lang === 'en' ? ` (context lines ${range.startLine}–${range.endLine})` : `（上下文第 ${range.startLine}–${range.endLine} 行）`)
+    ? (tr(lang, 'diagFix.contextLines', { startLine: range.startLine, endLine: range.endLine }))
     : '';
-  if (lang === 'en') {
-    return `Fix the LaTeX compile error at ${lineTag}${spanTag}: "${diag.message}" (${translated.title}). Return the minimal verbatim texline-edits patch without altering unrelated equations, labels, or prose.`;
-  }
-  return `请修复${lineTag}${spanTag}的 LaTeX 编译错误：「${diag.message}」（${translated.title}），以最小精确 texline-edits 补丁返回修订，不要改动无关公式、标签或正文`;
+  return tr(lang, 'diagFix.prompt', { lineTag, spanTag, message: diag.message, title: translated.title });
 }
 
 export interface DiagQuickFixHost {
@@ -448,19 +347,19 @@ export class DiagQuickFixController {
     const info = translateTexDiagnostic(cur, lang);
     const hasLine = info.line > 0;
     const badge = hasLine
-      ? (en ? `Err L${info.line}` : `错误 L${info.line}`)
-      : (en ? 'Error' : '编译错误');
-    const jumpLabel = en ? 'Jump' : '定位';
-    const logLabel = en ? 'Log' : '日志';
+      ? (tr(en ? 'en' : 'zh', 'diagFix.errL', { line: info.line }))
+      : (tr(en ? 'en' : 'zh', 'diagFix.error'));
+    const jumpLabel = tr(en ? 'en' : 'zh', 'diagFix.jump');
+    const logLabel = tr(en ? 'en' : 'zh', 'diagLog');
     const tooltip = stripZhPeriods(
       info.matched && info.rawMessage ? `${info.hint} — ${info.rawMessage}` : info.hint,
       lang,
     );
     const navHtml = this.errors.length > 1
       ? `<div class="tl-diag-quickfix-nav">
-          <button type="button" class="tl-diag-quickfix-icon-btn" data-action="prev" aria-label="${en ? 'Previous error' : '上一个错误'}">‹</button>
+          <button type="button" class="tl-diag-quickfix-icon-btn" data-action="prev" aria-label="${tr(en ? 'en' : 'zh', 'diagFix.previousError')}">‹</button>
           <span class="tl-diag-quickfix-count">${this.activeIdx + 1}/${this.errors.length}</span>
-          <button type="button" class="tl-diag-quickfix-icon-btn" data-action="next" aria-label="${en ? 'Next error' : '下一个错误'}">›</button>
+          <button type="button" class="tl-diag-quickfix-icon-btn" data-action="next" aria-label="${tr(en ? 'en' : 'zh', 'diagFix.nextError')}">›</button>
         </div>`
       : '';
     const showAi = this.host.canUseAiFix();
@@ -472,9 +371,9 @@ export class DiagQuickFixController {
       <span class="tl-diag-quickfix-sep" aria-hidden="true"></span>
       <div class="tl-diag-quickfix-actions">
         ${hasLine ? `<button type="button" class="tl-diag-quickfix-btn" data-action="jump">${escHtml(jumpLabel)}</button>` : ''}
-        ${showAi ? `<button type="button" class="tl-diag-quickfix-btn is-primary" data-action="ai-fix">${en ? 'Fix with AI' : 'AI 修复'}</button>` : ''}
+        ${showAi ? `<button type="button" class="tl-diag-quickfix-btn is-primary" data-action="ai-fix">${tr(en ? 'en' : 'zh', 'diagFix.fixWithAi')}</button>` : ''}
         <button type="button" class="tl-diag-quickfix-btn" data-action="log">${escHtml(logLabel)}</button>
-        <button type="button" class="tl-diag-quickfix-close" data-action="dismiss" aria-label="${en ? 'Close' : '关闭'}">×</button>
+        <button type="button" class="tl-diag-quickfix-close" data-action="dismiss" aria-label="${tr(en ? 'en' : 'zh', 'diagClose')}">×</button>
       </div>`;
   }
 }

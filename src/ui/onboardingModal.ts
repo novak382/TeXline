@@ -1,7 +1,7 @@
 import { IS_MACOS } from '../bridge/platform';
 import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
 import { escHtml } from './dom';
-import { Lang } from './i18n';
+import { type Lang, type MessageKey, tr } from './i18n';
 import { monoIcon } from './icons';
 import type { WindowLayoutMode } from '../bridge/nativeBridge';
 
@@ -9,10 +9,8 @@ let activeOnboardingClose: (() => void) | null = null;
 
 interface OnboardingStep {
   id: string;
-  tabZh: string;
-  tabEn: string;
-  titleZh: string;
-  titleEn: string;
+  tabKey: MessageKey;
+  titleKey?: MessageKey;
   tone: 'cool' | 'ai' | 'sync' | 'craft' | 'cosmos' | 'warm' | 'setup';
   mediaStem?: string;
 }
@@ -20,64 +18,49 @@ interface OnboardingStep {
 const STEPS: OnboardingStep[] = [
   {
     id: 'workspace',
-    tabZh: '写作与预览',
-    tabEn: 'Workspace',
-    titleZh: (IS_MACOS ? '并排查看源码和 PDF，随时收起大纲' : '双窗独立，也能对称单窗'),
-    titleEn: (IS_MACOS ? 'View source and PDF side by side, with or without the outline' : 'Dual windows, or twin pages'),
+    tabKey: 'onboarding.tabWorkspace',
+    titleKey: IS_MACOS ? 'onboarding.titleWorkspaceMac' : 'onboarding.titleWorkspaceWin',
     tone: 'cool',
     mediaStem: 'demo_workspace',
   },
   {
     id: 'ai',
-    tabZh: 'AI 助手',
-    tabEn: 'AI Assistant',
-    titleZh: 'AI 行内改稿，逐条审阅',
-    titleEn: 'Inline AI edits, under your control',
+    tabKey: 'onboarding.tabAi',
+    titleKey: 'onboarding.titleAi',
     tone: 'ai',
     mediaStem: 'demo_ai',
   },
   {
     id: 'sync',
-    tabZh: (IS_MACOS ? '外部改稿' : '云盘与协作'),
-    tabEn: (IS_MACOS ? 'Changes' : 'Sync & Diff'),
-    titleZh: (IS_MACOS ? '逐条核对外部改动，选择保留或还原' : '同步盘零污染，一键发布 PDF'),
-    titleEn: (IS_MACOS ? 'Review external edits and keep or revert each change' : 'Clean cloud sync, one-key publish'),
+    tabKey: IS_MACOS ? 'onboarding.tabSyncMac' : 'onboarding.tabSyncWin',
+    titleKey: IS_MACOS ? 'onboarding.titleSyncMac' : 'onboarding.titleSyncWin',
     tone: 'sync',
     mediaStem: 'demo_sync',
   },
   {
     id: 'tables',
-    tabZh: (IS_MACOS ? '表格' : '表格与多图'),
-    tabEn: (IS_MACOS ? 'Tables' : 'Tables & Figures'),
-    titleZh: (IS_MACOS ? '编辑单元格，将更改写回 LaTeX' : '表格与多图，所见即所得'),
-    titleEn: (IS_MACOS ? 'Edit cells and apply the changes to LaTeX' : 'Visual tables and figures'),
+    tabKey: IS_MACOS ? 'onboarding.tabTablesMac' : 'onboarding.tabTablesWin',
+    titleKey: IS_MACOS ? 'onboarding.titleTablesMac' : 'onboarding.titleTablesWin',
     tone: 'craft',
     mediaStem: 'demo_tables',
   },
   {
     id: 'beamer',
-    tabZh: '幻灯片',
-    tabEn: 'Slides',
-    titleZh: '按页编排 Beamer 幻灯片',
-    titleEn: 'Slide-by-slide Beamer',
+    tabKey: 'onboarding.tabBeamer',
+    titleKey: 'onboarding.titleBeamer',
     tone: 'cosmos',
     mediaStem: 'demo_beamer',
   },
   {
     id: 'focus',
-    tabZh: '专注与扩展',
-    tabEn: 'Focus & More',
-    titleZh: (IS_MACOS ? '按 ⇧⌘F 进入专注模式，扩展按需开启' : 'F11 专注写作，扩展按需开启'),
-    titleEn: (IS_MACOS ? 'Press ⇧⌘F to focus and choose extensions in Settings' : 'F11 focus mode, extensions on demand'),
+    tabKey: 'onboarding.tabFocus',
+    titleKey: IS_MACOS ? 'onboarding.titleFocusMac' : 'onboarding.titleFocusWin',
     tone: 'warm',
     mediaStem: 'demo_focus',
   },
   {
     id: 'setup',
-    tabZh: '快速开始',
-    tabEn: 'Get Started',
-    titleZh: '',
-    titleEn: '',
+    tabKey: 'onboarding.tabSetup',
     tone: 'setup',
   },
 ];
@@ -96,15 +79,15 @@ export interface OnboardingModalOptions {
 const CHECK_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5"/></svg>`;
 const ARROW_SVG = `<svg class="ob-arrow" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h8"/><path d="M7.6 3.5 11.1 7l-3.5 3.5"/></svg>`;
 
-function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolean, tools: string[], appearance?: AppleMode): string {
+function buildSetupStageHtml(lang: Lang, layout: WindowLayoutMode, dark: boolean, tools: string[], appearance?: AppleMode): string {
   const dualActive = layout !== 'single';
   const readyLine = tools.length
-    ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${en ? (IS_MACOS ? 'Ready on this Mac' : 'Ready on this PC') : '本机已就绪'}</span>${tools.map((t) => `<span class="ob-env-chip">${escHtml(t)}</span>`).join('')}</div>`
+    ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${tr(lang, IS_MACOS ? 'onboarding.readyOnMac' : 'onboarding.readyOnPc')}</span>${tools.map((t) => `<span class="ob-env-chip">${escHtml(t)}</span>`).join('')}</div>`
     : `<div class="ob-env-strip is-empty" id="ob-env-strip"></div>`;
 
   return `<div class="ob-setup-grid">
     <section class="ob-setup-col">
-      <div class="ob-setup-heading">${en ? 'Window Layout' : '窗口布局'}</div>
+      <div class="ob-setup-heading">${tr(lang, 'onboarding.windowLayout')}</div>
       <div class="ob-choice-row">
         <button type="button" class="ob-choice-card${dualActive ? ' active' : ''}" data-ob-layout="dual" aria-pressed="${dualActive}">
           <span class="ob-choice-check">${CHECK_SVG}</span>
@@ -112,7 +95,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
             <div class="ob-w-win ob-w-ed"><i class="ob-w-bar"></i><i class="ob-w-ln w72"></i><i class="ob-w-ln w54 accent"></i><i class="ob-w-ln w80"></i><i class="ob-w-ln w42"></i></div>
             <div class="ob-w-win ob-w-pdf"><i class="ob-w-bar"></i><i class="ob-w-pg-t"></i><i class="ob-w-pg-l"></i><i class="ob-w-pg-eq"></i><i class="ob-w-pg-l short"></i></div>
           </div>
-          <span class="ob-choice-name">${en ? 'Dual Windows' : '双窗独立'}</span>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.dualWindows')}</span>
         </button>
         <button type="button" class="ob-choice-card${!dualActive ? ' active' : ''}" data-ob-layout="single" aria-pressed="${!dualActive}">
           <span class="ob-choice-check">${CHECK_SVG}</span>
@@ -125,17 +108,17 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
               </div>
             </div>
           </div>
-          <span class="ob-choice-name">${en ? 'Single Window' : '单窗分栏'}</span>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.singleWindow')}</span>
         </button>
       </div>
     </section>
     <section class="ob-setup-col">
-      <div class="ob-setup-heading">${en ? 'Appearance' : '界面外观'}</div>
+      <div class="ob-setup-heading">${tr(lang, 'onboarding.appearance')}</div>
       ${appearance ? `<div class="ob-choice-row ob-apple-appearance">${(['system','light','dark'] as const).map(mode =>
         `<button type="button" class="ob-choice-card${appearance === mode ? ' active' : ''}" data-ob-theme="${mode}" aria-pressed="${appearance === mode}">
           <div class="ob-wire ob-wire-theme is-${mode}" aria-hidden="true"><div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i></div>
           <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i></div></div>
-          <span class="ob-choice-name">${mode === 'system' ? (en ? 'System' : '跟随系统') : mode === 'dark' ? (en ? 'Dark' : '深色') : (en ? 'Light' : '浅色')}</span>
+          <span class="ob-choice-name">${tr(lang, mode === 'system' ? 'onboarding.themeSystem' : mode === 'dark' ? 'onboarding.themeDark' : 'onboarding.themeLight')}</span>
         </button>`).join('')}</div>` : `<div class="ob-choice-row">
         <button type="button" class="ob-choice-card${!dark ? ' active' : ''}" data-ob-theme="light" aria-pressed="${!dark}">
           <span class="ob-choice-check">${CHECK_SVG}</span>
@@ -143,7 +126,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
             <div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i><i class="ob-t-item"></i></div>
             <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i><i class="ob-w-ln w54"></i><i class="ob-w-ln w76"></i></div>
           </div>
-          <span class="ob-choice-name">${en ? 'Light' : '冷白极简'}</span>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.themeCoolLight')}</span>
         </button>
         <button type="button" class="ob-choice-card${dark ? ' active' : ''}" data-ob-theme="dark" aria-pressed="${dark}">
           <span class="ob-choice-check">${CHECK_SVG}</span>
@@ -151,7 +134,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
             <div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i><i class="ob-t-item"></i></div>
             <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i><i class="ob-w-ln w54"></i><i class="ob-w-ln w76"></i></div>
           </div>
-          <span class="ob-choice-name">${en ? 'Dark' : '冷调暗色'}</span>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.themeCoolDark')}</span>
         </button>
       </div>`}
     </section>
@@ -291,8 +274,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   };
 
   const renderSetupStage = () => {
-    const en = lang === 'en';
-    setupStageEl.innerHTML = buildSetupStageHtml(en, layoutMode, darkTheme, readyTools, appearance);
+    setupStageEl.innerHTML = buildSetupStageHtml(lang, layoutMode, darkTheme, readyTools, appearance);
     setupStageEl.querySelectorAll<HTMLButtonElement>('[data-ob-layout]').forEach((btn) => {
       btn.onclick = () => {
         const nextMode: WindowLayoutMode = btn.dataset.obLayout === 'single' ? 'single' : 'dual';
@@ -320,7 +302,6 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   };
 
   const buildTabsAndDots = () => {
-    const en = lang === 'en';
     tabsEl.innerHTML = '';
     dotsEl.innerHTML = '';
     STEPS.forEach((step, i) => {
@@ -329,14 +310,14 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       btn.role = 'tab';
       btn.className = `ob-tab-btn${i === stepIdx ? ' active' : ''}`;
       btn.setAttribute('aria-selected', String(i === stepIdx));
-      btn.textContent = en ? step.tabEn : step.tabZh;
+      btn.textContent = tr(lang, step.tabKey);
       btn.onclick = () => goTo(i);
       tabsEl.appendChild(btn);
 
       const dot = document.createElement('button');
       dot.type = 'button';
       dot.className = `ob-dot${i === stepIdx ? ' active' : ''}`;
-      dot.setAttribute('aria-label', en ? step.tabEn : step.tabZh);
+      dot.setAttribute('aria-label', tr(lang, step.tabKey));
       dot.onclick = () => goTo(i);
       dotsEl.appendChild(dot);
     });
@@ -410,7 +391,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       }
     }
 
-    const titleTxt = en ? step.titleEn : step.titleZh;
+    const titleTxt = step.titleKey ? tr(lang, step.titleKey) : '';
     titleEl.textContent = titleTxt;
     copyEl.style.display = titleTxt ? '' : 'none';
     copyEl.classList.add('is-compact');
@@ -422,10 +403,10 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       copyTimer = window.setTimeout(() => copyEl.classList.remove('ob-copy-anim'), 320);
     }
 
-    skipBtn.textContent = en ? 'Skip' : '跳过';
-    backBtn.textContent = en ? 'Back' : '上一步';
+    skipBtn.textContent = tr(lang, 'onboarding.skip');
+    backBtn.textContent = tr(lang, 'onboarding.back');
     backBtn.style.visibility = stepIdx === 0 ? 'hidden' : 'visible';
-    nextLbl.textContent = isLast ? (en ? 'Start Writing' : '开始写作') : (en ? 'Continue' : '下一步');
+    nextLbl.textContent = tr(lang, isLast ? 'onboarding.startWriting' : 'onboarding.continue');
     nextBtn.classList.toggle('is-finish', isLast);
     syncTabsAndDots(instant);
   };

@@ -602,7 +602,7 @@ await test('snippetPacks: all built-in packs validate cleanly, have unique prefi
   assert.equal(resolved[0].body, 'LOCAL');
 });
 
-await test('redline lint: ZERO Chinese periods (。), ZERO .kbd-cap, and clean copy across all src/features/extensions/*.ts', () => {
+await test('redline lint: ZERO Chinese periods (。), ZERO .kbd-cap, and clean copy across all src/features/extensions/*.ts', async () => {
   const extDir = path.join(rootDir, 'src', 'features', 'extensions');
   const files = fs.readdirSync(extDir).filter((f) => f.endsWith('.ts'));
   assert.ok(files.length >= 10, `expected >= 10 extension files, got ${files.length}`);
@@ -625,9 +625,12 @@ await test('redline lint: ZERO Chinese periods (。), ZERO .kbd-cap, and clean c
     }
   }
 
+  const i18nMod = await loadTsModule('src/ui/i18n.ts');
   for (const item of catalogMod.EXTENSION_CATALOG) {
-    assert.ok(item.id && item.nameZh && item.nameEn && item.keywords);
-    assert.ok(!item.nameZh.includes('。'));
+    const zhName = i18nMod.tr('zh', item.nameKey);
+    const enName = i18nMod.tr('en', item.nameKey);
+    assert.ok(item.id && item.nameKey && zhName && enName && item.keywords);
+    assert.ok(!zhName.includes('。'));
   }
 });
 

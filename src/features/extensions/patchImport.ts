@@ -1,5 +1,5 @@
 import { createModalShell, escHtml } from '../../ui/dom';
-import type { Lang } from '../../ui/i18n';
+import { type Lang, tr } from '../../ui/i18n';
 import type { VerifiedAgentPatch } from '../agent/agentProtocol';
 
 export interface ParsedUnifiedHunk {
@@ -144,17 +144,17 @@ export function matchUnifiedHunksToDoc(
       const hNorm = hunk.filePath.replace(/\\/g, '/').toLowerCase();
       const hBase = hNorm.split('/').pop() || '';
       if (hNorm !== activeNorm && hBase !== activeBase) {
-        return { hunk, ok: false, reason: en ? `Targets different file (${hunk.filePath})` : `目标文件不匹配（${hunk.filePath}）` };
+        return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.targetsDifferentFile', { filePath: hunk.filePath }) };
       }
     }
     const oldBlock = hunk.oldLines;
     if (!oldBlock.length) {
       if (hunk.oldStart < 0 || hunk.oldStart > rawLines.length) {
-        return { hunk, ok: false, reason: en ? 'Insert line out of range' : '插入行号超出文档范围' };
+        return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.insertLineOutOf') };
       }
       const insertPos = hunk.oldStart === 0 ? 0 : rawLines[hunk.oldStart - 1].to;
       if (usedRanges.some((r) => (r.from === r.to ? r.from === insertPos : insertPos > r.from && insertPos < r.to))) {
-        return { hunk, ok: false, reason: en ? 'Overlapping hunk' : '与前序块范围重叠' };
+        return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.overlappingHunk') };
       }
       const needLeadEol = hunk.oldStart > 0 && !rawLines[hunk.oldStart - 1].hasNl;
       const body = hunk.newLines.join(eol);
@@ -176,14 +176,14 @@ export function matchUnifiedHunksToDoc(
       if (ok) matches.push(i);
     }
     if (!matches.length) {
-      return { hunk, ok: false, reason: en ? 'Context not found in current file' : '当前文档未匹配到补丁上下文' };
+      return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.contextNotFoundIn') };
     }
     let chosen = matches[0];
     if (matches.length > 1) {
       const targetIdx = Math.max(0, hunk.oldStart - 1);
       const sorted = matches.slice().sort((a, b) => Math.abs(a - targetIdx) - Math.abs(b - targetIdx));
       if (Math.abs(sorted[0] - targetIdx) === Math.abs(sorted[1] - targetIdx)) {
-        return { hunk, ok: false, reason: en ? 'Ambiguous context match' : '上下文命中多处且无法消歧' };
+        return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.ambiguousContextMatch') };
       }
       chosen = sorted[0];
     }
@@ -191,7 +191,7 @@ export function matchUnifiedHunksToDoc(
     const lastLine = rawLines[chosen + oldBlock.length - 1];
     const to = lastLine.to;
     if (usedRanges.some((r) => (r.from === r.to ? r.from >= from && r.from <= to : from < r.to && to > r.from))) {
-      return { hunk, ok: false, reason: en ? 'Overlapping hunk' : '与前序块范围重叠' };
+      return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.overlappingHunk') };
     }
     usedRanges.push({ from, to });
     const oldText = docText.slice(from, to);
@@ -219,19 +219,19 @@ export function openPatchImportModal(opts: {
   let matched: MatchedPatchHunk[] = [];
   let previewVersion = -1;
   const { body, footer, close } = createModalShell({
-    title: en ? 'Import Unified Diff to Review' : '导入补丁至审阅修订',
+    title: tr(en ? 'en' : 'zh', 'patch.importUnifiedDiffTo'),
     width: 600,
     bodyHtml: `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <span style="font-size:12.2px;color:var(--ink-secondary)">${en ? 'Paste unified diff or open .patch file' : '粘贴 .patch 差异内容或打开文件'}</span>
-        <button type="button" class="btn-subtle" id="pi-load-file">${en ? 'Open .patch…' : '选择补丁文件…'}</button>
+        <span style="font-size:12.2px;color:var(--ink-secondary)">${tr(en ? 'en' : 'zh', 'patch.pasteUnifiedDiffOr')}</span>
+        <button type="button" class="btn-subtle" id="pi-load-file">${tr(en ? 'en' : 'zh', 'patch.openPatch')}</button>
       </div>
       <textarea id="pi-input" style="width:100%;height:150px;font-family:var(--font-mono);font-size:12px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-canvas);color:var(--ink-primary);resize:vertical;outline:none" placeholder="@@ -10,4 +10,5 @@"></textarea>
       <div id="pi-preview" class="ext-diff-list" style="margin-top:10px"></div>
     `,
     footerHtml: `
-      <button type="button" class="btn-subtle" data-close>${en ? 'Cancel' : '取消'}</button>
-      <button type="button" class="btn-save" id="pi-apply" disabled>${en ? 'Send to Review' : '导入审阅'}</button>
+      <button type="button" class="btn-subtle" data-close>${tr(en ? 'en' : 'zh', 'setCancel')}</button>
+      <button type="button" class="btn-save" id="pi-apply" disabled>${tr(en ? 'en' : 'zh', 'patch.sendToReview')}</button>
     `,
   });
 
@@ -247,13 +247,13 @@ export function openPatchImportModal(opts: {
     applyBtn.disabled = validCount === 0;
     if (!hunks.length) {
       preview.innerHTML = inp.value.trim()
-        ? `<div style="color:var(--ink-muted);font-size:12px">${en ? 'No valid @@ unified diff hunks detected' : '未识别到有效的 @@ 补丁块'}</div>`
+        ? `<div style="color:var(--ink-muted);font-size:12px">${tr(en ? 'en' : 'zh', 'patch.noValidUnifiedDiff')}</div>`
         : '';
       return;
     }
     preview.innerHTML = matched.map((m, idx) => `
       <div class="ext-diff-item">
-        <div class="ext-diff-file">#${idx + 1} · ${m.hunk.filePath ? `${escHtml(m.hunk.filePath)} · ` : ''}${escHtml(m.hunk.header)} · <span style="color:${m.ok ? 'var(--accent-cool)' : 'var(--accent-danger)'}">${m.ok ? (en ? 'Matched' : '已匹配') : escHtml(m.reason || '')}</span></div>
+        <div class="ext-diff-file">#${idx + 1} · ${m.hunk.filePath ? `${escHtml(m.hunk.filePath)} · ` : ''}${escHtml(m.hunk.header)} · <span style="color:${m.ok ? 'var(--accent-cool)' : 'var(--accent-danger)'}">${m.ok ? (tr(en ? 'en' : 'zh', 'patch.matched')) : escHtml(m.reason || '')}</span></div>
         <div style="color:var(--ink-muted);white-space:pre-wrap;max-height:72px;overflow:hidden">${escHtml(m.hunk.newLines.slice(0, 4).join('\n'))}</div>
       </div>
     `).join('');

@@ -1,9 +1,9 @@
 import { bridge, AgentStreamEvent, CliAgentInfo, CliModelOption, Diagnostic } from '../../bridge/nativeBridge';
-import type { Lang } from '../../ui/i18n';
+import { type Lang, type MessageKey, tr } from '../../ui/i18n';
 import { monoIcon } from '../../ui/icons';
 import { escHtml } from '../../ui/dom';
 import { makeReviewId } from '../collaboration/reviewModel';
-import { buildLatexAgentContext } from './agentContext';
+import { buildLatexAgentContext, formatAgentScopeLabel } from './agentContext';
 import { VerifiedAgentPatch, buildAgentSystemPrompt, buildAgentUserPrompt, extractVerifiedAgentEdits } from './agentProtocol';
 
 export type AgentBackendId = 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama';
@@ -51,11 +51,11 @@ const BACKEND_LABELS: Record<AgentBackendId, string> = {
   deepseek: 'DeepSeek', qwen: 'Qwen', kimi: 'Kimi', glm: 'GLM',
   openai_compat: 'OpenAI Compatible', ollama: 'Ollama (Local)',
 };
-const EFFORT_LABELS: Record<string, [string, string]> = {
-  low: ['低', 'Low'], medium: ['中', 'Medium'], high: ['高', 'High'],
-  xhigh: ['极高', 'xHigh'], max: ['Max', 'Max'], ultra: ['Ultra', 'Ultra'],
+const EFFORT_LABEL_KEYS: Record<string, MessageKey> = {
+  low: 'agent.effortLow', medium: 'agent.effortMedium', high: 'agent.effortHigh',
+  xhigh: 'agent.effortXhigh', max: 'agent.effortMax', ultra: 'agent.effortUltra',
 };
-const formatEffort = (e: string, en: boolean) => EFFORT_LABELS[e]?.[en ? 1 : 0] || e;
+const formatEffort = (e: string, lang: Lang) => (EFFORT_LABEL_KEYS[e] ? tr(lang, EFFORT_LABEL_KEYS[e]) : e);
 const resolveActiveModel = (b: AgentBackendId, m: string) => { const t = (m || '').trim(); return !t || LEGACY_STALE_MODELS.has(t) ? DEFAULT_MODELS[b] : t; };
 const canonicalOrigin = (p: AgentBackendId, compat: string) =>
   p === 'openai' ? 'https://api.openai.com/v1'
@@ -161,10 +161,10 @@ export class AgentDrawerController {
         entry.text = parsed.cleanExplanation || full; entry.patches = parsed.patches; entry.rejectedCount = parsed.rejectedCount;
       } else {
         entry.text = full.replace(/```texline-edits[\s\S]*?```/gi, '').trim() || full; entry.patches = []; entry.rejectedCount = 1;
-        this.host.showToast(en ? 'Target document or excerpt changed during generation — patches skipped' : '生成期间文档或目标选区已变化，已跳过补丁绑定');
+        this.host.showToast(tr(en ? 'en' : 'zh', 'agent.targetDocumentOrExcerpt'));
       }
     } else if (ev.kind === 'error') { entry.role = 'error'; entry.text = ev.error || 'Agent request failed'; entry.patches = []; }
-    else if (ev.kind === 'cancelled') { if (!entry.text.trim()) entry.text = en ? 'Cancelled' : '已停止生成'; entry.patches = []; }
+    else if (ev.kind === 'cancelled') { if (!entry.text.trim()) entry.text = tr(en ? 'en' : 'zh', 'agent.cancelled'); entry.patches = []; }
     else return;
     this.activeJobId = null; this.activeEntryId = null; this.render();
     if (ev.kind === 'done') {
@@ -218,7 +218,7 @@ export class AgentDrawerController {
     const ctl = this.resolveActiveControls(cfg);
     const labelParts = [BACKEND_LABELS[cfg.backend] || cfg.backend];
     if (ctl.modelOpt?.name && ctl.modelOpt.name !== 'Auto') labelParts.push(ctl.modelOpt.name);
-    if (ctl.effort) labelParts.push(formatEffort(ctl.effort, en));
+    if (ctl.effort) labelParts.push(formatEffort(ctl.effort, en ? 'en' : 'zh'));
     if (ctl.tier === 'fast' && ctl.modelOpt?.serviceTiers?.length) labelParts.push('Fast');
     const bot: AgentChatEntry = {
       id: makeReviewId('a'), role: 'assistant', text: '', backendLabel: labelParts.join(' · '),
@@ -241,7 +241,7 @@ export class AgentDrawerController {
         })
     ).catch((e) => ({ ok: false, error: String(e) }));
     if (!res?.ok) {
-      bot.role = 'error'; bot.text = res?.error || (en ? 'Failed to start agent' : '未能启动 Agent，请检查登录或密钥配置');
+      bot.role = 'error'; bot.text = res?.error || (tr(en ? 'en' : 'zh', 'agent.failedToStartAgent'));
       this.activeJobId = null; this.activeEntryId = null; this.render(); return false;
     }
     return true;
@@ -261,7 +261,7 @@ export class AgentDrawerController {
     const selStart = existingTa?.selectionStart || 0, selEnd = existingTa?.selectionEnd || 0;
     const en = this.host.getLang() === 'en', cfg = this.host.getBackendConfig();
 
-    this.drawerEl.innerHTML = `<header class="sd-head"><div class="sd-title">${en ? 'AI Assistant' : 'AI 助手'}</div><div class="sd-head-acts"><button type="button" class="sd-pill${this.view === 'assist' ? ' active' : ''}" id="ag-view-assist">${en ? 'Chat' : '对话'}</button><button type="button" class="sd-pill${this.view === 'accounts' ? ' active' : ''}" id="ag-view-acct">${en ? 'Models' : '模型'}</button><button type="button" class="tb-btn icon-only" id="ag-close" aria-label="${en ? 'Close' : '关闭'}">${monoIcon('close')}</button></div></header><div class="sd-body ag-body" id="ag-body"></div>`;
+    this.drawerEl.innerHTML = `<header class="sd-head"><div class="sd-title">${tr(en ? 'en' : 'zh', 'agent.aiAssistant')}</div><div class="sd-head-acts"><button type="button" class="sd-pill${this.view === 'assist' ? ' active' : ''}" id="ag-view-assist">${tr(en ? 'en' : 'zh', 'agent.chat')}</button><button type="button" class="sd-pill${this.view === 'accounts' ? ' active' : ''}" id="ag-view-acct">${tr(en ? 'en' : 'zh', 'agent.models')}</button><button type="button" class="tb-btn icon-only" id="ag-close" aria-label="${tr(en ? 'en' : 'zh', 'diagClose')}">${monoIcon('close')}</button></div></header><div class="sd-body ag-body" id="ag-body"></div>`;
     this.drawerEl.querySelector<HTMLElement>('#ag-close')!.onclick = () => this.close();
     this.drawerEl.querySelector<HTMLElement>('#ag-view-assist')!.onclick = () => { this.view = 'assist'; this.render(); };
     this.drawerEl.querySelector<HTMLElement>('#ag-view-acct')!.onclick = () => { this.view = 'accounts'; this.render(); void this.refreshConnections(true); };
@@ -274,23 +274,23 @@ export class AgentDrawerController {
   private renderAssistView(body: HTMLElement, en: boolean, cfg: ReturnType<AgentDrawerHost['getBackendConfig']>, ready: boolean, restoreFocus: boolean, selStart: number, selEnd: number): void {
     const sel = this.host.getSelection();
     const ctx = buildLatexAgentContext({ fileName: this.host.getFileName(), docText: this.host.getText(), selFrom: sel.from, selTo: sel.to, diagnostics: this.host.getDiagnostics() });
-    const diagChip = ctx.diagCount > 0 ? (en ? ` · ${ctx.diagCount} diagnostic(s)` : ` · ${ctx.diagCount} 条报错`) : '';
+    const diagChip = ctx.diagCount > 0 ? (tr(en ? 'en' : 'zh', 'agent.diagnosticS', { diagCount: ctx.diagCount })) : '';
 
     const ctl = this.resolveActiveControls(cfg);
     const hasFast = Boolean(ctl.modelOpt?.serviceTiers?.some((t) => t.id === 'fast' || t.id === 'priority'));
     const ctrlBarHtml = ctl.models.length ? `<div class="ag-ctrl-bar">
-      <select class="ag-mini-sel" id="ag-inline-model" title="${en ? 'Model' : '模型'}">${ctl.models.map((m) => `<option value="${escHtml(m.id)}" ${m.id === ctl.modelId ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}</select>
-      ${ctl.modelOpt?.efforts.length ? `<select class="ag-mini-sel" id="ag-inline-effort" title="${en ? 'Reasoning effort' : '思考强度'}">${ctl.modelOpt.efforts.map((ef) => `<option value="${escHtml(ef)}" ${ef === ctl.effort ? 'selected' : ''}>${escHtml(formatEffort(ef, en))}</option>`).join('')}</select>` : ''}
-      ${hasFast ? `<button type="button" class="ag-mini-toggle${ctl.tier === 'fast' ? ' active' : ''}" id="ag-inline-tier" title="${en ? 'Speed tier' : '速度档位'}">${ctl.tier === 'fast' ? 'Fast' : (en ? 'Normal' : '标准')}</button>` : ''}
+      <select class="ag-mini-sel" id="ag-inline-model" title="${tr(en ? 'en' : 'zh', 'agent.model')}">${ctl.models.map((m) => `<option value="${escHtml(m.id)}" ${m.id === ctl.modelId ? 'selected' : ''}>${escHtml(m.name)}</option>`).join('')}</select>
+      ${ctl.modelOpt?.efforts.length ? `<select class="ag-mini-sel" id="ag-inline-effort" title="${tr(en ? 'en' : 'zh', 'agent.reasoningEffort')}">${ctl.modelOpt.efforts.map((ef) => `<option value="${escHtml(ef)}" ${ef === ctl.effort ? 'selected' : ''}>${escHtml(formatEffort(ef, en ? 'en' : 'zh'))}</option>`).join('')}</select>` : ''}
+      ${hasFast ? `<button type="button" class="ag-mini-toggle${ctl.tier === 'fast' ? ' active' : ''}" id="ag-inline-tier" title="${tr(en ? 'en' : 'zh', 'agent.speedTier')}">${ctl.tier === 'fast' ? 'Fast' : (tr(en ? 'en' : 'zh', 'agent.normal'))}</button>` : ''}
     </div>` : '';
 
-    body.innerHTML = `<div class="ag-status-strip"><button type="button" class="ag-engine-chip" id="ag-switch-acct"><span>${escHtml(BACKEND_LABELS[cfg.backend])}</span><span class="ag-state-lbl">${ready ? (en ? 'Connected' : '已连接') : (en ? 'Sign in' : '登录')}</span></button><div class="ag-strip-right"><span class="sd-meta">${escHtml(en ? ctx.scopeLabelEn : ctx.scopeLabelZh)}${escHtml(diagChip)}</span>${this.entries.length ? `<button type="button" class="sd-link-btn" id="ag-clear">${en ? 'Clear' : '清空'}</button>` : ''}</div></div>
-      <div class="ag-quick-grid"><button type="button" class="ag-quick-btn" data-q="fix">${en ? 'Fix error' : '修复报错'}</button><button type="button" class="ag-quick-btn" data-q="polish">${en ? 'Polish prose' : '润色文字'}</button><button type="button" class="ag-quick-btn" data-q="audit">${en ? 'Check proof' : '核查推导'}</button><button type="button" class="ag-quick-btn" data-q="draft">${en ? 'Table / equation' : '表格 / 公式'}</button></div>
+    body.innerHTML = `<div class="ag-status-strip"><button type="button" class="ag-engine-chip" id="ag-switch-acct"><span>${escHtml(BACKEND_LABELS[cfg.backend])}</span><span class="ag-state-lbl">${ready ? (tr(en ? 'en' : 'zh', 'agent.connected')) : (tr(en ? 'en' : 'zh', 'agent.signIn'))}</span></button><div class="ag-strip-right"><span class="sd-meta">${escHtml(formatAgentScopeLabel(ctx, en ? 'en' : 'zh'))}${escHtml(diagChip)}</span>${this.entries.length ? `<button type="button" class="sd-link-btn" id="ag-clear">${tr(en ? 'en' : 'zh', 'agent.clear')}</button>` : ''}</div></div>
+      <div class="ag-quick-grid"><button type="button" class="ag-quick-btn" data-q="fix">${tr(en ? 'en' : 'zh', 'agent.fixError')}</button><button type="button" class="ag-quick-btn" data-q="polish">${tr(en ? 'en' : 'zh', 'agent.polishProse')}</button><button type="button" class="ag-quick-btn" data-q="audit">${tr(en ? 'en' : 'zh', 'agent.checkProof')}</button><button type="button" class="ag-quick-btn" data-q="draft">${tr(en ? 'en' : 'zh', 'agent.tableEquation')}</button></div>
       <div class="ag-feed" id="ag-feed">${this.entries.map((e) => {
         const streaming = e.id === this.activeEntryId && Boolean(this.activeJobId), pc = e.patches?.length || 0;
-        return `<div class="ag-msg role-${e.role}">${e.backendLabel ? `<div class="sd-meta" style="margin-bottom:4px">${escHtml(e.backendLabel)}${streaming ? (en ? ' · Working…' : ' · 工作中…') : ''}</div>` : ''}<div class="ag-msg-text" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || (streaming ? '…' : ''))}</div>${pc ? `<div class="ag-patch-card"><div class="ag-patch-head"><span>${en ? `${pc} edit(s)` : `${pc} 处修订`}</span><button type="button" class="btn-primary sd-btn-sm" data-apply-entry="${escHtml(e.id)}" ${e.sentToReview ? 'disabled' : ''}>${e.sentToReview ? (en ? 'Added' : '已添加') : (en ? 'Review' : '审阅')}</button></div></div>` : ''}</div>`;
+        return `<div class="ag-msg role-${e.role}">${e.backendLabel ? `<div class="sd-meta" style="margin-bottom:4px">${escHtml(e.backendLabel)}${streaming ? (tr(en ? 'en' : 'zh', 'agent.working')) : ''}</div>` : ''}<div class="ag-msg-text" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || (streaming ? '…' : ''))}</div>${pc ? `<div class="ag-patch-card"><div class="ag-patch-head"><span>${tr(en ? 'en' : 'zh', 'agent.editS', { pc })}</span><button type="button" class="btn-primary sd-btn-sm" data-apply-entry="${escHtml(e.id)}" ${e.sentToReview ? 'disabled' : ''}>${e.sentToReview ? (tr(en ? 'en' : 'zh', 'agent.added')) : (tr(en ? 'en' : 'zh', 'agent.review'))}</button></div></div>` : ''}</div>`;
       }).join('')}</div>
-      <div class="ag-composer"><div class="ag-composer-shell"><textarea id="ag-prompt-in" class="ag-prompt-ta" rows="2" placeholder="${en ? 'Ask AI…' : '输入指令…'}"></textarea><div class="ag-composer-bar">${ctrlBarHtml}<div class="ag-composer-acts">${this.activeJobId ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${en ? 'Stop' : '停止'}</button>` : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${en ? 'Send' : '发送'}</button>`}</div></div></div></div>`;
+      <div class="ag-composer"><div class="ag-composer-shell"><textarea id="ag-prompt-in" class="ag-prompt-ta" rows="2" placeholder="${tr(en ? 'en' : 'zh', 'agent.askAi')}"></textarea><div class="ag-composer-bar">${ctrlBarHtml}<div class="ag-composer-acts">${this.activeJobId ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${tr(en ? 'en' : 'zh', 'stopBtn')}</button>` : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${tr(en ? 'en' : 'zh', 'agent.send')}</button>`}</div></div></div></div>`;
 
     const ta = body.querySelector<HTMLTextAreaElement>('#ag-prompt-in')!;
     ta.value = this.draftPrompt; ta.oninput = () => { this.draftPrompt = ta.value; };
@@ -321,18 +321,22 @@ export class AgentDrawerController {
     body.querySelector<HTMLElement>('#ag-send')?.addEventListener('click', sendNow);
     ta.addEventListener('keydown', (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); sendNow(); } });
 
-    const quick: Record<string, string> = en
-      ? { fix: 'Diagnose the active LaTeX compiler error(s) in this excerpt and propose the minimal exact fix.', polish: 'Tighten the academic prose for clarity and restraint while keeping every equation, macro, label, and citation untouched.', audit: 'Check the mathematical derivation, symbol definitions, quantifiers, and indices in this excerpt for errors or missing assumptions.', draft: 'Propose a clean booktabs table or aligned equation block summarizing the structure of this excerpt.' }
-      : { fix: '根据当前编译报错定位原因，给出最小精确修复补丁', polish: '在不改动任何公式、宏命令、标签与引用的前提下，润色这段文字使其更克制清晰', audit: '逐行核查这段数学推导的符号定义、上下标与假设条件，指出潜在漏洞并给出修改建议', draft: '为这段内容起草规范的 booktabs 三线表或 align 公式块' };
+    const lang: Lang = en ? 'en' : 'zh';
+    const quick: Record<string, string> = {
+      fix: tr(lang, 'agent.quickFixPrompt'),
+      polish: tr(lang, 'agent.quickPolishPrompt'),
+      audit: tr(lang, 'agent.quickAuditPrompt'),
+      draft: tr(lang, 'agent.quickDraftPrompt'),
+    };
     body.querySelectorAll<HTMLButtonElement>('[data-q]').forEach((b) => { b.onclick = () => { const q = quick[b.dataset.q || '']; if (q) void this.runPrompt(q); }; });
     body.querySelectorAll<HTMLButtonElement>('[data-apply-entry]').forEach((b) => {
       b.onclick = async () => {
         const entry = this.entries.find((x) => x.id === b.dataset.applyEntry);
         if (!entry?.patches?.length || entry.sentToReview) return;
         const live = this.host.getText(), scope = this.resolveBoundExcerptRange(entry, live);
-        if (!scope) { this.host.showToast(en ? 'Original document or excerpt changed — re-run Agent' : '原文档已切换或目标选区已变化，请重新生成补丁'); return; }
+        if (!scope) { this.host.showToast(tr(en ? 'en' : 'zh', 'agent.originalDocumentOrExcerpt')); return; }
         const verified = entry.rawOutput ? extractVerifiedAgentEdits(entry.rawOutput, live, scope.from, scope.to).patches : entry.patches.filter((p) => live.slice(p.from, p.to) === p.oldText);
-        if (!verified.length) { this.host.showToast(en ? 'Target excerpt changed — re-run Agent' : '目标选区内容已变化，请重新生成补丁'); return; }
+        if (!verified.length) { this.host.showToast(tr(en ? 'en' : 'zh', 'agent.targetExcerptChangedRe')); return; }
         if (await this.host.routePatchesToReview(verified, entry.backendLabel || 'AI Agent')) { entry.sentToReview = true; this.render(); }
       };
     });
@@ -342,28 +346,28 @@ export class AgentDrawerController {
     const cliMeta: ['codex' | 'claude' | 'gemini', string][] = [['codex', 'OpenAI Codex CLI'], ['claude', 'Claude Code CLI'], ['gemini', 'Gemini CLI']];
     const httpMeta: ['openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama', string, boolean][] = [
       ['openai', 'OpenAI', true], ['anthropic', 'Anthropic', true], ['gemini_api', 'Google Gemini', true],
-      ['deepseek', 'DeepSeek', true], ['qwen', en ? 'Qwen (DashScope)' : '通义千问 Qwen', true],
-      ['kimi', 'Kimi (Moonshot)', true], ['glm', en ? 'Zhipu GLM' : '智谱 GLM', true],
-      ['openai_compat', en ? 'OpenAI Compatible' : 'OpenAI 兼容接口', true], ['ollama', 'Ollama', false],
+      ['deepseek', 'DeepSeek', true], ['qwen', tr(en ? 'en' : 'zh', 'agent.qwenDashscope'), true],
+      ['kimi', 'Kimi (Moonshot)', true], ['glm', tr(en ? 'en' : 'zh', 'agent.zhipuGlm'), true],
+      ['openai_compat', tr(en ? 'en' : 'zh', 'agent.openaiCompatible'), true], ['ollama', 'Ollama', false],
     ];
-    const stateText = (info?: CliAgentInfo) => !info?.installed ? (en ? 'Not installed' : '未安装') : info.authState === 'ready' ? (en ? 'Signed in' : '已登录') : info.authState === 'signed_out' ? (en ? 'Signed out' : '未登录') : (en ? 'Installed' : '已安装');
+    const stateText = (info?: CliAgentInfo) => !info?.installed ? (tr(en ? 'en' : 'zh', 'agent.notInstalled')) : info.authState === 'ready' ? (tr(en ? 'en' : 'zh', 'agent.signedIn')) : info.authState === 'signed_out' ? (tr(en ? 'en' : 'zh', 'agent.signedOut')) : (tr(en ? 'en' : 'zh', 'agent.installed'));
     const isHttp = !['codex', 'claude', 'gemini'].includes(cfg.backend), activeHttp = isHttp ? cfg.backend : 'openai', hasKey = Boolean(this.credStatuses[activeHttp]);
 
-    body.innerHTML = `<section class="sd-section"><div class="sd-section-head"><div class="sd-section-title">${en ? 'Local CLI' : '本地 CLI'}</div><button type="button" class="sd-link-btn" id="ag-refresh-cli">${Boolean(this.refreshPromise) ? (en ? 'Checking…' : '检测中…') : (en ? 'Refresh' : '刷新')}</button></div><div class="sd-list">${cliMeta.map(([id, name]) => {
+    body.innerHTML = `<section class="sd-section"><div class="sd-section-head"><div class="sd-section-title">${tr(en ? 'en' : 'zh', 'agent.localCli')}</div><button type="button" class="sd-link-btn" id="ag-refresh-cli">${Boolean(this.refreshPromise) ? (tr(en ? 'en' : 'zh', 'agent.checking')) : (tr(en ? 'en' : 'zh', 'agent.refresh'))}</button></div><div class="sd-list">${cliMeta.map(([id, name]) => {
       const info = this.clis.find((x) => x.id === id), sel = cfg.backend === id, showGuide = !info?.installed && this.expandedInstallCli === id;
       return `<div class="sd-card${sel ? ' active' : ''}"><div class="sd-card-top"><span class="sd-author">${name}</span><span class="sd-meta">${escHtml(stateText(info))}${info?.version ? ` · ${escHtml(info.version.slice(0, 24))}` : ''}</span></div>${info?.installed
-        ? `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-login="${id}">${en ? 'Sign in' : '登录'}</button>${info.executable ? `<button type="button" class="sd-link-btn is-accept" data-use-backend="${id}">${sel ? (en ? 'Active' : '已启用') : (en ? 'Use' : '使用')}</button>` : ''}</div>`
-        : `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-install="${id}">${showGuide ? (en ? 'Hide' : '收起') : (en ? 'Install' : '安装指引')}</button></div>${showGuide ? `<div class="ag-cli-guide"><code class="ag-cli-cmd">${escHtml(CLI_INSTALL_CMDS[id])}</code><button type="button" class="sd-link-btn is-accept" data-cli-copy="${id}">${en ? 'Copy' : '复制'}</button></div>` : ''}`}</div>`;
+        ? `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-login="${id}">${tr(en ? 'en' : 'zh', 'agent.signIn')}</button>${info.executable ? `<button type="button" class="sd-link-btn is-accept" data-use-backend="${id}">${sel ? (tr(en ? 'en' : 'zh', 'agent.active')) : (tr(en ? 'en' : 'zh', 'agent.use'))}</button>` : ''}</div>`
+        : `<div class="sd-card-actions"><button type="button" class="sd-link-btn" data-cli-install="${id}">${showGuide ? (tr(en ? 'en' : 'zh', 'agent.hide')) : (tr(en ? 'en' : 'zh', 'agent.install'))}</button></div>${showGuide ? `<div class="ag-cli-guide"><code class="ag-cli-cmd">${escHtml(CLI_INSTALL_CMDS[id])}</code><button type="button" class="sd-link-btn is-accept" data-cli-copy="${id}">${tr(en ? 'en' : 'zh', 'ctxCopy')}</button></div>` : ''}`}</div>`;
     }).join('')}</div></section>
       <section class="sd-section"><div class="sd-section-title">API</div><div class="sd-field-col">
-        <label class="sd-field-lbl">${en ? 'Provider' : '服务商'}</label>
-        <select id="ag-http-prov" class="sd-input">${httpMeta.map(([id, name, nk]) => `<option value="${id}" ${activeHttp === id ? 'selected' : ''}>${name}${nk && this.credStatuses[id] ? (en ? ' · Saved' : ' · 已保存') : ''}</option>`).join('')}</select>
-        <label class="sd-field-lbl">${en ? 'Model' : '模型'}</label>
+        <label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.provider')}</label>
+        <select id="ag-http-prov" class="sd-input">${httpMeta.map(([id, name, nk]) => `<option value="${id}" ${activeHttp === id ? 'selected' : ''}>${name}${nk && this.credStatuses[id] ? (tr(en ? 'en' : 'zh', 'agent.saved')) : ''}</option>`).join('')}</select>
+        <label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.model')}</label>
         <input id="ag-http-model" list="ag-model-presets" class="sd-input" value="${escHtml(isHttp ? resolveActiveModel(activeHttp, cfg.model) : (activeHttp === 'ollama' && this.ollamaModels[0] ? this.ollamaModels[0] : DEFAULT_MODELS[activeHttp]))}" />
         <datalist id="ag-model-presets">${(activeHttp === 'ollama' && this.ollamaModels.length ? Array.from(new Set([...this.ollamaModels, ...(MODEL_PRESETS.ollama || [])])) : (MODEL_PRESETS[activeHttp] || [])).map((m) => `<option value="${escHtml(m)}"></option>`).join('')}</datalist>
-        ${activeHttp === 'openai_compat' || activeHttp === 'ollama' ? `<label class="sd-field-lbl">${en ? 'Base URL' : '接口地址'}</label><input id="ag-http-url" class="sd-input" value="${escHtml(activeHttp === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : (cfg.compatUrl || 'https://api.openai.com/v1'))}" />` : ''}
-        ${activeHttp !== 'ollama' ? `<label class="sd-field-lbl">${en ? 'API Key' : 'API 密钥'}</label><input id="ag-http-key" type="password" class="sd-input" placeholder="${hasKey ? '••••••••' : 'sk-...'}" />` : ''}
-        <div class="sd-bulk-row" style="margin-top:6px">${activeHttp !== 'ollama' && hasKey ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-del-key">${en ? 'Remove' : '清除'}</button>` : ''}<button type="button" class="btn-primary sd-btn-sm" id="ag-save-http">${en ? 'Save' : '保存'}</button></div>
+        ${activeHttp === 'openai_compat' || activeHttp === 'ollama' ? `<label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.baseUrl')}</label><input id="ag-http-url" class="sd-input" value="${escHtml(activeHttp === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : (cfg.compatUrl || 'https://api.openai.com/v1'))}" />` : ''}
+        ${activeHttp !== 'ollama' ? `<label class="sd-field-lbl">${tr(en ? 'en' : 'zh', 'agent.apiKey')}</label><input id="ag-http-key" type="password" class="sd-input" placeholder="${hasKey ? '••••••••' : 'sk-...'}" />` : ''}
+        <div class="sd-bulk-row" style="margin-top:6px">${activeHttp !== 'ollama' && hasKey ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-del-key">${tr(en ? 'en' : 'zh', 'agent.remove')}</button>` : ''}<button type="button" class="btn-primary sd-btn-sm" id="ag-save-http">${tr(en ? 'en' : 'zh', 'menuSave')}</button></div>
       </div></section>`;
 
     if (window.__TEXLINE_STORE__) body.querySelector<HTMLElement>('#ag-refresh-cli')!.closest('section')!.hidden = true;
@@ -374,13 +378,13 @@ export class AgentDrawerController {
     body.querySelectorAll<HTMLButtonElement>('[data-cli-copy]').forEach((b) => {
       b.onclick = () => {
         const cmd = CLI_INSTALL_CMDS[b.dataset.cliCopy as 'codex' | 'claude' | 'gemini'];
-        if (cmd) void navigator.clipboard.writeText(cmd).then(() => this.host.showToast(en ? 'Install command copied' : '已复制安装命令')).catch(() => {});
+        if (cmd) void navigator.clipboard.writeText(cmd).then(() => this.host.showToast(tr(en ? 'en' : 'zh', 'agent.installCommandCopied'))).catch(() => {});
       };
     });
     body.querySelectorAll<HTMLButtonElement>('[data-cli-login]').forEach((b) => {
       b.onclick = async () => {
         const r = await bridge.invoke<{ ok: boolean; error?: string }>('agent.openCliLogin', { cliId: b.dataset.cliLogin! }).catch((e) => ({ ok: false, error: String(e) }));
-        this.host.showToast(r.ok ? (en ? 'Opened official login window — click Refresh when finished' : '已打开官方登录窗口，完成后点击刷新即可') : (r.error || 'Login launch failed'));
+        this.host.showToast(r.ok ? (tr(en ? 'en' : 'zh', 'agent.openedOfficialLoginWindow')) : (r.error || 'Login launch failed'));
       };
     });
     body.querySelectorAll<HTMLButtonElement>('[data-use-backend]').forEach((b) => {
@@ -400,8 +404,8 @@ export class AgentDrawerController {
     provSel.onchange = () => { const next = provSel.value as AgentBackendId; this.host.saveBackendConfig({ agentBackend: next, agentModel: DEFAULT_MODELS[next] }); this.render(); };
     body.querySelector<HTMLElement>('#ag-del-key')?.addEventListener('click', async () => {
       const r = await bridge.invoke<{ ok: boolean }>('agent.credDelete', { profileId: activeHttp }).catch(() => ({ ok: false }));
-      if (!r?.ok) { this.host.showToast(en ? 'Failed removing credential' : '清除密钥失败'); return; }
-      this.credStatuses[activeHttp] = false; this.host.showToast(en ? 'Credential removed' : '已清除该密钥'); this.render();
+      if (!r?.ok) { this.host.showToast(tr(en ? 'en' : 'zh', 'agent.failedRemovingCredential')); return; }
+      this.credStatuses[activeHttp] = false; this.host.showToast(tr(en ? 'en' : 'zh', 'agent.credentialRemoved')); this.render();
     });
     body.querySelector<HTMLElement>('#ag-save-http')!.onclick = async () => {
       const prov = provSel.value as AgentBackendId, model = body.querySelector<HTMLInputElement>('#ag-http-model')!.value.trim() || DEFAULT_MODELS[prov];
@@ -417,7 +421,7 @@ export class AgentDrawerController {
       }
       this.host.saveBackendConfig({ agentBackend: prov, agentModel: model, ...(prov === 'ollama' && urlInp ? { agentOllamaUrl: nextUrl } : {}), ...(prov === 'openai_compat' && urlInp ? { agentCompatUrl: nextUrl } : {}) });
       this.view = 'assist'; this.render();
-      this.host.showToast(en ? `Switched to ${BACKEND_LABELS[prov]}` : `已切换至 ${BACKEND_LABELS[prov]}`);
+      this.host.showToast(tr(en ? 'en' : 'zh', 'agent.switchedTo', { v0: BACKEND_LABELS[prov] }));
     };
   }
 }

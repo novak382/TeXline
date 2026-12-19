@@ -1,4 +1,4 @@
-import { L, isEnUi } from '../../ui/i18n';
+import { getCurrentLang, t } from '../../ui/i18n';
 
 export interface BeamerFrame {
   index: number;
@@ -61,14 +61,28 @@ interface BeamerMarker {
 const VERBATIM_ENVS = new Set(['verbatim', 'verbatim*', 'Verbatim', 'Verbatim*', 'lstlisting', 'minted', 'comment']);
 
 export function getBuiltinBeamerLayouts(): BeamerLayoutCard[] {
-  const en = isEnUi();
+  const isEn = getCurrentLang() === 'en';
   return [
-    { id: 'bullets', name: en ? 'Bullet Points' : '要点列表', schematic: '▪ ────\n▪ ────\n▪ ────', template: en ? `\\begin{frame}{New Slide}\n  \\begin{itemize}\n    \\item First point\n    \\item Second point\n    \\item Third point\n  \\end{itemize}\n\\end{frame}\n` : `\\begin{frame}{新幻灯片}\n  \\begin{itemize}\n    \\item 要点一\n    \\item 要点二\n    \\item 要点三\n  \\end{itemize}\n\\end{frame}\n` },
-    { id: 'columns', name: en ? 'Two Columns' : '双栏对比', schematic: '┌──┐ ┌──┐\n│  │ │  │\n└──┘ └──┘', template: en ? `\\begin{frame}{Comparison}\n  \\begin{columns}[T]\n    \\begin{column}{0.48\\textwidth}\n      Left column\n    \\end{column}\n    \\begin{column}{0.48\\textwidth}\n      Right column\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` : `\\begin{frame}{双栏对比}\n  \\begin{columns}[T]\n    \\begin{column}{0.48\\textwidth}\n      左侧内容\n    \\end{column}\n    \\begin{column}{0.48\\textwidth}\n      右侧内容\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` },
-    { id: 'figure', name: en ? 'Figure & Notes' : '图文并排', schematic: en ? '┌──┐ ───\n│Fg│ ───\n└──┘ ───' : '┌──┐ ───\n│图│ ───\n└──┘ ───', template: en ? `\\begin{frame}{Figure Overview}\n  \\begin{columns}[c]\n    \\begin{column}{0.52\\textwidth}\n      \\centering\n      % \\includegraphics[width=\\linewidth]{figures/example.png}\n      \\fbox{Figure area}\n    \\end{column}\n    \\begin{column}{0.44\\textwidth}\n      \\begin{itemize}\n        \\item Key observation\n        \\item Takeaway\n      \\end{itemize}\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` : `\\begin{frame}{图文说明}\n  \\begin{columns}[c]\n    \\begin{column}{0.52\\textwidth}\n      \\centering\n      % \\includegraphics[width=\\linewidth]{figures/example.png}\n      \\fbox{图示区域}\n    \\end{column}\n    \\begin{column}{0.44\\textwidth}\n      \\begin{itemize}\n        \\item 核心现象\n        \\item 结论解读\n      \\end{itemize}\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n` },
-    { id: 'formula', name: en ? 'Key Equation' : '核心公式', schematic: '  f(x)=…\n ────────', template: en ? `\\begin{frame}{Main Identity}\n  The key determinant identity reads:\n  \\begin{align*}\n    \\det(I - u B) &= (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n  \\end{align*}\n\\end{frame}\n` : `\\begin{frame}{核心推导}\n  主要恒等式如下：\n  \\begin{align*}\n    \\det(I - u B) &= (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n  \\end{align*}\n\\end{frame}\n` },
-    { id: 'theorem', name: en ? 'Theorem Box' : '定理框', schematic: en ? '┌ Thm ───┐\n│  …     │\n└────────┘' : '┌ 定理 ──┐\n│  …    │\n└───────┘', template: en ? `\\begin{frame}{Main Theorem}\n  \\begin{theorem}[Spectral Bound]\n    Under regularity conditions, the estimator satisfies a uniform convergence rate.\n  \\end{theorem}\n\\end{frame}\n` : `\\begin{frame}{主要定理}\n  \\begin{theorem}[核心估计]\n    在适当正则条件下，估计量满足一致收敛界。\n  \\end{theorem}\n\\end{frame}\n` },
-    { id: 'example', name: en ? 'Example Card' : '示例卡片', schematic: en ? '┌ Ex ────┐\n│  …     │\n└────────┘' : '┌ 示例 ──┐\n│  …    │\n└───────┘', template: en ? `\\begin{frame}{Numerical Example}\n  \\begin{example}\n    For $n = 1000, c = 3$, the spectral gap cleanly separates from the bulk.\n  \\end{example}\n\\end{frame}\n` : `\\begin{frame}{数值示例}\n  \\begin{example}\n    给定参数 $n = 1000, c = 3$，谱间隙呈现显著分离。\n  \\end{example}\n\\end{frame}\n` },
+    { id: 'bullets', name: t('beamer.bulletPoints'), schematic: '▪ ────\n▪ ────\n▪ ────', template: (isEn ? "\\begin{frame}{New Slide}\n  \\begin{itemize}\n    \\item First point\n    \\item Second point\n    \\item Third point\n  \\end{itemize}\n\\end{frame}\n" : "\\begin{frame}{新幻灯片}\n  \\begin{itemize}\n    \\item 要点一\n    \\item 要点二\n    \\item 要点三\n  \\end{itemize}\n\\end{frame}\n") },
+    { id: 'columns', name: t('beamer.twoColumns'), schematic: '┌──┐ ┌──┐\n│  │ │  │\n└──┘ └──┘', template: (isEn ? "\\begin{frame}{Comparison}\n  \\begin{columns}[T]\n    \\begin{column}{0.48\\textwidth}\n      Left column\n    \\end{column}\n    \\begin{column}{0.48\\textwidth}\n      Right column\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n" : "\\begin{frame}{双栏对比}\n  \\begin{columns}[T]\n    \\begin{column}{0.48\\textwidth}\n      左侧内容\n    \\end{column}\n    \\begin{column}{0.48\\textwidth}\n      右侧内容\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n") },
+    { id: 'figure', name: t('beamer.figureNotes'), schematic: t('beamer.fg'), template: (isEn ? "\\begin{frame}{Figure Overview}\n  \\begin{columns}[c]\n    \\begin{column}{0.52\\textwidth}\n      \\centering\n      % \\includegraphics[width=\\linewidth]{figures/example.png}\n      \\fbox{Figure area}\n    \\end{column}\n    \\begin{column}{0.44\\textwidth}\n      \\begin{itemize}\n        \\item Key observation\n        \\item Takeaway\n      \\end{itemize}\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n" : "\\begin{frame}{图文说明}\n  \\begin{columns}[c]\n    \\begin{column}{0.52\\textwidth}\n      \\centering\n      % \\includegraphics[width=\\linewidth]{figures/example.png}\n      \\fbox{图示区域}\n    \\end{column}\n    \\begin{column}{0.44\\textwidth}\n      \\begin{itemize}\n        \\item 核心现象\n        \\item 结论解读\n      \\end{itemize}\n    \\end{column}\n  \\end{columns}\n\\end{frame}\n") },
+    { id: 'formula', name: t('beamer.keyEquation'), schematic: '  f(x)=…\n ────────', template: (isEn ? "\\begin{frame}{Main Identity}\n  The key determinant identity reads:\n  \\begin{align*}\n    \\det(I - u B) &= (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n  \\end{align*}\n\\end{frame}\n" : "\\begin{frame}{核心推导}\n  主要恒等式如下：\n  \\begin{align*}\n    \\det(I - u B) &= (1 - u^2)^{m-n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).\n  \\end{align*}\n\\end{frame}\n") },
+    {
+      id: 'theorem',
+      name: t('beamer.theoremBox'),
+      schematic: t('beamer.thm'),
+      template: isEn
+        ? '\\begin{frame}{Main Theorem}\n  \\begin{theorem}[Spectral Bound]\n    Under regularity conditions, the estimator achieves uniform convergence.\n  \\end{theorem}\n\\end{frame}'
+        : '\\begin{frame}{主要定理}\n  \\begin{theorem}[核心估计]\n    在适当正则条件下，估计量满足一致收敛界。\n  \\end{theorem}\n\\end{frame}',
+    },
+    {
+      id: 'example',
+      name: t('beamer.exampleCard'),
+      schematic: t('beamer.ex'),
+      template: isEn
+        ? '\\begin{frame}{Numerical Example}\n  \\begin{example}\n    For $n = 1000, c = 3$, the spectral gap exhibits sharp separation.\n  \\end{example}\n\\end{frame}'
+        : '\\begin{frame}{数值示例}\n  \\begin{example}\n    给定参数 $n = 1000, c = 3$，谱间隙呈现显著分离。\n  \\end{example}\n\\end{frame}',
+    },
   ];
 }
 export const BUILTIN_BEAMER_LAYOUTS: BeamerLayoutCard[] = getBuiltinBeamerLayouts();
@@ -446,7 +460,7 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
       const target = ag.target;
       frames.push({
         index: frames.length + 1,
-        title: `${L('再次显示：', 'Again: ')}${labelTitleMap.get(target) || target}`,
+        title: `${t('beamer.again')}${labelTitleMap.get(target) || target}`,
         subtitle: '',
         sectionTitle: ctx.sectionTitle,
         startOffset: m.index,
@@ -497,7 +511,7 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
       if (fst) subtitle = cleanBeamerTitleText(fst.content);
     }
     const isCover = /\\(?:titlepage|maketitle)\b/.test(raw);
-    if (!title) title = isCover ? L('封面', 'Cover') : L(`无标题幻灯片 ${frames.length + 1}`, `Untitled Slide ${frames.length + 1}`);
+    if (!title) title = isCover ? t('beamer.cover') : t('beamer.untitledSlide', { v0: frames.length + 1 });
     if (frameLabel) labelTitleMap.set(frameLabel, title);
 
     frames.push({
@@ -524,7 +538,7 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
   // Second pass: resolve forward-referenced \againframe targets
   for (const f of frames) {
     if (f.isAgainFrame && f.againTarget && labelTitleMap.has(f.againTarget)) {
-      f.title = `${L('再次显示：', 'Again: ')}${labelTitleMap.get(f.againTarget)}`;
+      f.title = `${t('beamer.again')}${labelTitleMap.get(f.againTarget)}`;
     }
   }
   return frames;

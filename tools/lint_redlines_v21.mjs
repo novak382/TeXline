@@ -799,6 +799,160 @@ function checkInnerHtmlSafety() {
 }
 
 // ---------------------------------------------------------------------------
+// 9. Strict 1:1 i18n Catalog Parity, Placeholder Integrity & Zero Bare Bilingual Ternaries
+// ---------------------------------------------------------------------------
+
+function parseLocaleObject(absPath) {
+  const raw = fs.readFileSync(absPath, 'utf8');
+  const clean = stripJsCommentsPreserveLines(raw);
+  const startMatch = /export\s+const\s+\w+(?:\s*:\s*[^=]+)?\s*=\s*\{/.exec(clean);
+  if (!startMatch) return null;
+  const openIdx = startMatch.index + startMatch[0].length - 1;
+  let depth = 1;
+  let p = openIdx + 1;
+  let quote = null;
+  while (p < clean.length && depth > 0) {
+    const c = clean[p];
+    if (quote) {
+      if (c === '\\') { p += 2; continue; }
+      if (c === quote) quote = null;
+      p++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { quote = c; p++; continue; }
+    if (c === '{') depth++;
+    else if (c === '}') depth--;
+    p++;
+  }
+  const body = clean.slice(openIdx + 1, p - 1);
+  const entries = new Map();
+  const entryRe = /(?:^|,|\n)\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_$][A-Za-z0-9_$]*))\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g;
+  let m;
+  while ((m = entryRe.exec(body)) !== null) {
+    const key = m[1] || m[2] || m[3];
+    const lit = m[4];
+    let val = '';
+    if (lit.startsWith('"')) {
+      val = JSON.parse(lit);
+    } else {
+      val = lit.slice(1, -1).replace(/\\'/g, "'").replace(/\\\\/g, '\\').replace(/\\n/g, '\n');
+    }
+    entries.set(key, { val, line: offsetToLine(clean, openIdx + 1 + m.index) });
+  }
+  return entries;
+}
+
+function extractPlaceholders(str) {
+  const set = new Set();
+  // First capture double-braced LaTeX-wrapped placeholders like `\begin{{name}}` -> `name`
+  for (const m of str.matchAll(/\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}/g)) set.add(m[1]);
+  // Strip LaTeX commands `\cmd{...}` and scripts `^{...}`/`_{...}` before scanning single `{var}` slots
+  const stripped = str
+    .replace(/\\[a-zA-Z@]+\*?\{[^{}]*\}/g, '')
+    .replace(/[\^_]\{[^{}]*\}/g, '');
+  for (const m of stripped.matchAll(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g)) set.add(m[1]);
+  return [...set].sort();
+}
+
+function checkI18nCatalogParityAndPurity() {
+  const localesDir = path.join(ROOT, 'src/ui/locales');
+  const zhPath = path.join(localesDir, 'zh-CN.ts');
+  if (!fs.existsSync(zhPath)) {
+    record('FAIL', 'i18n-catalog', 'src/ui/locales/zh-CN.ts', 'Missing master zh-CN locale catalog');
+    return;
+  }
+  const zhMap = parseLocaleObject(zhPath);
+  if (!zhMap || zhMap.size === 0) {
+    record('FAIL', 'i18n-catalog', 'src/ui/locales/zh-CN.ts', 'Failed to parse zh-CN locale catalog');
+    return;
+  }
+
+  // Check zero Chinese periods in zh-CN.ts
+  let zhPeriods = 0;
+  for (const [k, { val, line }] of zhMap.entries()) {
+    if (val.includes('。')) {
+      zhPeriods++;
+      record('FAIL', 'i18n-zh-no-period', `src/ui/locales/zh-CN.ts:${line}`, `Forbidden Chinese period "。" in key "${k}"`);
+    }
+  }
+
+  const localeFiles = walkFiles(localesDir, ['.ts']).filter((f) => path.basename(f) !== 'zh-CN.ts');
+  if (localeFiles.length === 0) {
+    record('FAIL', 'i18n-catalog', 'src/ui/locales/', 'No secondary locale files found (expected at least en.ts)');
+    return;
+  }
+
+  let parityErrors = 0;
+  let placeholderErrors = 0;
+  for (const locPath of localeFiles) {
+    const rel = relPath(locPath);
+    const locMap = parseLocaleObject(locPath);
+    if (!locMap) {
+      parityErrors++;
+      record('FAIL', 'i18n-key-parity', rel, 'Failed to parse locale catalog');
+      continue;
+    }
+    for (const key of zhMap.keys()) {
+      if (!locMap.has(key)) {
+        parityErrors++;
+        record('FAIL', 'i18n-key-parity', rel, `Missing locale key "${key}" present in zh-CN.ts`);
+      }
+    }
+    for (const [key, { line }] of locMap.entries()) {
+      if (!zhMap.has(key)) {
+        parityErrors++;
+        record('FAIL', 'i18n-key-parity', `${rel}:${line}`, `Extra locale key "${key}" not present in zh-CN.ts`);
+        continue;
+      }
+      const zhPh = extractPlaceholders(zhMap.get(key).val);
+      const locPh = extractPlaceholders(locMap.get(key).val);
+      if (zhPh.join(',') !== locPh.join(',')) {
+        placeholderErrors++;
+        record('FAIL', 'i18n-placeholder-parity', `${rel}:${line}`, `Placeholder mismatch for "${key}": zh-CN={${zhPh.join(',')}} vs ${path.basename(rel)}={${locPh.join(',')}}`);
+      }
+    }
+  }
+  if (parityErrors === 0 && placeholderErrors === 0 && zhPeriods === 0) {
+    record('PASS', 'i18n-1to1-catalog', 'src/ui/locales/*.ts', `Strict 1:1 key & placeholder parity across ${localeFiles.length + 1} locales (${zhMap.size} keys, 0 zh periods)`);
+  }
+
+  // Scan business UI modules for legacy L(), isEnUi(), *Zh/*En pair properties, and bare CJK bilingual ternaries
+  const BARE_I18N_EXEMPT = new Set([
+    'src/ui/i18n.ts',
+    'src/verifySuite.ts',
+    'src/features/collaboration/templatesModal.ts', // contains .tex document prose templates
+    'src/features/beamer/beamerParser.ts',          // contains .tex slide sample templates
+  ]);
+  let inlineViolations = 0;
+  const legacyHelperRe = /\b(?:isEnUi\s*\(|L\s*\(\s*['"`])/;
+  const pairPropRe = /\b(?:nameEn|tabEn|titleEn|detailEn|descEn|labelEn|scopeLabelEn)\b/;
+  const bareTernaryRe = /\b(?:en|isEn|lang\s*===\s*['"]en['"]|l\s*===\s*['"]en['"]|this\.lang\s*===\s*['"]en['"])\s*\?\s*['"`][^'"`\n]*['"`]\s*:\s*['"`][^'"`\n]*[\u4e00-\u9fff][^'"`\n]*['"`]/;
+
+  for (const abs of walkFiles(path.join(ROOT, 'src'), ['.ts'])) {
+    const rel = relPath(abs);
+    if (BARE_I18N_EXEMPT.has(rel) || rel.startsWith('src/ui/locales/')) continue;
+    const clean = stripJsCommentsPreserveLines(fs.readFileSync(abs, 'utf8'));
+    const lines = clean.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (legacyHelperRe.test(ln)) {
+        inlineViolations++;
+        record('FAIL', 'i18n-no-inline-bilingual', `${rel}:${i + 1}`, `Forbidden legacy L()/isEnUi() call: ${ln.trim().slice(0, 90)}`);
+      } else if (pairPropRe.test(ln)) {
+        inlineViolations++;
+        record('FAIL', 'i18n-no-inline-bilingual', `${rel}:${i + 1}`, `Forbidden inline bilingual pair property: ${ln.trim().slice(0, 90)}`);
+      } else if (bareTernaryRe.test(ln)) {
+        inlineViolations++;
+        record('FAIL', 'i18n-no-inline-bilingual', `${rel}:${i + 1}`, `Forbidden bare bilingual UI ternary: ${ln.trim().slice(0, 90)}`);
+      }
+    }
+  }
+  if (inlineViolations === 0) {
+    record('PASS', 'i18n-no-inline-bilingual', 'src/**/*.ts', 'Zero legacy L()/isEnUi() calls, pair properties, or bare bilingual UI ternaries in business modules');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Execute all gates and print report
 // ---------------------------------------------------------------------------
 
@@ -812,6 +966,7 @@ checkPdfFidelityInvariant();
 checkUnboundedCaches();
 checkObserverAndIntervalLeaks();
 checkInnerHtmlSafety();
+checkI18nCatalogParityAndPurity();
 
 for (const f of findings) {
   const tag = f.level.padEnd(4, ' ');

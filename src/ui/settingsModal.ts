@@ -138,8 +138,8 @@ export class SettingsModalController {
       const appearance = nativeMode();
       if (appearance) {
         selectRow(base.card, '界面外观 跟随系统 浅色 深色 theme appearance system light dark',
-          l === 'en' ? 'Appearance' : '界面外观', 180, this.appearanceDraft ?? appearance,
-          [['system', l === 'en' ? 'System' : '跟随系统'], ['light', l === 'en' ? 'Light' : '浅色'], ['dark', l === 'en' ? 'Dark' : '深色']],
+          tr(l, 'settings.appearance'), 180, this.appearanceDraft ?? appearance,
+          [['system', tr(l, 'settings.system')], ['light', tr(l, 'settings.light')], ['dark', tr(l, 'settings.dark')]],
           (v) => { this.appearanceDraft = v as AppleMode; });
       }
       selectRow(base.card, '语言 Language 简体中文 English', tr(l, 'setLanguage'), 180, this.draft.language, [['zh', '简体中文'], ['en', 'English']], (v) => {
@@ -196,7 +196,7 @@ export class SettingsModalController {
       toggle(start.card, tr(l, 'setRememberLayout'), this.draft.rememberWorkspaceLayout, (v) => (this.draft.rememberWorkspaceLayout = v));
       toggle(start.card, tr(l, 'setShowRecentBlank'), this.draft.showRecentOnBlank, (v) => (this.draft.showRecentOnBlank = v));
       row(start.card, '作者 署名 协作 author name collaborator', (r) => {
-        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${l === 'en' ? 'Author name' : '作者署名'}</span><input class="settings-num" style="width:190px;text-align:left" type="text" maxlength="48" placeholder="${l === 'en' ? 'Author' : '作者'}" value="${escHtml(this.draft.authorName || '')}" /></div>`;
+        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'settings.authorName')}</span><input class="settings-num" style="width:190px;text-align:left" type="text" maxlength="48" placeholder="${tr(l, 'beamer.author')}" value="${escHtml(this.draft.authorName || '')}" /></div>`;
         r.querySelector('input')!.addEventListener('input', (ev) => { this.draft.authorName = (ev.target as HTMLInputElement).value; });
       });
       start.commit();
@@ -219,7 +219,7 @@ export class SettingsModalController {
 
       if (!q) {
         const prev = document.createElement('div'); prev.className = 'settings-preview'; prev.id = 'settings-live-preview';
-        prev.innerHTML = `<div><span class="tl-tok-heading">\\section</span><span class="tl-tok-scaffold">{</span>${l === 'en' ? 'Spectral Convergence' : '谱间隙与收敛性分析'}<span class="tl-tok-scaffold">}</span></div><div style="margin-top:4px">${l === 'en' ? 'Let ' : '设目标函数 '}<span class="tl-tok-delim">$</span>F(<span class="tl-tok-macro">\\theta</span>) <span class="tl-tok-macro">\\le</span> F<span class="tl-tok-scaffold">^</span>*<span class="tl-tok-delim">$</span>${l === 'en' ? ', see ' : '，结合 '}<span class="tl-tok-ref">\\ref</span><span class="tl-tok-scaffold">{</span>thm:main<span class="tl-tok-scaffold">}</span>${l === 'en' ? '.' : ' 得证'}</div>`;
+        prev.innerHTML = `<div><span class="tl-tok-heading">\\section</span><span class="tl-tok-scaffold">{</span>${tr(l, 'settings.spectralConvergence')}<span class="tl-tok-scaffold">}</span></div><div style="margin-top:4px">${tr(l, 'settings.let')}<span class="tl-tok-delim">$</span>F(<span class="tl-tok-macro">\\theta</span>) <span class="tl-tok-macro">\\le</span> F<span class="tl-tok-scaffold">^</span>*<span class="tl-tok-delim">$</span>${tr(l, 'settings.see')}<span class="tl-tok-ref">\\ref</span><span class="tl-tok-scaffold">{</span>thm:main<span class="tl-tok-scaffold">}</span>${tr(l, 'settings.text')}</div>`;
         this.pageEl.appendChild(prev); this.updatePreviewSample();
       }
 
@@ -273,12 +273,12 @@ export class SettingsModalController {
         const pills = document.createElement('div');
         pills.className = 'ext-cat-pills';
         const cats: ['all' | 'enabled' | ExtensionCategory, string][] = [
-          ['all', en ? 'All' : '全部'],
-          ['enabled', en ? 'Enabled' : '已启用'],
-          ['writing', en ? 'Writing' : '写作'],
-          ['project', en ? 'Project' : '项目'],
+          ['all', tr(en ? 'en' : 'zh', 'beamer.all')],
+          ['enabled', tr(en ? 'en' : 'zh', 'settings.enabled')],
+          ['writing', tr(en ? 'en' : 'zh', 'settings.writing')],
+          ['project', tr(en ? 'en' : 'zh', 'settings.project')],
           ['pdf', 'PDF'],
-          ['tools', en ? 'Tools' : '工具'],
+          ['tools', tr(en ? 'en' : 'zh', 'settings.tools')],
         ];
         for (const [cid, lbl] of cats) {
           const b = document.createElement('button');
@@ -293,7 +293,7 @@ export class SettingsModalController {
 
       const extSec = section(q ? tr(l, 'setTabExtensions') : null);
       const visibleItems = EXTENSION_CATALOG.filter((item) => {
-        if (q) return match(`${item.nameZh} ${item.nameEn} ${item.keywords}`);
+        if (q) return match(`${tr('zh', item.nameKey)} ${tr('en', item.nameKey)} ${item.keywords}`);
         if (this.extFilter === 'enabled') return isExtensionItemEnabled(this.draft, item);
         if (this.extFilter === 'all') return true;
         return item.category === this.extFilter;
@@ -302,15 +302,15 @@ export class SettingsModalController {
       if (!visibleItems.length && !q) {
         const em = document.createElement('div');
         em.className = 'ext-empty-card';
-        em.innerHTML = `<span>${en ? 'No extensions enabled' : '尚未启用可选扩展'}</span><button type="button" class="btn-subtle" id="ext-browse-all">${en ? 'Browse All' : '浏览全部'}</button>`;
+        em.innerHTML = `<span>${tr(en ? 'en' : 'zh', 'settings.noExtensionsEnabled')}</span><button type="button" class="btn-subtle" id="ext-browse-all">${tr(en ? 'en' : 'zh', 'settings.browseAll')}</button>`;
         em.querySelector('#ext-browse-all')!.addEventListener('click', () => { this.extFilter = 'all'; this.renderPage(); });
         extSec.card.appendChild(em);
       } else {
         for (const item of visibleItems) {
           const on = isExtensionItemEnabled(this.draft, item);
-          const label = en ? item.nameEn : item.nameZh;
-          row(extSec.card, `${item.nameZh} ${item.nameEn} ${item.keywords}`, (r) => {
-            r.innerHTML = `<div class="ext-row-head"><span class="ext-row-title">${escHtml(label)}</span><div class="ext-row-actions">${item.hasConfig ? `<button type="button" class="btn-subtle" style="height:24px;padding:0 9px;font-size:11.6px" data-cfg="${escHtml(item.id)}">${en ? 'Configure…' : '配置…'}</button>` : ''}<label class="toggle-row" style="width:auto;gap:0"><input type="checkbox" class="ext-toggle-inp" ${on ? 'checked' : ''} /></label></div></div>`;
+          const label = tr(l, item.nameKey);
+          row(extSec.card, `${tr('zh', item.nameKey)} ${tr('en', item.nameKey)} ${item.keywords}`, (r) => {
+            r.innerHTML = `<div class="ext-row-head"><span class="ext-row-title">${escHtml(label)}</span><div class="ext-row-actions">${item.hasConfig ? `<button type="button" class="btn-subtle" style="height:24px;padding:0 9px;font-size:11.6px" data-cfg="${escHtml(item.id)}">${tr(en ? 'en' : 'zh', 'settings.configure')}</button>` : ''}<label class="toggle-row" style="width:auto;gap:0"><input type="checkbox" class="ext-toggle-inp" ${on ? 'checked' : ''} /></label></div></div>`;
             const chk = r.querySelector<HTMLInputElement>('.ext-toggle-inp')!;
             chk.addEventListener('change', () => {
               setExtensionItemEnabled(this.draft, item, chk.checked);
@@ -329,7 +329,7 @@ export class SettingsModalController {
       if (!q) {
         const minSec = section(null);
         row(minSec.card, 'minimal reset 精简 默认', (r) => {
-          r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${en ? 'Minimalist defaults' : '极简默认配置'}</span><button type="button" class="btn-subtle" id="ext-reset-minimal">${en ? 'Apply Minimal Defaults' : '恢复极简默认'}</button></div>`;
+          r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(en ? 'en' : 'zh', 'settings.minimalistDefaults')}</span><button type="button" class="btn-subtle" id="ext-reset-minimal">${tr(en ? 'en' : 'zh', 'settings.applyMinimalDefaults')}</button></div>`;
           r.querySelector('#ext-reset-minimal')!.addEventListener('click', () => {
             Object.assign(this.draft, MINIMAL_RESET_PATCH, { enabledExtensions: {} });
             this.renderPage();
@@ -383,7 +383,7 @@ export class SettingsModalController {
     if (showTab('compile')) {
       const compSec = section(tr(l, 'setSecCompile'));
       selectRow(compSec.card, 'engine XeLaTeX pdfLaTeX LuaLaTeX Latexmk', tr(l, 'setDefaultEngine'), 236, this.draft.preferredEngine,
-        [['auto', l === 'en' ? 'Auto' : '自动'], ['xelatex', 'XeLaTeX'], ['pdflatex', 'pdfLaTeX'], ['lualatex', 'LuaLaTeX'], ['latexmk', 'Latexmk']],
+        [['auto', tr(l, 'engineAuto')], ['xelatex', 'XeLaTeX'], ['pdflatex', 'pdfLaTeX'], ['lualatex', 'LuaLaTeX'], ['latexmk', 'Latexmk']],
         (v) => (this.draft.preferredEngine = v as AppSettings['preferredEngine']));
       selectRow(compSec.card, 'auto compile 自动编译 保存 停顿 manual onSave onPause', tr(l, 'setAutoCompileMode'), 236, this.draft.autoCompileMode || 'manual',
         [['manual', tr(l, 'setAutoCompManual')], ['onSave', tr(l, 'setAutoCompSave')], ['onPause', tr(l, 'setAutoCompPause')]],
@@ -395,9 +395,11 @@ export class SettingsModalController {
 
     if (showTab('advanced')) {
       const adv = section(tr(l, 'setSecAdvanced'));
-      const rows: [string, string][] = l === 'en'
-        ? [['Version', 'TeXline 2.1.0'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
-        : [['版本', 'TeXline 2.1.0'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
+      const rows: [string, string][] = [
+        [tr(l, 'settings.aboutVersion'), 'TeXline 2.1.0'],
+        [tr(l, 'settings.aboutBuildCache'), '.texline-cache'],
+        [tr(l, 'settings.aboutSettingsFile'), '.webview2-data\\settings.json'],
+      ];
       for (const [k, v] of rows) row(adv.card, `${k} ${v}`, (r) => {
         r.innerHTML = `<div class="settings-field-row" style="align-items:baseline"><span class="settings-field-label" style="flex:0 0 88px;color:var(--ink-secondary)">${escHtml(k)}</span><span style="font-size:12.4px;color:var(--ink-primary);text-align:right;font-family:var(--editor-font)">${escHtml(v)}</span></div>`;
       });
@@ -406,7 +408,7 @@ export class SettingsModalController {
     if (q && this.pageEl.childElementCount === 0) {
       const empty = document.createElement('div');
       empty.className = 'settings-empty';
-      empty.textContent = l === 'en' ? 'No matching settings' : '未找到匹配的设置项';
+      empty.textContent = tr(l, 'settings.noMatchingSettings');
       this.pageEl.appendChild(empty);
     }
   }

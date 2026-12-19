@@ -1,5 +1,5 @@
 import type { CiteCandidate } from './pointToCite';
-import type { Lang } from '../ui/i18n';
+import { type Lang, tr } from '../ui/i18n';
 
 export interface CiteClickRequest {
   page: number;
@@ -151,11 +151,11 @@ export function showCiteCandidatePicker(
   const el = document.createElement('div');
   el.className = 'pdf-cite-picker';
   el.setAttribute('role', 'listbox');
-  el.setAttribute('aria-label', lang === 'en' ? 'Choose reference' : '选择引用目标');
+  el.setAttribute('aria-label', tr(lang, 'citeUi.chooseReference'));
 
   const head = document.createElement('div');
   head.className = 'pdf-cite-picker-head';
-  head.innerHTML = `<span class="pdf-cite-picker-head-l">${RETICLE_SVG}<span>${lang === 'en' ? 'Insert reference' : '插入引用'}</span></span><span class="pdf-cite-picker-head-r">1–${list.length}</span>`;
+  head.innerHTML = `<span class="pdf-cite-picker-head-l">${RETICLE_SVG}<span>${tr(lang, 'citeUi.insertReference')}</span></span><span class="pdf-cite-picker-head-r">1–${list.length}</span>`;
   el.appendChild(head);
 
   let selectedIdx = 0;
@@ -279,18 +279,18 @@ export function renderLightTableCapsule(el: HTMLElement, st: LightTableCapsuleSt
 
   const en = st.lang === 'en';
   const pageDeltaText = st.pageDelta > 0
-    ? (en ? `+${st.pageDelta} p.` : `+${st.pageDelta} 页`)
+    ? (tr(en ? 'en' : 'zh', 'citeUi.p', { pageDelta: st.pageDelta }))
     : st.pageDelta < 0
-      ? (en ? `${st.pageDelta} p.` : `${st.pageDelta} 页`)
+      ? (tr(en ? 'en' : 'zh', 'citeUi.p2', { pageDelta: st.pageDelta }))
       : '';
 
   if (st.mode === 'blink') {
     el.classList.add('visible', 'is-blink');
-    el.title = en ? 'Release B to return' : '松开 B 键返回当前版';
+    el.title = tr(en ? 'en' : 'zh', 'citeUi.releaseBToReturn');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'pdf-lt-action';
-    btn.innerHTML = `<span class="pdf-lt-dot"></span><span>${en ? 'Previous build' : '上一版'}</span>${pageDeltaText ? `<span class="pdf-lt-delta">${pageDeltaText}</span>` : ''}`;
+    btn.innerHTML = `<span class="pdf-lt-dot"></span><span>${tr(en ? 'en' : 'zh', 'citeUi.previousBuild')}</span>${pageDeltaText ? `<span class="pdf-lt-delta">${pageDeltaText}</span>` : ''}`;
     btn.onclick = () => st.onExit();
     el.appendChild(btn);
     return;
@@ -298,7 +298,7 @@ export function renderLightTableCapsule(el: HTMLElement, st: LightTableCapsuleSt
 
   if (st.mode === 'onion' || st.mode === 'split') {
     el.classList.add('visible', st.mode === 'onion' ? 'is-onion' : 'is-split');
-    el.title = en ? 'Light-Table Comparison (Shift+B / Esc)' : '灯箱对比 (Shift+B / Esc)';
+    el.title = tr(en ? 'en' : 'zh', 'citeUi.lightTableComparisonShift');
 
     const seg = document.createElement('div');
     seg.className = 'pdf-lt-seg';
@@ -308,14 +308,14 @@ export function renderLightTableCapsule(el: HTMLElement, st: LightTableCapsuleSt
     bOnion.type = 'button';
     bOnion.className = `pdf-lt-seg-btn${st.mode === 'onion' ? ' active' : ''}`;
     bOnion.dataset.ltMode = 'onion';
-    bOnion.textContent = en ? 'Diff' : '叠影';
+    bOnion.textContent = tr(en ? 'en' : 'zh', 'citeUi.diff');
     bOnion.onclick = (ev) => { ev.stopPropagation(); st.onSelectOnion(); };
 
     const bSplit = document.createElement('button');
     bSplit.type = 'button';
     bSplit.className = `pdf-lt-seg-btn${st.mode === 'split' ? ' active' : ''}`;
     bSplit.dataset.ltMode = 'split';
-    bSplit.textContent = en ? 'Split' : '卷帘';
+    bSplit.textContent = tr(en ? 'en' : 'zh', 'citeUi.split');
     bSplit.onclick = (ev) => { ev.stopPropagation(); st.onSelectSplit(); };
 
     seg.append(bOnion, bSplit);
@@ -323,10 +323,10 @@ export function renderLightTableCapsule(el: HTMLElement, st: LightTableCapsuleSt
 
     const metaText = pageDeltaText
       || (st.hasReflow
-        ? (en ? 'Reflow' : '版面重排')
+        ? (tr(en ? 'en' : 'zh', 'citeUi.reflow'))
         : st.changedPagesCount > 0
-          ? (en ? `${st.changedPagesCount} chg` : `${st.changedPagesCount} 页改动`)
-          : (en ? 'Unchanged' : '无变化'));
+          ? (tr(en ? 'en' : 'zh', 'citeUi.chg', { v0: st.changedPagesCount }))
+          : (tr(en ? 'en' : 'zh', 'citeUi.unchanged')));
     const meta = document.createElement('span');
     meta.className = 'pdf-lt-meta';
     meta.textContent = metaText;
@@ -335,7 +335,7 @@ export function renderLightTableCapsule(el: HTMLElement, st: LightTableCapsuleSt
     const exitBtn = document.createElement('button');
     exitBtn.type = 'button';
     exitBtn.className = 'pdf-lt-exit';
-    exitBtn.setAttribute('aria-label', en ? 'Exit comparison' : '退出对比');
+    exitBtn.setAttribute('aria-label', tr(en ? 'en' : 'zh', 'citeUi.exitComparison'));
     exitBtn.innerHTML = CLOSE_MINI_SVG;
     exitBtn.onclick = (ev) => { ev.stopPropagation(); st.onExit(); };
     el.appendChild(exitBtn);
@@ -344,11 +344,11 @@ export function renderLightTableCapsule(el: HTMLElement, st: LightTableCapsuleSt
 
   if (st.mode === 'cite') {
     el.classList.add('visible', 'is-cite');
-    el.title = en ? 'Click an equation, theorem, figure, or section to insert a reference' : '点击公式、定理、图表或章节插入引用';
+    el.title = tr(en ? 'en' : 'zh', 'citeUi.clickAnEquationTheorem');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'pdf-lt-action';
-    btn.innerHTML = `${RETICLE_SVG}<span>${en ? 'Point to Cite' : '指向引用'}</span><span class="pdf-lt-hint">Esc</span>`;
+    btn.innerHTML = `${RETICLE_SVG}<span>${tr(en ? 'en' : 'zh', 'citeUi.pointToCite')}</span><span class="pdf-lt-hint">Esc</span>`;
     btn.onclick = () => st.onExit();
     el.appendChild(btn);
     return;
@@ -360,8 +360,8 @@ export function renderLightTableCapsule(el: HTMLElement, st: LightTableCapsuleSt
     btn.type = 'button';
     btn.className = 'pdf-lt-action';
     const txt = pageDeltaText
-      ? (en ? `Reflowed · ${pageDeltaText}` : `版面重排 · ${pageDeltaText}`)
-      : (en ? 'Layout reflowed' : '版面已重排');
+      ? (tr(en ? 'en' : 'zh', 'citeUi.reflowed', { pageDeltaText }))
+      : (tr(en ? 'en' : 'zh', 'citeUi.layoutReflowed'));
     btn.innerHTML = `<span class="pdf-lt-dot"></span><span>${txt}</span>`;
     btn.onclick = () => st.onSelectSplit();
     el.appendChild(btn);

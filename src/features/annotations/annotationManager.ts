@@ -1,5 +1,5 @@
 import { bridge } from '../../bridge/nativeBridge';
-import { L, isEnUi } from '../../ui/i18n';
+import { getCurrentLang, t } from '../../ui/i18n';
 
 export interface PdfAnnotation {
   id: number;
@@ -392,7 +392,7 @@ export class PdfAnnotationManager {
       yPt: input.yPt,
       wPt: input.wPt,
       hPt: input.hPt,
-      excerpt: input.excerpt || L('[框选区域]', '[Selected Region]'),
+      excerpt: input.excerpt || t('annot.selectedRegion'),
       comment: clean,
       sourceFile,
       sourceLine,
@@ -495,12 +495,12 @@ export class PdfAnnotationManager {
     const gen = this.loadGen;
     const snapPdfPath = this.pdfPath;
     const snapAnns = this.annotations.map((a) => ({ ...a }));
-    if (!snapAnns.length) return { ok: false, error: L('当前没有批注', 'No annotations yet') };
+    if (!snapAnns.length) return { ok: false, error: t('annot.noAnnotationsYet') };
     const primary = snapAnns.find((a) => a.sourceFile)?.sourceFile || snapPdfPath.replace(/\.pdf$/i, '.tex');
-    if (!primary) return { ok: false, error: L('无法定位原始 .tex 源码', 'Could not locate original .tex source') };
+    if (!primary) return { ok: false, error: t('annot.couldNotLocateOriginal') };
     const rd = await bridge.invoke<{ content: string }>('file.read', { path: primary }).catch(() => null);
-    if (gen !== this.loadGen) return { ok: false, error: L('文档已切换', 'Document changed') };
-    if (!rd?.content) return { ok: false, error: L(`无法读取原始源码：${primary}`, `Could not read source file: ${primary}`) };
+    if (gen !== this.loadGen) return { ok: false, error: t('annot.documentChanged') };
+    if (!rd?.content) return { ok: false, error: t('annot.couldNotReadSource', { primary }) };
 
     const lines = rd.content.split(/\r?\n/);
     const { minBodyLine, maxBodyLine, beginDocIdx } = findDocumentBodyBounds(lines);
@@ -558,27 +558,24 @@ export class PdfAnnotationManager {
       jobTag: 'annotated_build',
       baseName: 'annotated_preview',
     });
-    if (gen !== this.loadGen) return { ok: false, error: L('文档已切换', 'Document changed') };
+    if (gen !== this.loadGen) return { ok: false, error: t('annot.documentChanged') };
     if (res?.ok && res.pdfPath) {
       this.annotatedPdfPath = res.pdfPath;
       this.onChange();
       return { ok: true, pdfPath: res.pdfPath };
     }
-    return { ok: false, error: L('批注稿排版失败，请检查批注中的 LaTeX 公式语法', 'Failed to typeset annotated PDF — check LaTeX math syntax in notes') };
+    return { ok: false, error: t('annot.failedToTypesetAnnotated') };
   }
 
   public formatItemizedMarkdown(): string {
-    const en = isEnUi();
     const parts = [
-      en
-        ? `# Annotation Summary: ${this.pdfPath.split(/[\\/]/).pop() || 'document.pdf'}`
-        : `# 批注意见汇总：${this.pdfPath.split(/[\\/]/).pop() || 'document.pdf'}`,
+      t('annot.annotationSummary', { v0: this.pdfPath.split(/[\\/]/).pop() || 'document.pdf' }),
       '',
     ];
     for (const a of this.annotations) {
-      parts.push(en
-        ? `## Note #${a.id} (${a.sourceLine > 0 ? `Page ${a.page} · Source Line ${a.sourceLine}` : `Page ${a.page}`})`
-        : `## 批注 #${a.id}（${a.sourceLine > 0 ? `第 ${a.page} 页 · 源码第 ${a.sourceLine} 行` : `第 ${a.page} 页`}）`);
+      parts.push(a.sourceLine > 0
+        ? t('annot.noteHeadingPageLine', { id: a.id, page: a.page, line: a.sourceLine })
+        : t('annot.noteHeadingPage', { id: a.id, page: a.page }));
       if (a.excerpt) parts.push(`> ${a.excerpt.replace(/\r?\n/g, ' ')}`);
       parts.push('', a.comment, '');
     }
@@ -624,14 +621,12 @@ export class PdfAnnotationManager {
     box.style.left = `${Math.max(12, Math.min(safeX, window.innerWidth - 336))}px`;
     box.style.top = `${Math.max(48, Math.min(safeY + 8, window.innerHeight - 230))}px`;
 
-    const isEn = isEnUi();
-
     const head = document.createElement('div');
     head.className = 'ann-comp-head';
     const title = document.createElement('strong');
     title.textContent = opts.editing
-      ? (isEn ? `Note #${opts.editing.id}` : `批注 #${opts.editing.id}`)
-      : (isEn ? 'Add Note' : '添加批注');
+      ? (t('annot.note', { id: opts.editing.id }))
+      : (t('annot.addNote'));
     head.appendChild(title);
 
     const excerptEl = document.createElement('div');
@@ -664,7 +659,7 @@ export class PdfAnnotationManager {
       delBtn.type = 'button';
       delBtn.className = 'btn-subtle ann-comp-del';
       delBtn.id = 'ann-del';
-      delBtn.textContent = isEn ? 'Delete' : '删除';
+      delBtn.textContent = t('annot.delete');
       delBtn.addEventListener('click', async () => {
         if (opts.editing) await this.deleteAnnotation(opts.editing.id);
         this.closeComposerPopover(false);
@@ -676,14 +671,14 @@ export class PdfAnnotationManager {
     cancelBtn.type = 'button';
     cancelBtn.className = 'btn-subtle';
     cancelBtn.id = 'ann-cancel';
-    cancelBtn.textContent = isEn ? 'Close' : '关闭';
+    cancelBtn.textContent = t('diagClose');
     cancelBtn.addEventListener('click', cancel, { signal });
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'btn-save';
     saveBtn.id = 'ann-save';
-    saveBtn.textContent = isEn ? 'Save' : '保存';
+    saveBtn.textContent = t('menuSave');
     saveBtn.addEventListener('click', () => { void save(); }, { signal });
 
     foot.append(cancelBtn, saveBtn);

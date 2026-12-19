@@ -1,5 +1,5 @@
 import { createModalShell, escHtml } from '../../ui/dom';
-import { L, type Lang } from '../../ui/i18n';
+import { type Lang, t, tr } from '../../ui/i18n';
 
 export interface WordCountBucket {
   words: number;
@@ -391,7 +391,7 @@ function cleanSectionTitle(raw: string): string {
     .replace(/[{}]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned || L('(无标题)', '(Untitled)');
+  return cleaned || t('editor.untitled');
 }
 
 function makeSectionEntry(
@@ -884,7 +884,7 @@ function summarizeChunks(chunks: CountChunk[]): WordCountSummary {
       if (ch.startsSection) {
         if (!inFirstSec) {
           if (sPW + sPC + sCW + sCC + sMI + sMD > 0) {
-            sections.push(makeSectionEntry(L('摘要 / 引言', 'Abstract / Intro'), sPW, sPC, sCW, sCC, sMI, sMD));
+            sections.push(makeSectionEntry(t('wordCount.abstractIntro'), sPW, sPC, sCW, sCC, sMI, sMD));
           }
           inFirstSec = true;
         } else {
@@ -1096,35 +1096,35 @@ export function openWordCountModal(source: string, lang: Lang): void {
   const summary = computeLatexWordCount(source);
   const en = lang === 'en';
   const rows = summary.sections.map((s) => {
-    const mathNote = s.math.total > 0 ? (en ? ` · ${s.math.total} math` : ` · ${s.math.total} 公式`) : '';
-    const capNote = s.captions.totalUnits > 0 ? (en ? ` · ${s.captions.totalUnits.toLocaleString()} cap` : ` · 题注 ${s.captions.totalUnits.toLocaleString()}`) : '';
+    const mathNote = s.math.total > 0 ? (tr(en ? 'en' : 'zh', 'wordCount.math', { total: s.math.total })) : '';
+    const capNote = s.captions.totalUnits > 0 ? (tr(en ? 'en' : 'zh', 'wordCount.cap', { v0: s.captions.totalUnits.toLocaleString() })) : '';
     return `<div class="ext-cmd-row"><span>${escHtml(s.title)}</span><span style="color:var(--ink-muted);font-variant-numeric:tabular-nums">${s.prose.totalUnits.toLocaleString()}${capNote}${mathNote}</span></div>`;
   }).join('');
 
   const { body } = createModalShell({
-    title: en ? 'Word & Character Count' : '字数与篇幅统计',
+    title: tr(en ? 'en' : 'zh', 'wordCount.wordCharacterCount'),
     width: 500,
     bodyHtml: `
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px">
         <div class="ext-cmd-row" style="flex-direction:column;align-items:flex-start;gap:2px;background:var(--bg-subtle)">
-          <span style="font-size:11.2px;color:var(--ink-muted)">${en ? 'Prose' : '正文'}</span>
+          <span style="font-size:11.2px;color:var(--ink-muted)">${tr(en ? 'en' : 'zh', 'wordCount.prose')}</span>
           <strong style="font-size:15px;font-variant-numeric:tabular-nums">${summary.prose.totalUnits.toLocaleString()}</strong>
           <span style="font-size:11px;color:var(--ink-muted);font-variant-numeric:tabular-nums">${formatBucketSub(summary.prose, en)}</span>
         </div>
         <div class="ext-cmd-row" style="flex-direction:column;align-items:flex-start;gap:2px;background:var(--bg-subtle)">
-          <span style="font-size:11.2px;color:var(--ink-muted)">${en ? 'Captions' : '图表题注'}</span>
+          <span style="font-size:11.2px;color:var(--ink-muted)">${tr(en ? 'en' : 'zh', 'wordCount.captions')}</span>
           <strong style="font-size:15px;font-variant-numeric:tabular-nums">${summary.captions.totalUnits.toLocaleString()}</strong>
           <span style="font-size:11px;color:var(--ink-muted);font-variant-numeric:tabular-nums">${formatBucketSub(summary.captions, en)}</span>
         </div>
         <div class="ext-cmd-row" style="flex-direction:column;align-items:flex-start;gap:2px;background:var(--bg-subtle)">
-          <span style="font-size:11.2px;color:var(--ink-muted)">${en ? 'Math' : '数学公式'}</span>
+          <span style="font-size:11.2px;color:var(--ink-muted)">${tr(en ? 'en' : 'zh', 'wordCount.math2')}</span>
           <strong style="font-size:15px;font-variant-numeric:tabular-nums">${summary.math.total.toLocaleString()}</strong>
-          <span style="font-size:11px;color:var(--ink-muted);font-variant-numeric:tabular-nums">${en ? `${summary.math.inline} inline · ${summary.math.display} display` : `行内 ${summary.math.inline} · 行间 ${summary.math.display}`}</span>
+          <span style="font-size:11px;color:var(--ink-muted);font-variant-numeric:tabular-nums">${tr(en ? 'en' : 'zh', 'wordCount.inlineDisplay', { inline: summary.math.inline, display: summary.math.display })}</span>
         </div>
       </div>
-      ${rows ? `<div style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto">${rows}</div>` : `<div style="color:var(--ink-muted);font-size:12.4px">${en ? 'No section headings in body' : '正文暂无分节标题'}</div>`}
+      ${rows ? `<div style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto">${rows}</div>` : `<div style="color:var(--ink-muted);font-size:12.4px">${tr(en ? 'en' : 'zh', 'wordCount.noSectionHeadingsIn')}</div>`}
     `,
-    footerHtml: `<button type="button" class="btn-subtle" data-close>${en ? 'Close' : '关闭'}</button>`,
+    footerHtml: `<button type="button" class="btn-subtle" data-close>${tr(en ? 'en' : 'zh', 'diagClose')}</button>`,
   });
   body.querySelector<HTMLElement>('[data-close]')?.focus();
 }

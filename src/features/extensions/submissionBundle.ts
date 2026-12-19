@@ -1,6 +1,6 @@
 import { bridge, AppSettings } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
-import type { Lang } from '../../ui/i18n';
+import { type Lang, tr } from '../../ui/i18n';
 
 export interface BundleFileEntry {
   relPath: string;
@@ -442,9 +442,7 @@ export async function analyzeSubmissionBundle(
           command: cmdName,
           rawTarget: cls.cleaned,
           sourceRelPath,
-          detail: en
-            ? `Absolute path in \\${cmdName}: ${cls.cleaned}`
-            : `\\${cmdName} 包含绝对路径：${cls.cleaned}`,
+          detail: tr(en ? 'en' : 'zh', 'bundle.absolutePathIn', { cmdName, cleaned: cls.cleaned }),
         });
       } else if (cls.kind === 'parent-traversal') {
         addHazard({
@@ -453,9 +451,7 @@ export async function analyzeSubmissionBundle(
           command: cmdName,
           rawTarget: cls.cleaned,
           sourceRelPath,
-          detail: en
-            ? `Path escapes project root in \\${cmdName}: ${cls.cleaned}`
-            : `\\${cmdName} 引用了项目目录外路径：${cls.cleaned}`,
+          detail: tr(en ? 'en' : 'zh', 'bundle.pathEscapesProjectRoot', { cmdName, cleaned: cls.cleaned }),
         });
       }
       return null;
@@ -481,9 +477,7 @@ export async function analyzeSubmissionBundle(
         command: cmdName,
         rawTarget: cls.relBase,
         sourceRelPath,
-        detail: en
-          ? `Missing file referenced by \\${cmdName}: ${cls.relBase}`
-          : `\\${cmdName} 引用文件不存在：${cls.relBase}`,
+        detail: tr(en ? 'en' : 'zh', 'bundle.missingFileReferencedBy', { cmdName, relBase: cls.relBase }),
       });
     }
     return null;
@@ -500,9 +494,7 @@ export async function analyzeSubmissionBundle(
         command: 'input',
         rawTarget: sourceRelPath,
         sourceRelPath,
-        detail: en
-          ? `Nested \\input depth exceeded limit (${MAX_DEPTH}) at ${sourceRelPath}`
-          : `${sourceRelPath} 超出最大嵌套深度 (${MAX_DEPTH})`,
+        detail: tr(en ? 'en' : 'zh', 'bundle.nestedDepthExceededLimit', { sourceRelPath, MAX_DEPTH }),
       });
       return;
     }
@@ -533,8 +525,8 @@ export async function analyzeSubmissionBundle(
               rawTarget: cls.cleaned,
               sourceRelPath,
               detail: cls.kind === 'absolute-path'
-                ? (en ? `Absolute directory in \\graphicspath: ${cls.cleaned}` : `\\graphicspath 包含绝对路径：${cls.cleaned}`)
-                : (en ? `Parent directory in \\graphicspath: ${cls.cleaned}` : `\\graphicspath 引用了上级目录：${cls.cleaned}`),
+                ? (tr(en ? 'en' : 'zh', 'bundle.absoluteDirectoryIn', { cleaned: cls.cleaned }))
+                : (tr(en ? 'en' : 'zh', 'bundle.parentDirectoryIn', { cleaned: cls.cleaned })),
             });
           }
           continue;
@@ -585,9 +577,7 @@ export async function analyzeSubmissionBundle(
             command: cmd,
             rawTarget: 'minted',
             sourceRelPath,
-            detail: en
-              ? 'Package minted requires --shell-escape unless frozencache is enabled'
-              : 'minted 宏包需启用 frozencache 才能在 arXiv 无 shell-escape 编译',
+            detail: tr(en ? 'en' : 'zh', 'bundle.packageMintedRequiresShell'),
           });
         } else if (cleanPkg === 'svg') {
           addHazard({
@@ -596,9 +586,7 @@ export async function analyzeSubmissionBundle(
             command: cmd,
             rawTarget: 'svg',
             sourceRelPath,
-            detail: en
-              ? 'Package svg typically requires --shell-escape (Inkscape)'
-              : 'svg 宏包通常依赖 shell-escape，投稿前建议转为 PDF/EPS',
+            detail: tr(en ? 'en' : 'zh', 'bundle.packageSvgTypicallyRequires'),
           });
         }
         await tryPick(cleanPkg, ['.sty'], 'style', cmd, sourceRelPath, false);
@@ -631,9 +619,7 @@ export async function analyzeSubmissionBundle(
         command: 'write18',
         rawTarget: '\\write18',
         sourceRelPath,
-        detail: en
-          ? '\\write18 detected (blocked by arXiv and most journal build servers)'
-          : '检测到 \\write18 调用，arXiv 与期刊编译环境通常会拦截',
+        detail: tr(en ? 'en' : 'zh', 'bundle.18DetectedBlockedBy'),
       });
     }
   };
@@ -655,9 +641,7 @@ export async function analyzeSubmissionBundle(
       command: 'bibliography',
       rawTarget: `${rootStem}.bbl`,
       sourceRelPath: rootName,
-      detail: en
-        ? `No compiled ${rootStem}.bbl found (arXiv requires .bbl alongside .tex)`
-        : `未找到已编译的 ${rootStem}.bbl，arXiv 投稿通常要求随附 .bbl`,
+      detail: tr(en ? 'en' : 'zh', 'bundle.noCompiledBblFound', { rootStem }),
     });
   }
 
@@ -689,18 +673,18 @@ export function openSubmissionBundleModal(opts: {
   const rootSnapshot = opts.getRootText();
   let entries: BundleFileEntry[] = [];
   const { body, footer, close } = createModalShell({
-    title: en ? 'Submission Clean Bundler' : '投稿打包与依赖检查',
+    title: tr(en ? 'en' : 'zh', 'bundle.submissionCleanBundler'),
     width: 580,
     bodyHtml: `
-      <div id="sb-status" style="font-size:12.2px;color:var(--ink-secondary);margin-bottom:8px">${en ? 'Scanning dependencies…' : '正在收集稿件本地依赖…'}</div>
+      <div id="sb-status" style="font-size:12.2px;color:var(--ink-secondary);margin-bottom:8px">${tr(en ? 'en' : 'zh', 'bundle.scanningDependencies')}</div>
       <div id="sb-hazards" style="display:none;flex-direction:column;gap:5px;margin-bottom:10px;max-height:130px;overflow-y:auto"></div>
       <div id="sb-list" class="ext-diff-list" style="margin-bottom:10px"></div>
-      <label class="toggle-row" style="font-size:12.4px"><span>${en ? 'Strip % comments from exported .tex files' : '导出时移除 .tex 中的常规 % 注释'}</span><input type="checkbox" id="sb-strip" /></label>
-      <label class="toggle-row" style="font-size:12.4px;margin-top:6px"><span>${en ? 'Verify clean compile after export' : '导出后执行干净试编译'}</span><input type="checkbox" id="sb-verify" checked /></label>
+      <label class="toggle-row" style="font-size:12.4px"><span>${tr(en ? 'en' : 'zh', 'bundle.stripCommentsFromExported')}</span><input type="checkbox" id="sb-strip" /></label>
+      <label class="toggle-row" style="font-size:12.4px;margin-top:6px"><span>${tr(en ? 'en' : 'zh', 'bundle.verifyCleanCompileAfter')}</span><input type="checkbox" id="sb-verify" checked /></label>
     `,
     footerHtml: `
-      <button type="button" class="btn-subtle" data-close>${en ? 'Cancel' : '取消'}</button>
-      <button type="button" class="btn-save" id="sb-export" disabled>${en ? 'Export Bundle…' : '选择目录并导出…'}</button>
+      <button type="button" class="btn-subtle" data-close>${tr(en ? 'en' : 'zh', 'setCancel')}</button>
+      <button type="button" class="btn-save" id="sb-export" disabled>${tr(en ? 'en' : 'zh', 'bundle.exportBundle')}</button>
     `,
   });
 
@@ -719,13 +703,9 @@ export function openSubmissionBundleModal(opts: {
     const errCount = report.hazards.filter((h) => h.severity === 'error').length;
     const warnCount = report.hazards.length - errCount;
     const hazardSummary = report.hazards.length
-      ? (en
-        ? ` · ${errCount} error(s), ${warnCount} warning(s)`
-        : ` · ${errCount} 项错误，${warnCount} 项提醒`)
+      ? (tr(en ? 'en' : 'zh', 'bundle.errorSWarningS', { errCount, warnCount }))
       : '';
-    statusEl.textContent = (en
-      ? `Collected ${entries.length} local file(s) required for submission`
-      : `已收集 ${entries.length} 个投稿所需本地文件`) + hazardSummary;
+    statusEl.textContent = (tr(en ? 'en' : 'zh', 'bundle.collectedLocalFileS', { count: entries.length })) + hazardSummary;
 
     if (report.hazards.length) {
       hazardsEl.style.display = 'flex';
@@ -747,14 +727,14 @@ export function openSubmissionBundleModal(opts: {
   });
 
   exportBtn.addEventListener('click', async () => {
-    const picked = await bridge.invoke<{ path?: string }>('file.pickFolder', { title: en ? 'Select Submission Output Folder' : '选择投稿包导出目录' }).catch(() => null);
+    const picked = await bridge.invoke<{ path?: string }>('file.pickFolder', { title: tr(en ? 'en' : 'zh', 'bundle.selectSubmissionOutputFolder') }).catch(() => null);
     if (!picked?.path) return;
     exportBtn.disabled = true;
     const now = new Date();
     const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
     const outDir = `${picked.path.replace(/[\\/]+$/, '')}\\texline-submission-${stamp}`;
     const strip = stripChk.checked;
-    statusEl.textContent = en ? 'Exporting clean bundle…' : '正在导出干净投稿包…';
+    statusEl.textContent = tr(en ? 'en' : 'zh', 'bundle.exportingCleanBundle');
     let copied = 0;
     let exportedRootContent = '';
     for (const e of entries) {
@@ -765,7 +745,7 @@ export function openSubmissionBundleModal(opts: {
         if (!isRoot) {
           const rd = await bridge.invoke<{ content?: string }>('file.read', { path: e.srcPath }).catch(() => null);
           if (typeof rd?.content !== 'string') {
-            statusEl.textContent = en ? `Failed reading ${e.relPath}; export aborted` : `读取 ${e.relPath} 失败，已中止导出`;
+            statusEl.textContent = tr(en ? 'en' : 'zh', 'bundle.failedReadingExportAborted', { relPath: e.relPath });
             exportBtn.disabled = false;
             return;
           }
@@ -775,7 +755,7 @@ export function openSubmissionBundleModal(opts: {
         if (isRoot) exportedRootContent = outContent;
         const wr = await bridge.invoke<{ ok?: boolean; error?: string }>('file.create', { path: dst, content: outContent }).catch((err) => ({ ok: false, error: String(err) }));
         if (!wr?.ok) {
-          statusEl.textContent = en ? `Failed writing ${e.relPath}: ${wr?.error || ''}` : `写入 ${e.relPath} 失败：${wr?.error || ''}`;
+          statusEl.textContent = tr(en ? 'en' : 'zh', 'bundle.failedWriting', { relPath: e.relPath, v1: wr?.error || '' });
           exportBtn.disabled = false;
           return;
         }
@@ -783,7 +763,7 @@ export function openSubmissionBundleModal(opts: {
       } else {
         const cp = await bridge.invoke<{ ok?: boolean; error?: string }>('file.exportCopy', { srcPath: e.srcPath, dstPath: dst, overwrite: false }).catch((err) => ({ ok: false, error: String(err) }));
         if (!cp?.ok) {
-          statusEl.textContent = en ? `Failed copying ${e.relPath}: ${cp?.error || ''}` : `复制 ${e.relPath} 失败：${cp?.error || ''}`;
+          statusEl.textContent = tr(en ? 'en' : 'zh', 'bundle.failedCopying', { relPath: e.relPath, v1: cp?.error || '' });
           exportBtn.disabled = false;
           return;
         }
@@ -791,7 +771,7 @@ export function openSubmissionBundleModal(opts: {
       }
     }
     if (verifyChk.checked && entries.length) {
-      statusEl.textContent = en ? 'Verifying clean compile…' : '正在执行干净试编译校验…';
+      statusEl.textContent = tr(en ? 'en' : 'zh', 'bundle.verifyingCleanCompile');
       const rootEntry = entries[0];
       const rootStem = rootEntry.relPath.split('/').pop()!.replace(/\.tex$/i, '') || 'main';
       const eng = opts.engine === 'auto' ? (/\\usepackage(?:\[[^\]]*\])?\{(?:ctex|xeCJK)|\\documentclass(?:\[[^\]]*\])?\{ctex/.test(exportedRootContent) ? 'xelatex' : 'pdflatex') : opts.engine;
@@ -799,12 +779,12 @@ export function openSubmissionBundleModal(opts: {
         workDir: outDir, texSource: exportedRootContent, engine: eng, jobTag: 'sub-verify', baseName: rootStem,
       }).catch(() => ({ ok: false, error: 'Compile check failed' }));
       if (!vRes?.ok) {
-        statusEl.textContent = en ? `Exported ${copied} file(s) to texline-submission-${stamp}, but clean compile reported errors` : `已导出 ${copied} 个文件至 texline-submission-${stamp}，但干净试编译存在报错`;
+        statusEl.textContent = tr(en ? 'en' : 'zh', 'bundle.exportedFileSTo', { copied, stamp });
         exportBtn.disabled = false;
         return;
       }
     }
-    opts.onToast(en ? `Submission bundle exported (${copied} files)` : `已导出干净投稿包（${copied} 个文件）`);
+    opts.onToast(tr(en ? 'en' : 'zh', 'bundle.submissionBundleExportedFiles', { copied }));
     close();
   });
 }

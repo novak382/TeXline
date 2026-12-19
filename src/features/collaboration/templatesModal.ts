@@ -1,6 +1,6 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { mountModal, qs } from '../../ui/dom';
-import { L, isEnUi } from '../../ui/i18n';
+import { getCurrentLang, t, tr } from '../../ui/i18n';
 
 export interface ProjectTemplate {
   id: string;
@@ -64,11 +64,11 @@ export function sanitizeCustomTemplates(raw: unknown): ProjectTemplate[] {
 }
 
 export function getBuiltinTemplates(lang?: 'zh' | 'en'): ProjectTemplate[] {
-  const en = lang ? lang === 'en' : isEnUi();
+  const en = lang ? lang === 'en' : getCurrentLang() === 'en';
   return [
     {
       id: 'ams-article',
-      name: en ? 'AMS Math Article (amsart)' : 'AMS 数学论文 (amsart)',
+      name: tr(en ? 'en' : 'zh', 'templates.amsMathArticleAmsart'),
       description: 'amsart · amsmath / amsthm / mathtools',
       entryFile: 'main.tex',
       files: [
@@ -136,7 +136,7 @@ We study the problem formulated in~\\cite{example2025}.
     },
     {
       id: 'zh-ctexart',
-      name: en ? 'Chinese Paper (ctexart)' : '中文学术论文 (ctexart)',
+      name: tr(en ? 'en' : 'zh', 'templates.chinesePaperCtexart'),
       description: 'ctexart · xelatex / amsmath / amsthm',
       entryFile: 'main.tex',
       files: [
@@ -191,125 +191,19 @@ We study the problem formulated in~\\cite{example2025}.
     },
     {
       id: 'beamer-minimal',
-      name: en ? 'Beamer Minimalist Deck (16:9)' : 'Beamer 极简幻灯片 (16:9)',
-      description: en ? 'beamer 16:9 · minimalist layout' : 'ctexbeamer 16:9 · 极简版式',
+      name: tr(en ? 'en' : 'zh', 'templates.beamerMinimalistDeck16'),
+      description: tr(en ? 'en' : 'zh', 'templates.beamer169Minimalist'),
       entryFile: 'slides.tex',
       files: [
         {
           relPath: 'slides.tex',
-          content: en
-            ? `% !TEX program = pdflatex
-\\documentclass[aspectratio=169,11pt]{beamer}
-\\usetheme{default}
-\\usecolortheme{default}
-\\setbeamertemplate{navigation symbols}{}
-\\setbeamertemplate{footline}[frame number]
-\\setbeamercolor{structure}{fg=black!85}
-\\setbeamercolor{frametitle}{fg=black!90}
-\\usepackage{amsmath,amssymb,booktabs}
-
-\\title{Presentation Title}
-\\subtitle{Subtitle}
-\\author{Speaker Name}
-\\institute{Institution}
-\\date{\\today}
-
-\\begin{document}
-
-\\begin{frame}[plain]
-  \\titlepage
-\\end{frame}
-
-\\section{Motivation}
-\\begin{frame}{Problem Setup}
-  \\begin{itemize}
-    \\item<1-> Background and open question
-    \\item<2-> Key technical bottleneck
-    \\item<3-> Main contribution
-  \\end{itemize}
-  \\note{Add speaker notes here.}
-\\end{frame}
-
-\\section{Main Theorem}
-\\begin{frame}{Key Result}
-  \\begin{theorem}
-    Under regularity conditions, the error decays at rate $O(n^{-1/2})$.
-  \\end{theorem}
-  \\medskip
-  \\begin{table}
-    \\centering
-    \\begin{tabular}{lcc}
-      \\toprule
-      Method & Rate & Runtime \\\\
-      \\midrule
-      Baseline & $O(n^{-1/4})$ & $O(n^2)$ \\\\
-      Ours & $O(n^{-1/2})$ & $O(n \\log n)$ \\\\
-      \\bottomrule
-    \\end{tabular}
-  \\end{table}
-\\end{frame}
-
-\\end{document}
-`
-            : `% !TEX program = xelatex
-\\documentclass[aspectratio=169,11pt]{ctexbeamer}
-\\usetheme{default}
-\\usecolortheme{default}
-\\setbeamertemplate{navigation symbols}{}
-\\setbeamertemplate{footline}[frame number]
-\\setbeamercolor{structure}{fg=black!85}
-\\setbeamercolor{frametitle}{fg=black!90}
-\\usepackage{amsmath,amssymb,booktabs}
-
-\\title{学术报告标题}
-\\subtitle{副标题}
-\\author{报告人}
-\\institute{研究机构}
-\\date{\\today}
-
-\\begin{document}
-
-\\begin{frame}[plain]
-  \\titlepage
-\\end{frame}
-
-\\section{研究背景}
-\\begin{frame}{问题动机}
-  \\begin{itemize}
-    \\item<1-> 研究背景与核心问题
-    \\item<2-> 现有方法的关键瓶颈
-    \\item<3-> 本文主要贡献
-  \\end{itemize}
-  \\note{在此记录讲者备注}
-\\end{frame}
-
-\\section{主要定理}
-\\begin{frame}{核心结果}
-  \\begin{theorem}
-    满足正则条件时，误差以 $O(n^{-1/2})$ 速率收敛
-  \\end{theorem}
-  \\medskip
-  \\begin{table}
-    \\centering
-    \\begin{tabular}{lcc}
-      \\toprule
-      方法 & 收敛速率 & 复杂度 \\\\
-      \\midrule
-      基线方法 & $O(n^{-1/4})$ & $O(n^2)$ \\\\
-      本文方法 & $O(n^{-1/2})$ & $O(n \\log n)$ \\\\
-      \\bottomrule
-    \\end{tabular}
-  \\end{table}
-\\end{frame}
-
-\\end{document}
-`,
+          content: (en ? "% !TEX program = pdflatex\n\\documentclass[aspectratio=169,11pt]{beamer}\n\\usetheme{default}\n\\usecolortheme{default}\n\\setbeamertemplate{navigation symbols}{}\n\\setbeamertemplate{footline}[frame number]\n\\setbeamercolor{structure}{fg=black!85}\n\\setbeamercolor{frametitle}{fg=black!90}\n\\usepackage{amsmath,amssymb,booktabs}\n\n\\title{Presentation Title}\n\\subtitle{Subtitle}\n\\author{Speaker Name}\n\\institute{Institution}\n\\date{\\today}\n\n\\begin{document}\n\n\\begin{frame}[plain]\n  \\titlepage\n\\end{frame}\n\n\\section{Motivation}\n\\begin{frame}{Problem Setup}\n  \\begin{itemize}\n    \\item<1-> Background and open question\n    \\item<2-> Key technical bottleneck\n    \\item<3-> Main contribution\n  \\end{itemize}\n  \\note{Add speaker notes here.}\n\\end{frame}\n\n\\section{Main Theorem}\n\\begin{frame}{Key Result}\n  \\begin{theorem}\n    Under regularity conditions, the error decays at rate $O(n^{-1/2})$.\n  \\end{theorem}\n  \\medskip\n  \\begin{table}\n    \\centering\n    \\begin{tabular}{lcc}\n      \\toprule\n      Method & Rate & Runtime \\\\\n      \\midrule\n      Baseline & $O(n^{-1/4})$ & $O(n^2)$ \\\\\n      Ours & $O(n^{-1/2})$ & $O(n \\log n)$ \\\\\n      \\bottomrule\n    \\end{tabular}\n  \\end{table}\n\\end{frame}\n\n\\end{document}\n" : "% !TEX program = xelatex\n\\documentclass[aspectratio=169,11pt]{ctexbeamer}\n\\usetheme{default}\n\\usecolortheme{default}\n\\setbeamertemplate{navigation symbols}{}\n\\setbeamertemplate{footline}[frame number]\n\\setbeamercolor{structure}{fg=black!85}\n\\setbeamercolor{frametitle}{fg=black!90}\n\\usepackage{amsmath,amssymb,booktabs}\n\n\\title{学术报告标题}\n\\subtitle{副标题}\n\\author{报告人}\n\\institute{研究机构}\n\\date{\\today}\n\n\\begin{document}\n\n\\begin{frame}[plain]\n  \\titlepage\n\\end{frame}\n\n\\section{研究背景}\n\\begin{frame}{问题动机}\n  \\begin{itemize}\n    \\item<1-> 研究背景与核心问题\n    \\item<2-> 现有方法的关键瓶颈\n    \\item<3-> 本文主要贡献\n  \\end{itemize}\n  \\note{在此记录讲者备注}\n\\end{frame}\n\n\\section{主要定理}\n\\begin{frame}{核心结果}\n  \\begin{theorem}\n    满足正则条件时，误差以 $O(n^{-1/2})$ 速率收敛\n  \\end{theorem}\n  \\medskip\n  \\begin{table}\n    \\centering\n    \\begin{tabular}{lcc}\n      \\toprule\n      方法 & 收敛速率 & 复杂度 \\\\\n      \\midrule\n      基线方法 & $O(n^{-1/4})$ & $O(n^2)$ \\\\\n      本文方法 & $O(n^{-1/2})$ & $O(n \\log n)$ \\\\\n      \\bottomrule\n    \\end{tabular}\n  \\end{table}\n\\end{frame}\n\n\\end{document}\n"),
         },
       ],
     },
     {
       id: 'twocol-conf',
-      name: en ? 'Two-Column Conference Paper' : '双栏会议论文 (twocolumn)',
+      name: tr(en ? 'en' : 'zh', 'templates.twoColumnConferencePaper'),
       description: 'twocolumn · booktabs / graphicx / hyperref',
       entryFile: 'main.tex',
       files: [
@@ -371,78 +265,13 @@ State the motivation and key findings with citation~\\cite{example2025}.
     },
     {
       id: 'tech-note',
-      name: en ? 'Technical Note' : '技术笔记 (article)',
-      description: en ? 'article · compact layout / listings' : 'article · 紧凑版面 / 推导与代码',
+      name: tr(en ? 'en' : 'zh', 'templates.technicalNote'),
+      description: tr(en ? 'en' : 'zh', 'templates.articleCompactLayoutListings'),
       entryFile: 'note.tex',
       files: [
         {
           relPath: 'note.tex',
-          content: en
-            ? `% !TEX program = pdflatex
-\\documentclass[11pt]{article}
-\\usepackage[margin=0.85in]{geometry}
-\\usepackage[T1]{fontenc}
-\\usepackage{amsmath,amssymb,amsthm,booktabs,listings,microtype}
-\\usepackage[hidelinks]{hyperref}
-
-\\lstset{basicstyle=\\ttfamily\\small,frame=single,breaklines=true}
-
-\\title{Technical Note Title}
-\\author{Author Name}
-\\date{\\today}
-
-\\begin{document}
-\\maketitle
-
-\\section{Setup}
-Outline assumptions, notation, and target objective.
-
-\\section{Derivation}
-\\begin{align*}
-  g(x) &= \\int_0^x f(t)\\,dt \\\\
-  g'(x) &= f(x)
-\\end{align*}
-
-\\section{Reference Implementation}
-\\begin{lstlisting}[language=Python]
-def solve(x):
-    return x * x
-\\end{lstlisting}
-
-\\end{document}
-`
-            : `% !TEX program = xelatex
-\\documentclass[11pt,a4paper]{ctexart}
-\\usepackage[margin=0.85in]{geometry}
-\\usepackage{amsmath,amssymb,amsthm,booktabs,listings}
-\\usepackage[hidelinks]{hyperref}
-
-\\lstset{basicstyle=\\ttfamily\\small,frame=single,breaklines=true}
-
-\\title{技术笔记标题}
-\\author{作者姓名}
-\\date{\\today}
-
-\\begin{document}
-\\maketitle
-
-\\section{问题设定}
-记录核心假设、符号约定与待验证目标
-
-\\section{关键推导}
-\\begin{align*}
-  g(x) &= \\int_0^x f(t)\\,dt \\\\
-  g'(x) &= f(x)
-\\end{align*}
-
-\\section{参考实现}
-\\begin{lstlisting}[language=Python]
-def solve(x):
-    return x * x
-\\end{lstlisting}
-
-\\end{document}
-`,
+          content: (en ? "% !TEX program = pdflatex\n\\documentclass[11pt]{article}\n\\usepackage[margin=0.85in]{geometry}\n\\usepackage[T1]{fontenc}\n\\usepackage{amsmath,amssymb,amsthm,booktabs,listings,microtype}\n\\usepackage[hidelinks]{hyperref}\n\n\\lstset{basicstyle=\\ttfamily\\small,frame=single,breaklines=true}\n\n\\title{Technical Note Title}\n\\author{Author Name}\n\\date{\\today}\n\n\\begin{document}\n\\maketitle\n\n\\section{Setup}\nOutline assumptions, notation, and target objective.\n\n\\section{Derivation}\n\\begin{align*}\n  g(x) &= \\int_0^x f(t)\\,dt \\\\\n  g'(x) &= f(x)\n\\end{align*}\n\n\\section{Reference Implementation}\n\\begin{lstlisting}[language=Python]\ndef solve(x):\n    return x * x\n\\end{lstlisting}\n\n\\end{document}\n" : "% !TEX program = xelatex\n\\documentclass[11pt,a4paper]{ctexart}\n\\usepackage[margin=0.85in]{geometry}\n\\usepackage{amsmath,amssymb,amsthm,booktabs,listings}\n\\usepackage[hidelinks]{hyperref}\n\n\\lstset{basicstyle=\\ttfamily\\small,frame=single,breaklines=true}\n\n\\title{技术笔记标题}\n\\author{作者姓名}\n\\date{\\today}\n\n\\begin{document}\n\\maketitle\n\n\\section{问题设定}\n记录核心假设、符号约定与待验证目标\n\n\\section{关键推导}\n\\begin{align*}\n  g(x) &= \\int_0^x f(t)\\,dt \\\\\n  g'(x) &= f(x)\n\\end{align*}\n\n\\section{参考实现}\n\\begin{lstlisting}[language=Python]\ndef solve(x):\n    return x * x\n\\end{lstlisting}\n\n\\end{document}\n"),
         },
       ],
     },
@@ -452,20 +281,20 @@ def solve(x):
 export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): void {
   const builtins = getBuiltinTemplates();
   let customTemplates: ProjectTemplate[] = [];
-  let selectedId = (isEnUi() ? builtins[0] : builtins[1]).id;
+  let selectedId = (getCurrentLang() === 'en' ? builtins[0] : builtins[1]).id;
   let previewFileIdx = 0;
 
   const modal = mountModal({
     boxStyle: 'width:740px;height:520px',
     html: `
-      <div class="wb-header"><strong class="wb-header-title" id="tpl-dlg-title">${L('模板', 'Templates')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="tpl-import">${L('导入模板…', 'Import…')}</button></div></div>
+      <div class="wb-header"><strong class="wb-header-title" id="tpl-dlg-title">${t('setStartTemplate')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="tpl-import">${t('templates.import')}</button></div></div>
       <div class="wb-split list-detail">
         <div style="border-right:1px solid var(--border);background:var(--bg-chrome);padding:8px;display:flex;flex-direction:column;gap:2px" id="tpl-list"></div>
         <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;background:#ffffff" id="tpl-detail"></div>
       </div>
       <div class="workbench-foot">
         <span id="tpl-status" style="font-size:12px;color:var(--ink-muted)"></span>
-        <div style="display:flex;gap:8px"><button class="btn-subtle" id="tpl-close">${L('关闭', 'Close')}</button><button class="btn-save" id="tpl-create">${L('创建项目…', 'Create Project…')}</button></div>
+        <div style="display:flex;gap:8px"><button class="btn-subtle" id="tpl-close">${t('diagClose')}</button><button class="btn-save" id="tpl-create">${t('templates.createProject')}</button></div>
       </div>`,
   });
   modal.box.setAttribute('aria-labelledby', 'tpl-dlg-title');
@@ -503,7 +332,7 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
 
     const groupTitle = document.createElement('div');
     groupTitle.className = 'settings-group-title';
-    groupTitle.textContent = L(`包含文件 (${cur.files.length})`, `Files (${cur.files.length})`);
+    groupTitle.textContent = t('templates.files', { count: cur.files.length });
 
     const filesWrap = document.createElement('div');
     filesWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;font-family:var(--editor-font);font-size:12px';
@@ -540,15 +369,15 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
     if (!picked?.path) return;
     const rd = await bridge.invoke<{ content: string }>('file.read', { path: picked.path }).catch(() => null);
     if (!rd || typeof rd.content !== 'string') {
-      statusEl.textContent = L('无法读取所选模板文件', 'Could not read selected template file');
+      statusEl.textContent = t('templates.couldNotReadSelected');
       return;
     }
     const rawBase = picked.path.split(/[\\/]/).pop() || 'template.tex';
     const base = isSafeTemplateRelPath(rawBase) ? rawBase : 'template.tex';
     const tpl: ProjectTemplate = {
       id: `custom_${Date.now()}`,
-      name: `${L('自定义：', 'Custom: ')}${base}`,
-      description: `${L('导入自 ', 'Imported from ')}${picked.path}`,
+      name: `${t('templates.custom')}${base}`,
+      description: `${t('templates.importedFrom')}${picked.path}`,
       entryFile: base,
       files: [{ relPath: base, content: rd.content }],
       isCustom: true,
@@ -564,18 +393,18 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
     const cur = all().find((t) => t.id === selectedId);
     if (!cur || !cur.files.length) return;
     const folder = await bridge.invoke<{ path: string }>('file.pickFolder', {
-      title: L('选择新项目保存文件夹', 'Select New Project Folder'),
+      title: t('templates.selectNewProjectFolder'),
     }).catch(() => ({ path: '' }));
     if (!folder?.path) return;
 
     for (const f of cur.files) {
       if (!isSafeTemplateRelPath(f.relPath)) {
-        statusEl.textContent = L(`模板文件路径无效：${f.relPath}`, `Invalid template file path: ${f.relPath}`);
+        statusEl.textContent = t('templates.invalidTemplateFilePath', { relPath: f.relPath });
         return;
       }
     }
     if (!isSafeTemplateRelPath(cur.entryFile)) {
-      statusEl.textContent = L(`入口文件路径无效：${cur.entryFile}`, `Invalid entry file path: ${cur.entryFile}`);
+      statusEl.textContent = t('templates.invalidEntryFilePath', { entryFile: cur.entryFile });
       return;
     }
 
@@ -584,17 +413,17 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
         const dst = `${folder.path}\\${f.relPath.replace(/\//g, '\\')}`;
         const created = await bridge.invoke<{ ok?: boolean; error?: string }>('file.create', { path: dst, content: f.content });
         if (created && created.ok === false) {
-          statusEl.textContent = created.error || L(`创建文件失败：${f.relPath}`, `Failed to create file: ${f.relPath}`);
+          statusEl.textContent = created.error || t('templates.failedToCreateFile', { relPath: f.relPath });
           return;
         }
       }
     } catch {
-      statusEl.textContent = L('创建项目文件失败', 'Failed to create project files');
+      statusEl.textContent = t('templates.failedToCreateProject');
       return;
     }
 
     const entry = `${folder.path}\\${cur.entryFile.replace(/\//g, '\\')}`;
-    statusEl.textContent = `${L('已创建项目：', 'Created project: ')}${entry}`;
+    statusEl.textContent = `${t('templates.createdProject')}${entry}`;
     modal.close();
     onOpenCreated(entry);
   });

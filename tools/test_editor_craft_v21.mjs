@@ -28,7 +28,7 @@ function loadTsModuleUrl(absFilePath) {
   });
 
   // Rewrite static import/export specifiers so Node ESM resolves local .ts modules and node_modules packages.
-  const specRe = /(\b(?:from|import)\s*)(['"])([^'"]+)\2/g;
+  const specRe = /(^\s*(?:import|export)\b[^\n;]*?\b(?:from|import)\s*)(['"])([^'"]+)\2/gm;
   outputText = outputText.replace(specRe, (full, prefix, quote, spec) => {
     if (spec.startsWith('./') || spec.startsWith('../')) {
       const base = path.resolve(path.dirname(normalized), spec);
