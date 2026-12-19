@@ -330,6 +330,43 @@ await test('Formatter: formats a 50,000-line realistic manuscript in < 20ms and 
   assert.ok(latency50kMs < 20, `Expected < 20ms on 50k lines, got ${latency50kMs.toFixed(2)}ms`);
 });
 
+let latency50kMathMacrosMs = 0;
+await test('Formatter: O(N) scaling on 50,000-line realistic math book with \\frac/\\label/\\alpha inside align* (< 25ms)', () => {
+  const lines = ['\\documentclass[11pt]{book}', '\\begin{document}'];
+  const blockCount = 2500; // 2500 * 20 = 50,000 lines with 2,500 align* blocks containing interior \frac/\label/\sum
+  for (let i = 0; i < blockCount; i++) {
+    lines.push(`\\section{Section ${i}}`);
+    lines.push('\\begin{theorem}');
+    lines.push('\\begin{align*}');
+    lines.push(`\\alpha_${i} + \\beta_${i} &= \\frac{1}{n} \\sum_{k=1}^n x_k \\label{eq:m_${i}_a} \\\\`);
+    lines.push(`\\gamma_${i} &= \\sqrt{\\lambda_2(B)} + \\delta_${i} \\label{eq:m_${i}_b}`);
+    lines.push('\\end{align*}');
+    lines.push('\\end{theorem}');
+    for (let k = 0; k < 13; k++) {
+      lines.push(`Body line ${k} in section ${i} referencing \\eqref{eq:m_${i}_a} without O(N^2) rescan.`);
+    }
+  }
+  lines.push('\\end{document}');
+  const mathBook50k = lines.join('\n');
+
+  let warm = '';
+  for (let w = 0; w < 3; w++) warm = fmtMod.formatLatexBuiltin(mathBook50k, { indentWidth: 2, alignColumns: true });
+  assert.equal(fmtMod.formatLatexBuiltin(warm, { indentWidth: 2, alignColumns: true }), warm, '50k math book must be idempotent');
+  assert.ok(warm.includes('    \\alpha_0 + \\beta_0 &= \\frac{1}{n} \\sum_{k=1}^n x_k \\label{eq:m_0_a} \\\\'));
+  assert.ok(warm.includes('    \\gamma_0           &= \\sqrt{\\lambda_2(B)} + \\delta_0 \\label{eq:m_0_b}'));
+
+  const runs = [];
+  for (let r = 0; r < 7; r++) {
+    const t0 = performance.now();
+    fmtMod.formatLatexBuiltin(mathBook50k, { indentWidth: 2, alignColumns: true });
+    runs.push(performance.now() - t0);
+  }
+  runs.sort((a, b) => a - b);
+  latency50kMathMacrosMs = runs[Math.floor(runs.length / 2)];
+  console.log(`        50,000-line \\frac/\\label align* latency: median=${latency50kMathMacrosMs.toFixed(2)}ms (min=${runs[0].toFixed(2)}ms, runs=[${runs.map((x) => x.toFixed(2)).join(', ')}])`);
+  assert.ok(latency50kMathMacrosMs < 25, `Expected < 25ms on 50k \\frac/\\label align* book, got ${latency50kMathMacrosMs.toFixed(2)}ms`);
+});
+
 // ============================================================================
 // 2. Crash-Proof Draft Recovery
 // ============================================================================
@@ -810,4 +847,4 @@ await test('Copy Guardrail: zero Chinese periods (。) across all 4 owned source
   }
 });
 
-console.log(`\nALL ${passed} format-craft v2.1 tests PASSED (50k-line format median: ${latency50kMs.toFixed(2)}ms).`);
+console.log(`\nALL ${passed} format-craft v2.1 tests PASSED (50k-line format median: ${latency50kMs.toFixed(2)}ms; 50k \\frac/\\label align* median: ${latency50kMathMacrosMs.toFixed(2)}ms).`);
