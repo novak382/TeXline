@@ -1,4 +1,4 @@
-import { EditorSelection } from '@codemirror/state';
+import { EditorSelection, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { redo, undo } from '@codemirror/commands';
 import { bridge } from './bridge/nativeBridge';
@@ -1627,7 +1627,245 @@ async function runReleaseGifRecorder(app: TeXlineAppInstance, verifyDir: string)
   }
 }
 
+async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const results: Record<string, any> = { checks: {}, details: {} };
+  const capture = async (rel: string, target: 'editor' | 'pdf' = 'editor', waitMs = 180) => {
+    if (waitMs > 0) await sleep(waitMs);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, rel), target }).catch(() => {});
+  };
+  const pdfStates: any[] = [];
+  const offState = bridge.on('pdf.stateChanged', (st: any) => { if (st) pdfStates.push(st); });
+  const waitPdfState = async (kind: string, reqId: string, timeoutMs = 4500) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const hit = pdfStates.find((s) => s?.verifyKind === kind && (!reqId || s?.reqId === reqId));
+      if (hit) return hit;
+      await sleep(50);
+    }
+    return null;
+  };
+
+  try {
+    const sampleTex = [
+      '\\documentclass[11pt]{article}',
+      '\\usepackage{amsmath,amssymb,amsthm}',
+      '\\usepackage[hidelinks]{hyperref}',
+      '\\newtheorem{theorem}{Theorem}',
+      '\\begin{document}',
+      '\\section{Spectral Gap Estimates}\\label{sec:spectral}',
+      'Consider a $d$-regular random graph with adjacency matrix $A$ and non-backtracking matrix $B$.',
+      '',
+      '\\begin{theorem}[Spectral Radius Bound]\\label{thm:spectral}',
+      'For every sequence of sparse random graphs, $|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_{\\mathrm{P}}(1)$.',
+      '\\end{theorem}',
+      '',
+      'Its spectrum is governed by the Ihara--Bass determinant identity:',
+      '\\begin{equation}\\label{eq:ihara}',
+      '  \\det(I - u B) = (1 - u^2)^{m - n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).',
+      '\\end{equation}',
+      '',
+      'Expanding around the bulk edge yields the coupled resolvent bounds:',
+      '\\begin{align}',
+      '  \\Phi_1(u) &= \\frac{1}{z} \\sum_{k=0}^{\\infty} \\left(\\frac{B}{z}\\right)^k \\label{eq:align1} \\\\',
+      '  \\Phi_2(u) &= \\operatorname{tr}(B^k) - \\rho(B)^k. \\label{eq:align2}',
+      '\\end{align}',
+      '',
+      'In particular, Equation~\\eqref{eq:ihara} and Theorem~\\ref{thm:spectral} remain sharp in the sparse regime.',
+      '\\end{document}',
+      '',
+    ].join('\n');
+
+    const paperPath = joinWinPath(verifyDir, 'v21_sample.tex');
+    await bridge.invoke('file.write', { path: paperPath, content: sampleTex, expectedSha256: '__ABSENT__' });
+    await app.openFileByPath(paperPath);
+    await sleep(220);
+
+    app.settings.language = 'zh';
+    app.applyLanguageUi();
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 50, y: 40, width: 1400, height: 860, maximized: false, animate: false }).catch(() => {});
+    await app.setWindowLayoutMode('single', false);
+    await sleep(260);
+
+    // 1. Real compile #1 -> Ghost labels from .aux + compile exposure hairline + editorial paper elevation
+    const c1 = await app.compileCurrentFile();
+    await sleep(1000);
+    const emb = await app.ensureEmbeddedPdfPane();
+    results.checks.build1Ok = Boolean(c1?.ok && emb.getCurrentPdfPath());
+
+    const ghostEls = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .tl-ghost-label'));
+    const ghostTexts = ghostEls.map((el) => (el.textContent || '').trim()).filter(Boolean);
+    results.details.ghostTexts = ghostTexts;
+    results.checks.ghostLabelsRendered = ghostTexts.length >= 4;
+
+    const chromeTopStyle = getComputedStyle(document.querySelector('.chrome-top')!);
+    results.details.chromeBackdropFilter = chromeTopStyle.backdropFilter;
+    results.checks.staticChromeBlurPruned = chromeTopStyle.backdropFilter === 'none' || !chromeTopStyle.backdropFilter.includes('blur');
+
+    const pageWrap = document.querySelector<HTMLElement>('#emb-pdf-stage .pdf-page-wrap');
+    const paperShadow = pageWrap ? getComputedStyle(pageWrap).boxShadow : '';
+    results.details.paperShadow = paperShadow;
+    results.checks.paperElevationStyled = Boolean(paperShadow && paperShadow !== 'none');
+
+    // Showcase active compile exposure hairline (pass1) alongside ghost labels & PDF elevation
+    const eqPos = app.editor.getText().indexOf('\\det(I - u B)');
+    if (eqPos >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(eqPos + 4) });
+    document.documentElement.dataset.compilePhase = 'pass1';
+    await sleep(180);
+    const afterStyle = getComputedStyle(document.querySelector('.chrome-top')!, '::after');
+    results.details.compileHairlineOpacity = afterStyle.opacity;
+    results.checks.compileExposureActive = document.documentElement.dataset.compilePhase === 'pass1' && parseFloat(afterStyle.opacity || '0') > 0.2;
+    await capture('v21_editor_ghost_exposure.png', 'editor', 140);
+    document.documentElement.dataset.compilePhase = '';
+
+    // 2. Paired \begin{equation} <-> \end{equation} live sync rename + 1-step undo
+    const beforeSyncText = app.editor.getText();
+    const beginEqIdx = beforeSyncText.indexOf('\\begin{equation}');
+    const insertStarAt = beginEqIdx + '\\begin{equation'.length;
+    app.editor.view.dispatch({
+      changes: { from: insertStarAt, to: insertStarAt, insert: '*' },
+      selection: EditorSelection.cursor(insertStarAt + 1),
+      annotations: Transaction.userEvent.of('input.type'),
+    });
+    await sleep(80);
+    const syncedText = app.editor.getText();
+    const pairSynced = syncedText.includes('\\begin{equation*}') && syncedText.includes('\\end{equation*}');
+    undo(app.editor.view);
+    await sleep(80);
+    const pairUndone = app.editor.getText() === beforeSyncText;
+    results.checks.envRenameSyncAndUndo = Boolean(pairSynced && pairUndone);
+
+    // 3. Two-stage GPU Ctrl+wheel zoom on embedded PDF stage
+    const embScroll = document.querySelector<HTMLElement>('#emb-pdf-scroll');
+    const embZoomStage = document.querySelector<HTMLElement>('#emb-pdf-stage .pdf-zoom-stage');
+    let stage1Zooming = false;
+    let stage2Committed = false;
+    if (embScroll && embZoomStage) {
+      const r = embScroll.getBoundingClientRect();
+      const beforeScale = (emb as any).viewer.getActiveScale();
+      embScroll.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: -120, ctrlKey: true, clientX: r.left + r.width * 0.5, clientY: r.top + r.height * 0.45,
+        bubbles: true, cancelable: true,
+      }));
+      await sleep(50);
+      stage1Zooming = embZoomStage.classList.contains('is-zooming') && Boolean(embZoomStage.style.transform);
+      await sleep(360);
+      const afterScale = (emb as any).viewer.getActiveScale();
+      stage2Committed = !embZoomStage.classList.contains('is-zooming') && !embZoomStage.style.transform && afterScale > beforeScale * 1.05;
+      results.details.gpuZoom = { beforeScale, afterScale, stage1Zooming, stage2Committed };
+    }
+    results.checks.gpuTwoStageZoom = Boolean(stage1Zooming && stage2Committed);
+
+    // 4. Real compile error -> editorial .tl-diag-quickfix card (non-overlapping #diag-drawer, zero 。)
+    const brokenTex = sampleTex.replace(
+      '\\det(I - u B)',
+      '\\undefinedSpectralOp(I - u B)',
+    );
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), brokenTex);
+    await app.saveCurrentFile(true);
+    const cErr = await app.compileCurrentFile();
+    await sleep(450);
+    const qfEl = document.querySelector<HTMLElement>('#editor-pane .tl-diag-quickfix.visible');
+    const diagEl = document.querySelector<HTMLElement>('#editor-pane #diag-drawer.visible');
+    const qfText = (qfEl?.textContent || '').trim();
+    const qfRect = qfEl?.getBoundingClientRect();
+    const diagRect = diagEl?.getBoundingClientRect();
+    const noDrawerOverlap = Boolean(qfRect && (!diagRect || qfRect.bottom <= diagRect.top + 2));
+    results.details.quickFix = {
+      compileOk: cErr?.ok,
+      text: qfText,
+      qfBottom: qfRect ? Math.round(qfRect.bottom) : null,
+      diagTop: diagRect ? Math.round(diagRect.top) : null,
+    };
+    results.checks.diagQuickFixVisibleAndClear = Boolean(
+      cErr && !cErr.ok && qfEl && qfText.length > 4 && !qfText.includes('。') && noDrawerOverlap
+    );
+    await capture('v21_editor_quickfix.png', 'editor', 160);
+
+    // 5. Restore valid revised doc + Build #2 -> Dual-Window PDF with Editorial Paper Elevation + Worker Onion Diff
+    const rev2Tex = sampleTex
+      .replace('\\section{Spectral Gap Estimates}', '\\section{Sharp Spectral Gap Estimates}')
+      .replace('(1 - u^2)^{m - n}', '(1 - u^2)^{m - n + 1}');
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), rev2Tex);
+    await app.saveCurrentFile(true);
+    await app.setWindowLayoutMode('dual', false);
+    await sleep(240);
+    await app.openSeparatePdfWindow(false);
+    await sleep(750);
+
+    const c2 = await app.compileCurrentFile();
+    await sleep(1100);
+    results.checks.dualBuild2Ok = Boolean(c2?.ok);
+    // One more revision so dual PDF window definitely holds a previous build snapshot
+    const rev3Tex = rev2Tex
+      .replace('\\det(I - u B)', '\\det(I - z B)')
+      .replace('(1 - u^2)^{m - n + 1}', '(1 - z^2)^{m - n + 1}');
+    app.editor.replaceRangeAtomic(0, app.editor.getDocLength(), rev3Tex);
+    await app.saveCurrentFile(true);
+    const c3 = await app.compileCurrentFile();
+    await sleep(1150);
+    results.checks.dualBuild3Ok = Boolean(c3?.ok);
+
+    pdfStates.length = 0;
+    await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'onion', demoReqId: 'v21-onion' });
+    const dualOnion = await waitPdfState('lightTable', 'v21-onion');
+    await sleep(320); // allow Web Worker onion diff frame to paint cleanly
+    results.details.dualOnion = dualOnion;
+    results.checks.dualWorkerOnionDiffOk = Boolean(
+      dualOnion?.hasPrevBuild && dualOnion?.onionActive && (dualOnion?.onionOverlays || 0) >= 1
+      && (dualOnion?.delta?.changedPages?.length || 0) >= 1
+    );
+    await capture('v21_pdf_elevation_diff.png', 'pdf', 180);
+    await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'off', demoReqId: 'v21-off' });
+    await waitPdfState('lightTable', 'v21-off');
+
+    // 6. Focus Mode (F11) whisper-warm #fcfaf6 + cohesive paragraph/math spotlight + ghost/quickfix hidden
+    const prevSpot = app.settings.spotlightEnabled;
+    app.settings.spotlightEnabled = true;
+    app.syncEditorSettings();
+    const focusEqPos = app.editor.getText().indexOf('\\det(I - z B)');
+    if (focusEqPos >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(focusEqPos + 4) });
+    app.setFocusMode(true);
+    await sleep(280);
+    const shellEl = document.getElementById('shell');
+    const editorHostEl = document.getElementById('editor-host');
+    const focusBg = editorHostEl ? getComputedStyle(editorHostEl).backgroundColor : '';
+    const activeParaCount = document.querySelectorAll('#editor-host .cm-focus-para-active').length;
+    const dimParaCount = document.querySelectorAll('#editor-host .cm-focus-para-dim').length;
+    const visibleGhostsInFocus = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .tl-ghost-label'))
+      .filter((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none').length;
+    const visibleQuickFixInFocus = Array.from(document.querySelectorAll<HTMLElement>('.tl-diag-quickfix'))
+      .filter((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none').length;
+    results.details.focusMode = {
+      focusBg, activeParaCount, dimParaCount, visibleGhostsInFocus, visibleQuickFixInFocus,
+      shellFocusClass: Boolean(shellEl?.classList.contains('focus-mode')),
+    };
+    results.checks.focusSpotlightAndZeroControls = Boolean(
+      shellEl?.classList.contains('focus-mode')
+      && activeParaCount >= 3 && dimParaCount >= 4
+      && visibleGhostsInFocus === 0 && visibleQuickFixInFocus === 0
+    );
+    await capture('v21_focus_spotlight.png', 'editor', 160);
+
+    app.setFocusMode(false);
+    app.settings.spotlightEnabled = prevSpot;
+    app.syncEditorSettings();
+    await sleep(120);
+
+    results.allPassed = Object.values(results.checks).every((v) => v === true);
+  } catch (err) {
+    results.error = String(err);
+    results.allPassed = false;
+  } finally {
+    offState();
+    await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'v21_visual_report.json'), text: JSON.stringify(results, null, 2) });
+    await sleep(120);
+    await bridge.invoke('window.close');
+  }
+}
+
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const v21Visual = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V21_VISUAL_MODE.json') }).catch(() => null);
+  if (v21Visual?.content) return verifyV21VisualSuite(app, verifyDir);
   const gifDemo = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GIF_DEMO_MODE.json') }).catch(() => null);
   if (gifDemo?.content) return runReleaseGifRecorder(app, verifyDir);
   const opticalCite = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'OPTICAL_CITE_MODE.json') }).catch(() => null);
@@ -1687,7 +1925,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     option2PureIconHeader: btnEmpty('btn-compile-main') && btnEmpty('btn-pdf-window') && btnEmpty('btn-main-menu'),
     zeroKbdCaps: kbdCapCount === 0,
     welcomeDemoRemoved: welcomeDemoMissing,
-    liquidGlassHeaderActive: getComputedStyle(document.querySelector('.chrome-top')!).backdropFilter.includes('blur'),
+    liquidGlassHeaderActive: getComputedStyle(document.querySelector('.chrome-top')!).backdropFilter === 'none',
     normalChromeBg: getComputedStyle(document.querySelector('.chrome-top')!).backgroundColor,
     hybridClassOff: !(document.getElementById('shell')?.classList.contains('editor-hybrid') ?? false),
     extractedMacrosCount: Object.keys(getDynamicKatexMacros()).length,

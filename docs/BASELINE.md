@@ -1,5 +1,23 @@
 # 最近版本与验证基线
 
+## 2026-12-19 · Windows 2.1.0 候选版（本地集成，未覆盖安装）
+
+- 基于 `a8fb739` 在本地分支 `v2.1-integration` 合并 4 个专题分支：`work-pdf-engine`（`e1780af`）、`work-editor-craft`（`aadf82f`）、`work-workflow-ux`（`6625dd4`）、`work-aesthetics`（`be54aa4`）。保留独立源码窗与独立 PDF 窗架构、零轮询文件监听、100% 原始 TeX PDF 渲染（`useSystemFonts: false`、纯白默认纸面、无画布染色）及所有 UI 零中文句号约束。
+- **PDF 交互与渲染引擎（[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[pdfOpticalStage.ts](../src/pdf/pdfOpticalStage.ts)、[opticalDiffWorker.ts](../src/pdf/opticalDiffWorker.ts)）：**
+  - 实现双阶段指针锚定 GPU 缩放：Stage 1 经 `.pdf-zoom-stage` CSS `translate3d + scale` 锁定光标下公式位置，Stage 2 空闲 140 ms 后原地重排提交并水合可见页；拦截缩放期间 `ResizeObserver` 在适应宽度模式下的误回弹。
+  - `onScroll` 合并至单帧 `requestAnimationFrame`；光学硫酸纸叠影像素差分迁出至独立模块 Web Worker（零拷贝 Transferable `ArrayBuffer` + 代际取消），保留无 Worker 环境的自动同步降级。
+- **编辑器工艺与工作流（[ghostLabels.ts](../src/editor/ghostLabels.ts)、[envRenameSync.ts](../src/editor/envRenameSync.ts)、[latexEditor.ts](../src/editor/latexEditor.ts)、[diagQuickFix.ts](../src/ui/diagQuickFix.ts)、[bibLookup.ts](../src/features/collaboration/bibLookup.ts)、[bibModal.ts](../src/features/collaboration/bibModal.ts)、[main.ts](../src/main.ts)）：**
+  - 编译与打开后异步读取 `.aux` 并在可见视口行尾渲染淡雅编号（`.tl-ghost-label`，专注模式自动隐藏）；支持成对 `\begin{env}` / `\end{env}` 嵌套感知同步改名（含 `*` 变体、跳过 `%` 注释与 IME 组合、一步撤销）；新增行号槽双击正查与 `Ctrl+Click` 无定义时无缝回退正查；专注模式段落聚光升级为跨多行公式与相邻正文的聚合块（`.cm-focus-para-active` / `.cm-focus-para-dim`）。
+  - 新增 16 类常见 LaTeX 报错的人话速修浮卡（`.tl-diag-quickfix`），单窗模式下自动避让底部 `#diag-drawer`，点击「AI 修复」携带周边约 40 行上下文路由至既有行内修订审阅流（绝不静默覆盖 `.tex`）；文献面板新增裸 arXiv ID / DOI 直查导入（CrossRef 与 arXiv Atom XML 转 BibTeX，含 DataCite 降级路径）。
+- **视觉克制与液态玻璃性能（[liquidGlass.ts](../src/ui/liquidGlass.ts)、[theme.css](../src/styles/theme.css)、[ipad.css](../src/styles/ipad.css)）：**
+  - 将 `liquidGlass` `MutationObserver` 收敛为精准目标过滤，CodeMirror 键入期间零全 DOM 扫描与零 rAF 抖动，SVG `<filter>` 缓存限幅 `MAX_FILTER_CACHE = 48` 并在淘汰时清理 `--lg-lens-url`；`theme.css` `backdrop-filter` 声明由 44 处精简至 17 处（移除静态 `.chrome-top` 等非悬浮层模糊）。
+  - 新增 1.5px 顶栏光学编译曝光细丝（`:root[data-compile-phase]`）、双层编辑部 PDF 纸张托举阴影与档案校对色阶的行内修订样式；全部新增动效均覆盖 `.reduce-motion` 与 `prefers-reduced-motion: reduce`。
+- **构建、实测与边界说明：**
+  - 依次通过 `npm run build`（`tsc --noEmit && vite build`，6.51 s，0 报错）与 `python build_native.py`（WSL Ubuntu-24.04 MXE `x86_64-w64-mingw32.static-g++`，0 警告）。候选程序 `release/TeXline-v2.exe` 为 5,970,972 字节，SHA-256 为 `CAECAB85D4A360695041C953A249BF03F05D8FBC0A5D8BC61D42D154C18C1D17`；`release/dist/` 含 343 个文件（含 `opticalDiffWorker` 独立 Worker 脚本）；工作目录体积实测 0.301 GB（< 5 GB 上限）。
+  - 单元测试与回归全通过：`test_pdf_perf_v21.mjs`、`test_editor_craft_v21.mjs`（12/12，5 万行视口幽灵编号 0.393 ms / 聚光 0.543 ms）、`test_workflow_ux_v21.mjs`（10/10）、`test_aesthetics_v21.mjs`（13/13）、`test_pdf_gestures.py`、`apple/tools/verify_rpc_parity.py`（98/98 RPC 名称一致、37 份 Swift 文件括号配平、0 中文句号）、`apple/tools/test_bridge.mjs`、`apple/tools/test_companion_e2e.mjs`（19 项 + 4 项附加 PASS）。
+  - 隔离隐藏桌面实机验证（独立 Win32 隐藏桌面 + 私有 `--user-data-dir` + 真实 `pdflatex`）：`V21_VISUAL_MODE` 12/12 通过（实测捕获并修复 `fitWidth` 下 `ResizeObserver` 抢占 GPU 缩放提交的竞态，验证 `87% → 97%` 稳定提交）、`OPTICAL_CITE_MODE` 19/19 通过、`STABILITY_MODE` 25/25 通过；逐帧目检 4 张完整窗口截图（幽灵编号 + 编译曝光细丝、单窗报错速修卡无遮挡、双窗 PDF 纸张托举 + Worker 叠影、专注模式 `#fcfaf6` 零控件段落聚光）均无视觉异常。
+  - 检测到 `D:\TeXworks-Research\TeXline.exe` 正在运行，全程未触碰、未覆盖安装、未推送远端仓库。隐藏桌面自动化无法替代物理鼠标滚轮与触控板捏合手感、真实中文输入法候选窗组合、前台 DWM 合成与多屏 DPI 切换、公网 CrossRef / arXiv 实测及 macOS / iPadOS WKWebView 真机运行，仍待人工晨间复核。
+
 ## 2026-12-15 · Apple 2.0.1 直发预览 10 与 iOS 候选 9
 
 - [直发构建说明](../apple/DIRECT.md) · 基于 89a00c7，保留沙盒 Release、共享前端、根目录个人研究许可和旧版下载
