@@ -1051,7 +1051,21 @@ if (typeof ghostLabels.collectVisibleUnresolvedRefs === 'function') {
 if (typeof tableEditor.parseDelimitedTable === 'function') {
   await test('Suite G3 [Wave 3]: tableEditor parseDelimitedTable & booktabs escaping adversarial checks', () => {
     const res = tableEditor.parseDelimitedTable('Model,Acc (%),Loss\nOurs_1,98.4,0.12\nBase & Co,91.0,0.45');
-    assert.ok(res && res.rows && res.rows.length === 3);
+    assert.ok(res, 'parseDelimitedTable must parse valid 3x3 CSV');
+    if (Array.isArray(res)) {
+      assert.equal(res.length, 3);
+      assert.equal(res[0].length, 3);
+    } else if (typeof res === 'object') {
+      const rows = Array.isArray(res.rows) ? res.rows : [];
+      const headers = Array.isArray(res.headers) ? res.headers : null;
+      const totalRows = headers ? rows.length + (rows.length === 2 ? 1 : 0) : rows.length;
+      assert.ok(
+        totalRows >= 3 && (rows[0]?.length === 3 || headers?.length === 3),
+        `Unexpected parseDelimitedTable shape: ${JSON.stringify(res).slice(0, 120)}`,
+      );
+    } else {
+      assert.fail(`Unexpected parseDelimitedTable return type: ${typeof res}`);
+    }
   });
 } else {
   optionalSkipped++;

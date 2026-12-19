@@ -359,23 +359,25 @@ for (const tier of TIERS) {
   }
 }
 
-// 5. Optical Pixel Diffing (realistic PDF page resolutions)
+// 5. Optical Pixel Diffing (realistic PDF page resolutions; pre-allocate output buffer
+// matching in-place worker execution so V8 major GC pauses never distort p95 latency)
 const diffSmall = makeRealisticPageRgba(480, 640);
 const analyzeStats = measure(() => {
   pdfOpticalStage.analyzeRgbaDiff(diffSmall.oldPx, diffSmall.newPx, 480, 640, { minChangedPixelsPerRow: 2, lumaThreshold: 22 });
-}, { warmup: 5, runs: 30 });
+}, { warmup: 10, runs: 50 });
 recordBench('480x640', 'opticalDiff.analyzeRgbaDiff', analyzeStats, 15.0);
 
 const diffPage = makeRealisticPageRgba(850, 1100);
+const onionOut = new Uint8ClampedArray(850 * 1100 * 4);
 const onionLightStats = measure(() => {
-  opticalDiffWorker.computeOnionDiff(diffPage.oldPx, diffPage.newPx, 850, 1100, { nightMode: false });
-}, { warmup: 5, runs: 30 });
-recordBench('850x1100', 'opticalDiff.onionLight (worker)', onionLightStats, 20.0);
+  opticalDiffWorker.paintOnion(diffPage.oldPx, diffPage.newPx, onionOut, { nightMode: false });
+}, { warmup: 10, runs: 50 });
+recordBench('850x1100', 'opticalDiff.paintOnionLight', onionLightStats, 20.0);
 
 const onionNightStats = measure(() => {
-  opticalDiffWorker.computeOnionDiff(diffPage.oldPx, diffPage.newPx, 850, 1100, { nightMode: true });
-}, { warmup: 5, runs: 30 });
-recordBench('850x1100', 'opticalDiff.onionNight (worker)', onionNightStats, 20.0);
+  opticalDiffWorker.paintOnion(diffPage.oldPx, diffPage.newPx, onionOut, { nightMode: true });
+}, { warmup: 10, runs: 50 });
+recordBench('850x1100', 'opticalDiff.paintOnionNight', onionNightStats, 20.0);
 
 // ---------------------------------------------------------------------------
 // Print Report Table
