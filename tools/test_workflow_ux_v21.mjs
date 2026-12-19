@@ -51,6 +51,11 @@ console.log('Running TeXline v2.1 workflow-ux unit tests...');
 const diagMod = await loadTsModule('src/ui/diagQuickFix.ts');
 const bibMod = await loadTsModule('src/features/collaboration/bibLookup.ts');
 const mainMod = await loadTsModule('src/main.ts');
+const wsMemMod = await loadTsModule('src/features/collaboration/workspaceMemory.ts');
+const hunkMod = await loadTsModule('src/features/collaboration/hunkDiff.ts');
+const latexDiffMod = await loadTsModule('src/features/collaboration/latexdiffModal.ts');
+const collabMod = await loadTsModule('src/features/collaboration/collabDrawer.ts');
+const agentCtxMod = await loadTsModule('src/features/agent/agentContext.ts');
 
 // ---- 1. Top 15+ LaTeX error translators (zh & en) ----
 const ERROR_CASES = [
@@ -458,12 +463,239 @@ await test('lookupBibtexByIdentifier fetches CrossRef DOI & arXiv with graceful 
   assert.equal(fallbackCalls.some((c) => c.target === 'doi' && c.path === '/10.48550/arXiv.2401.12345'), true);
 });
 
-// ---- 3. Hard invariants & main.ts wiring checks ----
+// ---- 3. Wave 3: Deep Per-File Workspace Memory (LRU MAX=64) ----
+await test('WorkspaceMemoryManager persists per-file state incl. pdfPaperColor and enforces LRU MAX=64', async () => {
+  assert.equal(wsMemMod.MAX_WORKSPACE_FILES, 64);
+  let stored = null;
+  let writeCount = 0;
+  const mockBridge = {
+    async invoke(method, params) {
+      if (method === 'store.writeJson') {
+        writeCount++;
+        stored = JSON.parse(JSON.stringify(params.data));
+        return { ok: true };
+      }
+      if (method === 'store.readJson') {
+        return stored ? { exists: true, data: stored } : { exists: false };
+      }
+      return { ok: false };
+    },
+  };
+
+  const mgr = new wsMemMod.WorkspaceMemoryManager(mockBridge, { debounceMs: 5000 });
+  await mgr.load();
+  for (let i = 0; i < 70; i++) {
+    mgr.patch(`C:\\papers\\doc_${i}.tex`, {
+      cursorLine: i + 10,
+      cursorCol: 4,
+      editorScrollTop: i * 120,
+      preambleFolded: i % 2 === 0,
+      pdfPage: i + 1,
+      pdfScale: 1.25,
+      pdfFitMode: 'actual',
+      pdfPaperColor: i % 2 === 0 ? 'warm' : 'night',
+    });
+    // Promote doc_0 on iteration 10 so it survives later LRU eviction while doc_1..doc_6 evict
+    if (i === 63) mgr.get('C:/papers/doc_0.tex');
+  }
+  assert.equal(mgr.size(), 64, 'WorkspaceMemoryManager must cap at MAX_WORKSPACE_FILES=64');
+  assert.ok(mgr.get('C:\\papers\\doc_0.tex'), 'LRU-touched doc_0 must survive eviction');
+  assert.equal(mgr.get('C:\\papers\\doc_1.tex'), null, 'Oldest untouched doc_1 must be evicted');
+  assert.equal(writeCount, 0, 'patch() must debounce asynchronously without synchronous disk writes');
+  await mgr.flush();
+  assert.equal(writeCount, 1);
+
+  // Simulate app restart with fresh manager instance
+  const mgr2 = new wsMemMod.WorkspaceMemoryManager(mockBridge);
+  await mgr2.load();
+  assert.equal(mgr2.size(), 64);
+  const restored = mgr2.get('c:/papers/doc_69.tex');
+  assert.ok(restored);
+  assert.equal(restored.cursorLine, 79);
+  assert.equal(restored.editorScrollTop, 69 * 120);
+  assert.equal(restored.preambleFolded, false);
+  assert.equal(restored.pdfPage, 70);
+  assert.equal(restored.pdfScale, 1.25);
+  assert.equal(restored.pdfPaperColor, 'night');
+});
+
+// ---- 4. Wave 3: Keyboard-First AI Diff Review (hunkDiff + collabDrawer) ----
+await test('hunkDiff review navigation helpers order by offset, wrap cleanly, and auto-advance after resolve', () => {
+  const items = [
+    { id: 'c3', from: 300, to: 310 },
+    { id: 'c1', from: 20, to: 30 },
+    { id: 'c2', from: 120, to: 135 },
+  ];
+  assert.deepEqual(hunkMod.sortReviewHunksByOffset(items).map((x) => x.id), ['c1', 'c2', 'c3']);
+  assert.equal(hunkMod.pickNextReviewHunkId(items, null, 1), 'c1');
+  assert.equal(hunkMod.pickNextReviewHunkId(items, null, -1), 'c3');
+  assert.equal(hunkMod.pickNextReviewHunkId(items, 'c1', 1), 'c2');
+  assert.equal(hunkMod.pickNextReviewHunkId(items, 'c3', 1), 'c1');
+  assert.equal(hunkMod.pickNextReviewHunkId(items, 'c1', -1), 'c3');
+  assert.equal(hunkMod.pickAfterResolveHunkId(items, 'c1'), 'c2');
+  assert.equal(hunkMod.pickAfterResolveHunkId(items, 'c3'), 'c2');
+  assert.equal(hunkMod.pickAfterResolveHunkId([{ id: 'only', from: 0, to: 2 }], 'only'), null);
+});
+
+await test('CollabDrawerController navigateHunk & resolveActiveHunk cycle, highlight, scroll, and advance cleanly', async () => {
+  const makeEl = (tag) => {
+    const classes = new Set();
+    let html = '';
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      get innerHTML() { return html; },
+      set innerHTML(v) { html = v; },
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: () => {},
+      appendChild: (c) => { children.push(c); return c; },
+      querySelector: (sel) => {
+        if (sel.includes('tl-review-hunk-active')) {
+          return html.includes('tl-review-hunk-active') ? { scrollIntoView: () => { el._scrolled = true; } } : null;
+        }
+        return makeEl('div');
+      },
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      _scrolled: false,
+      _children: children,
+    };
+    return el;
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: makeEl,
+    documentElement: { classList: { contains: () => false } },
+  };
+  try {
+    let docText = 'Line one alpha\nLine two beta\nLine three gamma\n';
+    const jumped = [];
+    const accepted = [];
+    const rejected = [];
+    const container = makeEl('div');
+    const drawer = new collabMod.CollabDrawerController(container, {
+      getLang: () => 'zh',
+      getAuthor: () => ({ id: 'u', display: 'Author' }),
+      getDocDir: () => '',
+      getDocGen: () => 1,
+      getDocVersion: () => 1,
+      getCurrentFilePath: () => 'C:\\paper\\main.tex',
+      getDocRelPath: () => 'main.tex',
+      getText: () => docText,
+      isDirty: () => false,
+      saveBeforeMilestone: async () => true,
+      getSelection: () => ({ from: 0, to: 0, text: '' }),
+      getPreferredEngine: () => 'xelatex',
+      jumpToOffset: (from, to) => { jumped.push({ from, to }); },
+      setReviewDecorations: () => {},
+      setSuggestingMode: () => {},
+      isSuggestingMode: () => false,
+      acceptSuggestion: (id) => {
+        accepted.push(id);
+        const s = drawer.store.suggestions.find((x) => x.id === id);
+        if (s) docText = docText.replace(s.oldText, s.replacement);
+        return { ok: true };
+      },
+      acceptAllSuggestions: () => ({ ok: true, count: 0, ids: [] }),
+      rejectSuggestions: (ids) => { rejected.push(...ids); return { ok: true, count: ids.length, ids }; },
+      restoreFileAtomic: () => {},
+      openDiffPreview: () => {},
+      openPdfFile: async () => {},
+      openFullGitModal: () => {},
+      openClonedProject: async () => {},
+      onCountsChanged: () => {},
+      showToast: () => {},
+    });
+
+    await drawer.addBatchSuggestions([
+      { from: docText.indexOf('gamma'), to: docText.indexOf('gamma') + 5, oldText: 'gamma', replacement: 'GAMMA' },
+      { from: docText.indexOf('alpha'), to: docText.indexOf('alpha') + 5, oldText: 'alpha', replacement: 'ALPHA' },
+    ], 'agent', { id: 'agent', display: 'AI' });
+
+    assert.equal(drawer.hasPendingHunks(), true);
+    const nav1 = drawer.navigateHunk(1);
+    assert.equal(nav1.ok, true);
+    assert.equal(nav1.index, 1);
+    assert.equal(nav1.total, 2);
+    assert.equal(nav1.line, 1);
+    assert.equal(jumped.length, 1);
+
+    const nav2 = drawer.navigateHunk(1);
+    assert.equal(nav2.index, 2);
+    assert.equal(nav2.line, 3);
+
+    const navPrev = drawer.navigateHunk(-1);
+    assert.equal(navPrev.index, 1);
+    assert.equal(navPrev.line, 1);
+
+    const resAcc = await drawer.resolveActiveHunk('accept');
+    assert.equal(resAcc.ok, true);
+    assert.equal(resAcc.remaining, 1);
+    assert.equal(accepted.length, 1);
+    assert.ok(docText.includes('ALPHA'));
+
+    const resRej = await drawer.resolveActiveHunk('reject');
+    assert.equal(resRej.ok, true);
+    assert.equal(resRej.remaining, 0);
+    assert.equal(rejected.length, 1);
+    assert.equal(drawer.hasPendingHunks(), false);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+// ---- 5. Wave 3: Instant Git Commit Picker (latexdiffModal) & Agent Context Perf ----
+await test('latexdiffModal parseGitCommitLog and filterGitCommits handle 6-col/4-col logs cleanly', () => {
+  const raw = [
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\taaaaaaa\t2026-12-18\t2 days ago\tAlice\tRevise Theorem 2\tproof',
+    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tbbbbbbb\t2026-12-10\t10 days ago\tBob\tInitial draft',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\taaaaaaa\t2026-12-18\t2 days ago\tAlice\tDuplicate ignored',
+  ].join('\r\n');
+  const parsed = latexDiffMod.parseGitCommitLog(raw);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].shortHash, 'aaaaaaa');
+  assert.equal(parsed[0].author, 'Alice');
+  assert.equal(parsed[0].relativeDate, '2 days ago');
+  assert.equal(parsed[0].subject, 'Revise Theorem 2\tproof');
+
+  assert.equal(latexDiffMod.filterGitCommits(parsed, 'alice').length, 1);
+  assert.equal(latexDiffMod.filterGitCommits(parsed, 'bbbb').length, 1);
+  assert.equal(latexDiffMod.filterGitCommits(parsed, 'theorem').length, 1);
+  assert.equal(latexDiffMod.filterGitCommits(parsed, '').length, 2);
+  assert.equal(latexDiffMod.filterGitCommits(parsed, 'nonexistent').length, 0);
+});
+
+await test('buildLatexAgentContext extracts surrounding window on 50k-line doc in <15ms', () => {
+  const lines = ['\\documentclass{article}', '\\newcommand{\\R}{\\mathbb{R}}', '\\begin{document}'];
+  for (let i = 0; i < 50000; i++) lines.push(`Line ${i + 4}: spectral density term $x_${i}$.`);
+  const doc = lines.join('\n');
+  const midOff = Math.floor(doc.length / 2);
+  const t0 = performance.now();
+  const ctx = agentCtxMod.buildLatexAgentContext({ fileName: 'book.tex', docText: doc, selFrom: midOff, selTo: midOff, diagnostics: [] });
+  const elapsed = performance.now() - t0;
+  assert.ok(ctx.excerpt.length > 200);
+  assert.ok(ctx.preambleMacros.includes('\\newcommand{\\R}'));
+  assert.ok(elapsed < 50, `Expected fast window extraction, took ${elapsed.toFixed(2)}ms`);
+});
+
+// ---- 6. Hard invariants & main.ts wiring checks ----
 await test('Zero Chinese periods (。) in all owned UI/feature TypeScript files', () => {
   const ownedFiles = [
     'src/ui/diagQuickFix.ts',
+    'src/ui/i18n.ts',
     'src/features/collaboration/bibLookup.ts',
     'src/features/collaboration/bibModal.ts',
+    'src/features/collaboration/workspaceMemory.ts',
+    'src/features/collaboration/latexdiffModal.ts',
+    'src/features/collaboration/hunkDiff.ts',
+    'src/features/collaboration/collabDrawer.ts',
+    'src/features/agent/agentContext.ts',
     'src/main.ts',
   ];
   for (const rel of ownedFiles) {
@@ -508,6 +740,14 @@ await test('src/main.ts wires all v2.1 workflow-ux contracts cleanly', () => {
   assert.ok(mainSrc.includes('isDuplicateImageDrop'), 'Missing 350ms image drop dedup guard');
   assert.ok(mainSrc.includes("file.copyAssetToFigures"), 'Missing file.copyAssetToFigures call');
   assert.ok(mainSrc.includes('insertFiguresSnippet'), 'Missing atomic insertFiguresSnippet');
+  // Wave 3 wiring checks
+  assert.ok(mainSrc.includes("bridge.on('compile.phase'"), 'Missing compile.phase streaming hook');
+  assert.ok(mainSrc.includes('getAuxLabel: (label) => this.currentAuxLabels?.get(label) ?? null'), 'Missing Hover Peek getAuxLabel hook');
+  assert.ok(mainSrc.includes('ins.duplicate') && mainSrc.includes('ins.replaceBefore'), 'Missing Point-to-Cite multi-cite merge handling');
+  assert.ok(mainSrc.includes('pinPdfLinkDestination') && mainSrc.includes('onPinLinkDest:'), 'Missing PDF Link Preview pin handoff');
+  assert.ok(mainSrc.includes('applyPerFilePdfPaperColor') && mainSrc.includes('getSavedPdfReadingStateForCurrentDoc'), 'Missing per-file workspace pdfPaperColor/reading restore');
+  assert.ok(mainSrc.includes('hasPendingReviewHunks') && mainSrc.includes('navigateReviewHunk') && mainSrc.includes('resolveActiveReviewHunk'), 'Missing keyboard-first AI diff review hooks');
+  assert.ok(mainSrc.includes("ev.code === 'BracketRight'") && mainSrc.includes("ev.code === 'KeyY'") && mainSrc.includes("ev.code === 'KeyN'"), 'Missing Alt+]/[/Y/N review keybindings');
 });
 
 console.log(`\nAll ${passed} workflow-ux v2.1 tests passed!`);

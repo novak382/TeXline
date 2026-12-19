@@ -315,6 +315,10 @@ const PAIRS = {
   toastImgInserted: ['已保存图片至 {path}', 'Saved image to {path}'],
   toastSaveBeforePaste: ['请先保存当前文件', 'Save this file first'],
   toastMagicUpdated: ['已更新 % !TEX {key} = {val}', 'Updated % !TEX {key} = {val}'],
+  cmdNextReviewHunk: ['审阅：下一处待审修订', 'Review: Next Pending Edit'],
+  cmdPrevReviewHunk: ['审阅：上一处待审修订', 'Review: Previous Pending Edit'],
+  cmdAcceptReviewHunk: ['审阅：接受当前修订', 'Review: Accept Current Edit'],
+  cmdRejectReviewHunk: ['审阅：拒绝当前修订', 'Review: Reject Current Edit'],
 } as const;
 
 export type I18nKey = keyof typeof PAIRS;

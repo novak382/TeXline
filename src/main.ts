@@ -161,11 +161,34 @@ interface CommandItem { id: string; label: string; detail?: string; shortcut?: s
 interface ExternalSyncSnapshot { filePath: string; syncVersion: number; prevText: string; nextText: string; added: number; removed: number; }
 type EnvSpan = { from: number; to: number; env: string; raw: string };
 type CompilePhaseAttr = '' | 'pass1' | 'bib' | 'pass2' | 'success' | 'error';
-type EditorCallbacksV21 = EditorCallbacks & { onGutterDblClick?: (line: number) => void };
+type HoverPeekProviderV21 = EditorCallbacks['hoverPeek'] & {
+  getAuxLabel?: (label: string) => AuxLabelRecord | null | undefined;
+};
+type EditorCallbacksV21 = Omit<EditorCallbacks, 'hoverPeek'> & {
+  hoverPeek: HoverPeekProviderV21;
+  onGutterDblClick?: (line: number) => void;
+};
 interface EditorV21AuxHooks {
   setAuxLabels?: (map: ReadonlyMap<string, AuxLabelRecord> | null) => void;
   setGhostLabelsVisible?: (visible: boolean) => void;
 }
+interface ExtendedCiteInsertion {
+  insertText: string;
+  commandUsed: string;
+  replaceBefore?: number;
+  replaceAfter?: number;
+  duplicate?: boolean;
+  merged?: boolean;
+  displayText?: string;
+  cursorOffset?: number;
+}
+interface PdfLinkPinRequestLike {
+  dest?: { page: number; yPt?: number; destName?: string };
+  labelText?: string;
+}
+const VALID_PDF_PAPER_COLORS = new Set<AppSettings['pdfPaperColor']>(['white', 'warm', 'cool', 'sage', 'night']);
+const isPdfPaperColorValue = (v: unknown): v is AppSettings['pdfPaperColor'] =>
+  typeof v === 'string' && VALID_PDF_PAPER_COLORS.has(v as AppSettings['pdfPaperColor']);
 
 export interface OpenBuffer {
   draftKey: string; recoveredName?: string;
@@ -222,6 +245,7 @@ class TeXEditorApp {
   private activeCompileVersion = -1;
   private compilePhaseTimer: number | null = null;
   private pendingAgentSelectionOverride: { from: number; to: number } | null = null;
+  private currentAuxLabels: Map<string, AuxLabelRecord> | null = null;
   private lastImageDropSig = '';
   private lastImageDropNames = new Set<string>();
   private lastImageDropAt = 0;
@@ -450,6 +474,7 @@ class TeXEditorApp {
         getLang: () => this.lang,
         isEnabled: () => this.settings.editorHoverPeekEnabled !== false,
         getArticleStruct: () => this.articleStruct, getBibEntries: () => this.cachedBibEntries,
+        getAuxLabel: (label) => this.currentAuxLabels?.get(label) ?? null,
         onJumpToLine: async (fp, ln) => { if (fp && fp.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(fp); this.editor.jumpToLine(ln, true); },
         onPinTheorem: (thm) => void this.pinTheoremObject(thm),
         resolveLabelAcrossProject: (label) => this.resolveLabelAcrossProject(label),
@@ -610,28 +635,18 @@ class TeXEditorApp {
         pdfOpen: true, pdfPage: typeof st.pdfPage === 'number' ? st.pdfPage : undefined,
         pdfScrollTop: typeof st.pdfScrollTop === 'number' ? st.pdfScrollTop : undefined,
         pdfFitMode: st.pdfFitMode as AppSettings['pdfFitMode'], pdfScale: typeof st.pdfScale === 'number' ? st.pdfScale : undefined,
+        pdfPaperColor: isPdfPaperColorValue(st.pdfPaperColor) ? st.pdfPaperColor : this.settings.pdfPaperColor,
       });
     });
     bridge.on('compile.log', (ev: { chunk: string }) => {
       this.fullCompileLog += ev.chunk || '';
       if (this.diagDrawerEl.classList.contains('visible') && this.diagTabMode === 'log') this.renderDiagBody();
     });
-    bridge.on('compile.state', (ev: { compiling?: boolean; phase?: string }) => {
-      this.embeddedPdf?.setCompiling(Boolean(ev?.compiling), ev?.phase);
-      if (!ev?.compiling || !this.isCompiling) return;
-      const ph = ev.phase || '';
-      if (ph === 'bibtex') {
-        this.setCompilePhase('bib');
-        this.setStatus((l) => l === 'en' ? 'Bibliography (BibTeX)…' : '正在处理参考文献 (BibTeX)…');
-      } else if (ph === 'biber') {
-        this.setCompilePhase('bib');
-        this.setStatus((l) => l === 'en' ? 'Bibliography (Biber)…' : '正在处理参考文献 (Biber)…');
-      } else if (ph === 'tex1') {
-        this.setCompilePhase('pass1');
-      } else if (ph.startsWith('tex') && ph !== 'tex1') {
-        this.setCompilePhase('pass2');
-        this.setStatus((l) => l === 'en' ? `Resolving references (pass ${ph.slice(3)})…` : `正在同步引用 (第 ${ph.slice(3)} 轮)…`);
-      }
+    bridge.on('compile.state', (ev: { compiling?: boolean; phase?: string; stage?: string; rawPhase?: string; pass?: number; tool?: string }) => {
+      this.handleCompilePhaseEvent(ev);
+    });
+    bridge.on('compile.phase', (ev: { compiling?: boolean; phase?: string; stage?: string; rawPhase?: string; pass?: number; tool?: string }) => {
+      this.handleCompilePhaseEvent(ev);
     });
     bridge.on('compile.done', (ev: CompileDoneEvent) => this.handleCompileDone(ev));
     bridge.on('pdf.externalChanged', (ev: { path?: string }) => {
@@ -653,6 +668,9 @@ class TeXEditorApp {
       if (!payload) return;
       const res = await this.handlePointToCite(payload);
       bridge.invoke('window.pdfCiteResult', res as unknown as Record<string, unknown>).catch(() => {});
+    });
+    bridge.on('editor.pinLinkDest', (req: PdfLinkPinRequestLike) => {
+      if (req) void this.pinPdfLinkDestination(req);
     });
     bridge.on('editor.requestCompile', () => void this.compileCurrentFile());
     bridge.on('editor.requestPublishPdf', (ev?: { localPdfPath?: string }) => {
@@ -686,6 +704,9 @@ class TeXEditorApp {
       const langChanged = next.language && next.language !== this.settings.language;
       const prevLayout = this.settings.windowLayoutMode || 'dual';
       this.settings = { ...this.settings, ...next };
+      if (isPdfPaperColorValue(next.pdfPaperColor) && this.currentFilePath && this.settings.rememberWorkspaceLayout && this.workspaceMemory) {
+        this.workspaceMemory.patch(this.currentFilePath, { pdfPaperColor: next.pdfPaperColor });
+      }
       this.applySettingsToDom(); this.syncEditorSettings();
       if (langChanged) this.applyLanguageUi();
       if (next.windowLayoutMode && next.windowLayoutMode !== prevLayout) {
@@ -1210,6 +1231,28 @@ class TeXEditorApp {
     if (supportsIpadSharing) modKeys['alt+i'] = () => {
       if (!document.querySelector('body > .modal-backdrop.visible')) void this.openIpadRemote(true);
     };
+    // Capture-phase keyboard-first AI diff review (Alt+], Alt+[, Alt+Y, Alt+N),
+    // active strictly when pending review hunks exist (never hijacking typing, IME, or delimiter cycling).
+    window.addEventListener('keydown', (ev) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || this.editor.view.composing) return;
+      if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      if (this.focusMode) return;
+      if (document.querySelector('body > .modal-backdrop.visible') || this.paletteBackdrop.classList.contains('visible')) return;
+      const tgt = ev.target as HTMLElement | null;
+      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT')) return;
+      if (!this.hasPendingReviewHunks()) return;
+      const keyLow = (ev.key || '').toLowerCase();
+      if (ev.code === 'BracketRight' || ev.key === ']') {
+        ev.preventDefault(); ev.stopPropagation(); void this.navigateReviewHunk(1);
+      } else if (ev.code === 'BracketLeft' || ev.key === '[') {
+        ev.preventDefault(); ev.stopPropagation(); void this.navigateReviewHunk(-1);
+      } else if (ev.code === 'KeyY' || keyLow === 'y') {
+        ev.preventDefault(); ev.stopPropagation(); void this.resolveActiveReviewHunk('accept');
+      } else if (ev.code === 'KeyN' || keyLow === 'n') {
+        ev.preventDefault(); ev.stopPropagation(); void this.resolveActiveReviewHunk('reject');
+      }
+    }, true);
+
     window.addEventListener('keydown', (ev) => {
       if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || this.editor.view.composing) return;
       if (ev.key === 'Escape') {
@@ -1823,6 +1866,10 @@ class TeXEditorApp {
       this.updateSidebarVisibility();
     }
     if (target.stateSnap) { this.editor.restoreBufferState(target.stateSnap); target.stateSnap = null; } else this.editor.resetDocument('', false);
+    const savedTabState = !this.verifyMode && this.settings.rememberWorkspaceLayout && this.currentFilePath
+      ? this.workspaceMemory?.get(this.currentFilePath) ?? null
+      : null;
+    if (savedTabState?.pdfPaperColor) this.applyPerFilePdfPaperColor(savedTabState.pdfPaperColor);
     this.setSectionScope(target.scopedHeading); this.applyCombinedDiagnostics();
     if (bridge.isNative) {
       bridge.invoke('file.watch', { path: this.currentFilePath, isSync: this.isDropboxDoc }).catch(() => {});
@@ -2105,6 +2152,7 @@ class TeXEditorApp {
     const wantFold = saved?.preambleFolded !== undefined ? saved.preambleFolded : this.settings.autoFoldPreamble;
     if (wantFold && !isBeamerText(content)) this.editor.setPreambleFolded(true);
     if (saved) {
+      if (saved.pdfPaperColor) this.applyPerFilePdfPaperColor(saved.pdfPaperColor);
       if (saved.editorBounds && !boundsAlreadyApplied && layoutSnap === this.layoutActionSeq) {
         bridge.invoke('window.setBounds', { target: 'editor', ...saved.editorBounds, animate: !this.settings.reduceMotion }).catch(() => {});
       }
@@ -2132,8 +2180,8 @@ class TeXEditorApp {
       await this.openSeparatePdfWindow(false);
       if (gen !== this.docGeneration) return;
       if (saved?.pdfBounds && layoutSnap === this.layoutActionSeq) bridge.invoke('window.setBounds', { target: 'pdf', ...saved.pdfBounds, animate: !this.settings.reduceMotion }).catch(() => {});
-      if (saved && (saved.pdfPage || saved.pdfScrollTop || saved.pdfScale)) {
-        bridge.invoke('window.pdfRestoreState', { pdfPath: this.currentPdfPath, pdfPage: saved.pdfPage, pdfScrollTop: saved.pdfScrollTop, pdfFitMode: saved.pdfFitMode, pdfScale: saved.pdfScale }).catch(() => {});
+      if (saved && (saved.pdfPage || saved.pdfScrollTop || saved.pdfScale || saved.pdfPaperColor)) {
+        bridge.invoke('window.pdfRestoreState', { pdfPath: this.currentPdfPath, pdfPage: saved.pdfPage, pdfScrollTop: saved.pdfScrollTop, pdfFitMode: saved.pdfFitMode, pdfScale: saved.pdfScale, pdfPaperColor: saved.pdfPaperColor }).catch(() => {});
       }
     }
   }
@@ -2440,7 +2488,10 @@ class TeXEditorApp {
     const snapPath = this.currentFilePath, snapBufId = this.activeBufferId, snapGen = this.docGeneration;
     const pos = this.editor.getCurrentLineCol(), scrollTop = Math.round(this.editor.getScrollTop()), preambleFolded = this.editor.isPreambleFolded();
     // Commit editor-local state synchronously before awaiting bounds so rapid tab switches never drop cursor/scroll
-    this.workspaceMemory.patch(snapPath, { editorScrollTop: scrollTop, cursorLine: pos.line, cursorCol: pos.col, preambleFolded });
+    this.workspaceMemory.patch(snapPath, {
+      editorScrollTop: scrollTop, cursorLine: pos.line, cursorCol: pos.col, preambleFolded,
+      pdfPaperColor: this.settings.pdfPaperColor,
+    });
     const [edB, pdfB] = await Promise.all([
       bridge.invoke<WindowBounds & { open?: boolean }>('window.getBounds', { target: 'editor' }).catch(() => null),
       bridge.invoke<WindowBounds & { open?: boolean }>('window.getBounds', { target: 'pdf' }).catch(() => null),
@@ -2718,14 +2769,17 @@ class TeXEditorApp {
     if (this.embeddedPdf) return this.embeddedPdf;
     if (!this.embeddedPdfEnsurePromise) {
       this.embeddedPdfEnsurePromise = import('./ui/embeddedPdfPane').then(({ EmbeddedPdfPaneController }) => {
-        const ctrl = new EmbeddedPdfPaneController(this.embeddedPdfEl, {
+        const embCallbacks = {
           getLang: () => this.lang,
           getSettings: () => this.settings,
-          onPatchSettings: (patch) => {
+          onPatchSettings: (patch: Partial<AppSettings>) => {
             Object.assign(this.settings, patch);
+            if (isPdfPaperColorValue(patch.pdfPaperColor) && this.currentFilePath && this.settings.rememberWorkspaceLayout && this.workspaceMemory) {
+              this.workspaceMemory.patch(this.currentFilePath, { pdfPaperColor: patch.pdfPaperColor });
+            }
             this.saveSettings(patch);
           },
-          onInverseSync: async (file, line) => {
+          onInverseSync: async (file: string, line: number) => {
             if (this.padReading()) await this.setPadMode('source');
             if (file && file.toLowerCase() !== this.currentFilePath.toLowerCase()) {
               const opened = await this.openFileByPath(file);
@@ -2733,10 +2787,11 @@ class TeXEditorApp {
             }
             if (line) this.editor.jumpToLine(line, true);
           },
-          onPointToCite: (payload) => this.handlePointToCite(payload),
+          onPointToCite: (payload: PointToCitePayload) => this.handlePointToCite(payload),
+          onPinLinkDest: (req: PdfLinkPinRequestLike) => void this.pinPdfLinkDestination(req),
           onRequestCompile: () => void this.compileCurrentFile(),
           onRequestPublishPdf: () => void this.publishCurrentPdf(),
-          onRequestPdfSource: async (source) => {
+          onRequestPdfSource: async (source: 'local' | 'sync') => {
             const target = source === 'sync' ? this.syncedPdfPath : this.localBuiltPdfPath;
             if (!target) {
               this.showToast(source === 'sync'
@@ -2752,16 +2807,18 @@ class TeXEditorApp {
           },
           onSwitchToDualWindow: () => void this.setWindowLayoutMode('dual', true),
           onReturnToDocument: () => void this.syncEmbeddedPdfForCurrentDoc(),
-          onOpenSettings: (tab) => void this.openSettings(tab),
-          onReadingStateChanged: (pdfPath, st) => {
+          onOpenSettings: (tab: 'pdf') => void this.openSettings(tab),
+          onReadingStateChanged: (pdfPath: string, st: EmbeddedPdfReadingState) => {
             if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || !this.workspaceMemory) return;
             if (!this.currentPdfPath || pdfPath.toLowerCase() !== this.currentPdfPath.toLowerCase()) return;
             this.workspaceMemory.patch(this.currentFilePath, {
               pdfOpen: true, pdfPage: st.pdfPage, pdfScrollTop: st.pdfScrollTop, pdfFitMode: st.pdfFitMode, pdfScale: st.pdfScale,
+              pdfPaperColor: this.settings.pdfPaperColor,
             });
           },
-          onToast: (m) => this.showToast(m),
-        });
+          onToast: (m: string) => this.showToast(m),
+        };
+        const ctrl = new EmbeddedPdfPaneController(this.embeddedPdfEl, embCallbacks);
         this.embeddedPdf = ctrl;
         return ctrl;
       }).finally(() => { this.embeddedPdfEnsurePromise = null; });
@@ -2801,11 +2858,41 @@ class TeXEditorApp {
     const { before: textBeforeCursor, after: textAfterCursor } = this.editor.getCursorContext(120, 40);
 
     const commitKey = (key: string, kind: NonNullable<PointToCitePayload['pickedKind']>): PointToCiteResult => {
-      const ins = buildCiteInsertion({ key, kind, hasCleveref, textBeforeCursor, textAfterCursor });
-      this.editor.insertCiteAtCursor(ins.insertText);
-      const shown = ins.insertText.trim();
-      this.setStatus((l) => l === 'en' ? `Inserted ${shown}` : `已插入 ${shown}`);
-      return { reqId, status: 'inserted', insertText: shown, key };
+      const ins = buildCiteInsertion({ key, kind, hasCleveref, textBeforeCursor, textAfterCursor }) as ExtendedCiteInsertion;
+      const shown = (ins.displayText || ins.insertText || key).trim();
+      if (ins.duplicate) {
+        this.setStatus((l) => l === 'en' ? `Already cited ${shown}` : `已包含该引用 ${shown}`);
+        return {
+          reqId,
+          status: 'duplicate' as PointToCiteResult['status'],
+          insertText: shown,
+          key,
+          message: en ? 'Already cited' : '已包含该引用',
+        };
+      }
+      const repBefore = Math.max(0, ins.replaceBefore ?? 0);
+      const repAfter = Math.max(0, ins.replaceAfter ?? 0);
+      if (repBefore > 0 || repAfter > 0) {
+        const sel = this.editor.view.state.selection.main;
+        const docLen = this.editor.view.state.doc.length;
+        const from = Math.max(0, sel.from - repBefore);
+        const to = Math.min(docLen, sel.to + repAfter);
+        const curPos = ins.cursorOffset !== undefined ? from + ins.cursorOffset : from + ins.insertText.length;
+        this.editor.replaceRangeAtomic(from, to, ins.insertText, curPos);
+      } else {
+        this.editor.insertCiteAtCursor(ins.insertText);
+      }
+      this.setStatus((l) => l === 'en'
+        ? (ins.merged ? `Merged ${shown}` : `Inserted ${shown}`)
+        : (ins.merged ? `已合并引用 ${shown}` : `已插入 ${shown}`));
+      const outRes: PointToCiteResult & { merged?: boolean } = {
+        reqId,
+        status: 'inserted',
+        insertText: shown,
+        key,
+        ...(ins.merged ? { merged: true } : {}),
+      };
+      return outRes;
     };
 
     if (payload.pickedKey) {
@@ -2867,6 +2954,23 @@ class TeXEditorApp {
     return commitKey(candidates[0].key, candidates[0].kind);
   }
 
+  private applyPerFilePdfPaperColor(paper?: AppSettings['pdfPaperColor']): void {
+    if (!isPdfPaperColorValue(paper) || this.settings.pdfPaperColor === paper) return;
+    this.settings.pdfPaperColor = paper;
+    this.embeddedPdf?.applySettings(this.settings);
+  }
+
+  private getSavedPdfReadingStateForCurrentDoc(): EmbeddedPdfReadingState | null {
+    if (this.verifyMode || !this.settings.rememberWorkspaceLayout || !this.currentFilePath) return null;
+    const saved = this.workspaceMemory?.get(this.currentFilePath);
+    if (!saved) return null;
+    if (saved.pdfPaperColor) this.applyPerFilePdfPaperColor(saved.pdfPaperColor);
+    if (saved.pdfPage || saved.pdfScrollTop || saved.pdfScale) {
+      return { pdfPage: saved.pdfPage, pdfScrollTop: saved.pdfScrollTop, pdfFitMode: saved.pdfFitMode, pdfScale: saved.pdfScale };
+    }
+    return null;
+  }
+
   private async syncEmbeddedPdfForCurrentDoc(): Promise<void> {
     if (!this.isSingleWindowSplitVisible()) return;
     const snapGen = this.docGeneration;
@@ -2877,7 +2981,8 @@ class TeXEditorApp {
     emb.setStale(this.dirtySinceCompile && Boolean(this.currentPdfPath));
     emb.setCompiling(this.isCompiling);
     if (this.currentPdfPath) {
-      await emb.loadPdf(this.currentPdfPath, { syncMeta: this.buildCurrentPdfSyncMeta() });
+      const restore = this.getSavedPdfReadingStateForCurrentDoc();
+      await emb.loadPdf(this.currentPdfPath, { syncMeta: this.buildCurrentPdfSyncMeta(), restore });
     } else {
       emb.setSyncMeta(this.buildCurrentPdfSyncMeta());
       emb.clear();
@@ -3018,7 +3123,8 @@ class TeXEditorApp {
       if (lSeq !== this.layoutSwitchSeq || snapGen !== this.docGeneration || !this.isSingleWindowSplitVisible()) return;
       emb.resumeWatching();
       emb.setStale(this.dirtySinceCompile);
-      await emb.loadPdf(this.currentPdfPath, { syncMeta: this.buildCurrentPdfSyncMeta() });
+      const restore = this.getSavedPdfReadingStateForCurrentDoc();
+      await emb.loadPdf(this.currentPdfPath, { syncMeta: this.buildCurrentPdfSyncMeta(), restore });
       return;
     }
     if (!bridge.isNative) return;
@@ -3029,6 +3135,19 @@ class TeXEditorApp {
       focus,
       syncMeta: this.buildCurrentPdfSyncMeta(),
     });
+    const savedDual = !this.verifyMode && this.settings.rememberWorkspaceLayout && this.currentFilePath
+      ? this.workspaceMemory?.get(this.currentFilePath) ?? null
+      : null;
+    if (savedDual && (savedDual.pdfPage || savedDual.pdfScrollTop || savedDual.pdfScale || savedDual.pdfPaperColor)) {
+      bridge.invoke('window.pdfRestoreState', {
+        pdfPath: this.currentPdfPath,
+        pdfPage: savedDual.pdfPage,
+        pdfScrollTop: savedDual.pdfScrollTop,
+        pdfFitMode: savedDual.pdfFitMode,
+        pdfScale: savedDual.pdfScale,
+        pdfPaperColor: savedDual.pdfPaperColor,
+      }).catch(() => {});
+    }
   }
 
   private renderExternalBanner(): void {
@@ -3315,6 +3434,27 @@ class TeXEditorApp {
   }
 
   // ---- Compile & SyncTeX ----
+  private handleCompilePhaseEvent(ev: { compiling?: boolean; phase?: string; stage?: string; rawPhase?: string; pass?: number; tool?: string }): void {
+    this.embeddedPdf?.setCompiling(Boolean(ev?.compiling), ev?.rawPhase || ev?.phase);
+    if (!ev?.compiling || !this.isCompiling) return;
+    const stage = (ev.stage || ev.phase || '').toLowerCase();
+    const raw = (ev.rawPhase || ev.phase || '').toLowerCase();
+    if (stage === 'bib' || raw === 'bibtex' || raw === 'biber') {
+      this.setCompilePhase('bib');
+      const toolLabel = (raw === 'biber' || (ev.tool || '').toLowerCase() === 'biber') ? 'Biber' : 'BibTeX';
+      this.setStatus((l) => l === 'en' ? `Bibliography (${toolLabel})…` : `正在处理参考文献 (${toolLabel})…`);
+    } else if (stage === 'pass1' || raw === 'tex1') {
+      this.setCompilePhase('pass1');
+    } else if (stage === 'sync' || raw === 'sync') {
+      this.setCompilePhase('pass2');
+      this.setStatus((l) => l === 'en' ? 'Syncing PDF & SyncTeX…' : '正在同步 PDF 与 SyncTeX…');
+    } else if (stage === 'pass2' || (raw.startsWith('tex') && raw !== 'tex1')) {
+      this.setCompilePhase('pass2');
+      const passNum = typeof ev.pass === 'number' && ev.pass > 1 ? String(ev.pass) : (raw.startsWith('tex') && raw.length > 3 ? raw.slice(3) : '2');
+      this.setStatus((l) => l === 'en' ? `Resolving references (pass ${passNum})…` : `正在同步引用 (第 ${passNum} 轮)…`);
+    }
+  }
+
   private setCompilePhase(phase: CompilePhaseAttr, clearAfterMs?: number): void {
     if (this.compilePhaseTimer !== null) {
       window.clearTimeout(this.compilePhaseTimer);
@@ -3332,6 +3472,7 @@ class TeXEditorApp {
   }
 
   private applyAuxLabelsToEditor(labels: ReadonlyMap<string, AuxLabelRecord> | null): void {
+    this.currentAuxLabels = labels ? new Map(labels) : null;
     (this.editor as (LatexEditorController & EditorV21AuxHooks) | undefined)?.setAuxLabels?.(labels);
   }
 
@@ -3934,6 +4075,12 @@ class TeXEditorApp {
       c('tpl', tr(l, 'menuFromTemplate'), 'template 模板', () => void this.openTemplates()),
       c('collab', l === 'en' ? 'Review & Collaboration' : '审阅与协作', 'review comment track changes 协作 审阅', () => void this.openCollabDrawer('comments'), 'Ctrl+Shift+R'),
       c('comment-add', l === 'en' ? 'Add Comment' : '添加批注', 'comment note 批注', () => void this.openCollabDrawer('comments', true), 'Ctrl+Alt+M'),
+      ...(this.hasPendingReviewHunks() ? [
+        c('review-next', tr(l, 'cmdNextReviewHunk'), 'review hunk next diff 下一处 修订', () => void this.navigateReviewHunk(1), 'Alt+]'),
+        c('review-prev', tr(l, 'cmdPrevReviewHunk'), 'review hunk prev diff 上一处 修订', () => void this.navigateReviewHunk(-1), 'Alt+['),
+        c('review-accept', tr(l, 'cmdAcceptReviewHunk'), 'review hunk accept diff 接受 修订', () => void this.resolveActiveReviewHunk('accept'), 'Alt+Y'),
+        c('review-reject', tr(l, 'cmdRejectReviewHunk'), 'review hunk reject diff 拒绝 修订', () => void this.resolveActiveReviewHunk('reject'), 'Alt+N'),
+      ] : []),
       ...(!IS_IPADOS ? [c('agent', l === 'en' ? 'AI Assistant' : 'AI 助手', 'ai agent codex claude gemini openai 助手', () => void this.openAgentDrawer('assist'), 'Ctrl+Shift+A'),
       c('agent-login', l === 'en' ? 'AI Models & Sign In' : 'AI 模型与登录', 'login auth api key 登录 模型', () => void this.openAgentDrawer('accounts')),
       c('git', tr(l, 'menuGit'), 'git commit branch merge 版本', () => void this.openGitModal())] : []),
@@ -4761,6 +4908,68 @@ class TeXEditorApp {
 
   public async pinTheoremObject(obj: ArticleTheoremObj): Promise<void> {
     (await this.ensurePinnedRef()).pin(obj, this.currentPdfPath, !this.dirtySinceCompile && Boolean(this.currentPdfPath));
+  }
+
+  public async pinPdfLinkDestination(req: PdfLinkPinRequestLike): Promise<boolean> {
+    if (!this.articleStruct) await this.refreshArticleAndSymbols();
+    const destName = req.dest?.destName || '';
+    if (destName && this.currentAuxLabels?.size) {
+      const hits = resolveLabelsByDestName(destName, this.currentAuxLabels);
+      for (const h of hits) {
+        const thm = this.articleStruct?.theorems.find((t) => t.label === h.key);
+        if (thm) { await this.pinTheoremObject(thm); return true; }
+        const resolved = await this.resolveLabelAcrossProject(h.key);
+        if (resolved) {
+          const { findTheoremAtLine } = await import('./features/article/articleManager');
+          const near = findTheoremAtLine(this.articleStruct, resolved.filePath, resolved.line);
+          if (near) { await this.pinTheoremObject(near); return true; }
+          await this.pinTheoremObject({
+            id: `pin:${h.key}`,
+            env: h.kind,
+            displayKind: req.labelText || h.displayLabel || h.kind,
+            title: resolved.title || h.key,
+            label: h.key,
+            filePath: resolved.filePath,
+            startLine: resolved.line,
+            endLine: resolved.line + 4,
+            sectionTitle: this.activeHeading?.title || '',
+            sourceExcerpt: resolved.mathTex || resolved.rawSnippet || `\\label{${h.key}}`,
+          });
+          return true;
+        }
+      }
+    }
+    if (bridge.isNative && this.currentPdfPath && req.dest?.page) {
+      const sync = await bridge.invoke<{ ok: boolean; file?: string; line?: number }>('synctex.inverse', {
+        pdfPath: this.localBuiltPdfPath || this.currentPdfPath,
+        page: req.dest.page,
+        x: 72,
+        y: req.dest.yPt ?? 72,
+        fallbackDocDir: this.getDocDir(),
+      }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number }));
+      if (sync?.ok && sync.line) {
+        const { findTheoremAtLine } = await import('./features/article/articleManager');
+        const near = findTheoremAtLine(this.articleStruct, sync.file || this.currentFilePath, sync.line);
+        if (near) { await this.pinTheoremObject(near); return true; }
+      }
+    }
+    return false;
+  }
+
+  public hasPendingReviewHunks(): boolean {
+    return this.lastReviewCounts.changes > 0 || Boolean(this.collabDrawer?.hasPendingHunks());
+  }
+
+  public async navigateReviewHunk(dir: 1 | -1): Promise<boolean> {
+    if (!this.hasPendingReviewHunks()) return false;
+    const drawer = await this.ensureCollabDrawer();
+    return drawer.navigateHunk(dir).ok;
+  }
+
+  public async resolveActiveReviewHunk(decision: 'accept' | 'reject'): Promise<boolean> {
+    if (!this.hasPendingReviewHunks()) return false;
+    const drawer = await this.ensureCollabDrawer();
+    return (await drawer.resolveActiveHunk(decision)).ok;
   }
   public async pinAtCursor(): Promise<void> {
     if (!this.articleStruct) await this.refreshArticleAndSymbols();

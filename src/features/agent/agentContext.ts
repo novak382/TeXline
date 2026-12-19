@@ -5,6 +5,35 @@ export interface LatexAgentContext {
   excerpt: string; preambleMacros: string; diagnosticsSummary: string; charCount: number; diagCount: number;
 }
 
+function findLineWindowOffsets(docText: string, cursorPos: number, radiusLines = 22): { from: number; to: number; startLine: number; endLine: number } {
+  const n = docText.length;
+  const pos = Math.max(0, Math.min(n, cursorPos));
+  // Walk backwards at most radiusLines newlines from pos (O(window) instead of O(doc) split)
+  let lineStart = docText.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+  let from = lineStart;
+  let backLines = 0;
+  while (backLines < radiusLines && from > 0) {
+    const prevNl = docText.lastIndexOf('\n', from - 2);
+    from = prevNl < 0 ? 0 : prevNl + 1;
+    backLines++;
+  }
+  // Walk forwards at most radiusLines newlines from pos
+  let to = docText.indexOf('\n', pos);
+  if (to < 0) to = n;
+  let fwdLines = 0;
+  while (fwdLines < radiusLines && to < n) {
+    const nextNl = docText.indexOf('\n', to + 1);
+    to = nextNl < 0 ? n : nextNl;
+    fwdLines++;
+  }
+  // Compute 1-based startLine / endLine cleanly without allocating a full lines array
+  let startLine = 1;
+  for (let i = docText.indexOf('\n'); i >= 0 && i < from; i = docText.indexOf('\n', i + 1)) startLine++;
+  let endLine = startLine;
+  for (let i = docText.indexOf('\n', from); i >= 0 && i < to; i = docText.indexOf('\n', i + 1)) endLine++;
+  return { from, to, startLine, endLine };
+}
+
 export function buildLatexAgentContext(opts: { fileName: string; docText: string; selFrom: number; selTo: number; diagnostics: Diagnostic[] }): LatexAgentContext {
   const { fileName, docText, selFrom, selTo, diagnostics } = opts;
   let scopeFrom = selFrom, scopeTo = selTo, scopeLabelZh = '', scopeLabelEn = '';
@@ -12,19 +41,23 @@ export function buildLatexAgentContext(opts: { fileName: string; docText: string
     const lines = docText.slice(selFrom, selTo).split('\n').length;
     scopeLabelZh = `选区 ${lines} 行`; scopeLabelEn = `Selection (${lines} lines)`;
   } else {
+    const winStart = Math.max(0, selFrom - 16000);
+    const winEnd = Math.min(docText.length, selFrom + 16000);
+    const localSlice = docText.slice(winStart, winEnd);
+    const relCursor = selFrom - winStart;
     const re = /\\begin\{(theorem|lemma|proposition|corollary|proof|definition|remark|align\*?|equation\*?|gather\*?|table\*?|figure\*?|frame)\}[\s\S]*?\\end\{\1\}/g;
     let best: { from: number; to: number; env: string } | null = null, m: RegExpExecArray | null;
-    while ((m = re.exec(docText)) !== null) if (selFrom >= m.index && selFrom <= m.index + m[0].length && (!best || m[0].length < best.to - best.from)) best = { from: m.index, to: m.index + m[0].length, env: m[1] };
+    while ((m = re.exec(localSlice)) !== null) {
+      if (relCursor >= m.index && relCursor <= m.index + m[0].length && (!best || m[0].length < best.to - best.from)) {
+        best = { from: winStart + m.index, to: winStart + m.index + m[0].length, env: m[1] };
+      }
+    }
     if (best) {
       scopeFrom = best.from; scopeTo = best.to; scopeLabelZh = `当前 ${best.env} 环境`; scopeLabelEn = `Current ${best.env} block`;
     } else {
-      const all = docText.split('\n'); let acc = 0, cur = 0;
-      for (let i = 0; i < all.length; i++) { if (acc + all[i].length + 1 > selFrom) { cur = i; break; } acc += all[i].length + 1; }
-      const sLn = Math.max(0, cur - 22), eLn = Math.min(all.length - 1, cur + 22);
-      let fromOff = 0; for (let i = 0; i < sLn; i++) fromOff += all[i].length + 1;
-      let toOff = fromOff; for (let i = sLn; i <= eLn; i++) toOff += all[i].length + (i < all.length - 1 ? 1 : 0);
-      scopeFrom = fromOff; scopeTo = Math.min(docText.length, toOff);
-      scopeLabelZh = `第 ${sLn + 1}–${eLn + 1} 行上下文`; scopeLabelEn = `Lines ${sLn + 1}–${eLn + 1}`;
+      const win = findLineWindowOffsets(docText, selFrom, 22);
+      scopeFrom = win.from; scopeTo = win.to;
+      scopeLabelZh = `第 ${win.startLine}–${win.endLine} 行上下文`; scopeLabelEn = `Lines ${win.startLine}–${win.endLine}`;
     }
   }
   if (scopeTo - scopeFrom > 14000) scopeTo = scopeFrom + 14000;
