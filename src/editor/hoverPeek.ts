@@ -3,7 +3,7 @@ import { Extension } from '@codemirror/state';
 import { getDynamicKatexMacrosVersion, loadKatex, renderKatexToStringSync } from './mathPreview';
 import {
   GhostLabelEntry, NormalizedGhostLabel, formatGhostLabelText,
-  ghostLabelStateField, normalizeAuxLabelMap,
+  ghostLabelStateField, normalizeAuxLabelMap, stripLatexCommentsAndVerb,
 } from './ghostLabels';
 import type { ArticleStructure, ArticleTheoremObj } from '../features/article/articleManager';
 import { tr, Lang } from '../ui/i18n';
@@ -179,16 +179,15 @@ export function resolveLabelInText(docText: string, label: string, filePath = ''
   while (searchFrom < docText.length) {
     const idx = docText.indexOf(needle, searchFrom);
     if (idx < 0) break;
-    const lineStart = docText.lastIndexOf('\n', idx) + 1;
-    const prefix = docText.slice(lineStart, idx);
-    let commented = false;
-    for (let i = 0; i < prefix.length; i++) {
-      if (prefix[i] === '%') {
-        let bs = 0; for (let j = i - 1; j >= 0 && prefix[j] === '\\'; j--) bs++;
-        if ((bs & 1) === 0) { commented = true; break; }
-      }
+    const lineStart = docText.lastIndexOf('\n', idx - 1) + 1;
+    const lineEndRaw = docText.indexOf('\n', idx);
+    const lineEnd = lineEndRaw < 0 ? docText.length : lineEndRaw;
+    const strippedLine = stripLatexCommentsAndVerb(docText.slice(lineStart, lineEnd));
+    const relIdx = idx - lineStart;
+    if (relIdx + needle.length <= strippedLine.length && strippedLine.slice(relIdx, relIdx + needle.length) === needle) {
+      pos = idx;
+      break;
     }
-    if (!commented) { pos = idx; break; }
     searchFrom = idx + needle.length;
   }
   if (pos < 0) return null;

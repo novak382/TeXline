@@ -34,7 +34,9 @@ import {
   stripLatexCommentsAndVerb,
 } from './ghostLabels';
 import { envRenameSyncExtension } from './envRenameSync';
-import { applySmartUrlPaste, smartMathShiftEnter, smartTabJumpOut } from './mathCraft';
+import {
+  applySmartMathSurround, applySmartUrlPaste, smartMathShiftEnter, smartTabJumpOut,
+} from './mathCraft';
 import type { Diagnostic } from '../bridge/nativeBridge';
 import type { Lang } from '../ui/i18n';
 
@@ -637,10 +639,13 @@ export class LatexEditorController {
       indentWithTab,
     ]);
 
-    const wrapInputHandler = EditorView.inputHandler.of((view, _from, _to, text) =>
-      this.autoWrapEnabled && !view.composing && text.length === 1 && text in WRAP_PAIRS && !view.state.selection.main.empty
-        ? wrapSelectionWithBracket(view, text) : false
-    );
+    const wrapInputHandler = EditorView.inputHandler.of((view, _from, _to, text) => {
+      if (!this.autoWrapEnabled || view.composing || this.isSuggestingMode() || text.length !== 1 || view.state.selection.main.empty) {
+        return false;
+      }
+      if (text === '$') return applySmartMathSurround(view, { isDisabled: () => this.isSuggestingMode() });
+      return text in WRAP_PAIRS ? wrapSelectionWithBracket(view, text) : false;
+    });
 
     const domHandlers = EditorView.domEventHandlers({
       keydown: (ev, view) => {
@@ -659,10 +664,19 @@ export class LatexEditorController {
           }
         }
         if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1) this.callbacks.onUserKeystroke();
-        if (this.autoWrapEnabled && !ev.isComposing && !view.composing && !ev.ctrlKey && !ev.metaKey && !ev.altKey
-            && ev.key in WRAP_PAIRS && !view.state.selection.main.empty) {
-          ev.preventDefault();
-          return wrapSelectionWithBracket(view, ev.key);
+        if (this.autoWrapEnabled && !ev.isComposing && !view.composing && !this.isSuggestingMode()
+            && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !view.state.selection.main.empty) {
+          if (ev.key === '$') {
+            if (applySmartMathSurround(view, { isDisabled: () => this.isSuggestingMode() })) {
+              ev.preventDefault();
+              return true;
+            }
+            return false;
+          }
+          if (ev.key in WRAP_PAIRS) {
+            ev.preventDefault();
+            return wrapSelectionWithBracket(view, ev.key);
+          }
         }
         return false;
       },

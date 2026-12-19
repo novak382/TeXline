@@ -3,7 +3,7 @@ import { tags as t } from '@lezer/highlight';
 
 interface LatexState { inMath: number; envArg: 0 | 1 | 2; pendingEnvDir: 0 | 1 | -1; mathEnvStack: string[]; }
 
-const PREAMBLE_CMDS = new Set('documentclass usepackage RequirePackage title author date maketitle newcommand renewcommand DeclareMathOperator newtheorem theoremstyle setlength linespread numberwithin setlist pgfplotsset hypersetup'.split(' '));
+const PREAMBLE_CMDS = new Set('documentclass usepackage RequirePackage title author date maketitle newcommand renewcommand providecommand DeclareMathOperator newtheorem theoremstyle setlength linespread numberwithin setlist pgfplotsset hypersetup'.split(' '));
 const SECTION_CMDS = new Set('part chapter section subsection subsubsection paragraph subparagraph'.split(' '));
 const REF_CMDS = new Set('cite citet citep citeauthor citeyear citealp citealt ref eqref pageref autoref cref Cref label bibliography bibliographystyle input include subfile'.split(' '));
 const MATH_ENVS = new Set('equation equation* align align* gather gather* multline multline* alignat alignat* flalign flalign* aligned alignedat split eqnarray eqnarray* matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix smallmatrix cases dcases rcases math displaymath'.split(' '));
@@ -24,7 +24,7 @@ export const latexStreamLanguage = StreamLanguage.define<LatexState>({
       if (m) {
         const env = typeof m === 'object' ? m[0] : stream.current();
         if (MATH_ENVS.has(env)) {
-          if (dir === 1) state.mathEnvStack.push(env);
+          if (dir === 1 && state.mathEnvStack.length < 32) state.mathEnvStack.push(env);
           else if (dir === -1) { const idx = state.mathEnvStack.lastIndexOf(env); if (idx >= 0) state.mathEnvStack.splice(idx); }
         }
         return 'typeName';
