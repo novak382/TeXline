@@ -283,10 +283,13 @@ class TeXEditorApp {
   private beamerRefreshTimer: number | null = null;
   private pauseCompileTimer: number | null = null;
   private workspaceSaveTimer: number | null = null;
+  private focusNameObserver: ResizeObserver | null = null;
   private externalReadCache = new Map<string, { mtimeMs: number; size: number; content: string }>();
   private analysisEpoch = 0;
+  private inFlightAnalysis: { key: string; doc: Text; epoch: number; promise: Promise<void> } | null = null;
+  private clearArticleParseCacheFn: (() => void) | null = null;
   private lastAnalysis?: {
-    root: string; paths: string[]; generation: number; doc: Text; lang: Lang;
+    root: string; paths: string[]; pathKeys: string[]; generation: number; doc: Text; lang: Lang;
     bibPaths: string[]; complete: boolean; completionMode: AppSettings['completionMode'];
   };
   private bibEntriesCache = new Map<string, { mtimeMs: number; size: number; entries: BibPeekEntry[] }>();
@@ -965,7 +968,11 @@ class TeXEditorApp {
     this.paletteBackdrop = $('palette-backdrop'); this.paletteInput = $('palette-input');
     this.paletteListWrap = $('palette-list-wrap'); this.paletteList = $('palette-list');
 
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => fitFocusName(this.focusFileSlotEl)).observe(this.focusFileSlotEl);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.focusNameObserver?.disconnect();
+      this.focusNameObserver = new ResizeObserver(() => fitFocusName(this.focusFileSlotEl));
+      this.focusNameObserver.observe(this.focusFileSlotEl);
+    }
     document.fonts?.ready?.then(() => fitFocusName(this.focusFileSlotEl)).catch(() => {});
     this.paletteList.addEventListener('scroll', () => this.syncPaletteScrollFade());
   }
@@ -1215,7 +1222,8 @@ class TeXEditorApp {
     });
     window.addEventListener('focus', () => void this.handleExternalChange());
     window.addEventListener('resize', () => this.scheduleWorkspaceSnapshot());
-    window.addEventListener('beforeunload', () => void this.captureWorkspaceStateNow(true));
+    window.addEventListener('beforeunload', () => { this.disposeAppObservers(); void this.captureWorkspaceStateNow(true); });
+    window.addEventListener('pagehide', () => this.disposeAppObservers());
     window.addEventListener('blur', () => void this.recovery?.flush());
     document.addEventListener('visibilitychange', () => { if (document.hidden) void this.recovery?.flush(); });
 
@@ -1860,6 +1868,7 @@ class TeXEditorApp {
       dirtyExtState: target.dirtyExtState || null,
       conflictCopies: [], activeConflictBanner: null, externalBannerMode: 'dirty-ext', lastCompileResult: null,
     });
+    this.cancelScheduledArticleAnalysis();
     this.renderExternalBanner();
     this.statusDiffBtn.style.display = this.lastExternalSyncSnapshot ? 'inline-flex' : 'none';
     this.pdfBtn.classList.toggle('is-stale', this.dirtySinceCompile && Boolean(this.currentPdfPath));
@@ -1913,6 +1922,7 @@ class TeXEditorApp {
   public async switchToBuffer(bufferId: string): Promise<void> {
     if (bufferId === this.activeBufferId) { this.hideWelcome(); this.editor.focus(); return; }
     const target = this.openBuffers.find((b) => b.id === bufferId); if (!target) return;
+    this.cancelScheduledArticleAnalysis();
     this.beamerCtrl?.commitNotesDraftIfNeeded();
     void this.recovery?.flush();
     if (this.currentFilePath) void this.captureWorkspaceStateNow(false);
@@ -2212,6 +2222,7 @@ class TeXEditorApp {
     }
     const reloadDoc = this.editor.view.state.doc;
     const gen = ++this.docGeneration;
+    this.cancelScheduledArticleAnalysis();
     try {
       if (this.currentFilePath && this.currentFilePath.toLowerCase() !== filePath.toLowerCase()) { await this.captureWorkspaceStateNow(true); if (gen !== this.docGeneration) return false; }
       const res = await bridge.invoke<PreloadedDoc>('file.read', { path: filePath });
@@ -4478,134 +4489,196 @@ class TeXEditorApp {
   }
 
   // ---- Lazy Advanced Features ----
+  private disposeAppObservers(): void {
+    this.focusNameObserver?.disconnect();
+    this.focusNameObserver = null;
+  }
+
+  private cancelScheduledArticleAnalysis(): void {
+    if (this.structTimer !== null) {
+      window.clearTimeout(this.structTimer);
+      this.structTimer = null;
+    }
+  }
+
   private scheduleArticleAnalysis(): void {
-    if (this.structTimer) window.clearTimeout(this.structTimer);
+    this.cancelScheduledArticleAnalysis();
     const lines = this.editor ? this.editor.getLineCount() : 0;
     const delay = lines > 20000 ? 1200 : lines > 5000 ? 600 : 260;
     this.structTimer = window.setTimeout(() => { this.structTimer = null; void this.refreshArticleAndSymbols(); }, delay);
   }
 
   public clearExternalCaches(): void {
+    this.cancelScheduledArticleAnalysis();
     this.analysisEpoch++;
+    this.inFlightAnalysis = null;
     this.lastAnalysis = undefined;
     this.externalReadCache.clear();
     this.bibEntriesCache.clear();
     this.lastBibTexts = [];
+    this.clearArticleParseCacheFn?.();
   }
 
   public async refreshArticleAndSymbols(): Promise<void> {
-    const epoch = ++this.analysisEpoch;
+    this.cancelScheduledArticleAnalysis();
     const snapBufId = this.activeBufferId, snapGen = this.docGeneration, snapVer = this.editor.getDocVersion();
     const snapPath = this.currentFilePath, doc = this.editor.view.state.doc, lang = this.lang;
     const bibFiles = this.projectEntries.filter((e) => e.fullPath.toLowerCase().endsWith('.bib'));
     const bibPaths = bibFiles.map(e => e.fullPath);
+    const inFlightKey = `${snapBufId}\0${snapGen}\0${snapVer}\0${snapPath}\0${lang}\0${this.settings.completionMode}\0${bibPaths.join('\0')}`;
+    if (this.inFlightAnalysis && this.inFlightAnalysis.key === inFlightKey && this.inFlightAnalysis.doc === doc && this.inFlightAnalysis.epoch === this.analysisEpoch) {
+      return this.inFlightAnalysis.promise;
+    }
+    const epoch = ++this.analysisEpoch;
     const isStale = () => epoch !== this.analysisEpoch || this.activeBufferId !== snapBufId || this.docGeneration !== snapGen || this.editor.getDocVersion() !== snapVer || lang !== this.lang;
-    const [{ analyzeArticleStructure }, { extractProjectMacros }] = await Promise.all([import('./features/article/articleManager'), import('./editor/macroExtractor')]);
-    if (isStale()) return;
-    const inFlightRead = new Map<string, Promise<string | null>>();
-    type FileStat = { exists: boolean; mtimeMs?: number; size?: number };
-    const warmStats = new Map<string, FileStat>();
-    const prior = this.lastAnalysis;
-    const paths = prior?.root === snapPath ? prior.paths : [];
-    if (bridge.isNative && paths.length > 1) {
-      const stats = await bridge.invoke<FileStat[]>('file.statMany', { paths }).catch(() => []);
-      if (isStale()) return;
-      stats.forEach((st, i) => warmStats.set(paths[i], st));
-      // Reuse the parsed tree only if every dependency was checked on this
-      // pass, including the project's bibliography. No timed freshness window.
-      if (prior?.complete && this.lastAnalysis === prior && prior.doc === doc && prior.generation === snapGen &&
-          prior.lang === lang && prior.completionMode === this.settings.completionMode &&
-          prior.bibPaths.length === bibPaths.length && bibPaths.every((p, i) => p === prior.bibPaths[i]) &&
-          paths.every(p => {
-            const stat = warmStats.get(p), cached = this.externalReadCache.get(p);
-            return stat?.exists && cached && stat.mtimeMs === cached.mtimeMs && stat.size === cached.size;
-          })) {
-        this.renderSidebar();
+    const run = (async () => {
+      type FileStat = { exists: boolean; mtimeMs?: number; size?: number };
+      const warmStats = new Map<string, FileStat>();
+      const prior = this.lastAnalysis;
+      const samePriorMeta = Boolean(
+        prior?.complete && this.lastAnalysis === prior && prior.root === snapPath && prior.doc === doc &&
+        prior.generation === snapGen && prior.lang === lang && prior.completionMode === this.settings.completionMode &&
+        prior.bibPaths.length === bibPaths.length && bibPaths.every((p, i) => p === prior.bibPaths[i]),
+      );
+      const paths = prior?.root === snapPath ? prior.paths : [];
+      const pathKeys = prior?.root === snapPath ? prior.pathKeys : [];
+      if (samePriorMeta && paths.length === 0) {
+        if (this.sidebarDirty) this.renderSidebar();
         return;
       }
-    }
-    // An interrupted rescan may update only a subset of the cached files.
-    if (prior) prior.complete = false;
-    const text = doc.toString();
-    const readCached = (p: string): Promise<string | null> => {
-      if (isStale()) return Promise.resolve(null);
-      const k = p.toLowerCase();
-      const pending = inFlightRead.get(k);
-      if (pending) return pending;
-      const prev = this.externalReadCache.get(k);
-      const job = (async () => {
-        if (!bridge.isNative) return null;
-        const st = warmStats.get(k) ?? await bridge.invoke<FileStat>('file.stat', { path: p }).catch(() => null);
-        if (isStale()) return null;
-        if (!st?.exists) { this.externalReadCache.delete(k); this.bibEntriesCache.delete(k); return null; }
-        const mtimeMs = st.mtimeMs || 0, size = st.size || 0;
-        if (prev && prev.mtimeMs === mtimeMs && prev.size === size) {
-          this.externalReadCache.delete(k);
-          this.externalReadCache.set(k, prev);
-          return prev.content;
+      if (bridge.isNative && paths.length >= 1) {
+        const stats = await bridge.invoke<FileStat[]>('file.statMany', { paths }).catch(() => []);
+        if (isStale()) return;
+        stats.forEach((st, i) => {
+          const k = pathKeys[i];
+          if (k) warmStats.set(k, st);
+        });
+        // Reuse the parsed tree only if every dependency was checked on this
+        // pass, including the project's bibliography. No timed freshness window.
+        if (samePriorMeta && this.lastAnalysis === prior &&
+            pathKeys.every((k) => {
+              const stat = warmStats.get(k), cached = this.externalReadCache.get(k);
+              return stat?.exists && cached && stat.mtimeMs === cached.mtimeMs && stat.size === cached.size;
+            })) {
+          if (this.sidebarDirty) this.renderSidebar();
+          return;
         }
-        const c = (await bridge.invoke<{ content: string }>('file.read', { path: p }).catch(() => null))?.content ?? null;
-        if (isStale()) return null;
-        this.externalReadCache.delete(k);
-        this.bibEntriesCache.delete(k);
-        if (c === null || c.length > 16_000_000) return c;
-        let units = c.length;
-        for (const item of this.externalReadCache.values()) units += item.content.length;
-        for (const [old, item] of this.externalReadCache) {
-          if (this.externalReadCache.size < 96 && units <= 16_000_000) break;
-          units -= item.content.length;
-          this.externalReadCache.delete(old);
-          this.bibEntriesCache.delete(old);
-        }
-        this.externalReadCache.set(k, { mtimeMs, size, content: c });
-        return c;
-      })();
-      inFlightRead.set(k, job);
-      return job;
-    };
-    const nextStruct = await analyzeArticleStructure(snapPath, text, readCached);
-    if (isStale()) return;
-    const bibTexts: string[] = [];
-    const parsedBibAll: BibPeekEntry[] = [];
-    const bibContents = await Promise.all(bibFiles.map((e) => readCached(e.fullPath)));
-    if (isStale()) return;
-    for (let i = 0; i < bibFiles.length; i++) {
-      const c = bibContents[i];
-      if (!c) continue;
-      bibTexts.push(c);
-      const k = bibFiles[i].fullPath.toLowerCase();
-      const meta = this.externalReadCache.get(k);
-      const cachedParsed = meta ? this.bibEntriesCache.get(k) : undefined;
-      if (cachedParsed && meta && cachedParsed.mtimeMs === meta.mtimeMs && cachedParsed.size === meta.size) {
-        for (const it of cachedParsed.entries) parsedBibAll.push(it);
-      } else {
-        const parsed = parseBibPeekEntries([c]);
-        if (meta) this.bibEntriesCache.set(k, { mtimeMs: meta.mtimeMs, size: meta.size, entries: parsed });
-        for (const it of parsed) parsedBibAll.push(it);
       }
+      const [articleMod, { extractProjectMacros }] = await Promise.all([import('./features/article/articleManager'), import('./editor/macroExtractor')]);
+      this.clearArticleParseCacheFn = articleMod.clearArticleParseCache;
+      if (isStale()) return;
+      // An interrupted rescan may update only a subset of the cached files.
+      if (prior) prior.complete = false;
+      const inFlightRead = new Map<string, Promise<string | null>>();
+      const inFlightPaths = new Map<string, string>();
+      const text = doc.toString();
+      const readCached = (p: string): Promise<string | null> => {
+        if (isStale()) return Promise.resolve(null);
+        const k = p.toLowerCase();
+        const pending = inFlightRead.get(k);
+        if (pending) return pending;
+        inFlightPaths.set(k, p);
+        const prev = this.externalReadCache.get(k);
+        const job = (async () => {
+          if (!bridge.isNative) return null;
+          let st = warmStats.get(k) ?? null;
+          let c: string | null = null;
+          if (st || prev) {
+            if (!st) st = await bridge.invoke<FileStat>('file.stat', { path: p }).catch(() => null);
+            if (isStale()) return null;
+            if (!st?.exists) { this.externalReadCache.delete(k); this.bibEntriesCache.delete(k); return null; }
+            const mtimeMs = st.mtimeMs || 0, size = st.size || 0;
+            if (prev && prev.mtimeMs === mtimeMs && prev.size === size) {
+              this.externalReadCache.delete(k);
+              this.externalReadCache.set(k, prev);
+              return prev.content;
+            }
+            const rd = await bridge.invoke<{ content: string; stat?: FileStat }>('file.read', { path: p }).catch(() => null);
+            if (isStale()) return null;
+            c = rd?.content ?? null;
+            if (rd?.stat?.exists) st = rd.stat;
+          } else {
+            // Cold cache miss: file.read returns both content and stat in a single native IPC call.
+            const rd = await bridge.invoke<{ content: string; stat?: FileStat }>('file.read', { path: p }).catch(() => null);
+            if (isStale()) return null;
+            if (!rd || typeof rd.content !== 'string') { this.externalReadCache.delete(k); this.bibEntriesCache.delete(k); return null; }
+            c = rd.content;
+            st = rd.stat?.exists ? rd.stat : await bridge.invoke<FileStat>('file.stat', { path: p }).catch(() => null);
+            if (isStale()) return null;
+            if (!st?.exists) { this.externalReadCache.delete(k); this.bibEntriesCache.delete(k); return c; }
+          }
+          const mtimeMs = st.mtimeMs || 0, size = st.size || 0;
+          this.externalReadCache.delete(k);
+          this.bibEntriesCache.delete(k);
+          if (c === null || c.length > 16_000_000) return c;
+          let units = c.length;
+          for (const item of this.externalReadCache.values()) units += item.content.length;
+          for (const [old, item] of this.externalReadCache) {
+            if (this.externalReadCache.size < 96 && units <= 16_000_000) break;
+            units -= item.content.length;
+            this.externalReadCache.delete(old);
+            this.bibEntriesCache.delete(old);
+          }
+          this.externalReadCache.set(k, { mtimeMs, size, content: c });
+          return c;
+        })();
+        inFlightRead.set(k, job);
+        return job;
+      };
+      const [nextStruct, bibContents, macros] = await Promise.all([
+        articleMod.analyzeArticleStructure(snapPath, text, readCached),
+        Promise.all(bibFiles.map((e) => readCached(e.fullPath))),
+        extractProjectMacros(text, snapPath, readCached),
+      ]);
+      if (isStale()) return;
+      const bibTexts: string[] = [];
+      const parsedBibAll: BibPeekEntry[] = [];
+      for (let i = 0; i < bibFiles.length; i++) {
+        const c = bibContents[i];
+        if (!c) continue;
+        bibTexts.push(c);
+        const k = bibFiles[i].fullPath.toLowerCase();
+        const meta = this.externalReadCache.get(k);
+        const cachedParsed = meta ? this.bibEntriesCache.get(k) : undefined;
+        if (cachedParsed && meta && cachedParsed.mtimeMs === meta.mtimeMs && cachedParsed.size === meta.size) {
+          for (const it of cachedParsed.entries) parsedBibAll.push(it);
+        } else {
+          const parsed = parseBibPeekEntries([c]);
+          if (meta) this.bibEntriesCache.set(k, { mtimeMs: meta.mtimeMs, size: meta.size, entries: parsed });
+          for (const it of parsed) parsedBibAll.push(it);
+        }
+      }
+      const trackedEntries = [...inFlightPaths.entries()].slice(0, 96);
+      this.lastAnalysis = {
+        root: snapPath,
+        paths: trackedEntries.map(([, origPath]) => origPath),
+        pathKeys: trackedEntries.map(([k]) => k),
+        generation: snapGen, doc, lang,
+        bibPaths, complete: inFlightRead.size <= 96, completionMode: this.settings.completionMode,
+      };
+      this.articleStruct = nextStruct;
+      this.cachedBibEntries = parsedBibAll;
+      this.lastBibTexts = bibTexts;
+      if (this.settings.completionMode === 'off') {
+        this.completionSymbolsDirty = true;
+      } else {
+        this.completionSymbolsDirty = false;
+        this.editor.refreshCompletionSymbols(bibTexts);
+      }
+      const mRes = setDynamicKatexMacros(macros);
+      if (mRes.changed) this.editor.bumpMathMacros(mRes.version);
+      if (this.pinnedRef?.isOpen()) {
+        const cur = this.pinnedRef.getTarget();
+        if (cur) this.pinnedRef.updateOnSourceEdit(this.articleStruct.theorems.find((t) => (cur.label && t.label === cur.label) || (t.filePath === cur.filePath && Math.abs(t.startLine - cur.startLine) <= 20 && t.displayKind === cur.kind)) || null);
+      }
+      this.renderSidebar();
+    })();
+    this.inFlightAnalysis = { key: inFlightKey, doc, epoch, promise: run };
+    try {
+      await run;
+    } finally {
+      if (this.inFlightAnalysis?.epoch === epoch) this.inFlightAnalysis = null;
     }
-    const macros = await extractProjectMacros(text, snapPath, readCached);
-    if (isStale()) return;
-    this.lastAnalysis = {
-      root: snapPath, paths: [...inFlightRead.keys()].slice(0, 96), generation: snapGen, doc, lang,
-      bibPaths, complete: inFlightRead.size <= 96, completionMode: this.settings.completionMode,
-    };
-    this.articleStruct = nextStruct;
-    this.cachedBibEntries = parsedBibAll;
-    this.lastBibTexts = bibTexts;
-    if (this.settings.completionMode === 'off') {
-      this.completionSymbolsDirty = true;
-    } else {
-      this.completionSymbolsDirty = false;
-      this.editor.refreshCompletionSymbols(bibTexts);
-    }
-    const mRes = setDynamicKatexMacros(macros);
-    if (mRes.changed) this.editor.bumpMathMacros(mRes.version);
-    if (this.pinnedRef?.isOpen()) {
-      const cur = this.pinnedRef.getTarget();
-      if (cur) this.pinnedRef.updateOnSourceEdit(this.articleStruct.theorems.find((t) => (cur.label && t.label === cur.label) || (t.filePath === cur.filePath && Math.abs(t.startLine - cur.startLine) <= 20 && t.displayKind === cur.kind)) || null);
-    }
-    this.renderSidebar();
   }
 
   public async resolveLabelAcrossProject(label: string): Promise<ResolvedLabelTarget | null> {

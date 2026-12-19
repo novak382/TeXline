@@ -9,9 +9,17 @@ const MAX_MACROS = 250, MAX_BODY_LEN = 300, MAX_INCLUDES = 12;
 const isEscaped = (s: string, idx: number) => { let bs = 0; for (let i = idx - 1; i >= 0 && s[i] === '\\'; i--) bs++; return (bs & 1) === 1; };
 
 function stripCommentsAndVerbatim(src: string): string {
-  const noVerb = src.includes('\\begin{')
-    ? src.replace(/\\begin\{(verbatim|Verbatim|lstlisting|minted|comment)\}[\s\S]*?\\end\{\1\}/g, '')
-    : src;
+  const ranges = computeVerbatimRanges(src);
+  let noVerb = src;
+  if (ranges.length > 0) {
+    let out = '';
+    let last = 0;
+    for (const r of ranges) {
+      out += src.slice(last, r.from);
+      last = r.to;
+    }
+    noVerb = out + src.slice(last);
+  }
   if (noVerb.indexOf('%') === -1) return noVerb;
   return noVerb.split('\n').map((line) => {
     const pct = line.indexOf('%');
@@ -53,7 +61,7 @@ function isSafeMacro(name: string, body: string): boolean {
 
 const HAS_MACRO_DECL_RE = /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator|def)\b/;
 const MACRO_DECL_SCAN_RE = /\\(?:(?:re)?newcommand|providecommand|DeclareMathOperator|def)(?![a-zA-Z@])/g;
-const VERBATIM_BLOCK_RE = /\\begin\{(verbatim|Verbatim|lstlisting|minted|comment)\*?\}[\s\S]*?\\end\{\1\*?\}/g;
+const VERBATIM_OPEN_RE = /\\begin\{((?:verbatim|Verbatim|lstlisting|minted|comment)\*?)\}/g;
 
 export interface ExtractedMacroSignature {
   cmd: string;
@@ -74,10 +82,25 @@ function isCommentedAt(src: string, idx: number): boolean {
 function computeVerbatimRanges(src: string): { from: number; to: number }[] {
   if (!src.includes('\\begin{')) return [];
   const ranges: { from: number; to: number }[] = [];
-  VERBATIM_BLOCK_RE.lastIndex = 0;
+  VERBATIM_OPEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = VERBATIM_BLOCK_RE.exec(src)) !== null) {
-    ranges.push({ from: m.index, to: m.index + m[0].length });
+  while ((m = VERBATIM_OPEN_RE.exec(src)) !== null) {
+    if (isEscaped(src, m.index) || isCommentedAt(src, m.index)) continue;
+    const envName = m[1];
+    const closeToken = `\\end{${envName}}`;
+    let searchFrom = m.index + m[0].length;
+    let closeEnd = src.length;
+    while (searchFrom < src.length) {
+      const closeIdx = src.indexOf(closeToken, searchFrom);
+      if (closeIdx < 0) break;
+      if (!isEscaped(src, closeIdx)) {
+        closeEnd = closeIdx + closeToken.length;
+        break;
+      }
+      searchFrom = closeIdx + closeToken.length;
+    }
+    ranges.push({ from: m.index, to: closeEnd });
+    VERBATIM_OPEN_RE.lastIndex = closeEnd;
   }
   return ranges;
 }

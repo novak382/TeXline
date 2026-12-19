@@ -3997,6 +3997,7 @@ body.focus-mode #editor-host .cm-lintRange-info {
   padding: 0 6.5px;
   border-radius: 5px;
   background: color-mix(in srgb, var(--accent-cool) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-cool) 18%, transparent);
   color: var(--accent-cool);
   font-family: var(--font-editorial-serif);
   font-size: 11.2px;
@@ -4005,6 +4006,12 @@ body.focus-mode #editor-host .cm-lintRange-info {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
   white-space: nowrap;
+}
+:root.theme-dark .tl-peek-aux-badge,
+:root.theme-dark .pinned-ref-aux {
+  background: color-mix(in srgb, var(--accent-cool) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-cool) 28%, transparent);
+  color: #93c5fd;
 }
 .pinned-ref-aux:empty { display: none; }
 .pinned-ref-label {
@@ -4052,8 +4059,8 @@ body.focus-mode #editor-host .cm-lintRange-info {
 .pdf-cite-picker-snippet {
   font-size: 11px;
   line-height: 1.35;
-  color: var(--ink-muted);
-  opacity: 0.88;
+  color: var(--ink-secondary);
+  opacity: 0.90;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4064,7 +4071,7 @@ body.focus-mode #editor-host .cm-lintRange-info {
 }
 .shell.pdf-night-mode .pdf-cite-picker-snippet,
 .emb-pdf-stage.pdf-night-mode .pdf-cite-picker-snippet,
-:root.theme-dark .pdf-cite-picker-snippet { color: #94a3b8; }
+:root.theme-dark .pdf-cite-picker-snippet { color: #9aa8bd; opacity: 0.94; }
 .shell.pdf-night-mode .pdf-lp-pin,
 .emb-pdf-stage.pdf-night-mode .pdf-lp-pin,
 :root.theme-dark .pdf-lp-jump,
@@ -4074,20 +4081,26 @@ body.focus-mode #editor-host .cm-lintRange-info {
   color: #e2e8f0;
 }
 .shell.pdf-night-mode .pdf-lp-pin:hover,
-.emb-pdf-stage.pdf-night-mode .pdf-lp-pin:hover,
-:root.theme-dark .pdf-lp-jump:hover,
-:root.theme-dark .pdf-lp-pin:hover {
+.emb-pdf-stage.pdf-night-mode .pdf-lp-pin:hover {
   background: rgba(96, 165, 250, 0.20);
   border-color: rgba(96, 165, 250, 0.38);
   color: #93c5fd;
 }
+:root.theme-dark .pdf-lp-jump:hover,
+:root.theme-dark .pdf-lp-pin:hover {
+  background: color-mix(in srgb, var(--accent-cool) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent-cool) 42%, transparent);
+  color: var(--accent-cool);
+}
 
 /* Keyboard-First Review Hunk Focus & Git Commit Picker (@workflow-ux #51) */
 .sd-card.tl-review-hunk-active {
+  background: color-mix(in srgb, var(--accent-cool) 4%, var(--bg-canvas));
   border-color: color-mix(in srgb, var(--accent-cool) 44%, transparent);
   box-shadow: inset 2.5px 0 0 var(--accent-cool), 0 4px 14px -6px color-mix(in srgb, var(--accent-cool) 24%, transparent);
 }
 :root.theme-dark .sd-card.tl-review-hunk-active {
+  background: color-mix(in srgb, var(--accent-cool) 7%, var(--bg-canvas));
   border-color: color-mix(in srgb, var(--accent-cool) 48%, transparent);
   box-shadow: inset 2.5px 0 0 var(--accent-cool), 0 4px 16px -6px rgba(0, 0, 0, 0.52);
 }
@@ -4099,9 +4112,9 @@ body.focus-mode #editor-host .cm-lintRange-info {
 .sd-hunk-nav-pos {
   font-size: 11.2px;
   font-weight: 500;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
-  padding: 0 4px;
+  padding: 0 5px;
   white-space: nowrap;
 }
 .ld-commit-filter-row {
@@ -4113,7 +4126,8 @@ body.focus-mode #editor-host .cm-lintRange-info {
 .ld-commit-meta {
   display: block;
   font-size: 11px;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
+  opacity: 0.88;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4174,6 +4188,27 @@ body.focus-mode #editor-host .cm-lintRange-info {
   color: var(--accent-cool);
   font-weight: 600;
 }
+:root.theme-dark .tb-paste-meta,
+:root.theme-dark .pf-cat-pill {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--ink-secondary);
+}
+:root.theme-dark .tb-align-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--ink-secondary);
+}
+:root.theme-dark .tb-align-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--ink-primary);
+}
+:root.theme-dark .tb-align-btn.is-siunitx {
+  background: color-mix(in srgb, var(--accent-cool) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent-cool) 42%, transparent);
+  color: #93c5fd;
+}
 @keyframes beamerReorderPulse {
   0% { background: color-mix(in srgb, var(--accent-cool) 15%, transparent); }
   100% { background: rgba(15, 23, 42, 0.062); }
@@ -4199,7 +4234,7 @@ body.focus-mode #editor-host .cm-lintRange-info {
   border: 1px solid var(--border);
   font-size: 10.6px;
   font-weight: 500;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   white-space: nowrap;
 }
 .pf-readiness-badge {
@@ -4208,17 +4243,79 @@ body.focus-mode #editor-host .cm-lintRange-info {
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
+  border: 1px solid transparent;
   font-size: 11.2px;
   font-weight: 600;
   white-space: nowrap;
 }
-.pf-readiness-badge.is-ready { background: rgba(30, 107, 82, 0.10); color: #195541; }
-.pf-readiness-badge.is-warn { background: rgba(161, 98, 7, 0.11); color: #925606; }
-.pf-readiness-badge.is-blocked { background: rgba(166, 52, 46, 0.10); color: #a6342e; }
-:root.theme-dark .pf-readiness-badge.is-ready { background: rgba(74, 168, 134, 0.16); color: #9be0c6; }
-:root.theme-dark .pf-readiness-badge.is-warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
-:root.theme-dark .pf-readiness-badge.is-blocked { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
-:root.palette-paper-sepia .pf-readiness-badge.is-blocked { background: rgba(160, 48, 38, 0.11); color: #942b25; }
+.pf-readiness-badge.is-ready { background: rgba(30, 107, 82, 0.10); border-color: rgba(30, 107, 82, 0.22); color: #195541; }
+.pf-readiness-badge.is-warn { background: rgba(161, 98, 7, 0.11); border-color: rgba(161, 98, 7, 0.24); color: #925606; }
+.pf-readiness-badge.is-blocked { background: rgba(166, 52, 46, 0.10); border-color: rgba(166, 52, 46, 0.22); color: #a6342e; }
+:root.theme-dark .pf-readiness-badge.is-ready { background: rgba(74, 168, 134, 0.16); border-color: rgba(74, 168, 134, 0.30); color: #9be0c6; }
+:root.theme-dark .pf-readiness-badge.is-warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.30); color: #fcd34d; }
+:root.theme-dark .pf-readiness-badge.is-blocked { background: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.30); color: #fca5a5; }
+
+/* Wave 4 6-Theme Micro-UI Contrast Polish (Hover Peek, Point-to-Cite, Review Nav, Preflight, Table Chips) */
+:root.theme-dark.palette-nord-frost .tl-peek-aux-badge,
+:root.theme-dark.palette-nord-frost .pinned-ref-aux,
+:root.theme-dark.palette-nord-frost .tb-align-btn.is-siunitx { color: #9ad0de; }
+:root.theme-dark.palette-nord-frost .tl-peek-eq-body { background: rgba(24, 30, 42, 0.84); }
+:root.theme-dark.palette-nord-frost .pdf-cite-picker-snippet { color: #a5b6cc; }
+:root.theme-dark.palette-nord-frost .pf-readiness-badge.is-ready { background: rgba(163, 190, 140, 0.16); border-color: rgba(163, 190, 140, 0.30); color: #b8d2a2; }
+:root.theme-dark.palette-nord-frost .pf-readiness-badge.is-warn { background: rgba(235, 203, 139, 0.16); border-color: rgba(235, 203, 139, 0.30); color: #f1d69f; }
+:root.theme-dark.palette-nord-frost .pf-readiness-badge.is-blocked { background: rgba(224, 122, 130, 0.16); border-color: rgba(224, 122, 130, 0.32); color: #f0a3a8; }
+
+:root.theme-dark.palette-slate-ink .tl-peek-aux-badge,
+:root.theme-dark.palette-slate-ink .pinned-ref-aux,
+:root.theme-dark.palette-slate-ink .tb-align-btn.is-siunitx { color: #a5b4fc; }
+:root.theme-dark.palette-slate-ink .tl-peek-eq-body { background: rgba(16, 21, 31, 0.84); }
+:root.theme-dark.palette-slate-ink .pdf-cite-picker-snippet { color: #9fb0cb; }
+:root.theme-dark.palette-slate-ink .pf-readiness-badge.is-ready { background: rgba(103, 232, 249, 0.14); border-color: rgba(103, 232, 249, 0.28); color: #99f6e4; }
+
+:root.theme-dark.palette-forest-night .tl-peek-aux-badge,
+:root.theme-dark.palette-forest-night .pinned-ref-aux,
+:root.theme-dark.palette-forest-night .tb-align-btn.is-siunitx { color: #6ee7b7; }
+:root.theme-dark.palette-forest-night .tl-peek-eq-body { background: rgba(15, 22, 19, 0.84); }
+:root.theme-dark.palette-forest-night .pdf-cite-picker-snippet { color: #93b3a6; }
+:root.theme-dark.palette-forest-night .pf-readiness-badge.is-ready { background: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.32); color: #86efac; }
+:root.theme-dark.palette-forest-night .pf-readiness-badge.is-warn { background: rgba(246, 208, 122, 0.15); border-color: rgba(246, 208, 122, 0.30); color: #f6d07a; }
+:root.theme-dark.palette-forest-night .pf-readiness-badge.is-blocked { background: rgba(239, 138, 126, 0.16); border-color: rgba(239, 138, 126, 0.32); color: #f5b2aa; }
+
+:root.palette-paper-sepia .tl-peek-aux-badge,
+:root.palette-paper-sepia .pinned-ref-aux {
+  background: rgba(154, 91, 37, 0.11);
+  box-shadow: inset 0 0 0 1px rgba(154, 91, 37, 0.22);
+  color: #834c1d;
+}
+:root.palette-paper-sepia .tl-peek-eq-body {
+  background: rgba(244, 238, 226, 0.86);
+  box-shadow: 0 0 0 1px rgba(58, 44, 28, 0.12);
+}
+:root.palette-paper-sepia .pdf-cite-picker-snippet { color: #655a4e; }
+:root.palette-paper-sepia .sd-card.tl-review-hunk-active {
+  background: rgba(154, 91, 37, 0.055);
+  border-color: rgba(154, 91, 37, 0.36);
+}
+:root.palette-paper-sepia .ld-commit-quick-btn,
+:root.palette-paper-sepia .tb-align-btn {
+  background: #fbf8f1;
+  border-color: rgba(58, 44, 28, 0.18);
+  color: #5a5045;
+}
+:root.palette-paper-sepia .tb-paste-meta,
+:root.palette-paper-sepia .pf-cat-pill {
+  background: rgba(58, 44, 28, 0.055);
+  border-color: rgba(58, 44, 28, 0.14);
+  color: #5a5045;
+}
+:root.palette-paper-sepia .tb-align-btn.is-siunitx {
+  background: rgba(154, 91, 37, 0.12);
+  border-color: rgba(154, 91, 37, 0.34);
+  color: #834c1d;
+}
+:root.palette-paper-sepia .pf-readiness-badge.is-ready { background: rgba(43, 107, 83, 0.11); border-color: rgba(43, 107, 83, 0.24); color: #1f5540; }
+:root.palette-paper-sepia .pf-readiness-badge.is-warn { background: rgba(154, 91, 37, 0.12); border-color: rgba(154, 91, 37, 0.26); color: #824b1c; }
+:root.palette-paper-sepia .pf-readiness-badge.is-blocked { background: rgba(160, 48, 38, 0.11); border-color: rgba(160, 48, 38, 0.24); color: #942b25; }
 
 /* Wave 3 6-Theme Polish for Find Bar, Welcome Overlay & Split Resizer */
 :root.theme-dark .tl-find-sep { background: rgba(255, 255, 255, 0.14); }

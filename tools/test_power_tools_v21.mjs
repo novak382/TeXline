@@ -54,6 +54,8 @@ const overlayWorkbench = await import(loadTsModuleUrl(path.join(ROOT, 'src/featu
 const preflight = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/article/preflightAnalyzer.ts')));
 const pinnedRef = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/article/pinnedRefPanel.ts')));
 const articleManager = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/article/articleManager.ts')));
+const figureLayout = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/visual/figureLayout.ts')));
+const formulaEditor = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/visual/formulaEditor.ts')));
 const pointToCite = await import(loadTsModuleUrl(path.join(ROOT, 'src/pdf/pointToCite.ts')));
 
 let passed = 0;
@@ -767,6 +769,149 @@ await test('articleManager: parallelizes 15 chapter reads and hits O(1) per-file
   assert.ok(afterEdit.sections.some((s) => s.title === 'Revised Chapter 7'));
   assert.ok(afterEdit.theorems.some((t) => t.title === 'Updated'));
   console.log(`       (15-chapter book: coldParallel=${coldMs.toFixed(2)}ms maxConcurrent=${maxConcurrent}, warmCache=${warmMs.toFixed(3)}ms)`);
+});
+
+await test('articleManager: coalesces concurrent calls, handles commented % \\begin{verbatim} & inline comments, and skips redundant native reads on warm refresh', async () => {
+  articleManager.clearArticleParseCache();
+  const rootPath = 'C:\\book2\\main.tex';
+  const rootText = [
+    '\\documentclass{book}',
+    '\\begin{document}',
+    '% \\begin{verbatim}',
+    '\\section{Real Section} % \\input{ghost}',
+    '\\input{ch01}',
+    '\\input{ch02}',
+    '\\begin{verbatim*}',
+    '\\section{Inside Verbatim}',
+    '\\end{verbatim*}',
+    '\\section{After Verbatim}',
+    '\\end{document}',
+  ].join('\n');
+
+  const chMap = new Map([
+    ['c:\\book2\\ch01.tex', '\\section{Ch1}\n\\begin{theorem}[T1]\\label{thm:1}\nx=1\n\\end{theorem}'],
+    ['c:\\book2\\ch02.tex', '\\section{Ch2}\n\\begin{theorem}[T2]\\label{thm:2}\ny=2\n\\end{theorem}'],
+  ]);
+
+  let readCalls = 0;
+  const slowReader = async (absPath) => {
+    readCalls++;
+    await new Promise((r) => setTimeout(r, 8));
+    return chMap.get(absPath.toLowerCase()) ?? null;
+  };
+
+  // Two concurrent identical analyzeArticleStructure calls must coalesce into 1 shared read pass
+  const [r1, r2] = await Promise.all([
+    articleManager.analyzeArticleStructure(rootPath, rootText, slowReader),
+    articleManager.analyzeArticleStructure(rootPath, rootText, slowReader),
+  ]);
+  assert.equal(r1, r2, 'Identical concurrent calls should coalesce to the same promise');
+  assert.equal(readCalls, 2, `Expected 2 total chapter reads (coalesced), got ${readCalls}`);
+  assert.ok(r1.sections.some((s) => s.title === 'Real Section'));
+  assert.ok(r1.sections.some((s) => s.title === 'After Verbatim'));
+  assert.ok(!r1.sections.some((s) => s.title === 'Inside Verbatim'), 'verbatim* body must stay ignored');
+  assert.equal(r1.theorems.length, 2);
+
+  // Standalone native mode (no readFileFn): cold uses batched file.read (0 file.stat), warm uses 1 file.statMany + 0 file.read
+  articleManager.clearArticleParseCache();
+  const nativeBridgeMod = await import(loadTsModuleUrl(path.join(ROOT, 'src/bridge/nativeBridge.ts')));
+  const bridge = nativeBridgeMod.bridge;
+  const prevTransport = bridge.transport;
+  const prevIsNative = bridge.isNative;
+  const prevInvoke = bridge.invoke.bind(bridge);
+  let statManyCalls = 0;
+  let readNativeCalls = 0;
+  const diskMeta = new Map([
+    ['c:\\book2\\ch01.tex', { mtimeMs: 1000, size: 64, content: chMap.get('c:\\book2\\ch01.tex') }],
+    ['c:\\book2\\ch02.tex', { mtimeMs: 1000, size: 64, content: chMap.get('c:\\book2\\ch02.tex') }],
+  ]);
+
+  bridge.transport = 'webview2';
+  bridge.isNative = true;
+  bridge.invoke = async (method, params) => {
+    if (method === 'file.statMany') {
+      statManyCalls++;
+      return (params.paths || []).map((p) => {
+        const hit = diskMeta.get(String(p).toLowerCase());
+        return hit ? { exists: true, mtimeMs: hit.mtimeMs, size: hit.size } : { exists: false };
+      });
+    }
+    if (method === 'file.read') {
+      readNativeCalls++;
+      const hit = diskMeta.get(String(params.path).toLowerCase());
+      return hit ? { path: params.path, content: hit.content, stat: { exists: true, mtimeMs: hit.mtimeMs, size: hit.size } } : null;
+    }
+    return prevInvoke(method, params);
+  };
+
+  try {
+    const coldNative = await articleManager.analyzeArticleStructure(rootPath, rootText);
+    assert.equal(coldNative.theorems.length, 2);
+    assert.equal(readNativeCalls, 2);
+    assert.equal(statManyCalls, 0);
+
+    // Warm refresh: 1 batched file.statMany, ZERO file.read IPC calls!
+    const warmNative = await articleManager.analyzeArticleStructure(rootPath, rootText);
+    assert.equal(warmNative.theorems.length, 2);
+    assert.equal(statManyCalls, 1);
+    assert.equal(readNativeCalls, 2, 'Warm native refresh must make 0 redundant file.read IPCs');
+
+    // Mutate only ch02 on disk -> 1 file.statMany + ONLY 1 file.read for ch02!
+    diskMeta.set('c:\\book2\\ch02.tex', {
+      mtimeMs: 2000,
+      size: 80,
+      content: '\\section{Ch2 Revised}\n\\begin{theorem}[T2b]\\label{thm:2b}\nz=3\n\\end{theorem}',
+    });
+    const updatedNative = await articleManager.analyzeArticleStructure(rootPath, rootText);
+    assert.equal(statManyCalls, 2);
+    assert.equal(readNativeCalls, 3, 'Only the 1 changed chapter should trigger file.read');
+    assert.ok(updatedNative.sections.some((s) => s.title === 'Ch2 Revised'));
+  } finally {
+    bridge.transport = prevTransport;
+    bridge.isNative = prevIsNative;
+    bridge.invoke = prevInvoke;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5b. Figure Layout & Formula Editor — Round-Trip, XSS & Dark-Theme Hygiene
+// ---------------------------------------------------------------------------
+
+await test('figureLayout & formulaEditor: round-trip LaTeX generation, NaN guards, XSS-free DOM, and 6-theme contrast', () => {
+  const figTex = figureLayout.buildMultiFigureLatex({
+    entries: [
+      { srcPath: 'figures\\a.png', relPath: 'figures\\a.png', caption: 'Left panel', trim: '2mm 0mm 2mm 0mm', needsImport: false },
+      { srcPath: 'figures/b.pdf', relPath: 'figures/b.pdf', caption: 'Right panel', trim: '', needsImport: false },
+    ],
+    columns: NaN,
+    uniformWidth: NaN,
+    mainCaption: 'Comparison',
+    mainLabel: 'fig:comp',
+  });
+  assert.ok(figTex.includes('figures/a.png'), 'Windows backslashes must normalize to forward slashes in LaTeX');
+  assert.ok(figTex.includes('trim=2mm 0mm 2mm 0mm,clip'));
+  assert.ok(figTex.includes('\\caption{Comparison}'));
+  assert.ok(figTex.includes('\\label{fig:comp}'));
+  const parsedFig = figureLayout.parseExistingFigureEnv(figTex);
+  assert.equal(parsedFig.entries.length, 2);
+  assert.equal(parsedFig.entries[0].caption, 'Left panel');
+  assert.equal(parsedFig.mainCaption, 'Comparison');
+  assert.equal(parsedFig.mainLabel, 'fig:comp');
+
+  const fmTex = formulaEditor.buildFormulaLatex('pmatrix', [['a', 'b'], ['c', 'd']], true);
+  assert.ok(fmTex.startsWith('\\[\n\\begin{pmatrix}'));
+  const parsedFm = formulaEditor.parseExistingFormulaEnv(fmTex);
+  assert.ok(parsedFm);
+  assert.equal(parsedFm.env, 'pmatrix');
+  assert.deepEqual(parsedFm.rows, [['a', 'b'], ['c', 'd']]);
+  assert.ok(formulaEditor.buildFormulaLatex('align*', [], true).includes('\\begin{align*}'));
+
+  // Static XSS & dark-theme audit on figureLayout.ts and formulaEditor.ts
+  const figSrc = fs.readFileSync(path.join(ROOT, 'src/features/visual/figureLayout.ts'), 'utf8');
+  assert.equal(figSrc.includes('.innerHTML'), false, 'figureLayout.ts must use safe DOM nodes instead of innerHTML');
+  const fmSrc = fs.readFileSync(path.join(ROOT, 'src/features/visual/formulaEditor.ts'), 'utf8');
+  assert.equal(fmSrc.includes('.innerHTML'), false, 'formulaEditor.ts must use safe DOM nodes instead of innerHTML');
+  assert.ok(fmSrc.includes('background:var(--bg-canvas)'), 'formulaEditor preview must honor all 6 themes via --bg-canvas');
 });
 
 // ---------------------------------------------------------------------------

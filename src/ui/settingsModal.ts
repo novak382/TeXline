@@ -124,11 +124,11 @@ export class SettingsModalController {
       const r = document.createElement('div'); r.className = 'settings-card-row'; build(r); card.appendChild(r);
     };
     const toggle = (card: HTMLElement, label: string, checked: boolean, onChange: (v: boolean) => void) => row(card, label, (r) => {
-      r.innerHTML = `<label class="toggle-row"><span>${label}</span><input type="checkbox" ${checked ? 'checked' : ''} /></label>`;
+      r.innerHTML = `<label class="toggle-row"><span>${escHtml(label)}</span><input type="checkbox" ${checked ? 'checked' : ''} /></label>`;
       r.querySelector('input')!.addEventListener('change', (ev) => onChange((ev.target as HTMLInputElement).checked));
     });
     const selectRow = (card: HTMLElement, kw: string, label: string, width: number, val: string, opts: [string, string][], onChange: (v: string) => void) => row(card, kw, (r) => {
-      r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${label}</span><select class="settings-select" style="width:${width}px">${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>`;
+      r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${escHtml(label)}</span><select class="settings-select" style="width:${width}px">${opts.map(([v, t]) => `<option value="${escHtml(v)}">${escHtml(t)}</option>`).join('')}</select></div>`;
       const sel = r.querySelector('select') as HTMLSelectElement; sel.value = val;
       sel.addEventListener('change', () => onChange(sel.value));
     });
@@ -310,7 +310,7 @@ export class SettingsModalController {
           const on = isExtensionItemEnabled(this.draft, item);
           const label = en ? item.nameEn : item.nameZh;
           row(extSec.card, `${item.nameZh} ${item.nameEn} ${item.keywords}`, (r) => {
-            r.innerHTML = `<div class="ext-row-head"><span class="ext-row-title">${escHtml(label)}</span><div class="ext-row-actions">${item.hasConfig ? `<button type="button" class="btn-subtle" style="height:24px;padding:0 9px;font-size:11.6px" data-cfg="${item.id}">${en ? 'Configure…' : '配置…'}</button>` : ''}<label class="toggle-row" style="width:auto;gap:0"><input type="checkbox" class="ext-toggle-inp" ${on ? 'checked' : ''} /></label></div></div>`;
+            r.innerHTML = `<div class="ext-row-head"><span class="ext-row-title">${escHtml(label)}</span><div class="ext-row-actions">${item.hasConfig ? `<button type="button" class="btn-subtle" style="height:24px;padding:0 9px;font-size:11.6px" data-cfg="${escHtml(item.id)}">${en ? 'Configure…' : '配置…'}</button>` : ''}<label class="toggle-row" style="width:auto;gap:0"><input type="checkbox" class="ext-toggle-inp" ${on ? 'checked' : ''} /></label></div></div>`;
             const chk = r.querySelector<HTMLInputElement>('.ext-toggle-inp')!;
             chk.addEventListener('change', () => {
               setExtensionItemEnabled(this.draft, item, chk.checked);
@@ -374,7 +374,7 @@ export class SettingsModalController {
       const sc = section(tr(l, 'setTabShortcuts')), tbl = document.createElement('table'); tbl.className = 'shortcut-table';
       for (const [k, key] of pairs) {
         const label = tr(l, k); if (!match(`${label} ${key}`)) continue;
-        const trEl = document.createElement('tr'); trEl.innerHTML = `<td>${label}</td><td>${renderShortcutKeycaps(key)}</td>`; tbl.appendChild(trEl);
+        const trEl = document.createElement('tr'); trEl.innerHTML = `<td>${escHtml(label)}</td><td>${renderShortcutKeycaps(key)}</td>`; tbl.appendChild(trEl);
       }
       if (tbl.rows.length) sc.card.appendChild(tbl);
       sc.commit();
@@ -395,10 +395,10 @@ export class SettingsModalController {
     if (showTab('advanced')) {
       const adv = section(tr(l, 'setSecAdvanced'));
       const rows: [string, string][] = l === 'en'
-        ? [['Version', 'TeXline 2.0.1'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
-        : [['版本', 'TeXline 2.0.1'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
+        ? [['Version', 'TeXline 2.1.0'], ['Build Cache', '.texline-cache'], ['Settings File', '.webview2-data\\settings.json']]
+        : [['版本', 'TeXline 2.1.0'], ['编译缓存', '.texline-cache'], ['配置文件', '.webview2-data\\settings.json']];
       for (const [k, v] of rows) row(adv.card, `${k} ${v}`, (r) => {
-        r.innerHTML = `<div class="settings-field-row" style="align-items:baseline"><span class="settings-field-label" style="flex:0 0 88px;color:var(--ink-secondary)">${k}</span><span style="font-size:12.4px;color:var(--ink-primary);text-align:right;font-family:var(--editor-font)">${v}</span></div>`;
+        r.innerHTML = `<div class="settings-field-row" style="align-items:baseline"><span class="settings-field-label" style="flex:0 0 88px;color:var(--ink-secondary)">${escHtml(k)}</span><span style="font-size:12.4px;color:var(--ink-primary);text-align:right;font-family:var(--editor-font)">${escHtml(v)}</span></div>`;
       });
       adv.commit();
     }

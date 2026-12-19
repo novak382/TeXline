@@ -72,7 +72,14 @@ interface FormatterState {
   depth: number;
   tokKinds: number[];
   tokEnvs: string[];
+  nextBegin: number;
+  nextEnd: number;
+  nextOpenMath: number;
+  nextCloseMath: number;
   nextPct: number;
+  nextAmp: number;
+  nextMc: number;
+  nextVerb: number;
 }
 
 const TOK_BEGIN = 1;
@@ -495,24 +502,22 @@ function flushMultiAlignBlock(block: AlignBlock, chunks: string[]): void {
   block.hasMulti = false;
 }
 
-function hasStructuralInRange(text: string, firstBs: number, end: number): boolean {
-  let i = firstBs;
-  while (i !== -1 && i + 1 < end) {
-    const ch = text.charCodeAt(i + 1);
-    if (ch === 92) { i = text.indexOf('\\', i + 2); continue; }
-    if (ch === 91 || ch === 93) return true;
-    if (
-      ch === 98 && i + 7 < end &&
-      text.charCodeAt(i + 2) === 101 && text.charCodeAt(i + 3) === 103 &&
-      text.charCodeAt(i + 4) === 105 && text.charCodeAt(i + 5) === 110 &&
-      text.charCodeAt(i + 6) === 123
-    ) return true;
-    if (
-      ch === 101 && i + 5 < end &&
-      text.charCodeAt(i + 2) === 110 && text.charCodeAt(i + 3) === 100 &&
-      text.charCodeAt(i + 4) === 123
-    ) return true;
-    i = text.indexOf('\\', i + 1);
+function hasStructuralOnLine(st: FormatterState, text: string, tStart: number, tEnd: number): boolean {
+  if (st.nextBegin !== -1) {
+    if (st.nextBegin < tStart) st.nextBegin = text.indexOf('\\begin{', tStart);
+    if (st.nextBegin !== -1 && st.nextBegin < tEnd) return true;
+  }
+  if (st.nextEnd !== -1) {
+    if (st.nextEnd < tStart) st.nextEnd = text.indexOf('\\end{', tStart);
+    if (st.nextEnd !== -1 && st.nextEnd < tEnd) return true;
+  }
+  if (st.nextOpenMath !== -1) {
+    if (st.nextOpenMath < tStart) st.nextOpenMath = text.indexOf('\\[', tStart);
+    if (st.nextOpenMath !== -1 && st.nextOpenMath < tEnd) return true;
+  }
+  if (st.nextCloseMath !== -1) {
+    if (st.nextCloseMath < tStart) st.nextCloseMath = text.indexOf('\\]', tStart);
+    if (st.nextCloseMath !== -1 && st.nextCloseMath < tEnd) return true;
   }
   return false;
 }
@@ -642,8 +647,6 @@ function processComplexLine(
   tEnd: number,
   nextPos: number,
   eolMismatch: boolean,
-  hasBs: boolean,
-  nextBs: number,
   hasStructural: boolean,
   ampPos: number,
 ): number {
@@ -692,7 +695,7 @@ function processComplexLine(
       st.stackMathAlign[st.depth - 1],
       comment,
       commentGap,
-      hasBs ? (nextBs - tStart) : -1,
+      code.indexOf('\\'),
     );
     if (deferredAlign) {
       if (!gapEol && pos > st.copyStart) st.chunks.push(text.slice(st.copyStart, pos));
@@ -793,23 +796,25 @@ function pushSimpleAlignRowDirect(
   nextPos: number,
   eolMismatch: boolean,
   absAmp: number,
-  hasBs: boolean,
-  nextBs: number,
 ): boolean {
   const block = st.alignPool[st.depth - 1];
   const mathAlign = st.stackMathAlign[st.depth - 1];
-  const hasRealBs = hasBs && !(nextBs === tEnd - 2 && text.charCodeAt(tEnd - 1) === 92);
-  if (hasRealBs) {
-    const mc = text.indexOf('\\multicolumn{', nextBs);
-    if (mc !== -1 && mc < tEnd) return false;
-    const vb = text.indexOf('\\verb', nextBs);
-    if (vb !== -1 && vb < tEnd) return false;
-  }
-  const secondAmp = text.indexOf('&', absAmp + 1);
-  if (secondAmp !== -1 && secondAmp < tEnd) return false;
 
-  const bsBeforeAmp = hasRealBs && nextBs < absAmp;
-  if (bsBeforeAmp && absAmp > tStart && text.charCodeAt(absAmp - 1) === 92 && (countPrecedingBackslashes(text, absAmp) & 1) === 1) {
+  // Monotonic O(N) checks for \multicolumn{ and \verb
+  if (st.nextMc === -2) st.nextMc = text.indexOf('\\multicolumn{', tStart);
+  else if (st.nextMc !== -1 && st.nextMc < tStart) st.nextMc = text.indexOf('\\multicolumn{', tStart);
+  if (st.nextMc !== -1 && st.nextMc < tEnd) return false;
+
+  if (st.nextVerb === -2) st.nextVerb = text.indexOf('\\verb', tStart);
+  else if (st.nextVerb !== -1 && st.nextVerb < tStart) st.nextVerb = text.indexOf('\\verb', tStart);
+  if (st.nextVerb !== -1 && st.nextVerb < tEnd) return false;
+
+  // Advance monotonic '&' cursor once to detect any second '&' on this line
+  st.nextAmp = text.indexOf('&', absAmp + 1);
+  if (st.nextAmp !== -1 && st.nextAmp < tEnd) return false;
+
+  // Check if '&' is escaped (\& vs \\&)
+  if (absAmp > tStart && text.charCodeAt(absAmp - 1) === 92 && (countPrecedingBackslashes(text, absAmp) & 1) === 1) {
     return false;
   }
 
@@ -818,10 +823,8 @@ function pushSimpleAlignRowDirect(
   for (let i = tStart; i < absAmp; i++) {
     const ch = text.charCodeAt(i);
     if (ch >= 0x1100) hasWide = true;
-    else if (bsBeforeAmp && ch === 92) {
-      const nch = text.charCodeAt(i + 1);
-      if (nch === 98 || nch === 101) return false; // let full scanner handle inline \begin/\end
-      i++;
+    else if (ch === 92) {
+      i++; // skip escaped next char (handles \{, \}, \\; hasStructural is already false so no \begin/\end)
       continue;
     } else if (ch === 123) bd++;
     else if (ch === 125 && bd > 0) bd--;
@@ -889,10 +892,16 @@ function formatLatexCore(text: string, width: number, alignColumns: boolean): st
     depth: 0,
     tokKinds: [],
     tokEnvs: [],
+    nextBegin: text.indexOf('\\begin{'),
+    nextEnd: text.indexOf('\\end{'),
+    nextOpenMath: text.indexOf('\\['),
+    nextCloseMath: text.indexOf('\\]'),
     nextPct: text.indexOf('%'),
+    nextAmp: -2,
+    nextMc: -2,
+    nextVerb: -2,
   };
 
-  let nextBs = text.indexOf('\\');
   let pos = 0;
 
   while (pos <= len) {
@@ -929,11 +938,8 @@ function formatLatexCore(text: string, width: number, alignColumns: boolean): st
       continue;
     }
 
-    if (nextBs !== -1 && nextBs < tStart) nextBs = text.indexOf('\\', tStart);
-    const hasBs = nextBs !== -1 && nextBs < tEnd;
-
     // Fast path for standalone `\begin{env}` or `\end{env}`
-    if (hasBs && nextBs === tStart && text.charCodeAt(tEnd - 1) === 125) {
+    if (text.charCodeAt(tStart) === 92 && text.charCodeAt(tEnd - 1) === 125) {
       const c1 = text.charCodeAt(tStart + 1);
       if (
         c1 === 98 && tlen > 8 &&
@@ -992,12 +998,13 @@ function formatLatexCore(text: string, width: number, alignColumns: boolean): st
       }
     }
 
-    const hasStructural = hasBs && hasStructuralInRange(text, nextBs, tEnd);
+    const hasStructural = hasStructuralOnLine(st, text, tStart, tEnd);
     const inAlign = alignColumns && st.depth > 0 && st.stackIsAlign[st.depth - 1];
     let absAmp = -1;
     if (inAlign) {
-      const a = text.indexOf('&', tStart);
-      if (a !== -1 && a < tEnd) absAmp = a;
+      if (st.nextAmp === -2) st.nextAmp = text.indexOf('&', tStart);
+      else if (st.nextAmp !== -1 && st.nextAmp < tStart) st.nextAmp = text.indexOf('&', tStart);
+      if (st.nextAmp !== -1 && st.nextAmp < tEnd) absAmp = st.nextAmp;
     }
 
     if (!hasStructural) {
@@ -1012,14 +1019,14 @@ function formatLatexCore(text: string, width: number, alignColumns: boolean): st
       // Fast path for single-'&' align rows with no '%' comment (zero temporary `trimmed` slice!)
       if (st.nextPct !== -1 && st.nextPct < tStart) st.nextPct = text.indexOf('%', tStart);
       if (st.nextPct === -1 || st.nextPct >= tEnd) {
-        if (pushSimpleAlignRowDirect(st, text, pos, rawEnd, tStart, tEnd, nextPos, eolMismatch, absAmp, hasBs, nextBs)) {
+        if (pushSimpleAlignRowDirect(st, text, pos, rawEnd, tStart, tEnd, nextPos, eolMismatch, absAmp)) {
           pos = nextPos;
           continue;
         }
       }
     }
 
-    pos = processComplexLine(st, text, pos, rawEnd, tStart, tEnd, nextPos, eolMismatch, hasBs, nextBs, hasStructural, absAmp === -1 ? -1 : absAmp - tStart);
+    pos = processComplexLine(st, text, pos, rawEnd, tStart, tEnd, nextPos, eolMismatch, hasStructural, absAmp === -1 ? -1 : absAmp - tStart);
   }
 
   flushAllFrames(st);

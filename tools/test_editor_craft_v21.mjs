@@ -58,6 +58,7 @@ const hoverPeek = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/hover
 const macroExtractor = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/macroExtractor.ts')));
 const delimiterCycle = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/delimiterCycle.ts')));
 const completionEngine = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/completion/completionEngine.ts')));
+const contextChips = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/contextChips.ts')));
 const latexEditor = await import(loadTsModuleUrl(path.join(ROOT, 'src/editor/latexEditor.ts')));
 const pointToCite = await import(loadTsModuleUrl(path.join(ROOT, 'src/pdf/pointToCite.ts')));
 
@@ -1367,23 +1368,201 @@ test('qa-regression: \\verb|100%| preserves trailing \\label/\\ref/\\begin/\\end
   assert.ok(vUrlAfterVerb.state.doc.line(8).text.startsWith('\\href{https://texline.dev}{Prose}'));
   // Inside verbatim itself, Shift+Enter must also return false!
   assert.equal(mathCraft.findEnclosingMathLinebreakEnv(verbPctDoc, verbPctDoc.line(6).to), null);
+
+  // 3. #98 QA regression: commented % \begin{verbatim} must NOT swallow macros before real \begin{verbatim} (incl. verbatim*)
+  const commentedVerbTex = [
+    '% \\begin{verbatim}',
+    '\\newcommand{\\R}{\\mathbb{R}}',
+    '\\DeclareMathOperator{\\Tr}{Tr}',
+    '\\begin{verbatim*}',
+    '\\newcommand{\\fakeA}{x}',
+    '\\end{verbatim}',
+    '\\newcommand{\\fakeB}{y}',
+    '\\end{verbatim*}',
+    '\\newcommand{\\afterStar}{z}',
+  ].join('\n');
+  const sigsAfterCommentVerb = macroExtractor.extractMacroSignatures(commentedVerbTex);
+  const sigCmds = new Set(sigsAfterCommentVerb.map((s) => s.cmd));
+  assert.equal(sigCmds.has('\\R'), true);
+  assert.equal(sigCmds.has('\\Tr'), true);
+  assert.equal(sigCmds.has('\\afterStar'), true);
+  assert.equal(sigCmds.has('\\fakeA'), false);
+  assert.equal(sigCmds.has('\\fakeB'), false);
+  const extractedMap = macroExtractor.extractLatexMacros(commentedVerbTex);
+  assert.equal(extractedMap['\\R'], '\\mathbb{R}');
+  assert.equal(extractedMap['\\Tr'], '\\operatorname{Tr}');
+  assert.equal(extractedMap['\\afterStar'], 'z');
+  assert.equal(extractedMap['\\fakeA'], undefined);
+
+  // 4. #98 QA regression: hoverPeek.resolveLabelInText handles \verb|100%| \label{eq:v} & skips \verb|\label{eq:v}|
+  const resolvedAfterVerb = hoverPeek.resolveLabelInText('Use \\verb|100%| \\label{eq:v}\n', 'eq:v', 'a.tex');
+  assert.ok(resolvedAfterVerb !== null && resolvedAfterVerb.line === 1);
+  assert.equal(hoverPeek.resolveLabelInText('Use \\verb|\\label{eq:v}|\n', 'eq:v', 'a.tex'), null);
+  assert.equal(hoverPeek.resolveLabelInText('Use \\verb|100%| % \\label{eq:v}\n', 'eq:v', 'a.tex'), null);
 });
 
 // ---------------------------------------------------------------------------
-// 10. TeXline Hard Invariants Audit
+// 10. Wave 4: Smart Math Surround ($selection$) & Context-Aware \label{} Prefixes
 // ---------------------------------------------------------------------------
 
-test('invariants: zero Chinese periods (。) and uniform monospace defaults preserved in owned files', () => {
+test('mathCraft: Smart Math Surround wraps plain selection as $selection$ (1-step undo) and guards math/comments/verbatim/IME/SuggestingMode', () => {
+  // 1. Plain single-line selection -> wraps cleanly, preserves inner selection, 1-step undo restores!
+  const prose = 'We define x + y as the sum.';
+  const sFrom = prose.indexOf('x + y');
+  const sTo = sFrom + 'x + y'.length;
+  const v = makeViewDriver(prose, { from: sFrom, to: sTo }, [history()]);
+  assert.equal(mathCraft.applySmartMathSurround(v), true);
+  assert.equal(v.state.doc.toString(), 'We define $x + y$ as the sum.');
+  assert.equal(v.state.doc.sliceString(v.state.selection.main.from, v.state.selection.main.to), 'x + y');
+  assert.equal(undo(v), true);
+  assert.equal(v.state.doc.toString(), prose);
+
+  // 2. Preserves leading/trailing whitespace outside $...$ and preserves reversed selection direction
+  const spaced = 'Value  alpha  here';
+  const vSpaced = makeViewDriver(spaced, { from: 13, to: 6 }, [history()]);
+  assert.equal(mathCraft.applySmartMathSurround(vSpaced), true);
+  assert.equal(vSpaced.state.doc.toString(), 'Value  $alpha$  here');
+  assert.equal(vSpaced.state.selection.main.anchor > vSpaced.state.selection.main.head, true);
+  assert.equal(vSpaced.state.doc.sliceString(vSpaced.state.selection.main.from, vSpaced.state.selection.main.to), 'alpha');
+
+  // 3. Guardrails: MUST return false (never corrupt math, comments, verbatim, multi-line, IME, SuggestingMode)
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('Line 1\nLine 2', { from: 0, to: 10 })), false);
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('Text % comment x + y', { from: 15, to: 20 })), false);
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('Use \\verb|x + y| here', { from: 10, to: 15 })), false);
+  assert.equal(
+    mathCraft.applySmartMathSurround(makeViewDriver('\\begin{verbatim}\n  x + y\n\\end{verbatim}', { from: 19, to: 24 })),
+    false,
+  );
+  assert.equal(
+    mathCraft.applySmartMathSurround(makeViewDriver('\\begin{lstlisting}\n  x + y\n\\end{lstlisting}', { from: 21, to: 26 })),
+    false,
+  );
+  assert.equal(
+    mathCraft.applySmartMathSurround(makeViewDriver('\\begin{minted}{python}\n  x + y\n\\end{minted}', { from: 25, to: 30 })),
+    false,
+  );
+  // Already inside inline math / unclosed $ / display math / align / selection contains $
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('Let $a + b$ hold', { from: 5, to: 10 })), false);
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('Let $a + b hold', { from: 5, to: 10 })), false);
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('\\[\n  a + b\n\\]', { from: 5, to: 10 })), false);
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('\\begin{align}\n  a &= b\n\\end{align}', { from: 16, to: 22 })), false);
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver('Already $x$ here', { from: 8, to: 11 })), false);
+  // IME composing & Suggesting Mode disabled predicate
+  assert.equal(mathCraft.applySmartMathSurround(makeViewDriver(prose, { from: sFrom, to: sTo }, [], true)), false);
+  assert.equal(
+    mathCraft.applySmartMathSurround(makeViewDriver(prose, { from: sFrom, to: sTo }), { isDisabled: () => true }),
+    false,
+  );
+});
+
+test('completion: context-aware \\label{} smart prefix & heading auto-slug ranking (<2ms on 50k lines)', () => {
+  // Environment prefix checks
+  const envExpectations = [
+    ['equation', 'eq:'],
+    ['align*', 'eq:'],
+    ['gather', 'eq:'],
+    ['theorem', 'thm:'],
+    ['lemma', 'lem:'],
+    ['proposition', 'prop:'],
+    ['corollary', 'cor:'],
+    ['definition', 'def:'],
+    ['figure', 'fig:'],
+    ['table', 'tab:'],
+  ];
+  for (const [env, expectedPrefix] of envExpectations) {
+    const src = `\\begin{${env}}\n  body\n  \\label{}\n\\end{${env}}`;
+    const doc = Text.of(src.split('\n'));
+    const pos = src.indexOf('\\label{}') + '\\label{'.length;
+    const cands = completionEngine.suggestLabelPrefixesForContext(doc, pos, '');
+    assert.equal(cands[0]?.label, expectedPrefix, `Expected ${expectedPrefix} #1 inside ${env}, got ${cands[0]?.label}`);
+  }
+
+  // Theorem with optional title -> slug #1, bare prefix #2
+  const thmDoc = Text.of(['\\begin{theorem}[Cauchy-Schwarz Inequality]', '\\label{}', '\\end{theorem}']);
+  const thmPos = thmDoc.line(2).from + '\\label{'.length;
+  const thmCands = completionEngine.suggestLabelPrefixesForContext(thmDoc, thmPos, '');
+  assert.equal(thmCands[0]?.label, 'thm:cauchy-schwarz-inequality');
+  assert.equal(thmCands[1]?.label, 'thm:');
+
+  // Section & subsection auto-slug + duplicate collision suffix (-2)
+  const secDoc = Text.of(['\\section{Spectral Convergence Bounds}', '\\label{}']);
+  const secPos = secDoc.line(2).from + '\\label{'.length;
+  const secCands = completionEngine.suggestLabelPrefixesForContext(secDoc, secPos, '');
+  assert.equal(secCands[0]?.label, 'sec:spectral-convergence-bounds');
+  assert.equal(secCands[1]?.label, 'sec:');
+  const secDedup = completionEngine.suggestLabelPrefixesForContext(secDoc, secPos, '', ['sec:spectral-convergence-bounds']);
+  assert.equal(secDedup[0]?.label, 'sec:spectral-convergence-bounds-2');
+
+  // Pure CJK section falls back cleanly to bare `sec:` (never broken `sec:-`)
+  const zhSecDoc = Text.of(['\\subsection{核心定理与证明}', '\\label{}']);
+  const zhCands = completionEngine.suggestLabelPrefixesForContext(zhSecDoc, zhSecDoc.line(2).from + 7, '');
+  assert.equal(zhCands[0]?.label, 'sec:');
+
+  // Figure with \caption -> fig:<slug>
+  const figDoc = Text.of(['\\begin{figure}[htbp]', '  \\caption{System Architecture}', '  \\label{}', '\\end{figure}']);
+  const figCands = completionEngine.suggestLabelPrefixesForContext(figDoc, figDoc.line(3).from + 9, '');
+  assert.equal(figCands[0]?.label, 'fig:system-architecture');
+  assert.equal(figCands[1]?.label, 'fig:');
+
+  // Literal verbatim block before heading must NOT leak align context
+  const litDoc = Text.of([
+    '\\begin{verbatim}',
+    '\\begin{align}',
+    '\\end{verbatim}',
+    '\\section{Main Results}',
+    '\\label{}',
+  ]);
+  const litCands = completionEngine.suggestLabelPrefixesForContext(litDoc, litDoc.line(5).from + 7, '');
+  assert.equal(litCands[0]?.label, 'sec:main-results');
+
+  // 50,000-line book latency check (<2ms!)
+  const bigLines = [];
+  for (let i = 1; i <= 50000; i++) {
+    if (i === 45000) bigLines.push('\\subsection{Asymptotic Error Expansion}');
+    else if (i === 45001) bigLines.push('\\label{}');
+    else bigLines.push(`Book line ${i} discussing spectral invariants.`);
+  }
+  const bigDoc = Text.of(bigLines);
+  const targetPos = bigDoc.line(45001).from + 7;
+  // Warmup
+  completionEngine.suggestLabelPrefixesForContext(bigDoc, targetPos, '');
+  const t0 = performance.now();
+  const bigCands = completionEngine.suggestLabelPrefixesForContext(bigDoc, targetPos, '');
+  const labelCtxMs = performance.now() - t0;
+  assert.equal(bigCands[0]?.label, 'sec:asymptotic-error-expansion');
+  assert.ok(labelCtxMs < 2, `Expected <2ms for 50k-line \\label{} prefix completion, got ${labelCtxMs.toFixed(3)}ms`);
+
+  // Also verify contextChips 50k-line zero-split performance
+  const bigStr = bigLines.join('\n');
+  const tChip = performance.now();
+  const chip = contextChips.detectContextBlockAtCursor(bigStr, bigStr.length - 100);
+  const chipMs = performance.now() - tChip;
+  assert.equal(chip, null);
+  assert.ok(chipMs < 5, `Expected <5ms for 50k-line contextChips detection, got ${chipMs.toFixed(3)}ms`);
+  console.log(`       (50k-line Wave 4 timings: labelPrefixCtx=${labelCtxMs.toFixed(3)}ms, contextChips=${chipMs.toFixed(3)}ms)`);
+});
+
+// ---------------------------------------------------------------------------
+// 11. TeXline Hard Invariants Audit
+// ---------------------------------------------------------------------------
+
+test('invariants: zero Chinese periods (。) and uniform monospace defaults preserved in ALL owned files', () => {
   const ownedFiles = [
-    'src/editor/ghostLabels.ts',
-    'src/editor/envRenameSync.ts',
-    'src/editor/mathCraft.ts',
-    'src/editor/hoverPeek.ts',
-    'src/editor/macroExtractor.ts',
+    'src/editor/contextChips.ts',
     'src/editor/delimiterCycle.ts',
-    'src/editor/mathPreview.ts',
+    'src/editor/diagnostics.ts',
+    'src/editor/envRenameSync.ts',
+    'src/editor/ghostLabels.ts',
+    'src/editor/hoverPeek.ts',
     'src/editor/latexEditor.ts',
+    'src/editor/latexLanguage.ts',
+    'src/editor/macroExtractor.ts',
+    'src/editor/manuscriptDecorations.ts',
+    'src/editor/mathCraft.ts',
+    'src/editor/mathPreview.ts',
+    'src/editor/reviewExtension.ts',
     'src/features/completion/completionEngine.ts',
+    'src/features/completion/snippetModal.ts',
   ];
   for (const rel of ownedFiles) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -1406,6 +1585,7 @@ test('invariants: zero Chinese periods (。) and uniform monospace defaults pres
   assert.ok(editorSrc.includes("key: 'Shift-Enter'"), 'Shift-Enter mathCraft binding present');
   assert.ok(editorSrc.includes("key: 'Tab'"), 'Tab delimiter jump-out binding present');
   assert.ok(editorSrc.includes('applySmartUrlPaste'), 'Smart URL Paste handler wired in latexEditor.ts');
+  assert.ok(editorSrc.includes('applySmartMathSurround'), 'Smart Math Surround handler wired in latexEditor.ts');
 });
 
 console.log(`\nPASS: all ${passed} editor-craft v2.1 tests passed!`);

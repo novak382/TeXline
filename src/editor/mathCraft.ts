@@ -1,7 +1,9 @@
-import { ChangeSpec, EditorSelection, Text, Transaction } from '@codemirror/state';
+import { ChangeSpec, EditorSelection, EditorState, Text, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
-import { findLatexCommentStart, isUnescapedControlSeq, maskLatexInlineVerb } from './ghostLabels';
+import {
+  findLatexCommentStart, isUnescapedControlSeq, maskLatexInlineVerb, stripLatexCommentsAndVerb,
+} from './ghostLabels';
 import { scanLineEnvTags } from './envRenameSync';
 import { findMathAtCursorInDoc } from './mathPreview';
 
@@ -462,6 +464,142 @@ export function applySmartUrlPaste(
     selection: EditorSelection.cursor(edit.cursorPos),
     scrollIntoView: true,
     annotations: [Transaction.userEvent.of('input.paste.href'), isolateHistory.of('full')],
+  });
+  return true;
+}
+
+export interface SmartMathSurroundOptions {
+  /** Return true when Suggesting Mode or another mode should handle `$` instead. */
+  isDisabled?: (state: EditorState) => boolean;
+}
+
+export interface SmartMathSurroundEdit {
+  from: number;
+  to: number;
+  insert: string;
+  selectionFrom: number;
+  selectionTo: number;
+}
+
+/**
+ * Checks whether `pos` lies inside a literal LaTeX environment (`verbatim`, `Verbatim`,
+ * `lstlisting`, `minted`, `comment`) within a bounded local scan window (`O(1)`).
+ */
+export function isInsideLiteralLatexEnv(
+  doc: Text,
+  pos: number,
+  maxScanLines = DEFAULT_ENV_SCAN_LINES,
+): boolean {
+  const clampedPos = Math.max(0, Math.min(pos, doc.length));
+  const curLine = doc.lineAt(clampedPos).number;
+  const winStart = Math.max(1, curLine - maxScanLines);
+  let literalEnv: string | null = null;
+
+  for (let ln = winStart; ln <= curLine; ln++) {
+    const line = doc.line(ln);
+    if (line.text.indexOf('\\begin{') === -1 && line.text.indexOf('\\end{') === -1) continue;
+    for (const tag of scanLineEnvTags(line.text, line.from, ln)) {
+      if (tag.tagTo > clampedPos) break;
+      if (literalEnv !== null) {
+        if (tag.kind === 'end' && tag.name === literalEnv) literalEnv = null;
+      } else if (tag.kind === 'begin' && LITERAL_ENV_RE.test(tag.name)) {
+        literalEnv = tag.name;
+      }
+    }
+  }
+  return literalEnv !== null;
+}
+
+function selectionContainsMathDelimiter(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 36 /* $ */ && isUnescapedControlSeq(text, i)) return true;
+    if (ch === 92 /* \ */ && i + 1 < text.length && isUnescapedControlSeq(text, i)) {
+      const next = text[i + 1];
+      if (next === '[' || next === ']' || next === '(' || next === ')') return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes a `$selection$` math-surround edit for a non-empty single-line selection
+ * outside `%` comments, inline `\verb`, literal environments (`verbatim`/`lstlisting`/`minted`/`comment`),
+ * and existing math spans. Returns `null` if wrapping would corrupt math or literal text.
+ */
+export function computeSmartMathSurround(
+  doc: Text,
+  from: number,
+  to: number,
+): SmartMathSurroundEdit | null {
+  if (to <= from || from < 0 || to > doc.length) return null;
+  const startLine = doc.lineAt(from);
+  const endLine = doc.lineAt(to);
+  if (startLine.number !== endLine.number) return null;
+
+  const relFrom = from - startLine.from;
+  const relTo = to - startLine.from;
+  const strippedLine = stripLatexCommentsAndVerb(startLine.text);
+  // Outside `%` comments.
+  if (relFrom >= strippedLine.length || relTo > strippedLine.length) return null;
+
+  const selected = doc.sliceString(from, to);
+  const core = selected.trim();
+  if (!core) return null;
+
+  // Reject selections inside inline `\verb|...|` (masked to spaces in strippedLine).
+  if (!strippedLine.slice(relFrom, relTo).trim()) return null;
+
+  // Never wrap text that already contains unescaped `$`, `\[`, `\]`, `\(`, `\)`.
+  if (selectionContainsMathDelimiter(core)) return null;
+
+  // Outside literal environments (`verbatim`, `lstlisting`, `minted`, `comment`).
+  if (isInsideLiteralLatexEnv(doc, from)) return null;
+
+  // Outside existing inline/display/environment math (and unclosed `$`/`$$` earlier on this line).
+  const { singleCount, doubleCount } = countUnescapedDollarTokens(strippedLine.slice(0, relFrom));
+  if ((singleCount & 1) === 1 || (doubleCount & 1) === 1) return null;
+  if (findMathAtCursorInDoc(doc, from) || findMathAtCursorInDoc(doc, to)) return null;
+  if (findEnclosingMathLinebreakEnv(doc, from)) return null;
+
+  const leadLen = selected.indexOf(core);
+  const lead = selected.slice(0, leadLen);
+  const trail = selected.slice(leadLen + core.length);
+  const insert = `${lead}$${core}$${trail}`;
+  const selectionFrom = from + lead.length + 1;
+  const selectionTo = selectionFrom + core.length;
+  return { from, to, insert, selectionFrom, selectionTo };
+}
+
+/**
+ * Applies Smart Math Surround (`$selection$`) as a single undoable transaction,
+ * preserving the inner selection direction cleanly. Returns `false` when normal `$`
+ * input should proceed instead.
+ */
+export function applySmartMathSurround(
+  view: Pick<EditorView, 'state' | 'dispatch' | 'composing'>,
+  options: SmartMathSurroundOptions = {},
+): boolean {
+  if (view.composing) return false;
+  if (options.isDisabled?.(view.state)) return false;
+  const { state } = view;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
+  if (sel.empty) return false;
+
+  const edit = computeSmartMathSurround(state.doc, sel.from, sel.to);
+  if (!edit) return false;
+
+  const nextSel =
+    sel.anchor <= sel.head
+      ? EditorSelection.range(edit.selectionFrom, edit.selectionTo)
+      : EditorSelection.range(edit.selectionTo, edit.selectionFrom);
+
+  view.dispatch({
+    changes: { from: edit.from, to: edit.to, insert: edit.insert },
+    selection: nextSel,
+    scrollIntoView: true,
+    annotations: [Transaction.userEvent.of('input.mathSurround'), isolateHistory.of('full')],
   });
   return true;
 }

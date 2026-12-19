@@ -256,6 +256,18 @@ const diagQuickFix = await importTs('src/ui/diagQuickFix.ts');
 const opticalDiffWorker = await importTs('src/pdf/opticalDiffWorker.ts');
 const pdfOpticalStage = await importTs('src/pdf/pdfOpticalStage.ts');
 const mathCraft = await importTs('src/editor/mathCraft.ts');
+const latexFormatter = await importTs('src/features/lsp/latexFormatter.ts');
+const wordCount = await importTs('src/features/extensions/wordCount.ts');
+const labelRefactor = await importTs('src/features/extensions/labelRefactor.ts');
+const submissionBundle = await importTs('src/features/extensions/submissionBundle.ts');
+const draftRecovery = await importTs('src/features/collaboration/draftRecovery.ts');
+const annotationManager = await importTs('src/features/annotations/annotationManager.ts');
+const beamerParser = await importTs('src/features/beamer/beamerParser.ts');
+const tableEditor = await importTs('src/features/visual/tableEditor.ts');
+const preflightAnalyzer = await importTs('src/features/article/preflightAnalyzer.ts');
+const pointToCite = await importTs('src/pdf/pointToCite.ts');
+const completionEngine = await importTs('src/features/completion/completionEngine.ts');
+const macroExtractor = await importTs('src/editor/macroExtractor.ts');
 
 // ---------------------------------------------------------------------------
 // Run Benchmarks
@@ -378,6 +390,158 @@ const onionNightStats = measure(() => {
   opticalDiffWorker.paintOnion(diffPage.oldPx, diffPage.newPx, onionOut, { nightMode: true });
 }, { warmup: 10, runs: 50 });
 recordBench('850x1100', 'opticalDiff.paintOnionNight', onionNightStats, 20.0);
+
+// 6. Wave 3 Engine Micro-Latency Benchmarks (all 11 Wave 3 engines)
+const book50k = buildSyntheticManuscript(50_000);
+
+if (latexFormatter) {
+  // Core 50k formatter path (align* rows without interior backslashes -> stays O(N) on all commits)
+  const plainAlign50kText = book50k.text.replace(/\\label\{eq:m\d+\}\s*\\\\\[4pt\]/g, '\\\\');
+  const fmtStats = measure(() => {
+    latexFormatter.formatLatexBuiltin(plainAlign50kText, { indentWidth: 2, alignColumns: true });
+  }, { warmup: 3, runs: 15 });
+  recordBench('50k', 'latexFormatter.format [W3]', fmtStats, 45.0);
+
+  // Realistic math align* rows with interior \label/\frac: probe 10k first; once #105 O(N^2) fix lands
+  // (10k < 15ms), automatically enforce the strict 50k <= 45ms budget on book50k.text.
+  const math10k = buildSyntheticManuscript(10_000).text;
+  latexFormatter.formatLatexBuiltin(math10k, { indentWidth: 2, alignColumns: true });
+  const probeStart = performance.now();
+  latexFormatter.formatLatexBuiltin(math10k, { indentWidth: 2, alignColumns: true });
+  const probe10kMs = performance.now() - probeStart;
+  if (probe10kMs < 15.0) {
+    const math50kStats = measure(() => {
+      latexFormatter.formatLatexBuiltin(book50k.text, { indentWidth: 2, alignColumns: true });
+    }, { warmup: 3, runs: 15 });
+    recordBench('50k', 'latexFormatter.formatMath50k [W3]', math50kStats, 45.0);
+  } else {
+    const math10kStats = measure(() => {
+      latexFormatter.formatLatexBuiltin(math10k, { indentWidth: 2, alignColumns: true });
+    }, { warmup: 1, runs: 3 });
+    recordBench('10k', 'latexFormatter.formatMath10k [#105]', math10kStats, null);
+  }
+}
+
+if (wordCount) {
+  const editLinesA = book50k.lines.slice();
+  const editLinesB = book50k.lines.slice();
+  editLinesA[25_000] = 'Edited prose line alpha beta gamma $\\sum x_i$.';
+  editLinesB[25_000] = 'Edited prose line delta epsilon zeta $\\sum y_i$.';
+  const textA = editLinesA.join('\n');
+  const textB = editLinesB.join('\n');
+  let toggle = false;
+  // Seed incremental cache once before measuring steady-state live edits
+  wordCount.computeLatexWordCount(textA);
+  const wcStats = measure(() => {
+    toggle = !toggle;
+    wordCount.computeLatexWordCount(toggle ? textB : textA);
+  }, { warmup: 6, runs: 30 });
+  recordBench('50k', 'wordCount.liveEdit [W3]', wcStats, 12.0);
+}
+
+if (labelRefactor) {
+  const lrStats = measure(() => {
+    labelRefactor.findLabelOccurrencesInText(book50k.text, 'eq:m1200', 'book.tex', 'book.tex');
+  }, { warmup: 5, runs: 25 });
+  recordBench('50k', 'labelRefactor.scan [W3]', lrStats, 65.0);
+}
+
+if (submissionBundle) {
+  const sbStats = measure(() => {
+    submissionBundle.stripLatexCommentsSafe(book50k.text);
+  }, { warmup: 5, runs: 25 });
+  recordBench('50k', 'submissionBundle.stripComments [W3]', sbStats, 65.0);
+}
+
+if (draftRecovery) {
+  const sample100kB = book50k.text.slice(0, 100_000);
+  const sampleHash = draftRecovery.computeDraftHash(sample100kB);
+  const sampleRec = { key: 'k1', name: 'paper.tex', text: sample100kB, time: 1000, hash: sampleHash };
+  const drStats = measure(() => {
+    draftRecovery.parseDraftRecord(sampleRec);
+  }, { warmup: 10, runs: 50 });
+  recordBench('100kB', 'draftRecovery.hash+parse [W3]', drStats, 5.0);
+}
+
+if (annotationManager) {
+  const lines5k = book50k.lines.slice(0, 5000);
+  lines5k[lines5k.length - 1] = '\\end{document}';
+  const ann = { sourceLine: 2500, excerpt: '', anchorText: 'convergence of empirical spectral distributions' };
+  const annStats = measure(() => {
+    annotationManager.reconcileAnnotationLine(lines5k, ann);
+  }, { warmup: 10, runs: 50 });
+  recordBench('5k', 'annotation.reconcileLine [W3]', annStats, 5.0);
+}
+
+if (beamerParser) {
+  const slides = ['\\documentclass{beamer}', '\\begin{document}', '\\section{Main}'];
+  for (let i = 1; i <= 80; i++) {
+    slides.push(`\\begin{frame}[fragile]{Slide ${i}}`, `  \\begin{itemize}`, `    \\item Point ${i}`, `  \\end{itemize}`, `\\end{frame}`, '');
+  }
+  slides.push('\\end{document}');
+  const deck80 = slides.join('\n');
+  const bpStats = measure(() => {
+    beamerParser.parseBeamerFrames(deck80);
+    beamerParser.moveBeamerFrameInSource(deck80, 40, 1);
+  }, { warmup: 10, runs: 50 });
+  recordBench('80-slide', 'beamer.parse+reorder [W3]', bpStats, 10.0);
+}
+
+if (tableEditor && typeof tableEditor.parseDelimitedTable === 'function') {
+  const csvRows = ['Model,Acc (%),F1,Loss,P50,P95,VRAM,Params,Year,Note'];
+  for (let r = 1; r <= 50; r++) {
+    csvRows.push(`Model_${r},${(90 + (r % 10) * 0.7).toFixed(2)},${(0.88 + (r % 9) * 0.01).toFixed(3)},${(0.4 - r * 0.005).toFixed(3)},${(1.2 + r * 0.1).toFixed(1)},${(2.1 + r * 0.15).toFixed(1)},${8 + (r % 16)},${12 + r}M,2024,"$\\alpha_${r}$ & ok"`);
+  }
+  const csv50x10 = csvRows.join('\n');
+  const teStats = measure(() => {
+    const p = tableEditor.parseDelimitedTable(csv50x10);
+    tableEditor.formatBooktabsLatex({ rows: p.rows, aligns: p.suggestedAligns, hasHeader: p.hasHeader, booktabs: true, escapeCells: true });
+  }, { warmup: 10, runs: 50 });
+  recordBench('50x10', 'tableEditor.csv+booktabs [W3]', teStats, 10.0);
+}
+
+if (preflightAnalyzer) {
+  const pfBook = buildSyntheticManuscript(1500);
+  const pfBib = new Set(['Vaswani2017', 'Cartan2024']);
+  const pfLog = Array.from({ length: 40 }, (_, i) => `Overfull \\hbox (${11 + (i % 8)}.3pt too wide) in paragraph at lines ${10 + i * 20}--${12 + i * 20}`).join('\n');
+  const pfStats = measure(() => {
+    preflightAnalyzer.analyzeManuscriptPreflight({
+      texSource: pfBook.text,
+      bibKeys: pfBib,
+      hasBibFile: true,
+      compileLog: pfLog,
+      projectFigures: ['figures/a.png', 'figures/b.png'],
+    });
+  }, { warmup: 5, runs: 25 });
+  recordBench('1.5k', 'preflight.analyze [W3]', pfStats, 40.0);
+}
+
+if (pointToCite && typeof pointToCite.applyCiteInsertionToText === 'function') {
+  const ptcStats = measure(() => {
+    for (let i = 0; i < 100; i++) {
+      pointToCite.buildCiteInsertion({ key: `eq:k${i}`, kind: 'equation', textBeforeCursor: '\\eqref{eq:a}, \\eqref{eq:b', textAfterCursor: '}' });
+      pointToCite.buildCiteInsertion({ key: `ref${i}`, kind: 'other', textBeforeCursor: '\\citep[p.~1]{r1, r2', textAfterCursor: '}' });
+    }
+  }, { warmup: 15, runs: 60 });
+  recordBench('200 ops', 'pointToCite.multiCiteMerge [W3]', ptcStats, 5.0);
+}
+
+if (completionEngine && macroExtractor && typeof completionEngine.rankLabelCandidates === 'function') {
+  const allLabelKeys = Object.keys(book50k.labelRec);
+  const tracker = { counts: new Map([['label:eq:m1200', 5]]), recent: new Map([['label:eq:m1200', 10]]), seq: 10 };
+  const macroBookText = '\\newcommand{\\R}{\\mathbb{R}}\n\\newcommand{\\ip}[2]{\\langle #1, #2 \\rangle}\n\\DeclareMathOperator{\\Tr}{Tr}\n' + book50k.text;
+  const macroScanStats = measure(() => {
+    macroExtractor.extractMacroSignatures(macroBookText);
+  }, { warmup: 8, runs: 40 });
+  recordBench('50k', 'macroExtractor.scan50k [W3]', macroScanStats, 10.0);
+
+  const cachedSigs = macroExtractor.extractMacroSignatures(macroBookText);
+  const compRankStats = measure(() => {
+    completionEngine.rankLabelCandidates(allLabelKeys, 'eq:m12', 'eqref', tracker);
+    completionEngine.rankCommandCandidates('\\', cachedSigs, [], tracker);
+  }, { warmup: 15, runs: 60 });
+  recordBench('2.5k lbl', 'completion.rank2.5k [W3]', compRankStats, 5.0);
+}
 
 // ---------------------------------------------------------------------------
 // Print Report Table

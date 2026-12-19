@@ -32,9 +32,16 @@ function detectInSlice(slice: string, winStart: number, pos: number, lineOfOffse
   return best;
 }
 
+function countLineAt(text: string, absOffset: number): number {
+  let ln = 1;
+  const end = Math.min(absOffset, text.length);
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) ln++;
+  return ln;
+}
+
 export function detectContextBlockAtCursor(text: string, pos: number): ActiveContextBlock | null {
   const winStart = Math.max(0, pos - 6000), slice = text.slice(winStart, Math.min(text.length, pos + 6000));
-  return detectInSlice(slice, winStart, pos, (abs) => text.slice(0, abs).split('\n').length);
+  return detectInSlice(slice, winStart, pos, (abs) => countLineAt(text, abs));
 }
 
 export function detectContextBlockInDoc(doc: Text, pos: number): ActiveContextBlock | null {
@@ -90,12 +97,16 @@ export class AmbientContextChipController {
     const key = `${hit.kind}:${hit.lineNo}:${lang}`;
     this.current = hit;
     if (key !== this.lastKey) {
-      this.lastKey = key; this.el.innerHTML = '';
+      this.lastKey = key; this.el.textContent = '';
       const spec = ENV_CHECKS.find((c) => c.kind === hit.kind);
       if (spec) {
         const btn = document.createElement('button');
         btn.type = 'button'; btn.className = 'ambient-chip-btn';
-        btn.innerHTML = `${monoIcon(spec.icon)}<span>${tr(lang, spec.key)}</span>`;
+        const iconWrap = document.createElement('span');
+        iconWrap.innerHTML = monoIcon(spec.icon);
+        const labelEl = document.createElement('span');
+        labelEl.textContent = tr(lang, spec.key);
+        btn.append(iconWrap.firstElementChild || iconWrap, labelEl);
         btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.onAction(spec.kind); });
         this.el.appendChild(btn);
       }

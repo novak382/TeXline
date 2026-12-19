@@ -25,11 +25,14 @@ interface LensMapBundle { filterId: string; key: string; filterEl: SVGFilterElem
 export const MAX_FILTER_CACHE = 48;
 const mapCache = new Map<string, LensMapBundle>();
 const elAppliedKey = new WeakMap<HTMLElement, string>();
-const observedElements = new WeakSet<HTMLElement>();
+let observedElements = new WeakSet<HTMLElement>();
 const trackedElements = new Set<HTMLElement>();
 const themeSigCache = new WeakMap<HTMLElement, string>();
 let filterSeq = 0, svgDefsEl: SVGDefsElement | null = null, initialized = false;
 let sharedRo: ResizeObserver | null = null;
+let bodyObserver: MutationObserver | null = null;
+let rootObserver: MutationObserver | null = null;
+let teardownRuntime: (() => void) | null = null;
 
 function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
   const n = document.createElementNS(SVG_NS, tag);
@@ -349,6 +352,29 @@ export function syncLiquidGlassElement(el: HTMLElement): void {
   observeAndSyncElement(el);
 }
 
+export function destroyLiquidGlassRuntime(): void {
+  if (teardownRuntime) {
+    const cleanup = teardownRuntime;
+    teardownRuntime = null;
+    cleanup();
+  }
+  if (sharedRo) {
+    sharedRo.disconnect();
+    sharedRo = null;
+  }
+  if (bodyObserver) {
+    bodyObserver.disconnect();
+    bodyObserver = null;
+  }
+  if (rootObserver) {
+    rootObserver.disconnect();
+    rootObserver = null;
+  }
+  trackedElements.clear();
+  observedElements = new WeakSet<HTMLElement>();
+  initialized = false;
+}
+
 export function initLiquidGlassMotion(): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
@@ -379,7 +405,10 @@ export function initLiquidGlassMotion(): void {
     });
   };
 
+  let attachRaf = 0;
   const attachInitial = () => {
+    attachRaf = 0;
+    if (!initialized) return;
     seedThemeCaches();
     document.querySelectorAll<HTMLElement>(LIQUID_LENS_SELECTOR).forEach(observeAndSyncElement);
   };
@@ -388,6 +417,7 @@ export function initLiquidGlassMotion(): void {
   let mutRaf = 0;
   const flushPending = () => {
     mutRaf = 0;
+    if (!initialized) { pendingSync.clear(); return; }
     const batch = Array.from(pendingSync);
     pendingSync.clear();
     for (const el of batch) {
@@ -397,6 +427,7 @@ export function initLiquidGlassMotion(): void {
   };
 
   const handleMutations = (records: MutationRecord[]) => {
+    if (!initialized) return;
     const { toSync, removed } = collectLiquidGlassMutationTargets(records, trackedElements);
     for (const el of removed) {
       if (!el.isConnected) {
@@ -411,34 +442,54 @@ export function initLiquidGlassMotion(): void {
     if (!mutRaf) mutRaf = window.requestAnimationFrame(flushPending);
   };
 
-  const bodyObserver = new MutationObserver(handleMutations);
+  bodyObserver = new MutationObserver(handleMutations);
   bodyObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 
-  const rootObserver = new MutationObserver(handleMutations);
+  rootObserver = new MutationObserver(handleMutations);
   rootObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
-  document.addEventListener('animationend', (ev: AnimationEvent) => {
+  const onAnimationEnd = (ev: AnimationEvent) => {
     const el = ev.target as HTMLElement | null;
     if (el?.matches?.(LIQUID_LENS_SELECTOR)) observeAndSyncElement(el);
-  }, { passive: true });
-  window.requestAnimationFrame(attachInitial);
+  };
+  document.addEventListener('animationend', onAnimationEnd, { passive: true });
+  attachRaf = window.requestAnimationFrame(attachInitial);
 
   let activeEl: HTMLElement | null = null, pendingX = 0, pendingY = 0, rafId = 0;
   const clearActive = () => { activeEl?.classList.remove('lg-active'); activeEl = null; };
   const commit = () => {
     rafId = 0;
-    if (!activeEl?.isConnected) { activeEl = null; return; }
+    if (!initialized || !activeEl?.isConnected) { activeEl = null; return; }
     const r = activeEl.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) { activeEl.style.setProperty('--lg-x', `${(pendingX - r.left).toFixed(1)}px`); activeEl.style.setProperty('--lg-y', `${(pendingY - r.top).toFixed(1)}px`); }
   };
-  window.addEventListener('pointermove', (ev: PointerEvent) => {
+  const onPointerMove = (ev: PointerEvent) => {
     if (document.documentElement.classList.contains('reduce-motion')) { clearActive(); return; }
     const host = (ev.target as HTMLElement | null)?.closest?.(LIQUID_LENS_SELECTOR) as HTMLElement | null;
     if (!host) { clearActive(); return; }
     if (activeEl !== host) { clearActive(); activeEl = host; activeEl.classList.add('lg-active'); observeAndSyncElement(host); }
     pendingX = ev.clientX; pendingY = ev.clientY;
     if (!rafId) rafId = window.requestAnimationFrame(commit);
-  }, { passive: true });
+  };
+  const onTeardown = () => { destroyLiquidGlassRuntime(); };
+
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
   window.addEventListener('pointerleave', clearActive, { passive: true });
   window.addEventListener('blur', clearActive, { passive: true });
+  window.addEventListener('pagehide', onTeardown, { passive: true });
+  window.addEventListener('beforeunload', onTeardown);
+
+  teardownRuntime = () => {
+    if (attachRaf) { window.cancelAnimationFrame?.(attachRaf); attachRaf = 0; }
+    if (mutRaf) { window.cancelAnimationFrame?.(mutRaf); mutRaf = 0; }
+    if (rafId) { window.cancelAnimationFrame?.(rafId); rafId = 0; }
+    pendingSync.clear();
+    clearActive();
+    document.removeEventListener?.('animationend', onAnimationEnd);
+    window.removeEventListener?.('pointermove', onPointerMove);
+    window.removeEventListener?.('pointerleave', clearActive);
+    window.removeEventListener?.('blur', clearActive);
+    window.removeEventListener?.('pagehide', onTeardown);
+    window.removeEventListener?.('beforeunload', onTeardown);
+  };
 }

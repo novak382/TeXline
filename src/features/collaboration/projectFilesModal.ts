@@ -3,6 +3,25 @@ import { joinPlatformPath } from '../../bridge/platform';
 import { escHtml, mountModal, qs } from '../../ui/dom';
 import { L } from '../../ui/i18n';
 
+export function isSafeProjectRelPath(raw: string): boolean {
+  const rel = raw.trim();
+  if (!rel || rel.length > 260) return false;
+  if (/[\x00-\x1f]/.test(rel)) return false;
+  if (rel.startsWith('/') || rel.startsWith('\\') || /^[a-zA-Z]:/.test(rel)) return false;
+  const parts = rel.split(/[\\/]/);
+  if (parts.some((p) => !p || p === '.' || p === '..' || p.includes(':'))) return false;
+  return true;
+}
+
+export function buildDuplicateFilePath(fullPath: string): string {
+  const sepIdx = Math.max(fullPath.lastIndexOf('/'), fullPath.lastIndexOf('\\'));
+  const dir = sepIdx >= 0 ? fullPath.slice(0, sepIdx + 1) : '';
+  const name = sepIdx >= 0 ? fullPath.slice(sepIdx + 1) : fullPath;
+  const dotIdx = name.lastIndexOf('.');
+  if (dotIdx > 0) return `${dir}${name.slice(0, dotIdx)}_copy${name.slice(dotIdx)}`;
+  return `${dir}${name}_copy`;
+}
+
 export function openProjectFilesModal(opts: {
   docDir: string;
   currentFilePath: string;
@@ -12,6 +31,7 @@ export function openProjectFilesModal(opts: {
 }): void {
   let entries: ProjectEntry[] = [];
   let selectedPath = opts.currentFilePath;
+  let renderSeq = 0;
 
   const modal = mountModal({
     boxStyle: 'width:840px;height:580px',
@@ -39,7 +59,9 @@ export function openProjectFilesModal(opts: {
   };
 
   const renderFilesTab = async () => {
+    const seq = ++renderSeq;
     await refreshList();
+    if (seq !== renderSeq || !modal.backdrop.isConnected) return;
     bodyEl.innerHTML = `<div style="border-right:1px solid var(--border);overflow-y:auto;padding:8px;background:var(--bg-chrome)" id="pf-list"></div><div class="workbench-inspector" style="width:auto;border-left:0" id="pf-ops"></div>`;
     const listEl = qs(bodyEl, '#pf-list'), opsEl = qs(bodyEl, '#pf-ops');
     for (const e of entries) {
@@ -67,7 +89,7 @@ export function openProjectFilesModal(opts: {
     qs(opsEl, '#pf-new-go').addEventListener('click', async () => {
       const rel = qs<HTMLInputElement>(opsEl, '#pf-new-name').value.trim();
       if (!rel || !opts.docDir) return;
-      if (rel.split(/[\\/]/).includes('..')) return;
+      if (!isSafeProjectRelPath(rel)) { statusEl.textContent = L('无效的相对路径', 'Invalid relative path'); return; }
       const full = joinPlatformPath(opts.docDir, rel);
       const r = await bridge.invoke<{ ok: boolean; error?: string }>('file.create', { path: full, content: '% New TeX file\n' });
       statusEl.textContent = r.ok ? L(`已创建 ${rel}`, `Created ${rel}`) : L(`创建失败：${r.error || ''}`, `Create failed: ${r.error || ''}`);
@@ -78,7 +100,7 @@ export function openProjectFilesModal(opts: {
     qs(opsEl, '#pf-insert-in').addEventListener('click', () => { opts.onInsertInput(selRel.replace(/\.tex$/i, '')); modal.close(); });
     qs(opsEl, '#pf-set-root').addEventListener('click', () => { opts.onSetRoot(selRel); modal.close(); });
     qs(opsEl, '#pf-copy').addEventListener('click', async () => {
-      const r = await bridge.invoke<{ ok: boolean; error?: string }>('file.copy', { srcPath: sel.fullPath, dstPath: sel.fullPath.replace(/(\.[^.]+)$/, '_copy$1') });
+      const r = await bridge.invoke<{ ok: boolean; error?: string }>('file.copy', { srcPath: sel.fullPath, dstPath: buildDuplicateFilePath(sel.fullPath) });
       statusEl.textContent = r.ok ? L('已创建副本', 'Duplicated') : L(`复制失败：${r.error || ''}`, `Duplicate failed: ${r.error || ''}`);
       if (r.ok) void renderFilesTab();
     });
@@ -90,7 +112,7 @@ export function openProjectFilesModal(opts: {
     qs(opsEl, '#pf-rename-go').addEventListener('click', async () => {
       const nextRel = qs<HTMLInputElement>(opsEl, '#pf-rename-to').value.trim().replace(/\\/g, '/');
       if (!nextRel || nextRel === selRel) return;
-      if (nextRel.split('/').includes('..')) return;
+      if (!isSafeProjectRelPath(nextRel)) { statusEl.textContent = L('无效的相对路径', 'Invalid relative path'); return; }
       const newFull = joinPlatformPath(opts.docDir, nextRel);
       const mv = await bridge.invoke<{ ok: boolean; error?: string }>('file.renameMove', { oldPath: sel.fullPath, newPath: newFull });
       if (!mv.ok) { statusEl.textContent = L(`移动失败：${mv.error || ''}`, `Move failed: ${mv.error || ''}`); return; }
@@ -123,21 +145,23 @@ export function openProjectFilesModal(opts: {
         }
       }
       statusEl.textContent = skippedConflict
-        ? L(`已移动至 ${nextRel}，更新 ${updated} 个文件（${skippedConflict} 个因外部冲突跳过）`, `Moved to ${nextRel}, updated ${updated} file(s) (${skippedConflict} skipped due to conflict)`)
-        : L(`已移动至 ${nextRel}，并自动更新 ${updated} 个 .tex 文件中的引用`, `Moved to ${nextRel}, updated references in ${updated} .tex file(s)`);
+        ? L(`已移动至 ${nextRel}，已更新 ${updated} 个文件，${skippedConflict} 个因冲突跳过`, `Moved to ${nextRel}, updated ${updated} file(s), ${skippedConflict} skipped due to conflict`)
+        : L(`已移动至 ${nextRel}，已更新 ${updated} 个 .tex 文件引用`, `Moved to ${nextRel}, updated references in ${updated} .tex file(s)`);
       selectedPath = newFull;
       void renderFilesTab();
     });
   };
 
   const renderSearchTab = async () => {
+    const seq = ++renderSeq;
     await refreshList();
+    if (seq !== renderSeq || !modal.backdrop.isConnected) return;
     bodyEl.innerHTML = `<div style="flex:1;padding:16px;display:flex;flex-direction:column;gap:10px;min-height:0">
       <div style="display:flex;gap:8px">
         <input class="settings-search" id="ps-find" placeholder="${L('查找…', 'Find…')}" /><input class="settings-search" id="ps-repl" placeholder="${L('替换…', 'Replace…')}" />
         <button class="btn-subtle" id="ps-preview">${L('查找', 'Find')}</button><button class="btn-save" id="ps-apply">${L('全部替换', 'Replace All')}</button>
       </div>
-      <div id="ps-results" style="flex:1;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px;background:#fafaf8;font-family:var(--editor-font);font-size:12px"></div>
+      <div id="ps-results" style="flex:1;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--bg-sidebar);color:var(--ink-primary);font-family:var(--editor-font);font-size:12px"></div>
     </div>`;
     const resEl = qs(bodyEl, '#ps-results');
     const runScan = async (apply: boolean) => {
@@ -146,6 +170,7 @@ export function openProjectFilesModal(opts: {
       resEl.innerHTML = '';
       let hits = 0, changed = 0, conflicts = 0;
       for (const e of entries) {
+        if (seq !== renderSeq || !modal.backdrop.isConnected) return;
         const rd = await bridge.invoke<{ content: string; sha256?: string; hasBom?: boolean }>('file.read', { path: e.fullPath }).catch(() => null);
         if (!rd?.content || !rd.content.includes(needle)) continue;
         let fileHits = 0;
@@ -153,7 +178,7 @@ export function openProjectFilesModal(opts: {
           if (!l.includes(needle)) return;
           fileHits++; hits++;
           const row = document.createElement('div');
-          row.style.cssText = 'padding:3px 6px;border-bottom:1px solid #efeee9;cursor:pointer';
+          row.style.cssText = 'padding:3px 6px;border-bottom:1px solid var(--border);cursor:pointer';
           row.textContent = `${e.relPath}:${i + 1}: ${l.trim().slice(0, 120)}`;
           row.addEventListener('click', () => { modal.close(); opts.onOpenFile(e.fullPath); });
           resEl.appendChild(row);
@@ -167,8 +192,8 @@ export function openProjectFilesModal(opts: {
       }
       statusEl.textContent = apply
         ? (conflicts
-            ? L(`已替换 ${hits} 处（${changed} 个文件，${conflicts} 个因冲突跳过）`, `Replaced ${hits} match(es) across ${changed} file(s) (${conflicts} skipped due to conflict)`)
-            : L(`已替换 ${hits} 处（${changed} 个文件）`, `Replaced ${hits} match(es) across ${changed} file(s)`))
+            ? L(`已替换 ${hits} 处，共 ${changed} 个文件，${conflicts} 个因冲突跳过`, `Replaced ${hits} match(es) across ${changed} file(s), ${conflicts} skipped due to conflict`)
+            : L(`已替换 ${hits} 处，共 ${changed} 个文件`, `Replaced ${hits} match(es) across ${changed} file(s)`))
         : L(`找到 ${hits} 处匹配`, `Found ${hits} match(es)`);
     };
     qs(bodyEl, '#ps-preview').addEventListener('click', () => void runScan(false));

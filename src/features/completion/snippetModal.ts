@@ -17,7 +17,7 @@ export function openSnippetManagerModal(ctrl: CompletionController, onClose: () 
     html: `<div class="wb-header"><strong class="wb-header-title">${L('用户代码片段', 'User Snippets')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="snip-add-examples">${L('填入示例', 'Add Examples')}</button></div></div>
       <div class="wb-split list-detail">
         <div style="border-right:1px solid var(--border);background:var(--bg-chrome);padding:8px;display:flex;flex-direction:column;gap:2px" id="snip-list"></div>
-        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;background:#ffffff">
+        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;background:var(--bg-canvas)">
           <div class="wb-section">
             <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 68px">${L('前缀', 'Prefix')}</span><input class="settings-search" id="snip-prefix" placeholder="ff" style="padding-left:10px;height:30px" /></div>
             <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 68px">${L('说明', 'Label')}</span><input class="settings-search" id="snip-desc" placeholder="${L('说明', 'Description')}" style="padding-left:10px;height:30px" /></div>

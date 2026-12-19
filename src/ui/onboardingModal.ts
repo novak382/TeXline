@@ -1,8 +1,11 @@
 import { IS_MACOS } from '../bridge/platform';
 import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
+import { escHtml } from './dom';
 import { Lang } from './i18n';
 import { monoIcon } from './icons';
 import type { WindowLayoutMode } from '../bridge/nativeBridge';
+
+let activeOnboardingClose: (() => void) | null = null;
 
 interface OnboardingStep {
   id: string;
@@ -96,7 +99,7 @@ const ARROW_SVG = `<svg class="ob-arrow" viewBox="0 0 14 14" fill="none" stroke=
 function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolean, tools: string[], appearance?: AppleMode): string {
   const dualActive = layout !== 'single';
   const readyLine = tools.length
-    ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${en ? (IS_MACOS ? 'Ready on this Mac' : 'Ready on this PC') : '本机已就绪'}</span>${tools.map((t) => `<span class="ob-env-chip">${t}</span>`).join('')}</div>`
+    ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${en ? (IS_MACOS ? 'Ready on this Mac' : 'Ready on this PC') : '本机已就绪'}</span>${tools.map((t) => `<span class="ob-env-chip">${escHtml(t)}</span>`).join('')}</div>`
     : `<div class="ob-env-strip is-empty" id="ob-env-strip"></div>`;
 
   return `<div class="ob-setup-grid">
@@ -156,6 +159,7 @@ function buildSetupStageHtml(en: boolean, layout: WindowLayoutMode, dark: boolea
 }
 
 export function openOnboardingModal(opts: OnboardingModalOptions): { close: () => void; setStep: (i: number) => void } {
+  activeOnboardingClose?.();
   document.getElementById('onboarding-backdrop')?.remove();
   let lang: Lang = opts.lang;
   let layoutMode: WindowLayoutMode = opts.layoutMode === 'single' ? 'single' : 'dual';
@@ -252,7 +256,9 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     } else {
       try { vid.currentTime = 0; } catch { /* ignore */ }
     }
-    if (!document.documentElement.classList.contains('reduce-motion')) {
+    const prefersReducedMotion = document.documentElement.classList.contains('reduce-motion')
+      || Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (!prefersReducedMotion) {
       void vid.play().catch(() => {});
     } else {
       vid.pause();
@@ -432,18 +438,21 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     render(instant, dir);
   };
 
-  const finish = () => {
+  const finish = (notifyComplete = true) => {
     if (closed) return;
     closed = true;
+    if (activeOnboardingClose === cancelActive) activeOnboardingClose = null;
     pauseVideo(activeVid);
     pauseVideo(standbyVid);
     window.clearTimeout(copyTimer);
     window.removeEventListener('keydown', onKey, true);
-    ro.disconnect();
+    ro?.disconnect();
     backdrop.classList.add('ob-leaving');
     window.setTimeout(() => { backdrop.remove(); }, 180);
-    opts.onComplete();
+    if (notifyComplete) opts.onComplete();
   };
+  const cancelActive = () => finish(false);
+  activeOnboardingClose = cancelActive;
 
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(); }
@@ -456,13 +465,13 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     }
   };
 
-  const ro = new ResizeObserver(() => positionThumbs(true));
-  ro.observe(tabsTrack);
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => positionThumbs(true)) : null;
+  ro?.observe(tabsTrack);
 
   window.addEventListener('keydown', onKey, true);
   backdrop.addEventListener('mousedown', (ev) => { if (ev.target === backdrop) finish(); });
-  $('#ob-close').onclick = finish;
-  skipBtn.onclick = finish;
+  $('#ob-close').onclick = () => finish();
+  skipBtn.onclick = () => finish();
   backBtn.onclick = () => { if (stepIdx > 0) goTo(stepIdx - 1); };
   nextBtn.onclick = () => { if (stepIdx < STEPS.length - 1) goTo(stepIdx + 1); else finish(); };
   langBtns.forEach((b) => {
@@ -491,7 +500,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
   }
 
   return {
-    close: finish,
+    close: () => finish(),
     setStep: (i: number) => goTo(i, true),
   };
 }

@@ -74,3 +74,18 @@
 :root.platform-ipados.theme-dark :is(.pdf-float-dock,.emb-pdf-dock,.tl-diag-quickfix,.pdf-find-bar) {
   box-shadow:0 12px 32px -8px rgba(0,0,0,0.62), 0 0 0 0.5px rgba(255,255,255,0.16), inset 0 1px 0 rgba(255,255,255,0.14);
 }
+/* Reduced-Motion Parity for iPadOS Workspace & Floating Touch Surfaces */
+:root.platform-ipados.reduce-motion :is(#pad-modes button,#pad-keys button,#pad-shade,#sidebar,#embedded-pdf-pane,#emb-pdf-dock,.tl-diag-quickfix,.pdf-zoom-hud,.pdf-link-preview,.welcome-act-card,.welcome-recent-row,.tl-find-icon-btn,.tl-find-flag,.pdf-lp-jump,.pdf-lp-pin),
+.platform-ipados #shell.reduce-motion :is(#pad-modes button,#pad-keys button,#pad-shade,#sidebar,#embedded-pdf-pane,#emb-pdf-dock,.tl-diag-quickfix,.pdf-zoom-hud,.pdf-link-preview,.welcome-act-card,.welcome-recent-row,.tl-find-icon-btn,.tl-find-flag,.pdf-lp-jump,.pdf-lp-pin) {
+  animation:none !important;
+  transition:none !important;
+}
+:root.platform-ipados.reduce-motion .pdf-zoom-hud,
+.platform-ipados #shell.reduce-motion .pdf-zoom-hud { transform:translateX(-50%) !important }
+@media (prefers-reduced-motion: reduce) {
+  .platform-ipados :is(#pad-modes button,#pad-keys button,#pad-shade,#sidebar,#embedded-pdf-pane,#emb-pdf-dock,.tl-diag-quickfix,.pdf-zoom-hud,.pdf-link-preview,.welcome-act-card,.welcome-recent-row,.tl-find-icon-btn,.tl-find-flag,.pdf-lp-jump,.pdf-lp-pin) {
+    animation:none !important;
+    transition:none !important;
+  }
+  .platform-ipados .pdf-zoom-hud { transform:translateX(-50%) !important }
+}
