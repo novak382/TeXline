@@ -1659,7 +1659,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       'For every sequence of sparse random graphs, $|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_{\\mathrm{P}}(1)$.',
       '\\end{theorem}',
       '',
-      'Its spectrum is governed by the Ihara--Bass determinant identity:',
+      'Its spectrum is governed by the Ihara--Bass determinant identity (see also \\eqref{eq:missing_ref}):',
       '\\begin{equation}\\label{eq:ihara}',
       '  \\det(I - u B) = (1 - u^2)^{m - n} \\det\\bigl(I - u A + u^2 (D - I)\\bigr).',
       '\\end{equation}',
@@ -1686,7 +1686,7 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     await app.setWindowLayoutMode('single', false);
     await sleep(260);
 
-    // 1. Real compile #1 -> Ghost labels from .aux + compile exposure hairline + editorial paper elevation
+    // 1. Real compile #1 -> Upright ghost labels + unresolved \eqref lint + editorial paper elevation + pruned static chrome
     const c1 = await app.compileCurrentFile();
     await sleep(1000);
     const emb = await app.ensureEmbeddedPdfPane();
@@ -1694,8 +1694,16 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
 
     const ghostEls = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .tl-ghost-label'));
     const ghostTexts = ghostEls.map((el) => (el.textContent || '').trim()).filter(Boolean);
+    const thmGhost = document.querySelector<HTMLElement>('#editor-host .tl-ghost-label[data-kind="theorem"]');
+    const thmGhostStyle = thmGhost ? getComputedStyle(thmGhost).fontStyle : 'missing';
     results.details.ghostTexts = ghostTexts;
-    results.checks.ghostLabelsRendered = ghostTexts.length >= 4;
+    results.details.thmGhostFontStyle = thmGhostStyle;
+    results.checks.ghostLabelsUpright = ghostTexts.length >= 4 && thmGhostStyle === 'normal';
+
+    const unresolvedEls = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .tl-ref-unresolved'));
+    const unresolvedTexts = unresolvedEls.map((el) => (el.textContent || '').trim());
+    results.details.unresolvedTexts = unresolvedTexts;
+    results.checks.unresolvedRefLintOk = unresolvedTexts.includes('eq:missing_ref') && !unresolvedTexts.includes('eq:ihara') && !unresolvedTexts.includes('thm:spectral');
 
     const chromeTopStyle = getComputedStyle(document.querySelector('.chrome-top')!);
     results.details.chromeBackdropFilter = chromeTopStyle.backdropFilter;
@@ -1705,17 +1713,6 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     const paperShadow = pageWrap ? getComputedStyle(pageWrap).boxShadow : '';
     results.details.paperShadow = paperShadow;
     results.checks.paperElevationStyled = Boolean(paperShadow && paperShadow !== 'none');
-
-    // Showcase active compile exposure hairline (pass1) alongside ghost labels & PDF elevation
-    const eqPos = app.editor.getText().indexOf('\\det(I - u B)');
-    if (eqPos >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(eqPos + 4) });
-    document.documentElement.dataset.compilePhase = 'pass1';
-    await sleep(180);
-    const afterStyle = getComputedStyle(document.querySelector('.chrome-top')!, '::after');
-    results.details.compileHairlineOpacity = afterStyle.opacity;
-    results.checks.compileExposureActive = document.documentElement.dataset.compilePhase === 'pass1' && parseFloat(afterStyle.opacity || '0') > 0.2;
-    await capture('v21_editor_ghost_exposure.png', 'editor', 140);
-    document.documentElement.dataset.compilePhase = '';
 
     // 2. Paired \begin{equation} <-> \end{equation} live sync rename + 1-step undo
     const beforeSyncText = app.editor.getText();
@@ -1734,11 +1731,18 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     const pairUndone = app.editor.getText() === beforeSyncText;
     results.checks.envRenameSyncAndUndo = Boolean(pairSynced && pairUndone);
 
-    // 3. Two-stage GPU Ctrl+wheel zoom on embedded PDF stage
+    // 3. Two-stage GPU Ctrl+wheel zoom + live .pdf-zoom-hud + 480ms fade + Light Classic screenshot
+    const eqPos = app.editor.getText().indexOf('\\det(I - u B)');
+    if (eqPos >= 0) app.editor.view.dispatch({ selection: EditorSelection.cursor(eqPos + 4) });
+    document.documentElement.dataset.compilePhase = 'pass1';
+
     const embScroll = document.querySelector<HTMLElement>('#emb-pdf-scroll');
     const embZoomStage = document.querySelector<HTMLElement>('#emb-pdf-stage .pdf-zoom-stage');
     let stage1Zooming = false;
+    let hudVisibleDuringZoom = false;
+    let hudTextDuringZoom = '';
     let stage2Committed = false;
+    let hudFadedAfterCommit = false;
     if (embScroll && embZoomStage) {
       const r = embScroll.getBoundingClientRect();
       const beforeScale = (emb as any).viewer.getActiveScale();
@@ -1748,14 +1752,55 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
       }));
       await sleep(50);
       stage1Zooming = embZoomStage.classList.contains('is-zooming') && Boolean(embZoomStage.style.transform);
-      await sleep(360);
+      const hudEl = document.querySelector<HTMLElement>('#emb-pdf-stage .pdf-zoom-hud');
+      hudVisibleDuringZoom = Boolean(hudEl?.classList.contains('visible'));
+      hudTextDuringZoom = (hudEl?.textContent || '').trim();
+      await sleep(220); // Stage 2 committed (~140ms), still inside 480ms HUD linger window
       const afterScale = (emb as any).viewer.getActiveScale();
       stage2Committed = !embZoomStage.classList.contains('is-zooming') && !embZoomStage.style.transform && afterScale > beforeScale * 1.05;
-      results.details.gpuZoom = { beforeScale, afterScale, stage1Zooming, stage2Committed };
+      const afterStyle = getComputedStyle(document.querySelector('.chrome-top')!, '::after');
+      results.details.compileHairlineOpacity = afterStyle.opacity;
+      results.checks.compileExposureActive = document.documentElement.dataset.compilePhase === 'pass1' && parseFloat(afterStyle.opacity || '0') > 0.2;
+      await capture('v21_w2_light_classic.png', 'editor', 40);
+      await sleep(560);
+      hudFadedAfterCommit = !document.querySelector('#emb-pdf-stage .pdf-zoom-hud.visible');
+      results.details.gpuZoom = { beforeScale, afterScale, stage1Zooming, hudVisibleDuringZoom, hudTextDuringZoom, stage2Committed, hudFadedAfterCommit };
     }
-    results.checks.gpuTwoStageZoom = Boolean(stage1Zooming && stage2Committed);
+    document.documentElement.dataset.compilePhase = '';
+    results.checks.gpuTwoStageZoomAndHud = Boolean(stage1Zooming && hudVisibleDuringZoom && hudTextDuringZoom.endsWith('%') && stage2Committed && hudFadedAfterCommit);
 
-    // 4. Real compile error -> editorial .tl-diag-quickfix card (non-overlapping #diag-drawer, zero 。)
+    // 4. Multi-theme visual verification: Dark Obsidian + Paper Sepia
+    const prevExt = { ...(app.settings.enabledExtensions || {}) };
+    const prevDark = app.settings.darkTheme;
+    const prevPal = app.settings.themePalette;
+    const prevPaper = app.settings.pdfPaperColor;
+
+    app.settings.enabledExtensions = { ...prevExt, appearanceThemes: true };
+    app.settings.darkTheme = true;
+    app.settings.themePalette = 'dark-obsidian';
+    app.settings.pdfPaperColor = 'night';
+    app.applySettingsToDom();
+    await sleep(260);
+    const darkObsidianOk = document.documentElement.classList.contains('theme-dark') && document.documentElement.classList.contains('palette-dark-obsidian');
+    await capture('v21_w2_dark_obsidian.png', 'editor', 140);
+
+    app.settings.darkTheme = false;
+    app.settings.themePalette = 'paper-sepia';
+    app.settings.pdfPaperColor = 'warm';
+    app.applySettingsToDom();
+    await sleep(260);
+    const paperSepiaOk = !document.documentElement.classList.contains('theme-dark') && document.documentElement.classList.contains('palette-paper-sepia');
+    await capture('v21_w2_paper_sepia.png', 'editor', 140);
+
+    app.settings.enabledExtensions = prevExt;
+    app.settings.darkTheme = prevDark;
+    app.settings.themePalette = prevPal;
+    app.settings.pdfPaperColor = prevPaper;
+    app.applySettingsToDom();
+    await sleep(160);
+    results.checks.multiThemeApplied = Boolean(darkObsidianOk && paperSepiaOk);
+
+    // 5. Real compile error -> Sleek single-row .tl-diag-quickfix capsule (does NOT auto-pop #diag-drawer, zero 。)
     const brokenTex = sampleTex.replace(
       '\\det(I - u B)',
       '\\undefinedSpectralOp(I - u B)',
@@ -1765,23 +1810,38 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     const cErr = await app.compileCurrentFile();
     await sleep(450);
     const qfEl = document.querySelector<HTMLElement>('#editor-pane .tl-diag-quickfix.visible');
-    const diagEl = document.querySelector<HTMLElement>('#editor-pane #diag-drawer.visible');
+    const diagBeforeLog = document.querySelector<HTMLElement>('#editor-pane #diag-drawer.visible');
     const qfText = (qfEl?.textContent || '').trim();
     const qfRect = qfEl?.getBoundingClientRect();
-    const diagRect = diagEl?.getBoundingClientRect();
-    const noDrawerOverlap = Boolean(qfRect && (!diagRect || qfRect.bottom <= diagRect.top + 2));
+    const capsuleSleekHeightOk = Boolean(qfRect && qfRect.height > 26 && qfRect.height <= 48);
+    const drawerNotAutoPopped = !diagBeforeLog;
+    await capture('v21_w2_quickfix_capsule.png', 'editor', 160);
+
+    // Clicking [日志] inside the capsule opens #diag-drawer and lifts capsule cleanly above it
+    const logBtn = qfEl?.querySelector<HTMLButtonElement>('[data-action="log"]');
+    logBtn?.click();
+    await sleep(160);
+    const diagAfterLog = document.querySelector<HTMLElement>('#editor-pane #diag-drawer.visible');
+    const qfRectLifted = qfEl?.getBoundingClientRect();
+    const diagRect = diagAfterLog?.getBoundingClientRect();
+    const logToggleAndClearanceOk = Boolean(diagAfterLog && qfRectLifted && diagRect && qfRectLifted.bottom <= diagRect.top + 2);
+    document.getElementById('diag-close')?.click();
+    await sleep(80);
+
     results.details.quickFix = {
       compileOk: cErr?.ok,
       text: qfText,
-      qfBottom: qfRect ? Math.round(qfRect.bottom) : null,
+      heightPx: qfRect ? Math.round(qfRect.height) : null,
+      drawerNotAutoPopped,
+      liftedBottom: qfRectLifted ? Math.round(qfRectLifted.bottom) : null,
       diagTop: diagRect ? Math.round(diagRect.top) : null,
     };
-    results.checks.diagQuickFixVisibleAndClear = Boolean(
-      cErr && !cErr.ok && qfEl && qfText.length > 4 && !qfText.includes('。') && noDrawerOverlap
+    results.checks.singleRowQuickFixCapsule = Boolean(
+      cErr && !cErr.ok && qfEl && qfText.length > 4 && !qfText.includes('。')
+      && capsuleSleekHeightOk && drawerNotAutoPopped && logToggleAndClearanceOk
     );
-    await capture('v21_editor_quickfix.png', 'editor', 160);
 
-    // 5. Restore valid revised doc + Build #2 -> Dual-Window PDF with Editorial Paper Elevation + Worker Onion Diff
+    // 6. Restore valid revised doc + Build #2/#3 -> Dual-Window PDF with Editorial Paper Elevation + Worker Onion Diff
     const rev2Tex = sampleTex
       .replace('\\section{Spectral Gap Estimates}', '\\section{Sharp Spectral Gap Estimates}')
       .replace('(1 - u^2)^{m - n}', '(1 - u^2)^{m - n + 1}');
@@ -1795,7 +1855,6 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     const c2 = await app.compileCurrentFile();
     await sleep(1100);
     results.checks.dualBuild2Ok = Boolean(c2?.ok);
-    // One more revision so dual PDF window definitely holds a previous build snapshot
     const rev3Tex = rev2Tex
       .replace('\\det(I - u B)', '\\det(I - z B)')
       .replace('(1 - u^2)^{m - n + 1}', '(1 - z^2)^{m - n + 1}');
@@ -1808,17 +1867,17 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     pdfStates.length = 0;
     await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'onion', demoReqId: 'v21-onion' });
     const dualOnion = await waitPdfState('lightTable', 'v21-onion');
-    await sleep(320); // allow Web Worker onion diff frame to paint cleanly
+    await sleep(320);
     results.details.dualOnion = dualOnion;
     results.checks.dualWorkerOnionDiffOk = Boolean(
       dualOnion?.hasPrevBuild && dualOnion?.onionActive && (dualOnion?.onionOverlays || 0) >= 1
       && (dualOnion?.delta?.changedPages?.length || 0) >= 1
     );
-    await capture('v21_pdf_elevation_diff.png', 'pdf', 180);
+    await capture('v21_w2_dual_optical_diff.png', 'pdf', 180);
     await bridge.invoke('window.pdfForwardSync', { demoLightTable: 'off', demoReqId: 'v21-off' });
     await waitPdfState('lightTable', 'v21-off');
 
-    // 6. Focus Mode (F11) whisper-warm #fcfaf6 + cohesive paragraph/math spotlight + ghost/quickfix hidden
+    // 7. Focus Mode (F11) whisper-warm #fcfaf6 + cohesive paragraph/math spotlight + ghost/unresolved/quickfix hidden
     const prevSpot = app.settings.spotlightEnabled;
     app.settings.spotlightEnabled = true;
     app.syncEditorSettings();
@@ -1827,24 +1886,24 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
     app.setFocusMode(true);
     await sleep(280);
     const shellEl = document.getElementById('shell');
-    const editorHostEl = document.getElementById('editor-host');
-    const focusBg = editorHostEl ? getComputedStyle(editorHostEl).backgroundColor : '';
     const activeParaCount = document.querySelectorAll('#editor-host .cm-focus-para-active').length;
     const dimParaCount = document.querySelectorAll('#editor-host .cm-focus-para-dim').length;
     const visibleGhostsInFocus = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .tl-ghost-label'))
       .filter((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none').length;
+    const visibleUnresolvedInFocus = Array.from(document.querySelectorAll<HTMLElement>('#editor-host .tl-ref-unresolved'))
+      .filter((el) => getComputedStyle(el).textDecorationLine !== 'none').length;
     const visibleQuickFixInFocus = Array.from(document.querySelectorAll<HTMLElement>('.tl-diag-quickfix'))
       .filter((el) => el.getBoundingClientRect().width > 0 && getComputedStyle(el).display !== 'none').length;
     results.details.focusMode = {
-      focusBg, activeParaCount, dimParaCount, visibleGhostsInFocus, visibleQuickFixInFocus,
+      activeParaCount, dimParaCount, visibleGhostsInFocus, visibleUnresolvedInFocus, visibleQuickFixInFocus,
       shellFocusClass: Boolean(shellEl?.classList.contains('focus-mode')),
     };
     results.checks.focusSpotlightAndZeroControls = Boolean(
       shellEl?.classList.contains('focus-mode')
       && activeParaCount >= 3 && dimParaCount >= 4
-      && visibleGhostsInFocus === 0 && visibleQuickFixInFocus === 0
+      && visibleGhostsInFocus === 0 && visibleUnresolvedInFocus === 0 && visibleQuickFixInFocus === 0
     );
-    await capture('v21_focus_spotlight.png', 'editor', 160);
+    await capture('v21_w2_focus_spotlight.png', 'editor', 160);
 
     app.setFocusMode(false);
     app.settings.spotlightEnabled = prevSpot;
