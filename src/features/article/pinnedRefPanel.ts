@@ -1,31 +1,154 @@
 import { bridge } from '../../bridge/nativeBridge';
+import { dirnamePath } from '../../bridge/platform';
+import { parseAuxLabels, type AuxLabelRecord } from '../../pdf/pointToCite';
 import { L } from '../../ui/i18n';
 import type { ArticleTheoremObj } from './articleManager';
 
 export interface PinnedRefTarget {
-  kind: string; title: string; label: string; filePath: string; startLine: number; endLine: number; sourceExcerpt: string;
+  kind: string;
+  title: string;
+  label: string;
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  sourceExcerpt: string;
+  auxNumber?: string;
+}
+
+export type PinnedAuxMapInput =
+  | ReadonlyMap<string, AuxLabelRecord | { numberText?: string; num?: string; kind?: string }>
+  | Record<string, string>
+  | null
+  | undefined;
+
+export interface PinnedRefHeaderParts {
+  heading: string;
+  auxBadge: string;
+  labelText: string;
+}
+
+const HIGHER_OVERLAY_SELECTOR = [
+  'body > .modal-backdrop.visible',
+  '.palette-backdrop.visible',
+  '.popover.visible',
+  '.tl-find-bar.visible',
+  '.collab-drawer.visible',
+  '.agent-drawer.visible',
+  '.pdf-link-preview.visible',
+].join(', ');
+
+export function formatPinnedAuxNumber(rawNum: string, kind = '', label = ''): string {
+  const num = rawNum.trim();
+  if (!num) return '';
+  const k = kind.toLowerCase();
+  const isEq = k === 'equation' || k === 'eq' || k === '公式' || /^eq(?:n)?[:_-]/i.test(label);
+  if (isEq) return /^\(.+\)$/.test(num) ? num : `(${num})`;
+  const isSec = k === 'section' || k === 'sec' || k === '章节' || /^(?:sec|subsec|ch|chap|part)[:_-]/i.test(label);
+  if (isSec) return num.startsWith('§') ? num : `§${num}`;
+  return num;
+}
+
+export function resolvePinnedAuxNumber(
+  label: string,
+  auxLabels: PinnedAuxMapInput,
+  fallbackKind = '',
+): string {
+  const key = label.trim();
+  if (!key || !auxLabels) return '';
+  if (auxLabels instanceof Map) {
+    const rec = auxLabels.get(key);
+    if (!rec) return '';
+    const num = ('numberText' in rec ? rec.numberText : undefined) ?? ('num' in rec ? rec.num : undefined) ?? '';
+    return formatPinnedAuxNumber(String(num), rec.kind || fallbackKind, key);
+  }
+  const raw = (auxLabels as Record<string, string>)[key];
+  return typeof raw === 'string' ? formatPinnedAuxNumber(raw, fallbackKind, key) : '';
+}
+
+export function formatPinnedRefHeaderParts(
+  target: PinnedRefTarget | null,
+  auxNumber = '',
+): PinnedRefHeaderParts {
+  if (!target) {
+    return {
+      heading: L('固定查阅', 'Pinned Reference'),
+      auxBadge: '',
+      labelText: '',
+    };
+  }
+  const kind = target.kind.trim();
+  const title = target.title.trim();
+  const heading = kind && title ? `${kind} · ${title}` : kind || title || L('固定查阅', 'Pinned Reference');
+  const resolvedNum = auxNumber.trim() || (target.auxNumber ? formatPinnedAuxNumber(target.auxNumber, target.kind, target.label) : '');
+  return {
+    heading,
+    auxBadge: resolvedNum,
+    labelText: target.label.trim(),
+  };
 }
 
 export class PinnedReferencePanel {
   private titleEl: HTMLElement;
+  private auxEl: HTMLElement;
+  private labelEl: HTMLElement;
   private badgeEl: HTMLElement;
   private jumpBtn: HTMLButtonElement;
+  private closeBtn: HTMLButtonElement;
   private bodyEl: HTMLElement;
   private target: PinnedRefTarget | null = null;
+  private auxLabels: ReadonlyMap<string, AuxLabelRecord | { numberText?: string; num?: string; kind?: string }> | Record<string, string> | null = null;
+  private resolvedAuxNumber = '';
   private renderToken = 0;
   private heightPx = 212;
+  private escBound = false;
+
+  private readonly onEscKeyDown = (ev: KeyboardEvent): void => {
+    if (!this.isOpen() || ev.defaultPrevented || ev.isComposing || ev.key !== 'Escape') return;
+    const active = document.activeElement as Node | null;
+    const focusInsidePanel = Boolean(active && this.rootEl.contains(active));
+    if (!focusInsidePanel && document.querySelector(HIGHER_OVERLAY_SELECTOR)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    this.close();
+  };
 
   constructor(private rootEl: HTMLElement, private onJump: (filePath: string, line: number) => void) {
     this.rootEl.innerHTML = `<div class="pinned-ref-resizer" id="pinned-ref-resizer" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="${L('拖动调整固定查阅高度', 'Resize pinned reference')}" title="${L('拖动调整高度', 'Drag to resize')}"></div>
-      <div class="pinned-ref-head"><div class="pinned-ref-meta"><span class="pinned-ref-title" id="pinned-ref-title">${L('固定查阅', 'Pinned Reference')}</span><span class="pinned-ref-badge" id="pinned-ref-badge">${L('源码', 'Source')}</span></div><div style="display:flex;gap:4px;align-items:center;flex-shrink:0"><button class="tb-btn" id="pinned-ref-jump" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('转到源码', 'Source')}</button><button class="tb-btn" id="pinned-ref-close" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('关闭', 'Close')}</button></div></div>
+      <div class="pinned-ref-head">
+        <div class="pinned-ref-meta">
+          <span class="pinned-ref-title" id="pinned-ref-title">${L('固定查阅', 'Pinned Reference')}</span>
+          <span class="pinned-ref-aux" id="pinned-ref-aux" hidden></span>
+          <span class="pinned-ref-label" id="pinned-ref-label" hidden></span>
+          <span class="pinned-ref-badge" id="pinned-ref-badge">${L('源码', 'Source')}</span>
+        </div>
+        <div class="pinned-ref-actions">
+          <button type="button" class="tb-btn" id="pinned-ref-jump" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('转到源码', 'Source')}</button>
+          <button type="button" class="tb-btn" id="pinned-ref-close" aria-label="${L('关闭', 'Close')}" title="${L('关闭 (Esc)', 'Close (Esc)')}" style="height:24px;font-size:12px;white-space:nowrap;flex-shrink:0">${L('关闭', 'Close')}</button>
+        </div>
+      </div>
       <div class="pinned-ref-body" id="pinned-ref-body"></div>`;
     this.titleEl = this.rootEl.querySelector('#pinned-ref-title')!;
+    this.auxEl = this.rootEl.querySelector('#pinned-ref-aux')!;
+    this.labelEl = this.rootEl.querySelector('#pinned-ref-label')!;
     this.badgeEl = this.rootEl.querySelector('#pinned-ref-badge')!;
     this.jumpBtn = this.rootEl.querySelector('#pinned-ref-jump') as HTMLButtonElement;
+    this.closeBtn = this.rootEl.querySelector('#pinned-ref-close') as HTMLButtonElement;
     this.bodyEl = this.rootEl.querySelector('#pinned-ref-body')!;
     this.jumpBtn.onclick = () => { if (this.target) this.onJump(this.target.filePath, this.target.startLine); };
-    this.rootEl.querySelector<HTMLElement>('#pinned-ref-close')!.onclick = () => this.close();
+    this.closeBtn.onclick = () => this.close();
     this.bindResizer(this.rootEl.querySelector('#pinned-ref-resizer') as HTMLElement);
+  }
+
+  private bindEscListener(): void {
+    if (this.escBound || typeof window === 'undefined') return;
+    this.escBound = true;
+    window.addEventListener('keydown', this.onEscKeyDown, true);
+  }
+
+  private unbindEscListener(): void {
+    if (!this.escBound || typeof window === 'undefined') return;
+    this.escBound = false;
+    window.removeEventListener('keydown', this.onEscKeyDown, true);
   }
 
   private applyHeight(px: number): void {
@@ -46,54 +169,152 @@ export class PinnedReferencePanel {
     handle.addEventListener('pointerup', end); handle.addEventListener('pointercancel', end); handle.addEventListener('lostpointercapture', end);
     handle.addEventListener('keydown', (ev) => {
       if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') { ev.preventDefault(); this.applyHeight(this.heightPx + (ev.key === 'ArrowUp' ? 20 : -20)); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); this.close(); }
     });
+  }
+
+  private syncHeaderDom(): void {
+    const parts = formatPinnedRefHeaderParts(this.target, this.resolvedAuxNumber);
+    this.titleEl.textContent = parts.heading;
+    this.auxEl.textContent = parts.auxBadge;
+    this.auxEl.hidden = !parts.auxBadge;
+    this.labelEl.textContent = parts.labelText;
+    this.labelEl.hidden = !parts.labelText;
   }
 
   public isOpen(): boolean { return this.rootEl.classList.contains('visible'); }
   public getTarget(): PinnedRefTarget | null { return this.target; }
-  public close(): void { this.renderToken++; this.target = null; this.rootEl.classList.remove('visible'); }
 
-  public refreshLanguage(): void {
-    const resizer = this.rootEl.querySelector<HTMLElement>('#pinned-ref-resizer');
-    if (resizer) { resizer.setAttribute('aria-label', L('拖动调整固定查阅高度', 'Resize pinned reference')); resizer.title = L('拖动调整高度', 'Drag to resize'); }
-    this.jumpBtn.textContent = L('转到源码', 'Source');
-    const closeBtn = this.rootEl.querySelector<HTMLElement>('#pinned-ref-close');
-    if (closeBtn) closeBtn.textContent = L('关闭', 'Close');
-    if (this.target) {
-      this.titleEl.textContent = `${L('查阅', 'Ref')} · ${this.target.kind}${this.target.title ? ` (${this.target.title})` : ''}${this.target.label ? ` · ${this.target.label}` : ''}`;
-    } else {
-      this.titleEl.textContent = L('固定查阅', 'Pinned Reference');
+  public setAuxLabels(auxLabels: PinnedAuxMapInput): void {
+    this.auxLabels = auxLabels ?? null;
+    if (this.target?.label) {
+      this.resolvedAuxNumber = resolvePinnedAuxNumber(this.target.label, this.auxLabels, this.target.kind)
+        || (this.target.auxNumber ? formatPinnedAuxNumber(this.target.auxNumber, this.target.kind, this.target.label) : '');
+      this.syncHeaderDom();
     }
   }
 
-  public async pin(obj: ArticleTheoremObj | PinnedRefTarget, pdfPath: string, isCertifiedClean: boolean): Promise<void> {
-    this.target = { kind: 'displayKind' in obj ? obj.displayKind : obj.kind, title: obj.title, label: obj.label, filePath: obj.filePath, startLine: obj.startLine, endLine: obj.endLine, sourceExcerpt: obj.sourceExcerpt };
+  public close(): void {
+    this.renderToken++;
+    this.target = null;
+    this.resolvedAuxNumber = '';
+    this.unbindEscListener();
+    this.rootEl.classList.remove('visible');
+  }
+
+  public destroy(): void {
+    this.close();
+  }
+
+  public refreshLanguage(): void {
+    const resizer = this.rootEl.querySelector<HTMLElement>('#pinned-ref-resizer');
+    if (resizer) {
+      resizer.setAttribute('aria-label', L('拖动调整固定查阅高度', 'Resize pinned reference'));
+      resizer.title = L('拖动调整高度', 'Drag to resize');
+    }
+    this.jumpBtn.textContent = L('转到源码', 'Source');
+    this.closeBtn.textContent = L('关闭', 'Close');
+    this.closeBtn.setAttribute('aria-label', L('关闭', 'Close'));
+    this.closeBtn.title = L('关闭 (Esc)', 'Close (Esc)');
+    this.syncHeaderDom();
+  }
+
+  public async pin(
+    obj: ArticleTheoremObj | PinnedRefTarget,
+    pdfPath: string,
+    isCertifiedClean: boolean,
+    auxLabels?: PinnedAuxMapInput,
+  ): Promise<void> {
+    if (auxLabels !== undefined) this.auxLabels = auxLabels ?? null;
+    this.target = {
+      kind: 'displayKind' in obj ? obj.displayKind : obj.kind,
+      title: obj.title,
+      label: obj.label,
+      filePath: obj.filePath,
+      startLine: obj.startLine,
+      endLine: obj.endLine,
+      sourceExcerpt: obj.sourceExcerpt,
+      auxNumber: 'auxNumber' in obj ? obj.auxNumber : undefined,
+    };
+    this.resolvedAuxNumber = this.target.auxNumber
+      ? formatPinnedAuxNumber(this.target.auxNumber, this.target.kind, this.target.label)
+      : resolvePinnedAuxNumber(this.target.label, this.auxLabels, this.target.kind);
     this.refreshLanguage();
-    this.jumpBtn.disabled = false; this.rootEl.classList.add('visible');
-    await this.refreshContent(pdfPath, isCertifiedClean);
+    this.jumpBtn.disabled = false;
+    this.rootEl.classList.add('visible');
+    this.bindEscListener();
+    await this.refreshContent(pdfPath, isCertifiedClean, !this.resolvedAuxNumber);
   }
 
   public updateOnSourceEdit(updatedObj: ArticleTheoremObj | null): void {
     if (!this.isOpen() || !this.target) return;
     this.renderToken++;
     if (!updatedObj) {
-      this.badgeEl.textContent = L('不可用', 'Unavailable'); this.jumpBtn.disabled = true;
-      this.bodyEl.innerHTML = `<div style="color:var(--ink-muted);padding:10px">${L('未找到查阅对象，它可能已被删除或改名', 'Reference target not found — it may have been removed or renamed')}</div>`; return;
+      this.badgeEl.textContent = L('不可用', 'Unavailable');
+      this.jumpBtn.disabled = true;
+      this.bodyEl.innerHTML = `<div style="color:var(--ink-muted);padding:10px">${L('未找到查阅对象，它可能已被删除或改名', 'Reference target not found — it may have been removed or renamed')}</div>`;
+      return;
     }
-    Object.assign(this.target, { startLine: updatedObj.startLine, endLine: updatedObj.endLine, sourceExcerpt: updatedObj.sourceExcerpt });
-    this.jumpBtn.disabled = false; this.showSourceFallback(L('源码（已编辑）', 'Source (edited)'));
+    Object.assign(this.target, {
+      startLine: updatedObj.startLine,
+      endLine: updatedObj.endLine,
+      sourceExcerpt: updatedObj.sourceExcerpt,
+      label: updatedObj.label,
+    });
+    this.resolvedAuxNumber = resolvePinnedAuxNumber(this.target.label, this.auxLabels, this.target.kind) || this.resolvedAuxNumber;
+    this.syncHeaderDom();
+    this.jumpBtn.disabled = false;
+    this.showSourceFallback(L('源码 · 已编辑', 'Source · Edited'));
   }
 
-  public async refreshAfterCompile(pdfPath: string, updatedObj: ArticleTheoremObj | null): Promise<void> {
+  public async refreshAfterCompile(
+    pdfPath: string,
+    updatedObj: ArticleTheoremObj | null,
+    auxLabels?: PinnedAuxMapInput,
+  ): Promise<void> {
     if (!this.isOpen() || !this.target) return;
-    if (updatedObj) Object.assign(this.target, { startLine: updatedObj.startLine, endLine: updatedObj.endLine, sourceExcerpt: updatedObj.sourceExcerpt });
-    await this.refreshContent(pdfPath, true);
+    if (auxLabels !== undefined) this.auxLabels = auxLabels ?? null;
+    if (updatedObj) {
+      Object.assign(this.target, {
+        startLine: updatedObj.startLine,
+        endLine: updatedObj.endLine,
+        sourceExcerpt: updatedObj.sourceExcerpt,
+        label: updatedObj.label,
+      });
+    }
+    this.resolvedAuxNumber = resolvePinnedAuxNumber(this.target.label, this.auxLabels, this.target.kind);
+    this.syncHeaderDom();
+    await this.refreshContent(pdfPath, true, auxLabels === undefined);
   }
 
-  private async refreshContent(pdfPath: string, isCertifiedClean: boolean): Promise<void> {
+  private async fetchLiveAuxNumber(pdfPath: string, token: number): Promise<void> {
+    if (!this.target?.label || !bridge.isNative) return;
+    const docDir = this.target.filePath ? dirnamePath(this.target.filePath) : '';
+    const pdfHint = pdfPath || (this.target.filePath ? this.target.filePath.replace(/\.tex$/i, '.pdf') : '');
+    if (!pdfHint && !this.target.filePath) return;
+    try {
+      const auxRes = await bridge.invoke<{ ok?: boolean; auxTexts?: string[] }>('tex.readAuxLabels', {
+        pdfPath: pdfHint,
+        docDir,
+        rootPath: this.target.filePath,
+      });
+      if (token !== this.renderToken || !this.target) return;
+      const parsed = parseAuxLabels(Array.isArray(auxRes?.auxTexts) ? auxRes.auxTexts : []);
+      if (parsed.size > 0) {
+        this.auxLabels = parsed;
+        this.resolvedAuxNumber = resolvePinnedAuxNumber(this.target.label, parsed, this.target.kind);
+        this.syncHeaderDom();
+      }
+    } catch { /* ignore unavailable .aux */ }
+  }
+
+  private async refreshContent(pdfPath: string, isCertifiedClean: boolean, shouldFetchAux = false): Promise<void> {
     if (!this.target) return;
     const token = ++this.renderToken;
     this.showSourceFallback(L('源码', 'Source'));
+    if (shouldFetchAux && this.target.label) {
+      void this.fetchLiveAuxNumber(pdfPath, token);
+    }
     if (!isCertifiedClean || !pdfPath || !bridge.isNative) return;
     try {
       const startL = Math.max(1, this.target.startLine), endL = Math.max(startL, this.target.endLine);
@@ -123,7 +344,6 @@ export class PinnedReferencePanel {
       )).filter((x): x is { line: number; page: number; y: number; h: number } => Boolean(x));
 
       if (token !== this.renderToken || !hits.length) return;
-      // Prefer interior content lines over bare \begin/\end wrapper lines (XeLaTeX SyncTeX can snap \begin{theorem} upward to the prior display equation)
       const contentHits = hits.filter((h) => !isMacroWrapperLine(h.line - startL));
       const primaryHits = contentHits.length ? contentHits : hits;
       const pageCounts = new Map<number, number>();
@@ -134,7 +354,6 @@ export class PinnedReferencePanel {
 
       const contentMinTop = Math.min(...pageContentHits.map((h) => h.y - h.h));
       const contentMaxBot = Math.max(...pageContentHits.map((h) => h.y));
-      // Include wrapper hits only if they sit tightly adjacent (not jumped upward to an earlier equation)
       const validHits = hits.filter((h) =>
         h.page === targetPage && (h.y - h.h) >= contentMinTop - 36 && h.y <= contentMaxBot + 36
       );
@@ -163,7 +382,6 @@ export class PinnedReferencePanel {
       let cropY1 = Math.min(off.height - 1, Math.round(rawBotPt * ptPx));
       let cropX0 = marginX, cropX1 = Math.max(marginX + 100, off.width - marginX);
 
-      // Snap top/bottom crop bounds onto blank whitespace scanlines so lines are never sliced mid-glyph
       if (ctx && cropY1 > cropY0 + 10) {
         const searchTop = Math.max(0, cropY0 - Math.round(28 * ptPx));
         const searchBot = Math.min(off.height - 1, cropY1 + Math.round(28 * ptPx));
@@ -183,16 +401,12 @@ export class PinnedReferencePanel {
         }
         let rTop = Math.max(0, cropY0 - searchTop);
         let rBot = Math.min(sh - 1, cropY1 - searchTop);
-        // If top boundary lands mid-line, walk upward to finish the current line cleanly (up to 18pt)
         const maxWalk = Math.round(18 * ptPx);
         let walked = 0;
         while (rTop > 0 && rowInk[rTop] && walked < maxWalk) { rTop--; walked++; }
-        // Trim excess blank top rows
         while (rTop < rBot && !rowInk[rTop]) rTop++;
-        // If bottom boundary lands mid-line, walk downward to finish the current line cleanly (up to 18pt)
         walked = 0;
         while (rBot < sh - 1 && rowInk[rBot] && walked < maxWalk) { rBot++; walked++; }
-        // Trim excess blank bottom rows
         while (rBot > rTop && !rowInk[rBot]) rBot--;
 
         let mnX = off.width, mxX = -1;

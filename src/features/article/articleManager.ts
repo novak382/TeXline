@@ -26,7 +26,35 @@ const DEFAULT_ENV_LABELS_EN: Record<string, string> = {
   remark: 'Remark', rem: 'Remark', example: 'Example', ex: 'Example', proof: 'Proof', assumption: 'Assumption', claim: 'Claim', conjecture: 'Conjecture',
 };
 
+const SEC_RE = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
+const INPUT_RE = /^\s*\\(input|include|subfile)\{([^}]+)\}/;
+const BEGIN_ENV_RE = /^\s*\\begin\{([a-zA-Z0-9_*]+)\}(?:\[([^\]]*)\])?/;
+const LITERAL_BEGIN_RE = /\\begin\{(verbatim|lstlisting|minted)\}/;
+const LITERAL_END_RE = /\\end\{(verbatim|lstlisting|minted)\}/;
+
+type ParsedFileEvent =
+  | { kind: 'section'; section: ArticleSection }
+  | { kind: 'theorem'; theorem: ArticleTheoremObj; inheritSection: boolean }
+  | { kind: 'include'; rawTarget: string };
+
+interface CachedParsedFile {
+  content: string;
+  envSig: string;
+  langKey: 'en' | 'zh';
+  isRoot: boolean;
+  rootHasDocClass: boolean;
+  events: ParsedFileEvent[];
+}
+
+const MAX_PARSED_FILE_CACHE = 96;
+const parsedFileCache = new Map<string, CachedParsedFile>();
+
+export function clearArticleParseCache(): void {
+  parsedFileCache.clear();
+}
+
 const dirOf = (p: string) => dirnamePath(p);
+
 function resolveTexInclude(baseDir: string, raw: string): string {
   const c = raw.trim().replace(/^["']|["']$/g, '');
   if (!baseDir || !c || c.includes(':') || c.startsWith('/') || c.startsWith('\\')) return '';
@@ -51,99 +79,298 @@ function stripLineComment(line: string): string {
   return line;
 }
 
+function parseSingleArticleFile(
+  filePath: string,
+  content: string,
+  linesOverride: string[] | null,
+  isRoot: boolean,
+  rootHasDocClass: boolean,
+  customEnvLabels: Record<string, string>,
+  envSig: string,
+  langKey: 'en' | 'zh',
+): ParsedFileEvent[] {
+  const cacheKey = `${filePath.toLowerCase()}|${isRoot ? '1' : '0'}`;
+  const cached = parsedFileCache.get(cacheKey);
+  if (
+    cached &&
+    cached.content === content &&
+    cached.envSig === envSig &&
+    cached.langKey === langKey &&
+    cached.rootHasDocClass === rootHasDocClass
+  ) {
+    // Refresh LRU recency
+    parsedFileCache.delete(cacheKey);
+    parsedFileCache.set(cacheKey, cached);
+    return cached.events;
+  }
+
+  const lines = linesOverride || content.split('\n');
+  const events: ParsedFileEvent[] = [];
+  const fileSections: ArticleSection[] = [];
+  let inVerbatim = false;
+  let localSection: string | null = isRoot ? L('导言', 'Preamble') : null;
+
+  if (isRoot && rootHasDocClass) {
+    const preSec: ArticleSection = {
+      title: L('导言', 'Preamble'),
+      level: 1,
+      filePath,
+      line: 1,
+      endLine: lines.length,
+      isPreamble: true,
+      isExternal: false,
+    };
+    fileSections.push(preSec);
+    events.push({ kind: 'section', section: preSec });
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const bsIdx = raw.indexOf('\\');
+    if (bsIdx === -1) continue;
+    // Fast skip leading-comment lines without allocating a trimmed copy
+    let firstNonWs = 0;
+    while (firstNonWs < raw.length && (raw.charCodeAt(firstNonWs) === 32 || raw.charCodeAt(firstNonWs) === 9)) firstNonWs++;
+    if (raw.charCodeAt(firstNonWs) === 37) continue; // '%'
+
+    if (inVerbatim) {
+      if (raw.includes('\\end{') && LITERAL_END_RE.test(raw)) inVerbatim = false;
+      continue;
+    }
+
+    const hasBegin = raw.includes('\\begin{');
+    if (hasBegin) {
+      if (LITERAL_BEGIN_RE.test(raw)) { inVerbatim = true; continue; }
+      if (raw.includes('\\begin{abstract}')) {
+        let endLn = i + 1;
+        for (let j = i + 1; j < lines.length; j++) {
+          if (lines[j].includes('\\end{abstract}')) { endLn = j + 1; break; }
+        }
+        events.push({
+          kind: 'section',
+          section: {
+            title: L('摘要', 'Abstract'),
+            level: 1,
+            filePath,
+            line: i + 1,
+            endLine: endLn,
+            isAbstract: true,
+            isExternal: !isRoot,
+          },
+        });
+        continue;
+      }
+      const bm = BEGIN_ENV_RE.exec(raw);
+      if (bm && bm[1] in customEnvLabels) {
+        const env = bm[1];
+        const endTok = `\\end{${env}}`;
+        let endLn = i + 1;
+        let label = '';
+        const limit = Math.min(lines.length, i + 260);
+        for (let j = i; j < limit; j++) {
+          const lineJ = lines[j];
+          if (!label && lineJ.includes('\\label{')) {
+            const lm = /\\label\{([^}]+)\}/.exec(lineJ);
+            if (lm) label = lm[1];
+          }
+          if (j > i && lineJ.includes(endTok)) { endLn = j + 1; break; }
+        }
+        events.push({
+          kind: 'theorem',
+          inheritSection: localSection === null,
+          theorem: {
+            id: `${filePath}:${i + 1}:${env}:${label}`,
+            env,
+            displayKind: customEnvLabels[env],
+            title: (bm[2] || '').trim(),
+            label,
+            filePath,
+            startLine: i + 1,
+            endLine: endLn,
+            sectionTitle: localSection ?? L('导言', 'Preamble'),
+            sourceExcerpt: lines.slice(i, Math.min(endLn, i + 40)).join('\n'),
+          },
+        });
+        continue;
+      }
+    }
+
+    // Fast pre-filter for sectioning and include commands
+    const chAfterBs = raw.charCodeAt(bsIdx + 1);
+    if (chAfterBs === 115 || chAfterBs === 99 || chAfterBs === 112) { // 's', 'c', 'p'
+      const sm = SEC_RE.exec(raw);
+      if (sm) {
+        const level: 1 | 2 | 3 = sm[1] === 'part' || sm[1] === 'chapter' || sm[1] === 'section' ? 1 : sm[1] === 'subsection' ? 2 : 3;
+        const title = sm[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || L('(无标题)', '(Untitled)');
+        localSection = title;
+        const secObj: ArticleSection = {
+          title,
+          level,
+          filePath,
+          line: i + 1,
+          endLine: lines.length,
+          cmd: sm[1],
+          starred: Boolean(sm[2]),
+          isExternal: !isRoot,
+        };
+        fileSections.push(secObj);
+        events.push({ kind: 'section', section: secObj });
+        continue;
+      }
+    }
+
+    if (chAfterBs === 105 || chAfterBs === 115) { // 'i' (\input/\include) or 's' (\subfile)
+      const im = INPUT_RE.exec(raw);
+      if (im && !im[2].includes('\\')) {
+        events.push({ kind: 'include', rawTarget: im[2] });
+      }
+    }
+  }
+
+  for (let k = 0; k < fileSections.length; k++) {
+    fileSections[k].endLine = k + 1 < fileSections.length
+      ? Math.max(fileSections[k].line, fileSections[k + 1].line - 1)
+      : lines.length;
+  }
+
+  if (filePath && content.length <= 2_000_000) {
+    parsedFileCache.delete(cacheKey);
+    if (parsedFileCache.size >= MAX_PARSED_FILE_CACHE) {
+      const oldestKey = parsedFileCache.keys().next().value;
+      if (oldestKey !== undefined) parsedFileCache.delete(oldestKey);
+    }
+    parsedFileCache.set(cacheKey, {
+      content,
+      envSig,
+      langKey,
+      isRoot,
+      rootHasDocClass,
+      events,
+    });
+  }
+
+  return events;
+}
+
 export async function analyzeArticleStructure(
   activeFilePath: string,
   activeContent: string,
   readFileFn?: (absPath: string) => Promise<string | null>,
 ): Promise<ArticleStructure> {
-  const customEnvLabels: Record<string, string> = { ...(isEnUi() ? DEFAULT_ENV_LABELS_EN : DEFAULT_ENV_LABELS_ZH) };
+  const langKey: 'en' | 'zh' = isEnUi() ? 'en' : 'zh';
+  const customEnvLabels: Record<string, string> = { ...(langKey === 'en' ? DEFAULT_ENV_LABELS_EN : DEFAULT_ENV_LABELS_ZH) };
   const rootLines = activeContent.split('\n');
-  let isBeamer = false, rootHasDocClass = false;
+  let isBeamer = false;
+  let rootHasDocClass = false;
+  const customEnvPairs: string[] = [];
+
   for (let i = 0; i < rootLines.length; i++) {
     const raw = rootLines[i];
     if (raw.indexOf('\\') === -1) continue;
     const code = stripLineComment(raw);
     if (!code) continue;
-    if (/\\begin\{document\}/.test(code)) break;
-    if (!rootHasDocClass && /\\documentclass(?:\[[^\]]*\])?\{/.test(code)) {
+    if (code.includes('\\begin{document}') && /\\begin\{document\}/.test(code)) break;
+    if (!rootHasDocClass && code.includes('\\documentclass') && /\\documentclass(?:\[[^\]]*\])?\{/.test(code)) {
       rootHasDocClass = true;
       if (/\\documentclass(?:\[[^\]]*\])?\{(?:ctex)?beamer\}/.test(code)) isBeamer = true;
     }
     if (code.includes('\\newtheorem')) {
       for (const m of code.matchAll(/\\newtheorem\*?\{([a-zA-Z0-9_*]+)\}(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-        customEnvLabels[m[1]] = m[2].replace(/\\[a-zA-Z]+\s*/g, '').trim() || m[1];
+        const cleanLabel = m[2].replace(/\\[a-zA-Z]+\s*/g, '').trim() || m[1];
+        customEnvLabels[m[1]] = cleanLabel;
+        customEnvPairs.push(`${m[1]}=${cleanLabel}`);
       }
     }
   }
-  const sections: ArticleSection[] = [], theorems: ArticleTheoremObj[] = [], visited = new Set<string>(), files: string[] = [];
-  const baseDir = activeFilePath ? dirOf(activeFilePath) : '';
 
-  const scanFile = async (filePath: string, content: string, isRoot: boolean, depth: number): Promise<void> => {
+  const envSig = customEnvPairs.join('|');
+  const sections: ArticleSection[] = [];
+  const theorems: ArticleTheoremObj[] = [];
+  const visited = new Set<string>();
+  const files: string[] = [];
+  const baseDir = activeFilePath ? dirOf(activeFilePath) : '';
+  const prefetchedReads = new Map<string, Promise<string | null>>();
+  const canReadExternal = Boolean(baseDir && (readFileFn || bridge.isNative));
+
+  const readOnce = (absPath: string): Promise<string | null> => {
+    const key = absPath.toLowerCase();
+    const existing = prefetchedReads.get(key);
+    if (existing) return existing;
+    const job = readFileFn
+      ? readFileFn(absPath).catch(() => null)
+      : bridge.invoke<{ path: string; content: string }>('file.read', { path: absPath })
+          .then((r) => r?.content ?? null)
+          .catch(() => null);
+    prefetchedReads.set(key, job);
+    return job;
+  };
+
+  const scanFile = async (
+    filePath: string,
+    content: string,
+    isRoot: boolean,
+    depth: number,
+    inheritedSection: string,
+  ): Promise<void> => {
     const key = filePath.toLowerCase();
     if (filePath && visited.has(key)) return;
     if (filePath) { visited.add(key); files.push(filePath); }
     if (depth > 3 || files.length > 32) return;
 
-    const lines = isRoot ? rootLines : content.split('\n');
-    let inVerbatim = false, currentSection = L('导言', 'Preamble');
-    if (isRoot && rootHasDocClass) {
-      sections.push({ title: L('导言', 'Preamble'), level: 1, filePath, line: 1, endLine: lines.length, isPreamble: true, isExternal: false });
-    }
-    const secRe = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
-    const inputRe = /^\s*\\(input|include|subfile)\{([^}]+)\}/;
-    const beginEnvRe = /^\s*\\begin\{([a-zA-Z0-9_*]+)\}(?:\[([^\]]*)\])?/;
+    const events = parseSingleArticleFile(
+      filePath,
+      content,
+      isRoot ? rootLines : null,
+      isRoot,
+      rootHasDocClass,
+      customEnvLabels,
+      envSig,
+      langKey,
+    );
 
-    for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i];
-      if (raw.indexOf('\\') === -1) continue;
-      if (raw.trimStart().startsWith('%')) continue;
-      if (/\\begin\{(verbatim|lstlisting|minted)\}/.test(raw)) { inVerbatim = true; continue; }
-      if (/\\end\{(verbatim|lstlisting|minted)\}/.test(raw)) { inVerbatim = false; continue; }
-      if (inVerbatim) continue;
-
-      if (/\\begin\{abstract\}/.test(raw)) {
-        let endLn = i + 1;
-        for (let j = i + 1; j < lines.length; j++) if (lines[j].includes('\\end{abstract}')) { endLn = j + 1; break; }
-        sections.push({ title: L('摘要', 'Abstract'), level: 1, filePath, line: i + 1, endLine: endLn, isAbstract: true, isExternal: !isRoot });
-        continue;
-      }
-      const sm = secRe.exec(raw);
-      if (sm) {
-        const level: 1 | 2 | 3 = sm[1] === 'part' || sm[1] === 'chapter' || sm[1] === 'section' ? 1 : sm[1] === 'subsection' ? 2 : 3;
-        const title = sm[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || L('(无标题)', '(Untitled)');
-        currentSection = title;
-        sections.push({ title, level, filePath, line: i + 1, endLine: lines.length, cmd: sm[1], starred: Boolean(sm[2]), isExternal: !isRoot });
-        continue;
-      }
-      const bm = beginEnvRe.exec(raw);
-      if (bm && bm[1] in customEnvLabels) {
-        const env = bm[1], endTok = `\\end{${env}}`; let endLn = i + 1, label = '';
-        for (let j = i; j < lines.length && j < i + 260; j++) {
-          if (!label) { const lm = /\\label\{([^}]+)\}/.exec(lines[j]); if (lm) label = lm[1]; }
-          if (j > i && lines[j].includes(endTok)) { endLn = j + 1; break; }
+    // Prefetch all direct child includes in parallel (eliminating sequential IPC waterfall on multi-chapter books)
+    if (canReadExternal && depth < 3) {
+      const toFetch: Promise<string | null>[] = [];
+      for (const ev of events) {
+        if (ev.kind !== 'include') continue;
+        const child = resolveTexInclude(baseDir, ev.rawTarget);
+        if (child && !visited.has(child.toLowerCase())) {
+          toFetch.push(readOnce(child));
         }
-        theorems.push({ id: `${filePath}:${i + 1}:${env}:${label}`, env, displayKind: customEnvLabels[env], title: (bm[2] || '').trim(), label, filePath, startLine: i + 1, endLine: endLn, sectionTitle: currentSection, sourceExcerpt: lines.slice(i, Math.min(endLn, i + 40)).join('\n') });
-        continue;
       }
-      const im = inputRe.exec(raw);
-      if (im && baseDir && (readFileFn || bridge.isNative) && !im[2].includes('\\')) {
-        const child = resolveTexInclude(baseDir, im[2]);
-        if (child) {
-          const childContent = readFileFn
-            ? await readFileFn(child).catch(() => null)
-            : (await bridge.invoke<{ path: string; content: string }>('file.read', { path: child }).catch(() => null))?.content ?? null;
-          if (childContent != null) await scanFile(child, childContent, false, depth + 1);
+      if (toFetch.length > 1) {
+        await Promise.all(toFetch);
+      }
+    }
+
+    let currentSection = inheritedSection;
+    for (const ev of events) {
+      if (ev.kind === 'section') {
+        sections.push({ ...ev.section });
+        if (!ev.section.isAbstract) currentSection = ev.section.title;
+      } else if (ev.kind === 'theorem') {
+        theorems.push(ev.inheritSection ? { ...ev.theorem, sectionTitle: currentSection } : { ...ev.theorem });
+      } else if (ev.kind === 'include' && canReadExternal) {
+        const child = resolveTexInclude(baseDir, ev.rawTarget);
+        if (child && !visited.has(child.toLowerCase()) && files.length <= 32) {
+          const childContent = await readOnce(child);
+          if (childContent != null) {
+            await scanFile(child, childContent, false, depth + 1, currentSection);
+          }
         }
       }
     }
-    const same = sections.filter((s) => s.filePath === filePath && !s.isAbstract);
-    for (let k = 0; k < same.length; k++) same[k].endLine = k + 1 < same.length ? Math.max(same[k].line, same[k + 1].line - 1) : lines.length;
   };
 
-  await scanFile(activeFilePath, activeContent, true, 0);
+  await scanFile(activeFilePath, activeContent, true, 0, L('导言', 'Preamble'));
   return {
     isMultiUnitArticle: !isBeamer && sections.filter((s) => !s.isPreamble && !s.isAbstract && s.level === 1).length >= 2,
-    isMultiFile: files.length > 1, rootPath: activeFilePath, files, sections, theorems, customEnvLabels,
+    isMultiFile: files.length > 1,
+    rootPath: activeFilePath,
+    files,
+    sections,
+    theorems,
+    customEnvLabels,
   };
 }
 
