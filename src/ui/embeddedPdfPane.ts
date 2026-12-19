@@ -22,6 +22,7 @@ export interface EmbeddedPdfReadingState {
   pdfScrollTop?: number;
   pdfFitMode?: PdfFitMode;
   pdfScale?: number;
+  pdfPaperColor?: PdfPaperColor;
 }
 
 export interface EmbeddedPdfCallbacks {
@@ -945,6 +946,10 @@ export class EmbeddedPdfPaneController {
   }
 
   public async applySavedReadingState(st: EmbeddedPdfReadingState): Promise<void> {
+    if (st.pdfPaperColor && (st.pdfPaperColor === 'white' || st.pdfPaperColor === 'warm' || st.pdfPaperColor === 'cool' || st.pdfPaperColor === 'sage' || st.pdfPaperColor === 'night')) {
+      this.viewer.setPaperColor(st.pdfPaperColor);
+      this.stageEl.classList.toggle('pdf-night-mode', window.__TEXLINE_APPEARANCE__ ? document.documentElement.classList.contains('theme-dark') : st.pdfPaperColor === 'night');
+    }
     if (st.pdfFitMode && st.pdfFitMode !== 'actual') await this.viewer.setFitMode(st.pdfFitMode);
     else if (st.pdfScale && st.pdfScale >= 0.4 && st.pdfScale <= 3.5) await this.viewer.setZoom(st.pdfScale);
     if (typeof st.pdfScrollTop === 'number' && st.pdfScrollTop > 0) this.viewer.setScrollTop(st.pdfScrollTop);

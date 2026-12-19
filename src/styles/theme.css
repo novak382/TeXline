@@ -3680,6 +3680,42 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 :root.palette-paper-sepia .tl-ref-unresolved { text-decoration-color: rgba(166, 58, 42, 0.78); }
 .shell.focus-mode .tl-ref-unresolved { text-decoration: none !important; }
 
+/* Focus Mode Purity: Suppress Diagnostic Gutter Dots, Wavy Underlines, Lint Marks & Tooltips */
+.shell.focus-mode #editor-host .cm-diag-gutter,
+.shell.focus-mode #editor-host .cm-diag-gutter:has(.tl-diag-dot),
+.shell.focus-mode #editor-host .tl-diag-dot,
+.shell.focus-mode #editor-host .cm-lint-marker,
+.shell.focus-mode #editor-host .cm-gutter-lint,
+.shell.focus-mode #editor-host .cm-review-gutter,
+.shell.focus-mode .tl-diag-tooltip,
+body.focus-mode #editor-host .cm-diag-gutter,
+body.focus-mode #editor-host .cm-diag-gutter:has(.tl-diag-dot),
+body.focus-mode #editor-host .tl-diag-dot,
+body.focus-mode #editor-host .cm-lint-marker,
+body.focus-mode #editor-host .cm-gutter-lint,
+body.focus-mode #editor-host .cm-review-gutter,
+body.focus-mode .tl-diag-tooltip {
+  display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+}
+.shell.focus-mode #editor-host .cm-line.cm-diag-error-line,
+.shell.focus-mode #editor-host .cm-line.cm-diag-warn-line,
+.shell.focus-mode #editor-host .cm-lintRange,
+.shell.focus-mode #editor-host .cm-lintRange-error,
+.shell.focus-mode #editor-host .cm-lintRange-warning,
+.shell.focus-mode #editor-host .cm-lintRange-info,
+body.focus-mode #editor-host .cm-line.cm-diag-error-line,
+body.focus-mode #editor-host .cm-line.cm-diag-warn-line,
+body.focus-mode #editor-host .cm-lintRange,
+body.focus-mode #editor-host .cm-lintRange-error,
+body.focus-mode #editor-host .cm-lintRange-warning,
+body.focus-mode #editor-host .cm-lintRange-info {
+  background: transparent !important;
+  background-image: none !important;
+  text-decoration: none !important;
+}
+
 /* Focus-Mode Soft Paragraph Spotlight (.cm-focus-para-active / .cm-focus-para-dim) */
 #editor-host .cm-line.cm-focus-para-active,
 #editor-host .cm-line.cm-focus-para-dim {

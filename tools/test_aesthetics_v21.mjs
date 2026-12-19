@@ -241,6 +241,17 @@ test('Cross-author v2.1 Wave 1+2 CSS contracts match @editor-craft (#8/#29), @wo
   assert.match(unresolvedRef.body, /text-decoration-style:\s*dotted;/);
   assert.match(unresolvedRef.body, /text-decoration-thickness:\s*1px;/);
   assert.match(themeCss, /\.shell\.focus-mode\s+\.tl-ref-unresolved\s*\{\s*text-decoration:\s*none\s*!important;\s*\}/);
+  // Focus Mode purity (#64/#65): suppress diagnostic gutter dots, wavy underlines, and CM6 lint markers/ranges
+  assert.ok(themeCss.includes('.shell.focus-mode #editor-host .cm-diag-gutter'), 'Focus mode must suppress .cm-diag-gutter');
+  assert.ok(themeCss.includes('.shell.focus-mode #editor-host .tl-diag-dot'), 'Focus mode must suppress .tl-diag-dot');
+  assert.ok(themeCss.includes('.shell.focus-mode #editor-host .cm-lint-marker'), 'Focus mode must suppress .cm-lint-marker');
+  assert.ok(themeCss.includes('.shell.focus-mode #editor-host .cm-line.cm-diag-warn-line'), 'Focus mode must suppress .cm-diag-warn-line');
+  assert.ok(themeCss.includes('.shell.focus-mode #editor-host .cm-line.cm-diag-error-line'), 'Focus mode must suppress .cm-diag-error-line');
+  assert.ok(themeCss.includes('.shell.focus-mode #editor-host .cm-lintRange'), 'Focus mode must suppress .cm-lintRange');
+  // Dual-window & single-window per-file PDF paper color restoration (#65)
+  assert.match(pdfWindowSrc, /interface PdfSavedReadingState\s*\{[^}]*pdfPaperColor\?:\s*PdfPaperColor;/);
+  assert.match(pdfWindowSrc, /applySavedReadingState\(st:\s*PdfSavedReadingState\)[\s\S]*?this\.applyPaperColor\(st\.pdfPaperColor\)/);
+  assert.match(embeddedPdfPaneSrc, /interface EmbeddedPdfReadingState\s*\{[^}]*pdfPaperColor\?:\s*PdfPaperColor;/);
 
   // @workflow-ux #9 & #31 (single-row horizontal error capsule)
   const qfBase = extractRuleBodies(themeCss, '.tl-diag-quickfix').find((r) => r.selector === '.tl-diag-quickfix');
