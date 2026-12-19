@@ -1199,26 +1199,90 @@ export function suggestLabelPrefixesForContext(
 }
 
 function extractLabelContextSnippet(docText: string, labelPos: number): string {
-  const winStart = Math.max(0, labelPos - 260);
-  const winEnd = Math.min(docText.length, labelPos + 200);
+  const winStart = Math.max(0, labelPos - 320);
+  const winEnd = Math.min(docText.length, labelPos + 240);
   const before = docText.slice(winStart, labelPos);
   const after = docText.slice(labelPos, winEnd);
 
-  // Check nearest heading, caption, or theorem optional title immediately preceding
-  const capM = /\\caption(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\caption)/.exec(before);
-  if (capM) return capM[1].replace(/\s+/g, ' ').trim().slice(0, 56);
-  const headM = /\\(?:part|chapter|section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\(?:section|subsection|chapter))/.exec(before);
-  if (headM) return headM[1].replace(/\s+/g, ' ').trim().slice(0, 56);
-  const thmM = /\\begin\{(?:theorem|lemma|proposition|corollary|definition|remark|example|assumption|conjecture)\}\s*\[([^\]]{1,80})\](?![\s\S]*\\begin\{)/.exec(before);
-  if (thmM) return thmM[1].replace(/\s+/g, ' ').trim().slice(0, 56);
+  // Determine the innermost open \begin{env} before \label{...} inside this local window
+  let activeEnv = '';
+  let activeEnvIdx = -1;
+  let activeEnvOpt = '';
+  const envStack: { name: string; idx: number; opt: string }[] = [];
+  const envRe = /\\(begin|end)\{([a-zA-Z0-9_*]+)\}(?:\s*\[([^\]]{1,80})\])?/g;
+  let em: RegExpExecArray | null;
+  while ((em = envRe.exec(before)) !== null) {
+    if (em[1] === 'begin') {
+      envStack.push({ name: em[2], idx: em.index, opt: (em[3] || '').trim() });
+    } else {
+      for (let i = envStack.length - 1; i >= 0; i--) {
+        if (envStack[i].name === em[2]) { envStack.splice(i, 1); break; }
+      }
+    }
+  }
+  if (envStack.length) {
+    const top = envStack[envStack.length - 1];
+    activeEnv = top.name;
+    activeEnvIdx = top.idx;
+    activeEnvOpt = top.opt;
+  }
 
-  // Otherwise take the next clean non-empty source line after \label{...}
+  const cleanLine = (s: string) => s.replace(/%.*$/, '').replace(/\s+/g, ' ').trim();
+  const clampSnippet = (s: string, max = 46): string => {
+    const t = s.replace(/\s+/g, ' ').trim();
+    if (t.length <= max) return t;
+    const cut = t.slice(0, max - 1).replace(/[\\(\[{,\s]+$/, '');
+    return `${cut || t.slice(0, max - 1)}…`;
+  };
+  const isMathEnv = /^(?:equation|align|gather|multline|flalign|alignat|eqnarray|subequations|split)\*?$/.test(activeEnv);
+  const isFloatEnv = /^(?:figure|table|subfigure|subtable)\*?$/.test(activeEnv);
+  const isTheoremEnv = /^(?:theorem|lemma|proposition|corollary|definition|remark|example|assumption|conjecture|thm|lem|prop|cor|def|defn|rem)\*?$/.test(activeEnv);
+
+  // 1. Floats: prefer \caption inside the same float environment
+  if (isFloatEnv) {
+    const scopeBefore = before.slice(activeEnvIdx);
+    const capBefore = /\\caption(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\caption)/.exec(scopeBefore);
+    if (capBefore) return clampSnippet(capBefore[1]);
+    const capAfter = /\\caption(?:\[[^\]]*\])?\{([^}]{1,90})\}/.exec(after);
+    if (capAfter) return clampSnippet(capAfter[1]);
+  }
+
+  // 2. Equations: always extract the equation body (after \label, or before \label if placed at the end)
+  if (isMathEnv) {
+    const closeIdx = after.indexOf('}');
+    if (closeIdx >= 0) {
+      const endPos = after.search(/\\end\{/);
+      const bodyAfter = endPos >= 0 ? after.slice(closeIdx + 1, endPos) : after.slice(closeIdx + 1);
+      const afterLine = bodyAfter.split('\n').map(cleanLine).find((s) => s.length > 2 && !/^\\(?:label|begin|end)\{/.test(s));
+      if (afterLine) return clampSnippet(afterLine);
+    }
+    const openEnd = before.indexOf('}', activeEnvIdx);
+    if (openEnd >= 0) {
+      const bodyBefore = before.slice(openEnd + 1);
+      const beforeLine = bodyBefore.split('\n').map(cleanLine).find((s) => s.length > 2 && !/^\\(?:label|begin|end)\{/.test(s));
+      if (beforeLine) return clampSnippet(beforeLine);
+    }
+  }
+
+  // 3. Theorems & lemmas: prefer optional [Title] of the active theorem environment
+  if (isTheoremEnv && activeEnvOpt) {
+    return clampSnippet(activeEnvOpt);
+  }
+
+  // 4. Headings: only when \label directly follows a sectioning command (no intervening \begin{...})
+  const headSearch = activeEnvIdx >= 0 ? before.slice(activeEnvIdx) : before;
+  const headM = /\\(?:part|chapter|section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\(?:section|subsection|chapter|begin\{))/.exec(headSearch);
+  if (headM) return clampSnippet(headM[1]);
+
+  // 5. Fallback: caption nearby or next clean non-empty source line after \label{...}
+  const capM = /\\caption(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\caption)/.exec(before);
+  if (capM) return clampSnippet(capM[1]);
   const closeIdx = after.indexOf('}');
   if (closeIdx >= 0) {
     const tail = after.slice(closeIdx + 1).split('\n')
-      .map((s) => s.replace(/%.*$/, '').trim())
+      .map(cleanLine)
       .find((s) => s.length > 2 && !/^\\(?:end|begin)\{/.test(s));
-    if (tail) return tail.replace(/\s+/g, ' ').slice(0, 56);
+    if (tail) return clampSnippet(tail);
   }
   return '';
 }

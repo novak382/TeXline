@@ -445,9 +445,12 @@ export class AgentDrawerController {
       return `<div class="ag-diff-hunk">${noteHtml}<div class="ag-diff-lines">${linesHtml}${truncHtml}</div></div>`;
     }).join('');
 
+    const summaryText = patches.length === 1
+      ? tr(lang, 'agent.diffSummaryOne')
+      : tr(lang, 'agent.diffSummary', { count: patches.length });
     return `<div class="ag-patch-card">
       <div class="ag-patch-head">
-        <span class="ag-patch-title">${escHtml(tr(lang, 'agent.diffSummary', { count: patches.length }))}</span>
+        <span class="ag-patch-title">${escHtml(summaryText)}</span>
         <button type="button" class="ag-review-btn${entry.sentToReview ? ' is-sent' : ''}" data-apply-entry="${escHtml(entry.id)}" ${entry.sentToReview ? 'disabled' : ''}>${escHtml(tr(lang, entry.sentToReview ? 'agent.sentToReview' : 'agent.sendToReview'))}</button>
       </div>
       <div class="ag-diff-list">${itemsHtml}</div>
@@ -467,9 +470,9 @@ export class AgentDrawerController {
     this.drawerEl.innerHTML = `<header class="sd-head ag-head">
       <div class="ag-head-left">
         <div class="sd-title">${escHtml(tr(lang, 'agent.aiAssistant'))}</div>
-        ${newChatBtn}
       </div>
       <div class="sd-head-acts">
+        ${newChatBtn}
         <div class="ag-seg" role="tablist">
           <button type="button" class="ag-seg-btn${this.view === 'assist' ? ' active' : ''}" id="ag-view-assist" role="tab" aria-selected="${this.view === 'assist'}">${escHtml(tr(lang, 'agent.chat'))}</button>
           <button type="button" class="ag-seg-btn${this.view === 'accounts' ? ' active' : ''}" id="ag-view-acct" role="tab" aria-selected="${this.view === 'accounts'}">${escHtml(tr(lang, 'agent.models'))}</button>
@@ -549,17 +552,16 @@ export class AgentDrawerController {
           const bodyContent = streaming
             ? `<div class="ag-msg-streaming" data-stream-id="${escHtml(e.id)}">${escHtml(e.text || '…')}</div>`
             : `<div class="ag-md" data-stream-id="${escHtml(e.id)}">${renderAgentMarkdownHtml(e.text, renderKatexToStringSync, copyLbl)}</div>`;
-          const metaLine = e.backendLabel
-            ? `<div class="ag-turn-meta"><span>${escHtml(e.backendLabel)}</span>${streaming ? `<span class="ag-turn-live">${escHtml(tr(lang, 'agent.working'))}</span>` : ''}</div>`
+          const metaLine = streaming
+            ? `<div class="ag-turn-meta"><span class="ag-turn-live">${escHtml(tr(lang, 'agent.working'))}</span></div>`
             : '';
           return `<article class="ag-turn role-assistant">${metaLine}${bodyContent}${this.renderMiniDiffHtml(e, lang)}</article>`;
         }).join('');
 
     body.innerHTML = `<div class="ag-context-bar">
-      <button type="button" class="ag-engine-btn" id="ag-switch-acct">
+      <button type="button" class="ag-engine-btn" id="ag-switch-acct" title="${escHtml(tr(lang, 'agent.models'))}">
         <span class="ag-dot${ready ? ' is-ready' : ''}" aria-hidden="true"></span>
         <span>${escHtml(BACKEND_LABELS[cfg.backend])}</span>
-        ${!ready ? `<span class="ag-state-lbl">${escHtml(tr(lang, 'agent.signIn'))}</span>` : ''}
       </button>
       <div class="ag-context-right">
         <span class="ag-scope-lbl">${escHtml(formatAgentScopeLabel(ctx, lang))}${escHtml(diagChip)}</span>
@@ -575,11 +577,10 @@ export class AgentDrawerController {
           <div class="ag-composer-acts">
             ${this.activeJobId
               ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${escHtml(tr(lang, 'stopBtn'))}</button>`
-              : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send">${escHtml(tr(lang, 'agent.send'))}</button>`}
+              : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send" title="${escHtml(tr(lang, 'agent.sendHint'))}">${escHtml(tr(lang, 'agent.send'))}</button>`}
           </div>
         </div>
       </div>
-      <div class="ag-composer-hint">${escHtml(tr(lang, 'agent.sendHint'))}</div>
     </div>`;
 
     const ta = body.querySelector<HTMLTextAreaElement>('#ag-prompt-in')!;

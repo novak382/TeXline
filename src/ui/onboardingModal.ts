@@ -78,7 +78,6 @@ export interface OnboardingModalOptions {
 }
 
 const CHECK_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5"/></svg>`;
-const ARROW_SVG = `<svg class="ob-arrow" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h8"/><path d="M7.6 3.5 11.1 7l-3.5 3.5"/></svg>`;
 
 function buildSetupStageHtml(lang: Lang, layout: WindowLayoutMode, dark: boolean, tools: string[], appearance?: AppleMode): string {
   const dualActive = layout !== 'single';
@@ -171,6 +170,7 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
         <div class="ob-lang-seg" id="ob-lang-seg" role="group" aria-label="Language">
           <div class="ob-lang-thumb" id="ob-lang-thumb" aria-hidden="true"></div>
           <button type="button" class="ob-lang-btn" data-lang="zh">中文</button>
+          <span class="ob-lang-sep" aria-hidden="true">/</span>
           <button type="button" class="ob-lang-btn" data-lang="en">EN</button>
         </div>
         <button type="button" class="tb-btn icon-only ob-close-btn" id="ob-close" aria-label="Close">${monoIcon('close')}</button>
@@ -181,13 +181,13 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
       <div class="ob-media-layer" id="ob-layer-b"></div>
       <div class="ob-setup-stage" id="ob-setup-stage" aria-hidden="true"></div>
     </div>
-    <div class="ob-copy is-compact" id="ob-copy"><h2 class="ob-title" id="ob-title"></h2></div>
     <footer class="ob-foot">
-      <button type="button" class="btn-subtle ob-skip" id="ob-skip"></button>
-      <div class="ob-dots" id="ob-dots" aria-hidden="true"></div>
+      <div class="ob-copy is-compact" id="ob-copy"><h2 class="ob-title" id="ob-title"></h2></div>
+      <div class="ob-dots" id="ob-dots" hidden aria-hidden="true"></div>
       <div class="ob-nav">
-        <button type="button" class="btn-subtle" id="ob-back"></button>
-        <button type="button" class="btn-primary" id="ob-next"><span id="ob-next-lbl"></span>${ARROW_SVG}</button>
+        <button type="button" class="ob-ghost-btn ob-skip" id="ob-skip"></button>
+        <button type="button" class="ob-ghost-btn" id="ob-back"></button>
+        <button type="button" class="btn-primary" id="ob-next"><span id="ob-next-lbl"></span></button>
       </div>
     </footer>
   </div>`;
@@ -366,8 +366,9 @@ export function openOnboardingModal(opts: OnboardingModalOptions): { close: () =
     }
 
     skipBtn.textContent = tr(lang, 'onboarding.skip');
+    skipBtn.style.display = isLast ? 'none' : '';
     backBtn.textContent = tr(lang, 'onboarding.back');
-    backBtn.style.visibility = stepIdx === 0 ? 'hidden' : 'visible';
+    backBtn.style.display = stepIdx === 0 ? 'none' : '';
     nextLbl.textContent = tr(lang, isLast ? 'onboarding.startWriting' : 'onboarding.continue');
     nextBtn.classList.toggle('is-finish', isLast);
     syncTabsAndDots(instant);
