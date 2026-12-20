@@ -1736,6 +1736,7 @@ export const en: Record<MessageKey, string> = {
   "localAgent.testFail": "Failed · {reason}",
   "localAgent.statusRunning": "127.0.0.1:{port}",
   "localAgent.statusStopped": "Stopped",
+  "localAgent.pendingSave": "Save to apply",
   "localAgent.clientCodex": "Codex CLI / Desktop",
   "localAgent.clientClaudeCode": "Claude Code",
   "localAgent.clientClaudeDesktop": "Claude Desktop",

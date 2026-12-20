@@ -27,7 +27,8 @@ struct CompileResult {
 };
 
 TexToolchain discoverTexToolchain();
-void detectRootAndEngine(const std::wstring& activeFile, const std::string& requestedEngine, std::wstring& outRootFile, std::string& outEngine);
+void detectRootAndEngine(const std::wstring& activeFile, const std::string& requestedEngine, std::wstring& outRootFile, std::string& outEngine,
+                         const std::wstring& approvedWorkspaceDir = {});
 std::vector<Diagnostic> parseTexDiagnostics(const std::string& log, const std::string& defaultFile);
 bool detectLatexmkPhaseFromLine(std::string_view line, int& ioTexPass, CompilePhaseEvent& outEv);
 bool isRedirectingReparsePointAttrW(const std::wstring& path, DWORD fileAttrs);
@@ -55,6 +56,19 @@ private:
     std::unique_ptr<State> state;
 };
 
+// Empty stem reserves the entire cache for cleanup. Never block a UI or RPC thread.
+class BuildLease {
+public:
+    explicit BuildLease(const std::wstring& directory, const std::wstring& stem = {});
+    ~BuildLease();
+    BuildLease(const BuildLease&) = delete;
+    BuildLease& operator=(const BuildLease&) = delete;
+    explicit operator bool() const { return held; }
+private:
+    std::wstring dir, output;
+    bool held = false;
+};
+
 class CompileManager {
 public:
     ~CompileManager();
@@ -63,7 +77,7 @@ public:
                       std::function<void(const std::string& chunk)> onLogChunk, std::function<void(const CompileResult& result)> onDone,
                       std::function<void(const CompilePhaseEvent& phase)> onPhase = nullptr,
                       std::function<bool(const std::wstring& workDir)> checkSyncDir = nullptr,
-                      bool companion = false);
+                      bool companion = false, const std::wstring& approvedWorkspaceDir = {});
     void stopCompile();
     bool isRunning() const { return m_running.load(); }
 private:

@@ -243,7 +243,6 @@ struct AppState {
     std::future<PreloadData> preloadFuture; PreloadData preloadCached;
 } g_app;
 
-static std::mutex g_fileWriteMu;
 static std::mutex g_settingsMu;
 
 static std::wstring profileIpcName(std::wstring low) {
@@ -426,107 +425,6 @@ static bool readFileUtf8(const std::wstring& path, std::string& out, std::string
     bool bom = out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF;
     if (hasBomOut) *hasBomOut = bom;
     if (bom) out.erase(0, 3);
-    return true;
-}
-
-static bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, std::string& err,
-                                bool prependBom = false, bool failIfExists = false, bool* outExistsConflict = nullptr,
-                                const std::string& verifyExpectedSha = "", std::string* outActualSha = nullptr) {
-    if (outExistsConflict) *outExistsConflict = false;
-    static std::atomic<uint64_t> tmpSeq{0};
-    std::wstring tmp = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".tmp";
-    std::string bomBuf; if (prependBom) { bomBuf.reserve(content.size() + 3); bomBuf.append("\xEF\xBB\xBF", 3); bomBuf.append(content); }
-    const std::string& ref = prependBom ? bomBuf : content;
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { err = "Cannot create temporary file for saving"; return false; }
-    size_t off = 0; bool ok = true;
-    while (off < ref.size()) {
-        DWORD wr = 0, ch = (DWORD)std::min<size_t>(ref.size() - off, 65536);
-        if (!WriteFile(h, ref.data() + off, ch, &wr, nullptr) || wr == 0) { ok = false; break; }
-        off += wr;
-    }
-    if (ok && !FlushFileBuffers(h)) ok = false;
-    CloseHandle(h);
-    if (!ok) { DeleteFileW(tmp.c_str()); err = "Failed writing or flushing file contents"; return false; }
-    if (!verifyExpectedSha.empty()) {
-        std::error_code ec;
-        if (!fs::exists(path, ec)) {
-            DeleteFileW(tmp.c_str());
-            if (outExistsConflict) *outExistsConflict = true;
-            if (outActualSha) outActualSha->clear();
-            err = "Target file disappeared before save";
-            return false;
-        }
-        std::string curDisk, rerr, curSha;
-        if (!readFileUtf8(path, curDisk, rerr, nullptr, &curSha)) {
-            DeleteFileW(tmp.c_str());
-            err = "Cannot verify existing file before save: " + rerr;
-            return false;
-        }
-        if (curSha != verifyExpectedSha) {
-            DeleteFileW(tmp.c_str());
-            if (outExistsConflict) *outExistsConflict = true;
-            if (outActualSha) *outActualSha = std::move(curSha);
-            err = "Target file changed concurrently";
-            return false;
-        }
-        std::wstring bak = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".bak";
-        bool repOk = false;
-        DWORD repErr = 0;
-        for (int attempt = 0; attempt < 5; ++attempt) {
-            if (ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) { repOk = true; break; }
-            repErr = GetLastError();
-            if (repErr != ERROR_SHARING_VIOLATION && repErr != ERROR_LOCK_VIOLATION) break;
-            Sleep(100 + attempt * 80);
-        }
-        if (!repOk) {
-            // Win32 1177 (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) or 1176 can leave the sole surviving original at bak!
-            std::error_code rec;
-            bool pathStillThere = fs::exists(path, rec);
-            bool bakThere = fs::exists(bak, rec);
-            if (!pathStillThere && bakThere) {
-                if (MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
-                    DeleteFileW(tmp.c_str());
-                    err = "Atomic save failed and original file was restored (Win32 error " + std::to_string(repErr) + ")";
-                    return false;
-                }
-                err = "Atomic save failed (Win32 error " + std::to_string(repErr) + "); original preserved at " + wideToUtf8(bak);
-                return false;
-            }
-            if (repErr == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 || repErr == ERROR_UNABLE_TO_MOVE_REPLACEMENT) {
-                err = "Atomic save incomplete (Win32 error " + std::to_string(repErr) + "); recovery files preserved";
-                return false;
-            }
-            DeleteFileW(tmp.c_str());
-            if (pathStillThere) DeleteFileW(bak.c_str());
-            err = "Verified atomic replace failed (Win32 error " + std::to_string(repErr) + ")";
-            return false;
-        }
-        std::string bakDisk, bakErr, bakSha;
-        bool bakOk = readFileUtf8(bak, bakDisk, bakErr, nullptr, &bakSha);
-        if (!bakOk || bakSha != verifyExpectedSha) {
-            bool restored = MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-            if (outExistsConflict) *outExistsConflict = true;
-            if (outActualSha) *outActualSha = bakOk ? std::move(bakSha) : std::string();
-            err = restored ? "Target file changed concurrently during replace" : ("Target changed concurrently and rollback failed; backup preserved at " + wideToUtf8(bak));
-            return false;
-        }
-        DeleteFileW(bak.c_str());
-        return true;
-    }
-    DWORD moveFlags = failIfExists ? MOVEFILE_WRITE_THROUGH : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    bool mvOk = false; DWORD lastLe = 0;
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        if (MoveFileExW(tmp.c_str(), path.c_str(), moveFlags)) { mvOk = true; break; }
-        lastLe = GetLastError();
-        if (lastLe != ERROR_SHARING_VIOLATION && lastLe != ERROR_LOCK_VIOLATION) break;
-        Sleep(100 + attempt * 80);
-    }
-    if (!mvOk) {
-        DeleteFileW(tmp.c_str());
-        if (failIfExists && (lastLe == ERROR_ALREADY_EXISTS || lastLe == ERROR_FILE_EXISTS)) { if (outExistsConflict) *outExistsConflict = true; err = "Target file already exists"; return false; }
-        err = "Atomic replace failed"; return false;
-    }
     return true;
 }
 
@@ -1060,20 +958,11 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     }
     if (m == "file.read") { Json r; std::string err; return buildFileReadJson(wArg(p, "path"), r, err) ? reply(r) : sendError(slot, id, err); }
     if (m == "file.write") {
-        std::lock_guard<std::mutex> lk(g_fileWriteMu);
         std::wstring wp = wArg(p, "path"); std::string content = sArg(p, "content"), expSha = sArg(p, "expectedSha256");
-        bool bom = bArg(p, "preserveBom"), failEx = (expSha == "__ABSENT__");
+        bool bom = bArg(p, "preserveBom"), failEx = expSha == "__ABSENT__" ||
+            (expSha.empty() && !_wcsicmp(fs::path(wp).extension().c_str(), L".tex"));
         auto conflict = [&](const std::string& sha = "") { Json r = Json::object(); r["ok"] = false; r["conflict"] = true; r["stat"] = statFileJson(wp); if (!sha.empty() || !failEx) r["currentSha256"] = sha; reply(r); };
-        std::error_code ec;
-        if (failEx) { if (fs::exists(wp, ec)) return conflict(); }
-        else if (!expSha.empty()) {
-            if (!fs::exists(wp, ec)) return conflict("");
-            std::string disk, rerr, curSha;
-            if (!readFileUtf8(wp, disk, rerr, nullptr, &curSha)) return sendError(slot, id, "Cannot verify existing file before save: " + rerr);
-            if (curSha != expSha) return conflict(curSha);
-        }
         std::string err, actualSha; bool exConf = false;
-        // Write+flush temp first, then re-verify expSha immediately before MoveFileExW to minimize external write race window
         if (!writeFileUtf8Atomic(wp, content, err, bom, failEx, &exConf, failEx ? "" : expSha, &actualSha)) return exConf ? conflict(actualSha) : sendError(slot, id, err);
         Json r = Json::object(); r["ok"] = true; r["sha256"] = sha256Hex(bom ? (std::string("\xEF\xBB\xBF", 3) + content) : content); r["stat"] = statFileJson(wp);
         return reply(r);
@@ -1291,7 +1180,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             for (const auto& seg : relP) {
                 cur /= seg;
                 DWORD fa = GetFileAttributesW(cur.c_str());
-                if (fa != INVALID_FILE_ATTRIBUTES && (fa & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                if (isRedirectingReparsePointAttrW(cur.wstring(), fa)) {
                     return sendError(slot, id, "Profile root traverses a symlink or junction");
                 }
             }
@@ -1332,7 +1221,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 ps["engine"] = pev.engine;
                 emitEventAll("compile.state", ps);
             },
-            [](const std::wstring& resolvedDir) { return isSyncDirFromSettings(resolvedDir); });
+            [](const std::wstring& resolvedDir) { return isSyncDirFromSettings(resolvedDir); },
+            false, wArg(p, "approvedWorkspaceDir"));
         Json res = Json::object(); res["started"] = started; return reply(res);
     }
     if (m == "tex.stop") { g_app.compiler.stopCompile(); stopRemoteCompileSsh(); return ok(); }

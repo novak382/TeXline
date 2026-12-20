@@ -870,6 +870,7 @@ export function rankFileCandidates(
   kind: FileCompletionKind,
   tracker?: CompletionUsageTracker,
   limit = 24,
+  preserveExtension = false,
 ): CompletionItem[] {
   const q = query.trim().replace(/\\/g, '/');
   const scored: CompletionItem[] = [];
@@ -893,11 +894,13 @@ export function rankFileCandidates(
       : (baseScore ?? relScore);
     if (matchScore === null) continue;
 
-    const insertText = kind === 'tex'
-      ? rel.replace(/\.tex$/i, '')
-      : kind === 'bib' && !q.includes('.bib')
-        ? rel.replace(/\.bib$/i, '')
-        : rel;
+    const insertText = preserveExtension
+      ? rel
+      : kind === 'tex'
+        ? rel.replace(/\.tex$/i, '')
+        : kind === 'bib' && !q.includes('.bib')
+          ? rel.replace(/\.bib$/i, '')
+          : rel;
     const detail = isImg
       ? t('comp.fileImage')
       : isTex ? t('comp.fileTex')
@@ -1294,6 +1297,110 @@ function extractBibField(block: string, fieldName: string): string {
   return (m[1] || m[2] || m[3] || '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
 }
 
+const BIB_SKIP_TYPES = new Set(['comment', 'preamble', 'string']);
+
+/**
+ * Bounded, brace/paren-aware BibTeX scanner that supports indented entries,
+ * parenthesized `@article(...)` syntax, malformed-entry recovery, and skips
+ * `@comment` / `@preamble` / `@string` non-citation constructs.
+ */
+export function scanBibEntriesForCompletion(bibText: string, seen: Set<string>, out: CiteCompletionEntry[]): void {
+  const n = bibText.length;
+  let i = 0;
+  while (i < n) {
+    const at = bibText.indexOf('@', i);
+    if (at < 0) break;
+    // Ignore `@` inside words/emails unless preceded by start-of-file or whitespace/closing delimiter
+    if (at > 0) {
+      const prev = bibText.charCodeAt(at - 1);
+      const isBoundary = prev === 10 || prev === 13 || prev === 32 || prev === 9 || prev === 125 || prev === 41 || prev === 37;
+      if (!isBoundary) { i = at + 1; continue; }
+    }
+    let p = at + 1;
+    while (p < n && /[A-Za-z]/.test(bibText[p])) p++;
+    const typeName = bibText.slice(at + 1, p).toLowerCase();
+    if (!typeName) { i = at + 1; continue; }
+    while (p < n && (bibText[p] === ' ' || bibText[p] === '\t' || bibText[p] === '\r' || bibText[p] === '\n')) p++;
+    const openCh = bibText[p];
+    if (openCh !== '{' && openCh !== '(') { i = p; continue; }
+    const closeCh = openCh === '{' ? '}' : ')';
+    p++;
+
+    if (BIB_SKIP_TYPES.has(typeName)) {
+      let depth = 1;
+      const limit = Math.min(n, p + 16384);
+      while (p < limit && depth > 0) {
+        const c = bibText[p];
+        if (c === '\\') { p += 2; continue; }
+        if (c === openCh) depth++;
+        else if (c === closeCh) depth--;
+        p++;
+      }
+      i = p;
+      continue;
+    }
+
+    // Read citation key up to comma
+    while (p < n && (bibText[p] === ' ' || bibText[p] === '\t' || bibText[p] === '\r' || bibText[p] === '\n')) p++;
+    const keyStart = p;
+    while (p < n && bibText[p] !== ',' && bibText[p] !== closeCh && bibText[p] !== '\n' && bibText[p] !== '\r' && !/\s/.test(bibText[p]) && bibText[p] !== '{' && bibText[p] !== '}') {
+      p++;
+    }
+    const key = bibText.slice(keyStart, p).trim();
+    while (p < n && (bibText[p] === ' ' || bibText[p] === '\t')) p++;
+    if (!key || bibText[p] !== ',') {
+      // Malformed entry header: recover at next `@`
+      i = Math.max(at + 1, p);
+      continue;
+    }
+    p++; // skip ','
+
+    const bodyStart = p;
+    let depth = 1;
+    let inQuote = false;
+    const limit = Math.min(n, bodyStart + 16384);
+    let recoveredAt = -1;
+    while (p < limit && depth > 0) {
+      const c = bibText[p];
+      if (c === '\\') { p += 2; continue; }
+      if (inQuote) {
+        if (c === '"') inQuote = false;
+        p++;
+        continue;
+      }
+      if (c === '"') { inQuote = true; p++; continue; }
+      if (c === openCh) depth++;
+      else if (c === closeCh) depth--;
+      else if (c === '@' && (p === bodyStart || bibText[p - 1] === '\n' || bibText[p - 1] === '\r' || bibText[p - 1] === ' ' || bibText[p - 1] === '\t')) {
+        // Detect unclosed malformed entry followed by a fresh `@type{` or `@type(` at line start
+        let q = p - 1;
+        while (q >= bodyStart && (bibText[q] === ' ' || bibText[q] === '\t')) q--;
+        if (q < bodyStart || bibText[q] === '\n' || bibText[q] === '\r') {
+          if (/^@[A-Za-z]+\s*[\{\(]/.test(bibText.slice(p, Math.min(n, p + 32)))) {
+            recoveredAt = p;
+            break;
+          }
+        }
+      }
+      p++;
+    }
+
+    const bodyEnd = recoveredAt >= 0 ? recoveredAt : (depth === 0 ? p - 1 : p);
+    const body = bibText.slice(bodyStart, Math.max(bodyStart, bodyEnd));
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({
+        key,
+        title: extractBibField(body, 'title').slice(0, 100),
+        author: extractBibField(body, 'author').slice(0, 120),
+        year: extractBibField(body, 'year').slice(0, 12),
+        venue: (extractBibField(body, 'journal') || extractBibField(body, 'booktitle')).slice(0, 60),
+      });
+    }
+    i = recoveredAt >= 0 ? recoveredAt : p;
+  }
+}
+
 export class CompletionController {
   private mode: CompletionMode = 'off';
   private popupEl: HTMLDivElement | null = null;
@@ -1302,6 +1409,7 @@ export class CompletionController {
   private selectedIdx = 0;
   private replaceFrom = 0;
   private replaceTo = 0;
+  private presentedDoc: Text | null = null;
   private visible = false;
   private autoTimer: number | null = null;
   private userSnippets: UserSnippet[] = [];
@@ -1379,7 +1487,7 @@ export class CompletionController {
   getMode(): CompletionMode { return this.mode; }
   isPopupVisible(): boolean { return this.visible; }
   hasActiveSnippet(): boolean { return this.sessions.length > 0; }
-  closePopup(): void { this.visible = false; this.popupEl?.classList.remove('visible'); }
+  closePopup(): void { this.visible = false; this.presentedDoc = null; this.popupEl?.classList.remove('visible'); }
   destroy(): void { this.popupEl?.remove(); this.popupEl = null; }
 
   setMode(mode: CompletionMode): void {
@@ -1452,19 +1560,7 @@ export class CompletionController {
 
     const cites: CiteCompletionEntry[] = [], seen = new Set<string>();
     for (const bt of bibTexts) {
-      for (const m of bt.matchAll(/@[a-zA-Z]+\s*\{\s*([^,\s]+)\s*,([\s\S]*?)(?=\n@|$)/g)) {
-        const key = m[1].trim();
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        const body = m[2];
-        cites.push({
-          key,
-          title: extractBibField(body, 'title').slice(0, 100),
-          author: extractBibField(body, 'author').slice(0, 120),
-          year: extractBibField(body, 'year').slice(0, 12),
-          venue: (extractBibField(body, 'journal') || extractBibField(body, 'booktitle')).slice(0, 60),
-        });
-      }
+      scanBibEntriesForCompletion(bt, seen, cites);
     }
     if (docText.includes('\\bibitem')) {
       for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
@@ -1481,8 +1577,23 @@ export class CompletionController {
     }
     if (this.mode === 'off') return;
     if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; }
-    if (tr.docChanged && this.mode === 'auto' && !this.view.composing) this.autoTimer = window.setTimeout(() => this.trigger(false), 300);
-    else if (this.visible && (tr.docChanged || tr.selection)) this.trigger(false);
+    if (tr.docChanged) {
+      this.externalReqSeq++;
+      if (this.view.composing) {
+        this.closePopup();
+        return;
+      }
+      if (this.visible) {
+        // Keep replacement range and candidates strictly synchronized with the live document.
+        this.trigger(false);
+        return;
+      }
+      if (this.mode === 'auto') {
+        this.autoTimer = window.setTimeout(() => this.trigger(false), 300);
+      }
+      return;
+    }
+    if (this.visible && tr.selection) this.trigger(false);
   }
 
   handleKeyDown(ev: KeyboardEvent): boolean {
@@ -1555,7 +1666,8 @@ export class CompletionController {
       const fKind: FileCompletionKind = cmdName === 'includegraphics'
         ? 'image'
         : (cmdName === 'bibliography' || cmdName === 'addbibresource') ? 'bib' : 'tex';
-      const ranked = rankFileCandidates(this.projectFiles, pathM[2], fKind, this.getUsageTracker(), 24);
+      const keepExt = cmdName === 'addbibresource';
+      const ranked = rankFileCandidates(this.projectFiles, pathM[2], fKind, this.getUsageTracker(), 24, keepExt);
       this.presentCandidates(pos - pathM[2].length, pos, ranked);
       return;
     }
@@ -1621,7 +1733,7 @@ export class CompletionController {
 
   private presentCandidates(from: number, to: number, items: CompletionItem[]): void {
     if (!items.length) { this.closePopup(); return; }
-    this.replaceFrom = from; this.replaceTo = to; this.items = items; this.selectedIdx = 0;
+    this.replaceFrom = from; this.replaceTo = to; this.presentedDoc = this.view.state.doc; this.items = items; this.selectedIdx = 0;
     const coords = this.view.coordsAtPos(from) || this.view.coordsAtPos(this.view.state.selection.main.head);
     if (!coords) { this.closePopup(); return; }
     const pop = this.ensurePopup();
@@ -1650,17 +1762,28 @@ export class CompletionController {
   }
 
   public acceptSelected(): void {
-    const item = this.items[this.selectedIdx]; this.closePopup(); if (!item) return;
+    if (this.presentedDoc && this.presentedDoc !== this.view.state.doc) {
+      this.trigger(false);
+      if (!this.visible || this.presentedDoc !== this.view.state.doc) {
+        this.closePopup();
+        return;
+      }
+    }
+    const item = this.items[this.selectedIdx];
+    const from = this.replaceFrom, to = this.replaceTo;
+    const docLen = this.view.state.doc.length;
+    this.closePopup();
+    if (!item || from < 0 || to < from || to > docLen) return;
     const baseKey = item.kind === 'macro' || item.kind === 'command'
       ? (item.label.match(/^\\[a-zA-Z@*]+/)?.[0] || item.label.replace(/…$/, ''))
       : item.label;
     this.recordRecentUsage(item.kind, baseKey);
-    const selText = item.usesSelection ? this.view.state.sliceDoc(this.replaceFrom, this.replaceTo) : '';
+    const selText = item.usesSelection ? this.view.state.sliceDoc(from, to) : '';
     if (!item.isSnippet) {
-      this.view.dispatch({ changes: { from: this.replaceFrom, to: this.replaceTo, insert: item.insertText }, selection: EditorSelection.cursor(this.replaceFrom + item.insertText.length), annotations: [Transaction.userEvent.of('input.complete'), isolateHistory.of('full')] });
+      this.view.dispatch({ changes: { from, to, insert: item.insertText }, selection: EditorSelection.cursor(from + item.insertText.length), annotations: [Transaction.userEvent.of('input.complete'), isolateHistory.of('full')] });
       this.view.focus(); return;
     }
-    this.insertSnippetAt(this.replaceFrom, this.replaceTo, item.insertText, selText);
+    this.insertSnippetAt(from, to, item.insertText, selText);
   }
 
   public insertSnippetAt(from: number, to: number, body: string, selectedText = ''): void {
@@ -1687,12 +1810,18 @@ export class CompletionController {
     if (grp.index === 0) { this.sessions.pop(); this.refreshSessionHighlight(); }
   }
 
-  public resetForDocumentSwitch(): void {
+  public resetForDocumentSwitch(clearProjectData = false): void {
     this.switchGen++;
     this.externalReqSeq++;
     if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; }
     this.closePopup();
     this.sessions = [];
+    if (clearProjectData) {
+      this.projectFiles = [];
+      this.projectCites = [];
+      this.projectLabels = [];
+      this.auxLabelsOverride = null;
+    }
   }
 
   private mapAndMirrorSession(sess: ActiveSnippetSession, tr: Transaction): void {

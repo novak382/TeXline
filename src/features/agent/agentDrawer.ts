@@ -118,10 +118,13 @@ export class AgentDrawerController {
   private ollamaModels: string[] = [];
   private credStatuses: Record<string, boolean> = {};
   private entries: AgentChatEntry[] = [];
+  private activeProjectKey = '';
+  private historyByProject = new Map<string, AgentChatEntry[]>();
   private draftPrompt = '';
   private quickPromptsOpen = false;
   private activeJobId: string | null = null;
   private activeEntryId: string | null = null;
+  private activeJobProjectKey = '';
   private streamRaf = 0;
   private refreshPromise: Promise<void> | null = null;
   private lastDiscoveredAt = 0;
@@ -129,6 +132,43 @@ export class AgentDrawerController {
   private unsubEvent: (() => void) | null = null;
   private agentsMd: ProjectAgentsMdState = { exists: false, content: '', path: '' };
   private agentsMdDocPath = '';
+  private agentsMdByProject = new Map<string, ProjectAgentsMdState>();
+  private agentsMdPending = new Map<string, Promise<ProjectAgentsMdState>>();
+  private agentsMdGen = 0;
+
+  private projectKeyFor(docPath: string): string {
+    const clean = (docPath || '').trim();
+    if (!clean) return '__untitled__';
+    const dir = clean.replace(/[\\/][^\\/]+$/, '');
+    const norm = (dir || clean).replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[a-zA-Z]:\//.test(norm) ? norm.toLowerCase() : norm;
+  }
+
+  private syncActiveProjectEntries(): string {
+    const key = this.projectKeyFor(this.host.getDocPath());
+    if (key !== this.activeProjectKey) {
+      if (this.activeProjectKey) {
+        this.historyByProject.set(this.activeProjectKey, this.entries);
+        while (this.historyByProject.size > 16) {
+          const oldest = this.historyByProject.keys().next().value;
+          if (oldest !== undefined) this.historyByProject.delete(oldest);
+          else break;
+        }
+      }
+      this.activeProjectKey = key;
+      this.entries = this.historyByProject.get(key) || [];
+      this.agentsMd = this.agentsMdByProject.get(key) || { exists: false, content: '', path: '' };
+      this.agentsMdDocPath = '';
+    }
+    return key;
+  }
+
+  private cancelPendingStreamRaf(): void {
+    if (this.streamRaf) {
+      window.cancelAnimationFrame(this.streamRaf);
+      this.streamRaf = 0;
+    }
+  }
 
   constructor(container: HTMLElement, private host: AgentDrawerHost) {
     this.drawerEl = document.createElement('aside');
@@ -154,6 +194,7 @@ export class AgentDrawerController {
   public open(view?: 'assist' | 'accounts'): void {
     if (view) this.view = view;
     this.visible = true;
+    this.syncActiveProjectEntries();
     this.drawerEl.classList.add('visible');
     void loadKatex().then(() => { if (this.visible && this.entries.length) this.render(); }).catch(() => {});
     this.render();
@@ -168,21 +209,50 @@ export class AgentDrawerController {
 
   public async refreshProjectAgentsMd(force = false): Promise<ProjectAgentsMdState> {
     const docPath = this.host.getDocPath();
-    if (!force && docPath === this.agentsMdDocPath && this.agentsMd.path) return this.agentsMd;
-    this.agentsMdDocPath = docPath;
-    if (!this.host.readProjectAgentsMd) {
-      this.agentsMd = { exists: false, content: '', path: '' };
+    const key = this.syncActiveProjectEntries();
+    if (!force && docPath === this.agentsMdDocPath && this.agentsMdByProject.has(key)) {
+      this.agentsMd = this.agentsMdByProject.get(key)!;
       return this.agentsMd;
     }
-    try {
-      const next = await this.host.readProjectAgentsMd();
-      const changed = next.exists !== this.agentsMd.exists || next.content !== this.agentsMd.content;
-      this.agentsMd = next;
-      if (changed && this.visible && this.view === 'assist') this.render();
-    } catch {
-      this.agentsMd = { exists: false, content: '', path: '' };
+    if (!force && this.agentsMdPending.has(key)) {
+      return this.agentsMdPending.get(key)!;
     }
-    return this.agentsMd;
+    if (!this.host.readProjectAgentsMd) {
+      const empty: ProjectAgentsMdState = { exists: false, content: '', path: '' };
+      this.agentsMd = empty;
+      this.agentsMdByProject.set(key, empty);
+      this.agentsMdDocPath = docPath;
+      return empty;
+    }
+    const gen = ++this.agentsMdGen;
+    const job = (async (): Promise<ProjectAgentsMdState> => {
+      let next: ProjectAgentsMdState = { exists: false, content: '', path: '' };
+      try {
+        next = await this.host.readProjectAgentsMd!();
+      } catch {
+        next = { exists: false, content: '', path: '' };
+      }
+      // Only commit under this project key if the editor did not switch away before read returned.
+      if (this.projectKeyFor(this.host.getDocPath()) === key && gen >= this.agentsMdGen) {
+        const prev = this.agentsMdByProject.get(key);
+        const changed = !prev || next.exists !== prev.exists || next.content !== prev.content || next.path !== prev.path;
+        this.agentsMdByProject.set(key, next);
+        while (this.agentsMdByProject.size > 16) {
+          const oldest = this.agentsMdByProject.keys().next().value;
+          if (oldest !== undefined && oldest !== key) this.agentsMdByProject.delete(oldest);
+          else break;
+        }
+        this.agentsMd = next;
+        this.agentsMdDocPath = this.host.getDocPath();
+        if (changed && this.visible && this.view === 'assist') this.render();
+        return next;
+      }
+      return this.agentsMdByProject.get(this.projectKeyFor(this.host.getDocPath())) || { exists: false, content: '', path: '' };
+    })().finally(() => {
+      if (this.agentsMdPending.get(key) === job) this.agentsMdPending.delete(key);
+    });
+    this.agentsMdPending.set(key, job);
+    return job;
   }
 
   public async createProjectAgentsMd(): Promise<boolean> {
@@ -209,15 +279,20 @@ export class AgentDrawerController {
   }
 
   public resetSession(): void {
+    this.cancelPendingStreamRaf();
     if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId });
     this.activeJobId = null;
     this.activeEntryId = null;
+    this.activeJobProjectKey = '';
+    const key = this.syncActiveProjectEntries();
     this.entries = [];
+    this.historyByProject.set(key, this.entries);
     this.draftPrompt = '';
     if (this.visible) this.render();
   }
 
   public getHistoryMessages(): AgentHistoryMessage[] {
+    this.syncActiveProjectEntries();
     return this.entries
       .filter((e): e is AgentChatEntry & { role: 'user' | 'assistant' } =>
         (e.role === 'user' || e.role === 'assistant') && Boolean(e.text.trim()))
@@ -262,14 +337,20 @@ export class AgentDrawerController {
   private handleStreamEvent(ev: AgentStreamEvent): void {
     if (!ev || ev.jobId !== this.activeJobId) return;
     if (ev.kind === 'started') return;
-    const entry = this.entries.find((e) => e.id === this.activeEntryId);
+    const jobId = this.activeJobId;
+    const targetList = (this.activeJobProjectKey && this.activeJobProjectKey !== this.activeProjectKey)
+      ? (this.historyByProject.get(this.activeJobProjectKey) || this.entries)
+      : this.entries;
+    const entry = targetList.find((e) => e.id === this.activeEntryId);
     if (!entry) return;
     if (ev.kind === 'delta' && ev.text) {
       entry.text += ev.text;
       if (!this.streamRaf) {
+        const expectedEntryId = entry.id;
         this.streamRaf = window.requestAnimationFrame(() => {
           this.streamRaf = 0;
-          const node = this.drawerEl.querySelector<HTMLElement>(`[data-stream-id="${entry.id}"]`);
+          if (this.activeJobId !== jobId || this.activeEntryId !== expectedEntryId) return;
+          const node = this.drawerEl.querySelector<HTMLElement>(`.ag-msg-streaming[data-stream-id="${expectedEntryId}"]`);
           if (node) {
             node.textContent = entry.text;
             const feed = this.drawerEl.querySelector('#ag-feed');
@@ -279,6 +360,7 @@ export class AgentDrawerController {
       }
       return;
     }
+    this.cancelPendingStreamRaf();
     const lang = this.host.getLang();
     if (ev.kind === 'done') {
       const full = ev.text || entry.text;
@@ -307,6 +389,7 @@ export class AgentDrawerController {
     }
     this.activeJobId = null;
     this.activeEntryId = null;
+    this.activeJobProjectKey = '';
     this.render();
     if (ev.kind === 'done') {
       const cfg = this.host.getBackendConfig(), info = this.clis.find((c) => c.id === cfg.backend);
@@ -354,15 +437,31 @@ export class AgentDrawerController {
   private async runPrompt(instruction: string): Promise<boolean> {
     const clean = instruction.trim();
     if (!clean || this.activeJobId) return false;
+    const jobId = makeReviewId('job');
+    this.activeJobId = jobId;
     const lang = this.host.getLang();
     const cfg = this.host.getBackendConfig();
-    const sel = this.host.getSelection();
-    await this.refreshProjectAgentsMd();
+    const startKey = this.syncActiveProjectEntries();
+    const startDocGen = this.host.getDocGen();
 
+    const freshAgentsMd = await this.refreshProjectAgentsMd(true);
+    if (this.activeJobId !== jobId) return false;
+    if (this.projectKeyFor(this.host.getDocPath()) !== startKey || this.host.getDocGen() !== startDocGen) {
+      this.activeJobId = null;
+      this.render();
+      return false;
+    }
+
+    // Capture selection, document text, revision, and history atomically after the async AGENTS.md read.
+    const sel = this.host.getSelection();
+    const docText = this.host.getText();
+    const docPath = this.host.getDocPath();
+    const docGen = this.host.getDocGen();
+    const docVersion = this.host.getDocVersion();
     const priorHistory = this.getHistoryMessages();
     const ctx = buildLatexAgentContext({
       fileName: this.host.getFileName(),
-      docText: this.host.getText(),
+      docText,
       selFrom: sel.from,
       selTo: sel.to,
       diagnostics: this.host.getDiagnostics(),
@@ -370,10 +469,9 @@ export class AgentDrawerController {
     const sysPrompt = buildAgentSystemPrompt({
       uiLang: lang,
       instruction: clean,
-      projectAgentsMd: this.agentsMd.exists ? this.agentsMd.content : '',
+      projectAgentsMd: freshAgentsMd.exists ? freshAgentsMd.content : '',
     });
     const userPrompt = buildAgentUserPrompt(clean, ctx, priorHistory);
-    const jobId = makeReviewId('job');
     const ctl = this.resolveActiveControls(cfg);
     const labelParts = [BACKEND_LABELS[cfg.backend] || cfg.backend];
     if (ctl.modelOpt?.name && ctl.modelOpt.name !== 'Auto') labelParts.push(ctl.modelOpt.name);
@@ -385,16 +483,17 @@ export class AgentDrawerController {
       role: 'assistant',
       text: '',
       backendLabel: labelParts.join(' · '),
-      docPath: this.host.getDocPath(),
-      docGen: this.host.getDocGen(),
-      docVersion: this.host.getDocVersion(),
+      docPath,
+      docGen,
+      docVersion,
       scopeFrom: ctx.scopeFrom,
       scopeTo: ctx.scopeTo,
       excerpt: ctx.excerpt,
     };
     this.entries.push({ id: makeReviewId('u'), role: 'user', text: clean }, bot);
-    this.activeJobId = jobId;
+    this.historyByProject.set(startKey, this.entries);
     this.activeEntryId = bot.id;
+    this.activeJobProjectKey = startKey;
     this.draftPrompt = '';
     this.render();
 
@@ -412,10 +511,14 @@ export class AgentDrawerController {
     ).catch((e) => ({ ok: false, error: String(e) }));
 
     if (!res?.ok) {
+      this.cancelPendingStreamRaf();
       bot.role = 'error';
       bot.text = res?.error || tr(lang, 'agent.failedToStartAgent');
-      this.activeJobId = null;
-      this.activeEntryId = null;
+      if (this.activeJobId === jobId) {
+        this.activeJobId = null;
+        this.activeEntryId = null;
+        this.activeJobProjectKey = '';
+      }
       this.render();
       return false;
     }
@@ -458,6 +561,7 @@ export class AgentDrawerController {
   }
 
   public render(): void {
+    this.syncActiveProjectEntries();
     const existingTa = this.drawerEl.querySelector<HTMLTextAreaElement>('#ag-prompt-in');
     const restoreFocus = Boolean(existingTa && document.activeElement === existingTa);
     const selStart = existingTa?.selectionStart || 0, selEnd = existingTa?.selectionEnd || 0;
@@ -638,7 +742,8 @@ export class AgentDrawerController {
     body.querySelectorAll<HTMLButtonElement>('[data-copy-code]').forEach((btn) => {
       btn.onclick = () => {
         const slot = btn.dataset.copyCode;
-        const codeEl = body.querySelector<HTMLElement>(`[data-code-slot="${slot}"]`);
+        const codeEl = btn.closest('.ag-code-block')?.querySelector<HTMLElement>('code')
+          || body.querySelector<HTMLElement>(`[data-code-slot="${slot}"]`);
         const raw = codeEl?.textContent || '';
         if (!raw) return;
         void navigator.clipboard.writeText(raw).then(() => {

@@ -138,7 +138,7 @@ struct PrivateAcl {
     }
 };
 
-bool save(const wstring& path, string_view bytes, bool protect = true) {
+bool save(const wstring& path, string_view bytes, bool protect = true, bool exclusive = false) {
     if (path.empty()) return false;
     error_code ec;
     auto dir = fs::path(path).parent_path();
@@ -162,7 +162,7 @@ bool save(const wstring& path, string_view bytes, bool protect = true) {
     }
     ok = ok && writeBytes(file,bytes) && FlushFileBuffers(file);
     CloseHandle(file);
-    if (ok && MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    if (ok && MoveFileExW(temp.c_str(),path.c_str(),(exclusive ? 0 : MOVEFILE_REPLACE_EXISTING) | MOVEFILE_WRITE_THROUGH)) return true;
     DeleteFileW(temp.c_str());
     return false;
 }
@@ -176,22 +176,29 @@ wstring finalPath(const fs::path& path) {
     CloseHandle(h);
     if (!n || n >= out.size()) return {};
     out.resize(n);
+    if (out.starts_with(L"\\\\?\\UNC\\")) return L"\\\\" + out.substr(8);
+    if (out.starts_with(L"\\\\?\\")) return out.substr(4);
     return out;
 }
 
-bool contained(const string& workspace, const string& file) {
-    if (workspace.empty() || file.find('\0') != string::npos || workspace.find('\0') != string::npos ||
+bool validatedPaths(const string& workspace, const string& file, string& dir, string& targetFile) {
+    if (workspace.empty()) return file.empty();
+    if (file.find('\0') != string::npos || workspace.find('\0') != string::npos ||
         trim(file) != file || file.starts_with("\\\\") || file.starts_with("//")) return false;
     fs::path base(utf8ToWide(workspace)), path(utf8ToWide(file));
-    if (!base.is_absolute() || path.empty() || path.root_name().native().size() > 2 ||
+    error_code ec;
+    if (!base.is_absolute() || !fs::is_directory(base,ec)) return false;
+    auto root = finalPath(base);
+    if (root.empty()) return false;
+    dir = wideToUtf8(root);
+    if (file.empty()) return true;
+    if (path.empty() || path.root_name().native().size() > 2 ||
         (path.has_root_path() && !path.is_absolute())) return false;
     for (const auto& part : path.relative_path()) {
         const auto& name = part.native();
         if (name == L".") continue;
         if (name.empty() || name == L".." || name.back() == '.' || name.back() == ' ' || name.find(L':') != name.npos) return false;
     }
-    auto root = finalPath(base);
-    if (root.empty()) return false;
     if (root.back() != L'\\') root += L'\\';
     // Follow junctions/symlinks using opened handles. For a new leaf require
     // an existing, resolved parent. Never fall back through a dangling link.
@@ -203,8 +210,13 @@ bool contained(const string& workspace, const string& file) {
         if (parent.empty()) return false;
         resolved = (fs::path(parent)/target.filename()).wstring();
     }
+    targetFile = wideToUtf8(resolved);
     return resolved.size() > root.size() &&
            CompareStringOrdinal(root.data(),int(root.size()),resolved.data(),int(root.size()),TRUE) == CSTR_EQUAL;
+}
+
+bool extendedWait(const string& tool, const Json& args) {
+    return tool == "compile" || (tool == "propose_edit" && get(args,"apply_and_diff").asBool());
 }
 
 const Json& tools() {
@@ -349,6 +361,7 @@ struct LocalAgentControl::State {
     Emit emit;
     bool enabled = false, allow = false, stopping = false, winsock = false;
     string workspace, active, error, token;
+    uint64_t workspaceGen = 0;
     unsigned port = 0;
     uint64_t next = 0;
     SOCKET listener = INVALID_SOCKET;
@@ -403,17 +416,15 @@ struct LocalAgentControl::State {
 
         unique_lock lock(control);
         if (!enabled || stopping) return {503,"Stopped"};
-        if (tool == "inspect_pdf_region" || tool == "navigate" || tool == "propose_edit") {
-            auto file = args.get("file");
-            if (file && file->type != Json::String) return {403,"Path outside open workspace"};
-            if (file && !file->str.empty()) {
-                auto root = workspace;
-                lock.unlock();
-                if (!contained(root,file->str)) return {403,"Path outside open workspace"};
-                lock.lock();
-                if (!enabled || stopping || root != workspace) return {403,"Path outside open workspace"};
-            }
-        }
+        if (auto file = args.get("file"); file && file->type != Json::String)
+            return {403,"Path outside open workspace"};
+        const auto generation = workspaceGen;
+        const auto root = workspace;
+        string dir, target;
+        lock.unlock();
+        if (!validatedPaths(root,str(args,"file"),dir,target)) return {403,"Path outside open workspace"};
+        lock.lock();
+        if (!enabled || stopping || generation != workspaceGen) return {403,"Workspace changed"};
         if (tool == "propose_edit") {
             auto apply = args.get("apply_and_diff");
             if (apply && apply->type != Json::Bool) return {400,"Invalid apply_and_diff"};
@@ -422,9 +433,10 @@ struct LocalAgentControl::State {
         unique_lock pending(slot.mu);
         slot.id = to_string(++next);
         slot.done = false;
-        emit(object({{"reqId",slot.id},{"tool",tool},{"args",args}}));
+        emit(object({{"reqId",slot.id},{"tool",tool},{"args",args},
+                     {"workspaceDir",dir},{"targetFile",target},{"workspaceGen",double(generation)}}));
         lock.unlock();
-        bool ready = slot.wake.wait_for(pending,chrono::seconds(tool == "compile" ? 90 : 20),[&]{return slot.done;});
+        bool ready = slot.wake.wait_for(pending,chrono::seconds(extendedWait(tool,args) ? 90 : 20),[&]{return slot.done;});
         slot.id.clear();
         if (!ready) return {504,"Editor timed out"};
         auto reply = std::move(slot.answer);
@@ -548,9 +560,10 @@ Json LocalAgentControl::setEnabled(const Json& p) {
 }
 Json LocalAgentControl::setWorkspace(const Json& p) {
     lock_guard lock(state->control);
+    if (state->workspace != str(p,"workspaceDir") || state->active != str(p,"activeFile")) ++state->workspaceGen;
     state->workspace = str(p,"workspaceDir");
     state->active = str(p,"activeFile");
-    return object({{"ok",true}});
+    return object({{"ok",true},{"workspaceGen",double(state->workspaceGen)}});
 }
 Json LocalAgentControl::reply(const Json& p) {
     auto& id = str(p,"reqId");
@@ -582,6 +595,26 @@ constexpr Client clients[] = {
     {"cursor",L"\\.cursor\\mcp.json",L"cursor"}
 };
 mutex configLock;
+struct Config {
+    string status = "read_error", sha, bytes;
+    explicit Config(const wstring& path) {
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if (path.empty()) return;
+        if (!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)) {
+            auto e = GetLastError();
+            if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) status = "absent";
+            return;
+        }
+        if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return;
+        if (info.nFileSizeHigh || info.nFileSizeLow > 512*1024) { status = "too_large"; return; }
+        string raw;
+        if (!readFileBytesFastW(path,raw,512*1024,true) || raw.size() != info.nFileSizeLow) return;
+        if (!validUtf8(raw)) { status = "invalid_encoding"; return; }
+        status = "loaded";
+        sha = sha256Hex(raw);
+        bytes = std::move(raw);
+    }
+};
 bool existsFile(const wstring& path) {
     auto a = GetFileAttributesW(path.c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
@@ -646,9 +679,34 @@ struct UserPath {
         return found;
     }
 };
+constexpr string_view shimHeader = "@echo off\r\n:: TeXline CLI shim\r\n";
+string shimCommand() {
+    string path;
+    for (char c : wideToUtf8(executable())) {
+        path += c;
+        if (c == '%') path += '%';
+    }
+    return string(shimHeader) +
+        "setlocal DisableDelayedExpansion\r\n"
+        "for /f \"tokens=2 delims=:.\" %%a in ('chcp') do set \"_TL_CP=%%a\"\r\n"
+        "chcp 65001 >nul\r\n\"" + path + "\" %*\r\n"
+        "set \"_TL_RC=%ERRORLEVEL%\"\r\n"
+        "if defined _TL_CP chcp %_TL_CP% >nul\r\n"
+        "exit /b %_TL_RC%\r\n";
+}
+bool ownedShim(const string& text) {
+    if (text.starts_with(shimHeader)) return true;
+    constexpr string_view first = "@echo off\r\n\"", last = "\" %*\r\n";
+    if (!text.starts_with(first) || !text.ends_with(last) || text.size() <= first.size()+last.size()) return false;
+    auto path = text.substr(first.size(),text.size()-first.size()-last.size());
+    if (path.find_first_of("\"\r\n") != string::npos || !validUtf8(path)) return false;
+    auto name = lower(wideToUtf8(fs::path(utf8ToWide(path)).filename().wstring()));
+    return name.starts_with("texline") && name.ends_with(".exe");
+}
 bool cliEnabled() {
     UserPath value;
-    return existsFile(shim()) && value.read() && value.update(true);
+    string text;
+    return readFileBytesFastW(shim(),text,131072,true) && text == shimCommand() && value.read() && value.update(true);
 }
 } // namespace
 
@@ -661,15 +719,16 @@ Json LocalAgentControl::status() {
 }
 
 Json LocalAgentControl::detectClients() {
+    lock_guard lock(configLock);
     Json list = Json::array();
     for (const auto& client : clients) {
         auto path = client.path();
-        bool present = existsFile(path);
-        string bytes;
-        if (present && (!readFileBytesFastW(path,bytes,512*1024,true) || !validUtf8(bytes))) bytes.clear();
+        Config config(path);
+        bool present = config.status != "absent";
         list.push(object({{"id",client.id},{"format",client.id == string_view("codex") ? "toml" : "json"},
                           {"configPath",wideToUtf8(path)},{"installed",present || installed(client,path)},
-                          {"configExists",present},{"content",bytes}}));
+                          {"configExists",present},{"content",config.bytes},
+                          {"status",config.status},{"sha256",config.sha}}));
     }
     return object({{"clients",list},{"exePath",wideToUtf8(executable())}});
 }
@@ -679,36 +738,51 @@ Json LocalAgentControl::writeClientConfig(const Json& p) {
     wstring path, backup;
     for (const auto& c : clients) if (str(p,"clientId") == c.id) path = c.path();
     auto& content = get(p,"content");
+    const bool absent = get(p,"expectAbsent").asBool();
+    const auto expected = lower(str(p,"expectedSha256"));
     string error;
-    if (path.empty() || content.type != Json::String || content.str.size() > 512*1024) error = "Invalid client or configuration";
+    if (path.empty() || content.type != Json::String || content.str.size() > 512*1024 || !validUtf8(content.str))
+        error = "Invalid client or configuration";
+    else if ((p.get("expectAbsent") && get(p,"expectAbsent").type != Json::Bool) ||
+             (absent ? p.get("expectedSha256") != nullptr : expected.size() != 64 || expected.find_first_not_of(hexDigits) != string::npos))
+        error = "Expected a SHA-256 or expectAbsent";
     else {
         auto dir = fs::path(path).parent_path();
         DWORD attrs = GetFileAttributesW(dir.c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) error = "Redirected client folder";
-        else if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            string previous;
-            if (!readFileBytesFastW(path,previous,512*1024,true) || !save(path+L".bak",previous)) error = "Cannot back up configuration";
-            else backup = path+L".bak";
-        } else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) error = "Cannot inspect configuration";
-        if (error.empty() && !save(path,content.str)) error = "Cannot write configuration";
+        else {
+            Config current(path);
+            if (absent ? current.status != "absent" : current.status != "loaded" || expected != current.sha)
+                error = "Configuration changed or unreadable";
+            else if (!absent) {
+                if (!save(path+L".bak",current.bytes)) error = "Cannot back up configuration";
+                else backup = path+L".bak";
+            }
+            if (error.empty() && !save(path,content.str,true,absent)) error = "Cannot write configuration";
+        }
     }
-    return object({{"ok",error.empty()},{"path",wideToUtf8(path)},{"backupPath",wideToUtf8(backup)},{"error",error}});
+    return object({{"ok",error.empty()},{"path",wideToUtf8(path)},{"backupPath",wideToUtf8(backup)},
+                   {"sha256",error.empty() ? sha256Hex(content.str) : ""},{"error",error}});
 }
 
 Json LocalAgentControl::setCliPath(bool on) {
     lock_guard lock(configLock);
     auto file = shim();
-    auto command = "@echo off\r\n\"" + wideToUtf8(executable()) + "\" %*\r\n";
+    auto command = shimCommand();
     UserPath value;
     string error;
     if (file.empty() || !value.read()) error = "Cannot read user PATH";
     else {
         auto original = value.path;
         value.update(on);
-        bool present = existsFile(file);
+        auto attrs = GetFileAttributesW(file.c_str());
+        auto lastError = GetLastError();
+        bool present = attrs != INVALID_FILE_ATTRIBUTES;
         string current;
-        if (present && (!readFileBytesFastW(file,current,65536,true) || current != command)) error = "Existing CLI shim belongs to another installation";
-        else if (on && !present && !save(file,command)) error = "Cannot create CLI shim";
+        if (!present && lastError != ERROR_FILE_NOT_FOUND && lastError != ERROR_PATH_NOT_FOUND) error = "Cannot inspect CLI shim";
+        else if (present && ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) || !readFileBytesFastW(file,current,131072,true) ||
+                             !ownedShim(current))) error = "Existing CLI shim belongs to another application";
+        else if (on && current != command && !save(file,command,true,!present)) error = "Cannot create CLI shim";
         else if (original != value.path && RegSetKeyValueW(HKEY_CURRENT_USER,L"Environment",L"Path",value.type,value.path.c_str(),
                                                           DWORD((value.path.size()+1)*sizeof(wchar_t))) != ERROR_SUCCESS) {
             if (on && !present) DeleteFileW(file.c_str());
@@ -741,7 +815,7 @@ Json call(const string& name, const Json& args) {
     if (payload.size() > maxBody) return failure("Request too large");
     // Never send the bearer token through a proxy or follow redirects.
     Internet session{WinHttpOpen(L"TeXline",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,0)};
-    if (!session.h || !WinHttpSetTimeouts(session.h,1500,1500,10000,name == "compile" ? 96000 : 26000)) return failure(offline);
+    if (!session.h || !WinHttpSetTimeouts(session.h,1500,1500,10000,extendedWait(name,args) ? 96000 : 26000)) return failure(offline);
     Internet conn{WinHttpConnect(session.h,L"127.0.0.1",INTERNET_PORT(port),0)};
     if (!conn.h) return failure(offline);
     Internet request{WinHttpOpenRequest(conn.h,L"POST",L"/rpc",nullptr,nullptr,nullptr,0)};
@@ -808,7 +882,19 @@ string mcpReply(const string& input) {
 struct Input {
     HANDLE handle = GetStdHandle(STD_INPUT_HANDLE);
     string pending;
+    bool console = false;
+    explicit Input(bool interactive = false) {
+        DWORD mode;
+        console = interactive && GetConsoleMode(handle,&mode);
+    }
     bool readMore() {
+        if (console) {
+            wchar_t line[4096];
+            DWORD count = 0;
+            if (!ReadConsoleW(handle,line,4096,&count,nullptr) || !count || line[0] == 26) return false;
+            pending += wideToUtf8(wstring(line,count));
+            return true;
+        }
         char buf[8192];
         DWORD n;
         if (!ReadFile(handle,buf,sizeof(buf),&n,nullptr) || !n) return false;
@@ -850,7 +936,7 @@ int mcp(HANDLE output) {
         } else result += '\n';
         if (!writeBytes(output,result)) return 1;
     }
-    return 0;
+    return input.pending.empty() ? 0 : 1;
 }
 
 bool writePng(const wstring& path, const string& png) {
@@ -859,7 +945,13 @@ bool writePng(const wstring& path, const string& png) {
     string bytes(n,0);
     if (!CryptStringToBinaryA(png.data(),DWORD(png.size()),CRYPT_STRING_BASE64,reinterpret_cast<BYTE*>(bytes.data()),&n,nullptr,nullptr)) return false;
     bytes.resize(n);
-    return bytes.starts_with("\x89PNG\r\n\x1a\n") && save(path,bytes,false);
+    if (!bytes.starts_with("\x89PNG\r\n\x1a\n")) { SetLastError(ERROR_INVALID_DATA); return false; }
+    HANDLE file = CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool ok = writeBytes(file,bytes) && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!ok) DeleteFileW(path.c_str());
+    return ok;
 }
 
 Json cli(int argc, wchar_t** argv) {
@@ -901,7 +993,7 @@ Json cli(int argc, wchar_t** argv) {
         if (useStdin != source.empty()) return failure("Use --stdin or --json path");
         string bytes;
         if (useStdin) {
-            Input input;
+            Input input(true);
             while (input.readMore()) if (input.pending.size() > maxBody) return failure("Input too large");
             bytes = std::move(input.pending);
         } else if (!readFileBytesFastW(source,bytes,maxBody)) return failure("Cannot read proposal");
@@ -913,10 +1005,20 @@ Json cli(int argc, wchar_t** argv) {
         if (get(args,"hunks").arr.empty()) return failure("Expected hunks");
     }
     for (auto& key : get(schema,"required").arr) if (!args.get(key.str)) return failure("Missing --"+key.str);
+    if (!output.empty()) {
+        fs::path path(output);
+        if (_wcsicmp(path.extension().c_str(),L".png") || path.relative_path().native().find(L':') != wstring::npos)
+            return failure("--out must end in .png");
+        if (GetFileAttributesW(output.c_str()) != INVALID_FILE_ATTRIBUTES) return failure("Output file already exists");
+    }
     auto response = call(str(tool,"name"),args);
     if (!output.empty() && get(response,"ok").asBool()) {
         auto& result = response["result"];
-        if (!writePng(output,str(result,"pngBase64"))) return failure("Cannot decode or save PNG");
+        if (!writePng(output,str(result,"pngBase64"))) {
+            auto code = GetLastError();
+            return failure(code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS ?
+                           "Output file already exists" : "Cannot decode or save PNG");
+        }
         result.obj.erase("pngBase64");
     }
     return response;
@@ -925,15 +1027,33 @@ Json cli(int argc, wchar_t** argv) {
 
 int LocalAgentControl::headless(int argc, wchar_t** argv) {
     bool bridge = wcscmp(argv[1],L"--mcp") == 0;
-    if (!bridge && GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_UNKNOWN)
-        AttachConsole(ATTACH_PARENT_PROCESS);
     auto out = GetStdHandle(STD_OUTPUT_HANDLE);
+    auto in = GetStdHandle(STD_INPUT_HANDLE);
+    if (!bridge) {
+        const bool needOut = GetFileType(out) == FILE_TYPE_UNKNOWN;
+        const bool needIn = GetFileType(in) == FILE_TYPE_UNKNOWN;
+        if ((needOut || needIn) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+            if (needOut) out = GetStdHandle(STD_OUTPUT_HANDLE);
+            if (!needIn) SetStdHandle(STD_INPUT_HANDLE,in);
+        }
+    }
+    auto print = [out](const string& text) {
+        DWORD mode;
+        if (!GetConsoleMode(out,&mode)) return writeBytes(out,text);
+        auto wide = utf8ToWide(text);
+        for (size_t pos = 0; pos < wide.size();) {
+            DWORD count = 0, chunk = DWORD(min<size_t>(8192,wide.size()-pos));
+            if (!WriteConsoleW(out,wide.data()+pos,chunk,&count,nullptr) || !count) return false;
+            pos += count;
+        }
+        return true;
+    };
     try {
         if (bridge) return mcp(out);
         auto result = cli(argc,argv);
-        return writeBytes(out,result.dump()+"\n") && get(result,"ok").asBool() ? 0 : 1;
+        return print(result.dump()+"\n") && get(result,"ok").asBool() ? 0 : 1;
     } catch (...) {
-        if (!bridge) writeBytes(out,"{\"ok\":false,\"error\":\"Local command failed\"}\n");
+        if (!bridge) print("{\"ok\":false,\"error\":\"Local command failed\"}\n");
         return 1;
     }
 }

@@ -43,6 +43,11 @@ Json remoteCompileSsh(const std::wstring& activeFile, const std::wstring& userDa
 void stopRemoteCompileSsh();
 Json httpRequestJson(const std::wstring& host, int port, bool useHttps, const std::wstring& method,
                      const std::wstring& path, const std::string& body = "", const std::wstring& extraHeaders = L"");
+bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, std::string& err,
+                                bool prependBom = false, bool failIfExists = false, bool* outExistsConflict = nullptr,
+                                const std::string& verifyExpectedSha = "", std::string* outActualSha = nullptr,
+                                const std::function<bool()>& validate = {});
+bool decodeBase64Strict(const std::string& input, std::string& out, size_t maxBytes, bool allowEmpty = false);
 std::string sha256Hex(const std::string& data);
 std::string encodeBase64(const std::string& data);
 Json collabReadJsonFile(const std::wstring& docDir, const std::string& relPath);

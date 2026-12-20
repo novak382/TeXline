@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 /// cloud-sync folder detection, native NSOpenPanel/NSSavePanel dialogs, and PDF printing.
 public final class FileAndWatchService: @unchecked Sendable {
     private let lock = NSLock()
-    private let writeLock = NSLock()
+    // All service instances, including the companion's private support directory, share these locks.
+    private static let writeLocks = (0..<64).map { _ in NSLock() }
     private var fileWatcher: DirectoryFileWatcher?
     private var pdfWatcher: DirectoryFileWatcher?
     private let appSupportDir: URL
@@ -72,9 +73,6 @@ public final class FileAndWatchService: @unchecked Sendable {
     }
 
     public func write(params: [String: JSONValue]) -> JSONValue {
-        // Serialize compare-and-replace across editor, recovery and collaboration calls.
-        writeLock.lock()
-        defer { writeLock.unlock() }
         let path = params.string("path")
         guard !path.isEmpty, let content = params["content"]?.stringValue else {
             return .object(["ok": .bool(false), "error": .string("missing path or content")])
@@ -95,6 +93,11 @@ public final class FileAndWatchService: @unchecked Sendable {
             let tmpUrl = dir.appendingPathComponent(tmpName)
             defer { try? fm.removeItem(at: tmpUrl) }
             try payload.write(to: tmpUrl, options: .withoutOverwriting)
+            let key = dir.resolvingSymlinksInPath().standardizedFileURL
+                .appendingPathComponent(targetUrl.lastPathComponent).path.lowercased()
+            let writeLock = Self.writeLocks[key.hashValue & (Self.writeLocks.count - 1)]
+            writeLock.lock()
+            defer { writeLock.unlock() }
             if exclusive {
                 // A link creates the destination atomically without replacing a concurrent save.
                 if Darwin.link(tmpUrl.path, targetUrl.path) != 0 {

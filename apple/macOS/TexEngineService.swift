@@ -1,5 +1,33 @@
 import CryptoKit
+import Darwin
 import Foundation
+
+// Reserve both the cache and the publication destination without holding an NSLock across await.
+private final class BuildCoordinator: @unchecked Sendable {
+    static let shared = BuildCoordinator()
+    struct Reservation: Hashable {
+        let directories: Set<String>
+        let stem: String
+    }
+    private let lock = NSLock()
+    private var active = Set<Reservation>()
+
+    func reserve(_ directories: [URL], stem: String = "") -> Reservation? {
+        let paths = Set(directories.map { $0.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() })
+        let key = Reservation(directories: paths, stem: stem.lowercased())
+        return lock.withLock {
+            for other in active where !key.directories.isDisjoint(with: other.directories) {
+                if key.stem.isEmpty || other.stem.isEmpty || key.stem == other.stem { return nil }
+            }
+            active.insert(key)
+            return key
+        }
+    }
+
+    func release(_ key: Reservation) {
+        lock.withLock { _ = active.remove(key) }
+    }
+}
 
 /// Native macOS TeX engine orchestration: MacTeX / Homebrew PATH discovery,
 /// multi-pass LaTeX compilation, SyncTeX forward/inverse, safe recursive `.aux` reader,
@@ -269,11 +297,64 @@ public final class TexEngineService: @unchecked Sendable {
         ]))
     }
 
+    private func approvedFile(_ path: String, workspace: String) -> String? {
+        guard workspace.hasPrefix("/"), path.hasPrefix("/"),
+              !path.utf8.contains(0), !workspace.utf8.contains(0),
+              let base = realpath(workspace, nil) else { return nil }
+        defer { free(base) }
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        guard let dir = String(validatingCString: base), let file = String(validatingCString: resolved) else { return nil }
+        let prefix = dir == "/" ? "/" : dir + "/"
+        guard file.utf8.starts(with: prefix.utf8), file.utf8.count > prefix.utf8.count else { return nil }
+        var part = ""
+        for component in path.split(separator: "/") {
+            part += "/" + String(component)
+            var info = stat()
+            guard lstat(part, &info) == 0, info.st_mode & mode_t(S_IFMT) != mode_t(S_IFLNK) else { return nil }
+        }
+        var info = stat()
+        guard stat(file, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return nil }
+        return file
+    }
+
+    private func approvedRoot(_ path: String, workspace: String) -> String? {
+        guard let active = approvedFile(path, workspace: workspace) else { return nil }
+        // Companion requests already have an explicit validated root.
+        if companionRoot != nil { return active }
+        guard let handle = FileHandle(forReadingAtPath: active) else { return nil }
+        defer { try? handle.close() }
+        let bytes: Data
+        do { bytes = try handle.read(upToCount: 8192) ?? Data() }
+        catch { return nil }
+        let head = String(decoding: bytes, as: UTF8.self)
+        var root = active
+        for line in head.components(separatedBy: "\n").prefix(25) {
+            guard line.trimmingCharacters(in: .whitespaces).hasPrefix("%"),
+                  let marker = line.range(of: "!tex root", options: .caseInsensitive),
+                  let eq = line[marker.upperBound...].firstIndex(of: "=") else { continue }
+            let value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.isEmpty { continue }
+            let candidate = value.hasPrefix("/") ? value : (active as NSString).deletingLastPathComponent + "/" + value
+            guard let file = approvedFile(candidate, workspace: workspace) else { return nil }
+            root = file
+        }
+        return root
+    }
+
     public func compile(
         params: [String: JSONValue],
         emit: @escaping @Sendable (String, JSONValue) -> Void
     ) async -> JSONValue {
-        let rootPath = params.string("filePath", default: params.string("rootPath", default: params.string("path")))
+        let input = params.string("filePath", default: params.string("rootPath", default: params.string("path")))
+        let rootPath: String
+        let workspace = params.string("approvedWorkspaceDir")
+        if !workspace.isEmpty {
+            guard let approved = approvedRoot(input, workspace: workspace) else {
+                return .object(["started": .bool(false), "error": .string("Compilation root outside approved workspace or redirected")])
+            }
+            rootPath = approved
+        } else { rootPath = input }
         let projectDir = params.string("projectDir")
         guard rootPath.lowercased().hasSuffix(".tex"), !URL(fileURLWithPath: rootPath).lastPathComponent.hasPrefix("-"),
               projectDir.isEmpty || FileAndWatchService.isPathInsideRoot(rootPath, root: projectDir) else {
@@ -298,6 +379,10 @@ public final class TexEngineService: @unchecked Sendable {
         let writeBackSync = params.bool("writeBack", default: params.bool("writeBackSync", default: !isSync))
 
         let outDir = cacheDir(for: rootPath, isSync: isSync)
+        guard let reservation = BuildCoordinator.shared.reserve([outDir, docDir], stem: stem) else {
+            return .object(["started": .bool(false), "error": .string("Build or cache cleanup in progress")])
+        }
+        defer { BuildCoordinator.shared.release(reservation) }
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
         Self.emitCompilePhase(rawPhase: "tex1", pass: 1, engine: engine, rootPath: rootPath, emit: emit)
@@ -522,23 +607,31 @@ public final class TexEngineService: @unchecked Sendable {
 
     // MARK: - SyncTeX Forward & Inverse
 
-    private func hasSynctexAdjacent(to pdfUrl: URL) -> Bool {
+    private func synctexStamp(_ pdfUrl: URL) -> Date? {
         let dir = pdfUrl.deletingLastPathComponent()
         let stem = pdfUrl.deletingPathExtension().lastPathComponent
-        guard !stem.isEmpty else { return false }
+        guard !stem.isEmpty else { return nil }
         let fm = FileManager.default
+        var latest: Date?
         for suffix in [".synctex.gz", ".synctex"] {
             let file = dir.appendingPathComponent(stem + suffix)
             if let root = companionRoot, file.resolvingSymlinksInPath().path != file.path ||
                 !FileAndWatchService.isPathInsideRoot(file.path, root: root) { continue }
-            if fm.fileExists(atPath: file.path) { return true }
+            guard let attrs = try? fm.attributesOfItem(atPath: file.path), attrs[.type] as? FileAttributeType == .typeRegular,
+                  let date = attrs[.modificationDate] as? Date else { continue }
+            latest = max(latest ?? date, date)
         }
-        return false
+        return latest
     }
 
     private func resolveEffectiveSynctexPdf(requestedPdfPath: String, fallbackDocDir: String = "") -> URL {
         let reqUrl = URL(fileURLWithPath: requestedPdfPath)
-        if hasSynctexAdjacent(to: reqUrl) { return reqUrl }
+        var best = reqUrl, latest = synctexStamp(reqUrl)
+        func consider(_ candidate: URL) {
+            guard let date = synctexStamp(candidate), date > (latest ?? .distantPast) else { return }
+            best = candidate
+            latest = date
+        }
         let stem = reqUrl.deletingPathExtension().lastPathComponent
         guard !stem.isEmpty else { return reqUrl }
         var searchDirs = [reqUrl.deletingLastPathComponent()]
@@ -548,11 +641,11 @@ public final class TexEngineService: @unchecked Sendable {
         }
         for baseDir in searchDirs {
             let localCachePdf = baseDir.appendingPathComponent(".texline-cache", isDirectory: true).appendingPathComponent("\(stem).pdf")
-            if hasSynctexAdjacent(to: localCachePdf) { return localCachePdf }
+            consider(localCachePdf)
             let isoPdf = cacheDir(for: baseDir.appendingPathComponent("\(stem).tex").path, isSync: true).appendingPathComponent("\(stem).pdf")
-            if hasSynctexAdjacent(to: isoPdf) { return isoPdf }
+            consider(isoPdf)
         }
-        return reqUrl
+        return best
     }
 
     public func synctexForward(params: [String: JSONValue]) async -> JSONValue {
@@ -565,7 +658,7 @@ public final class TexEngineService: @unchecked Sendable {
         }
         let texDir = URL(fileURLWithPath: texPath).deletingLastPathComponent().path
         let effectivePdf = resolveEffectiveSynctexPdf(requestedPdfPath: pdfPath, fallbackDocDir: texDir)
-        if companionRoot != nil && !hasSynctexAdjacent(to: effectivePdf) { return .object(["ok": .bool(false)]) }
+        if companionRoot != nil && synctexStamp(effectivePdf) == nil { return .object(["ok": .bool(false)]) }
         let res = await runCapturedProcess(
             exe: exe,
             args: ["view", "-i", "\(line):\(col):\(texPath)", "-o", effectivePdf.path],
@@ -600,7 +693,7 @@ public final class TexEngineService: @unchecked Sendable {
         }
         let fallback = params.string("fallbackDocDir")
         let effectivePdf = resolveEffectiveSynctexPdf(requestedPdfPath: pdfPath, fallbackDocDir: fallback)
-        if companionRoot != nil && !hasSynctexAdjacent(to: effectivePdf) { return .object(["ok": .bool(false)]) }
+        if companionRoot != nil && synctexStamp(effectivePdf) == nil { return .object(["ok": .bool(false)]) }
         let res = await runCapturedProcess(
             exe: exe,
             args: ["edit", "-o", "\(page):\(x):\(y):\(effectivePdf.path)"],
@@ -636,6 +729,10 @@ public final class TexEngineService: @unchecked Sendable {
         let base = dir.isEmpty ? URL(fileURLWithPath: path).deletingLastPathComponent() : URL(fileURLWithPath: dir)
         var caches = [base.appendingPathComponent(".texline-cache")]
         if !path.isEmpty { caches.append(cacheDir(for: path, isSync: true)) }
+        guard let reservation = BuildCoordinator.shared.reserve(caches) else {
+            return .object(["ok": .bool(false), "error": .string("Build or cache cleanup in progress")])
+        }
+        defer { BuildCoordinator.shared.release(reservation) }
         do {
             for cache in caches where FileManager.default.fileExists(atPath: cache.path) {
                 try FileManager.default.removeItem(at: cache)

@@ -1736,6 +1736,7 @@ export const zhCN = {
   "localAgent.testFail": "连接失败 · {reason}",
   "localAgent.statusRunning": "127.0.0.1:{port}",
   "localAgent.statusStopped": "未启动",
+  "localAgent.pendingSave": "保存后生效",
   "localAgent.clientCodex": "Codex CLI / Desktop",
   "localAgent.clientClaudeCode": "Claude Code",
   "localAgent.clientClaudeDesktop": "Claude Desktop",

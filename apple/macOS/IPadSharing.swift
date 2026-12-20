@@ -201,6 +201,7 @@ final class IPadSharing {
     }
 
     func pdfClosed() {
+        server?.pdfClosed()
         if tucked { owner?.editorSlot?.window.deminiaturize(nil); tucked = false }
         if state.removeValue(forKey: "pdf") != nil { emit() }
     }

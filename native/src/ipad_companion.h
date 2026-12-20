@@ -92,6 +92,7 @@ public:
         wipe(uri); presented.clear(); state = Json::object();
     }
     void pdfClosed() {
+        server.pdfClosed();
         if (!presented.empty() && IsIconic(g_app.editorWin.hwnd) && !g_app.shuttingDown.load())
             ShowWindow(g_app.editorWin.hwnd, SW_RESTORE);
         presented.clear();

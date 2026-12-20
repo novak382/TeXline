@@ -59,6 +59,10 @@ export interface PdfContentBounds {
   leftPt: number;
   rightPt: number;
   baseWidthPt: number;
+  /** Maximum absolute ink width in PDF points across mixed-orientation sampled pages. */
+  maxContentWidthPt?: number;
+  /** Maximum absolute page width in PDF points across sampled pages. */
+  maxPageWidthPt?: number;
 }
 
 export interface FitContentLayout {
@@ -83,13 +87,17 @@ export function computeFitContentLayout(
   const leftPt = Math.max(0, Math.min(safeBase, bounds.leftPt * norm));
   const rightPt = Math.max(leftPt, Math.min(safeBase, bounds.rightPt * norm));
   const rawW = rightPt - leftPt;
+  const maxPageW = Math.max(safeBase, Number.isFinite(bounds.maxPageWidthPt) ? bounds.maxPageWidthPt! : safeBase);
+  const widestFitWidthScale = Math.max(minFit, Math.min(maxFit, safeAvail / maxPageW));
   // Ignore degenerate/sparse pages so we never zoom wildly onto a page number, and fall back to fitWidth on tight-margin pages.
   if (rawW < safeBase * 0.22 || rawW >= safeBase * 0.94) {
-    return { scale: fitWidthScale, centerRatio: 0.5 };
+    return { scale: widestFitWidthScale, centerRatio: 0.5 };
   }
-  const padPt = Math.min(20, Math.max(10, safeBase * 0.025));
-  const targetW = Math.min(safeBase, rawW + padPt * 2);
-  const contentScale = Math.max(fitWidthScale, Math.min(maxFit, safeAvail / targetW));
+  const absContentW = Math.max(rawW, Number.isFinite(bounds.maxContentWidthPt) ? bounds.maxContentWidthPt! : 0);
+  const refW = absContentW > rawW ? maxPageW : safeBase;
+  const padPt = Math.min(20, Math.max(10, refW * 0.025));
+  const targetW = Math.min(refW, absContentW + padPt * 2);
+  const contentScale = Math.max(widestFitWidthScale, Math.min(maxFit, safeAvail / targetW));
   const rawCenter = ((leftPt + rightPt) * 0.5) / safeBase;
   const centerRatio = Math.max(0.15, Math.min(0.85, rawCenter));
   return { scale: contentScale, centerRatio };
@@ -1122,6 +1130,8 @@ export class PdfViewerController {
     let unionLeft = Infinity;
     let unionRight = -Infinity;
     let baseWidthPt = 0;
+    let maxContentWidthPt = 0;
+    let maxPageWidthPt = 0;
     const sampleW = 220;
     for (const pNum of samplePages) {
       if (this.destroyed || expectedLoadToken !== this.loadToken) return;
@@ -1130,6 +1140,7 @@ export class PdfViewerController {
         if (this.destroyed || expectedLoadToken !== this.loadToken) return;
         const vp1 = page.getViewport({ scale: 1.0 });
         if (!baseWidthPt) baseWidthPt = vp1.width;
+        if (vp1.width > maxPageWidthPt) maxPageWidthPt = vp1.width;
         const s = sampleW / Math.max(1, vp1.width);
         const w = Math.max(16, Math.round(vp1.width * s));
         const h = Math.max(16, Math.round(vp1.height * s));
@@ -1165,6 +1176,7 @@ export class PdfViewerController {
             const scaleToBase = baseWidthPt / Math.max(1, vp1.width);
             unionLeft = Math.min(unionLeft, lPt * scaleToBase);
             unionRight = Math.max(unionRight, rPt * scaleToBase);
+            maxContentWidthPt = Math.max(maxContentWidthPt, rPt - lPt);
           }
         }
       } catch { /* ignore individual page scan failure */ }
@@ -1172,7 +1184,7 @@ export class PdfViewerController {
     if (this.destroyed || expectedLoadToken !== this.loadToken) return;
     this.contentBoundsDoc = doc;
     this.contentBounds = (baseWidthPt > 0 && unionRight > unionLeft)
-      ? { leftPt: unionLeft, rightPt: unionRight, baseWidthPt }
+      ? { leftPt: unionLeft, rightPt: unionRight, baseWidthPt, maxContentWidthPt, maxPageWidthPt }
       : null;
   }
 

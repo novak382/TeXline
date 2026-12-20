@@ -273,6 +273,8 @@ class TeXEditorApp {
   private followSyncPdf = false;
   private localBuiltPdfPath = '';
   private syncedPdfPath = '';
+  private activeProjectRootDir = '';
+  private activeProjectRootPdf = '';
   private pendingPublish = false;
   private lastCompileRootPath = '';
   private dirtyExtState: OpenBuffer['dirtyExtState'] = null;
@@ -694,7 +696,15 @@ class TeXEditorApp {
     });
     bridge.on('editor.inverseSync', async (ev: { file?: string; line?: number }) => {
       if (this.padReading()) await this.setPadMode('source');
-      if (ev?.file && ev.file.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(ev.file);
+      if (ev?.file) {
+        const same = IS_MACOS
+          ? ev.file.replace(/\\/g, '/') === this.currentFilePath.replace(/\\/g, '/')
+          : ev.file.toLowerCase() === this.currentFilePath.toLowerCase();
+        if (!same) {
+          const opened = await this.openFileByPath(ev.file);
+          if (!opened) return;
+        }
+      }
       if (ev?.line) this.editor.jumpToLine(ev.line, true);
     });
     bridge.on('editor.pointToCite', async (payload: PointToCitePayload) => {
@@ -1973,6 +1983,7 @@ class TeXEditorApp {
     if (this.currentFilePath) void this.refreshAuxGhostLabels(gen);
     this.renderSidebar(); this.editor.focus();
     this.localAgentBridge?.syncWorkspaceToNative();
+    if (this.agentDrawer?.isVisible()) { void this.agentDrawer.refreshProjectAgentsMd(); this.agentDrawer.render(); }
     if (this.currentFilePath) void this.handleExternalChange();
   }
 
@@ -2100,13 +2111,17 @@ class TeXEditorApp {
       isDropboxDoc: false, syncProvider: '', dropboxWriteBack: false,
       syncIncludeSynctex: Boolean(this.settings.syncIncludeSynctexDefault), followSyncPdf: false,
       localBuiltPdfPath: '', syncedPdfPath: '', pendingPublish: false,
+      activeProjectRootDir: '', activeProjectRootPdf: '',
       lastCompileRootPath: '', fullCompileLog: '', dirtyExtState: null,
       conflictCopies: [], activeConflictBanner: null, externalBannerMode: 'dirty-ext', dirtySinceCompile: false,
+      projectEntries: [], cachedBibEntries: [],
     });
     this.setCompileUi(this.isCompiling); this.syncStatusChromeVisibility(); this.renderExternalBanner();
     this.statusDiffBtn.style.display = 'none'; this.externalBannerEl.classList.remove('visible');
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.pdfBtn.classList.remove('is-stale');
-    this.setSectionScope(null); this.editor.resetDocument('', false); this.syncActiveBufferMeta(false);
+    this.setSectionScope(null); this.editor.resetDocument('', false); this.editor.completion.resetForDocumentSwitch(true); this.syncActiveBufferMeta(false);
+    this.localAgentBridge?.syncWorkspaceToNative(true);
+    if (this.agentDrawer?.isVisible()) { void this.agentDrawer.refreshProjectAgentsMd(true); this.agentDrawer.render(); }
     this.diagQuickFix?.hide();
     this.applyAuxLabelsToEditor(null);
     this.snippetPackSyncSeq++;
@@ -2224,6 +2239,7 @@ class TeXEditorApp {
     if (gen !== this.docGeneration) return;
     this.updateTitleUi(); bridge.invoke('window.notifyPdfStale', { stale: false }).catch(() => {});
     this.localAgentBridge?.syncWorkspaceToNative();
+    if (this.agentDrawer?.isVisible()) { void this.agentDrawer.refreshProjectAgentsMd(); this.agentDrawer.render(); }
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
     if (this.isExtEnabled('snippetPacks')) void this.syncSnippetPacksForActiveDoc();
     if (this.isExtEnabled('projectProfiles')) void this.ensureProjectProfileLoaded(filePath.replace(/[\\/][^\\/]+$/, ''));
@@ -2427,6 +2443,8 @@ class TeXEditorApp {
       }
       this.dismissPreview(true);
       this.currentFilePath = picked.path; this.currentPdfPath = ''; this.localBuiltPdfPath = ''; this.syncedPdfPath = '';
+      this.activeProjectRootDir = ''; this.activeProjectRootPdf = ''; this.cachedBibEntries = []; this.projectEntries = [];
+      this.editor.completion.resetForDocumentSwitch(true);
       this.embeddedPdf?.clear();
       this.pendingPublish = false; this.lastCompileRootPath = ''; this.fullCompileLog = ''; this.dirtyExtState = null;
       this.lastKnownMtime = wr.stat?.mtimeMs || Date.now(); this.lastKnownSha256 = wr.sha256;
@@ -2434,6 +2452,8 @@ class TeXEditorApp {
       this.editor.markSaved(doc); this.activeConflictBanner = null; this.renderExternalBanner();
 
       this.syncActiveBufferMeta(false); this.renderBufferTabs(); this.updateTitleUi();
+      this.localAgentBridge?.syncWorkspaceToNative(true);
+      if (this.agentDrawer?.isVisible()) { void this.agentDrawer.refreshProjectAgentsMd(true); this.agentDrawer.render(); }
       const newDir = this.getDocDir();
       const dbx = await bridge.invoke<SyncFolderInfo>('file.isDropboxPath', { path: picked.path, customDirs: this.settings.syncCustomDirs || [] }).catch(() => ({ isDropbox: false, isSync: false, provider: '', rootDir: '' }));
       if (startGen !== this.docGeneration || this.currentFilePath !== picked.path) return true;
@@ -3716,9 +3736,16 @@ class TeXEditorApp {
     if (fc) { fc.innerHTML = this.compileMainBtn.innerHTML; fc.title = this.compileMainBtn.title; }
   }
 
-  async compileCurrentFile(openPdfAfter = true, engineOverride?: string): Promise<CompileDoneEvent | null> {
+  async compileCurrentFile(
+    openPdfAfter = true,
+    engineOverride?: string,
+    opts?: { agentSafe?: boolean; approvedWorkspaceDir?: string },
+  ): Promise<CompileDoneEvent | null> {
     if (this.isCompiling) return null;
     if (this.externalBannerEl.classList.contains('visible')) { this.showToast(tr(this.lang, 'app.resolveExternalFileChanges')); return null; }
+    if (opts?.agentSafe && (!this.currentFilePath || this.editor.isDirty() || !this.lastKnownSha256)) {
+      return null;
+    }
     this.isCompiling = true;
     const saveRes = (this.currentFilePath && !this.editor.isDirty() && this.lastKnownSha256)
       ? { ok: true, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }
@@ -3743,6 +3770,7 @@ class TeXEditorApp {
         writeBack: this.isDropboxDoc ? this.dropboxWriteBack : true,
         isolateCache: this.isDropboxDoc,
         includeSynctex: this.isDropboxDoc ? this.syncIncludeSynctex : true,
+        ...(opts?.approvedWorkspaceDir ? { approvedWorkspaceDir: opts.approvedWorkspaceDir } : {}),
       });
       if (startRes?.started === false) {
         if (resolverRef) this.compileDoneResolvers.splice(this.compileDoneResolvers.indexOf(resolverRef), 1);
@@ -3814,6 +3842,9 @@ class TeXEditorApp {
       if (ev.wroteBack && ev.syncPdfPath) this.syncedPdfPath = ev.syncPdfPath;
       if (this.isDropboxDoc) this.pendingPublish = !ev.wroteBack;
       this.currentPdfPath = (this.followSyncPdf && !ev.wroteBack && this.syncedPdfPath) ? this.syncedPdfPath : ev.pdfPath;
+      const wsDir = this.resolveApprovedWorkspaceDir();
+      const builtPdf = this.localBuiltPdfPath || this.currentPdfPath;
+      if (wsDir && builtPdf) this.activeProjectRootPdf = builtPdf;
       if (IS_IPADOS) {
         if (!this.padChoice && !this.focusMode && !this.beamerCtrl?.isActive()) {
           this.padCompiled = true;
@@ -4347,8 +4378,33 @@ class TeXEditorApp {
           if (patch.enabledExtensions) {
             this.settings.enabledExtensions = { ...patch.enabledExtensions };
           }
-          const { enabledExtensions: _ext, ...restPatch } = patch;
+          const { enabledExtensions: _ext, localAgentEnabled: laEn, localAgentAllowAutoWrite: laAw, ...restPatch } = patch;
           Object.assign(this.settings, restPatch);
+          if ('localAgentEnabled' in patch || 'localAgentAllowAutoWrite' in patch) {
+            const wantEnabled = laEn !== undefined ? Boolean(laEn) : Boolean(this.settings.localAgentEnabled);
+            const wantAutoWrite = laAw !== undefined ? Boolean(laAw) : Boolean(this.settings.localAgentAllowAutoWrite);
+            delete patch.localAgentEnabled;
+            delete patch.localAgentAllowAutoWrite;
+            if (bridge.isNative && !IS_IPADOS && !(window as any).__TEXLINE_STORE__) {
+              void bridge.invoke<{ enabled?: boolean; allowAutoWrite?: boolean; error?: string }>('localAgent.setEnabled', {
+                enabled: wantEnabled,
+                allowAutoWrite: wantAutoWrite,
+              }).then((st) => {
+                if (st && typeof st === 'object') {
+                  const confirmed = {
+                    localAgentEnabled: Boolean(st.enabled),
+                    localAgentAllowAutoWrite: Boolean(st.allowAutoWrite),
+                  };
+                  Object.assign(this.settings, confirmed);
+                  this.saveSettings(confirmed);
+                  this.localAgentBridge?.syncWorkspaceToNative(true);
+                  if (st.error) this.showToast(st.error);
+                }
+              }).catch((err: any) => {
+                this.showToast(String(err?.message || err || 'Local Agent RPC error'));
+              });
+            }
+          }
           if ('liveTexPreview' in patch || 'preferredEngine' in patch || 'pdfPaperColor' in patch) {
             this.dismissPreview(true);
             this.scheduleLivePreview();
@@ -5375,14 +5431,67 @@ class TeXEditorApp {
     return true;
   }
 
+  private isAncestorDir(dirPath: string, filePath: string): boolean {
+    if (!dirPath || !filePath) return false;
+    const normD = dirPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const normF = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const isWin = /^[a-zA-Z]:\//.test(normD) || /^[a-zA-Z]:\//.test(normF);
+    const a = isWin ? normD.toLowerCase() : normD;
+    const b = isWin ? normF.toLowerCase() : normF;
+    return b === a || b.startsWith(`${a}/`);
+  }
+
+  private resolveApprovedWorkspaceDir(): string {
+    if (!this.currentFilePath) {
+      this.activeProjectRootDir = '';
+      this.activeProjectRootPdf = '';
+      return '';
+    }
+    const parentOf = (p: string) => p.replace(/[\\/][^\\/]+$/, '');
+    const candidates = [
+      this.activeProjectRootDir,
+      this.lastCompileRootPath ? parentOf(this.lastCompileRootPath) : '',
+      this.articleStruct?.rootPath ? parentOf(this.articleStruct.rootPath) : '',
+      this.getDocDir(),
+    ];
+    let best = '';
+    for (const c of candidates) {
+      if (!c || !this.isAncestorDir(c, this.currentFilePath)) continue;
+      if (!best || (this.isAncestorDir(c, best) && c.length < best.length)) {
+        best = c;
+      }
+    }
+    if (best) {
+      if (!this.isAncestorDir(best, this.activeProjectRootDir) && best !== this.activeProjectRootDir) {
+        this.activeProjectRootPdf = '';
+      }
+      this.activeProjectRootDir = best;
+      return best;
+    }
+    const fallback = this.getDocDir();
+    this.activeProjectRootDir = fallback;
+    this.activeProjectRootPdf = '';
+    return fallback;
+  }
+
+  private resolveApprovedActivePdfPath(): string {
+    const direct = this.localBuiltPdfPath || this.currentPdfPath;
+    if (direct) return direct;
+    const ws = this.resolveApprovedWorkspaceDir();
+    if (ws && this.activeProjectRootPdf && this.isAncestorDir(ws, this.activeProjectRootPdf)) {
+      return this.activeProjectRootPdf;
+    }
+    return '';
+  }
+
   private async initLocalAgentBridge(): Promise<void> {
     if (this.localAgentBridge || !bridge.isNative || IS_IPADOS || (window as any).__TEXLINE_STORE__) return;
     const { LocalAgentBridgeController } = await import('./features/agent/localAgentBridge');
     this.localAgentBridge = new LocalAgentBridgeController({
-      getWorkspaceDir: () => this.getDocDir(),
+      getWorkspaceDir: () => this.resolveApprovedWorkspaceDir(),
       getActiveFilePath: () => this.currentFilePath,
       getRootTexPath: () => this.lastCompileRootPath || this.articleStruct?.rootPath || this.currentFilePath,
-      getActivePdfPath: () => this.localBuiltPdfPath || this.currentPdfPath,
+      getActivePdfPath: () => this.resolveApprovedActivePdfPath(),
       getOpenTabs: () => this.openBuffers.map((b) => ({
         path: b.filePath,
         name: this.getBufferDisplayName(b).base,
@@ -5392,6 +5501,14 @@ class TeXEditorApp {
       getCursorPosition: () => this.editor.getCurrentLineCol(),
       getPreferredEngine: () => this.settings.preferredEngine,
       isDirty: () => this.editor.isDirty(),
+      isCompiling: () => this.isCompiling,
+      hasValidBaseline: () => Boolean(this.currentFilePath && this.lastKnownSha256),
+      getActiveDocIdentity: () => ({
+        bufferId: this.activeBufferId,
+        filePath: this.currentFilePath,
+        docGen: this.docGeneration,
+        docVersion: this.editor.getDocVersion(),
+      }),
       isAutoWriteAllowed: () => Boolean(this.settings.localAgentAllowAutoWrite),
       getEditorText: () => this.editor.getText(),
       getCompileLog: () => this.fullCompileLog,
@@ -5409,11 +5526,16 @@ class TeXEditorApp {
       },
       getBibEntries: async () => this.cachedBibEntries,
       getProjectFigures: async () => {
-        if (!this.currentFilePath || !bridge.isNative) return [];
-        const r = await bridge.invoke<{ ok: boolean; files?: string[] }>('project.listFigures', { docDir: this.getDocDir() }).catch(() => null);
+        const ws = this.resolveApprovedWorkspaceDir();
+        if (!ws || !bridge.isNative) return [];
+        const r = await bridge.invoke<{ ok: boolean; files?: string[] }>('project.listFigures', { docDir: ws }).catch(() => null);
         return r?.ok && Array.isArray(r.files) ? r.files : [];
       },
-      compileCurrent: (engineOverride) => this.compileCurrentFile(false, engineOverride),
+      compileCurrent: (engineOverride, approvedWorkspaceDir) =>
+        this.compileCurrentFile(false, engineOverride, {
+          agentSafe: true,
+          approvedWorkspaceDir: approvedWorkspaceDir || this.resolveApprovedWorkspaceDir(),
+        }),
       openFileInWorkspace: (p) => this.openFileByPath(p),
       jumpToLine: async (line, syncPdf) => {
         this.editor.jumpToLine(line, true);
@@ -5422,8 +5544,17 @@ class TeXEditorApp {
         }
         return true;
       },
-      routePatchesToReview: async (patches, _agentName) => {
+      routePatchesToReview: async (patches, _agentName, expectedIdentity) => {
         const drawer = await this.ensureCollabDrawer();
+        if (expectedIdentity) {
+          if (
+            this.activeBufferId !== expectedIdentity.bufferId ||
+            this.docGeneration !== expectedIdentity.docGen ||
+            this.editor.getDocVersion() !== expectedIdentity.docVersion
+          ) {
+            return { ok: false, count: 0, code: 409, error: 'Document changed before patches could enter review queue' };
+          }
+        }
         const res = await drawer.addBatchSuggestions(patches, 'agent', { id: 'agent', display: tr(this.lang, 'localAgent.agentName') });
         if (res.ok && res.count > 0) {
           drawer.open('changes');
@@ -5431,26 +5562,94 @@ class TeXEditorApp {
         }
         return res;
       },
-      applyPatchesAndDiff: async (patches) => {
+      applyPatchesAndDiff: async (patches, expectedIdentity, approvedWorkspaceDir) => {
         if (!this.settings.localAgentAllowAutoWrite) {
-          return { ok: false, error: 'Auto-write is disabled' };
+          return { ok: false, code: 403, error: 'Auto-write is disabled' };
         }
+        if (expectedIdentity) {
+          if (
+            this.activeBufferId !== expectedIdentity.bufferId ||
+            this.docGeneration !== expectedIdentity.docGen ||
+            this.editor.getDocVersion() !== expectedIdentity.docVersion
+          ) {
+            return { ok: false, code: 409, error: 'Document changed before auto-apply could commit' };
+          }
+        }
+        if (!this.currentFilePath || this.editor.isDirty() || !this.lastKnownSha256) {
+          return { ok: false, code: 409, error: 'Target document must be clean with a valid baseline before auto-apply' };
+        }
+        const targetPath = this.currentFilePath;
+        const targetBufId = this.activeBufferId;
+        const targetDocGen = this.docGeneration;
+        const targetDocVer = this.editor.getDocVersion();
+        const baselineSha = this.lastKnownSha256;
+        const preserveBom = this.lastKnownHasBom;
+
+        // Build candidate text in memory FIRST so a disk SHA conflict leaves the live editor untouched.
+        const origText = this.editor.getText();
         const sortedDesc = [...patches].sort((a, b) => b.from - a.from);
+        let nextText = origText;
         for (const p of sortedDesc) {
-          this.editor.replaceRangeAtomic(p.from, p.to, p.replacement);
+          if (nextText.slice(p.from, p.to) !== p.oldText) {
+            return { ok: false, code: 409, error: 'Document text no longer matches verified hunk range' };
+          }
+          nextText = nextText.slice(0, p.from) + p.replacement + nextText.slice(p.to);
         }
-        const saved = await this.saveCurrentFileDetailed(true);
-        if (!saved.ok) return { ok: false, error: 'Failed to save file atomically' };
-        const compiled = await this.compileCurrentFile(true);
+
+        const wr = await bridge.invoke<{ ok: boolean; conflict?: boolean; sha256?: string; stat?: { mtimeMs?: number } }>('file.write', {
+          path: targetPath,
+          content: nextText,
+          expectedSha256: baselineSha,
+          preserveBom,
+        }).catch(() => ({ ok: false, conflict: false } as { ok: boolean; conflict?: boolean; sha256?: string; stat?: { mtimeMs?: number } }));
+
+        if (wr.conflict) {
+          this.pendingExternalRecheck = true;
+          return { ok: false, code: 409, error: 'File changed on disk; auto-apply aborted without modifying editor' };
+        }
+        if (!wr.ok || !wr.sha256) {
+          return { ok: false, code: 500, error: 'Failed to commit file atomically' };
+        }
+        const committedSha = wr.sha256;
+
+        // Apply all patches in ONE isolated CodeMirror transaction (1-step Undo) ONLY if same buffer & version!
+        if (
+          this.activeBufferId === targetBufId &&
+          this.docGeneration === targetDocGen &&
+          this.editor.getDocVersion() === targetDocVer
+        ) {
+          const sortedAsc = [...patches]
+            .sort((a, b) => a.from - b.from)
+            .map((p) => ({ from: p.from, to: p.to, replacement: p.replacement, expectedOriginal: p.oldText }));
+          const applied = this.editor.applyBatchEditsAtomic(sortedAsc, targetDocVer);
+          if (applied) {
+            this.lastKnownSha256 = committedSha;
+            this.lastKnownMtime = wr.stat?.mtimeMs || Date.now();
+            this.editor.markSaved();
+            this.dirtyExtState = null;
+            this.renderExternalBanner();
+            this.syncActiveBufferMeta(false);
+            this.texlab?.didSave(targetPath);
+          } else {
+            this.pendingExternalRecheck = true;
+          }
+        } else {
+          this.pendingExternalRecheck = true;
+        }
+
+        const compiled = await this.compileCurrentFile(true, undefined, {
+          agentSafe: true,
+          approvedWorkspaceDir: approvedWorkspaceDir || this.resolveApprovedWorkspaceDir(),
+        });
         return {
           ok: true,
           compiled: Boolean(compiled?.ok),
-          sha256: this.lastKnownSha256,
+          sha256: committedSha,
         };
       },
       showToast: (msg) => this.showToast(msg),
     });
-    this.localAgentBridge.syncWorkspaceToNative();
+    this.localAgentBridge.syncWorkspaceToNative(true);
     if (this.settings.localAgentEnabled === true) {
       void bridge.invoke('localAgent.setEnabled', {
         enabled: true,

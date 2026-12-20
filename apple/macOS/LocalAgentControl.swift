@@ -11,6 +11,10 @@ private func failure(_ error: String) -> JSONValue {
     .object(["ok": .bool(false), "error": .string(error)])
 }
 
+private func extendedWait(_ name: String, _ args: Fields) -> Bool {
+    name == "compile" || (name == "propose_edit" && args["apply_and_diff"] == .bool(true))
+}
+
 private enum LocalFiles {
     static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
     static var exe: URL {
@@ -41,7 +45,7 @@ private enum LocalFiles {
         } catch { return nil }
     }
 
-    static func save(_ bytes: Data, to file: URL, discovery: Bool = false) throws {
+    static func save(_ bytes: Data, to file: URL, discovery: Bool = false, exclusive: Bool = false) throws {
         let parent = file.deletingLastPathComponent()
         let fm = FileManager.default
         try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -63,7 +67,9 @@ private enum LocalFiles {
         defer { try? handle.close(); unlink(temp.path) }
         try handle.write(contentsOf: bytes)
         try handle.synchronize()
-        guard rename(temp.path, file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        if exclusive {
+            guard link(temp.path, file.path) == 0 else { throw CocoaError(.fileWriteFileExists) }
+        } else if rename(temp.path, file.path) != 0 { throw CocoaError(.fileWriteUnknown) }
     }
 
     private static func canonical(_ path: String) -> String? {
@@ -71,11 +77,15 @@ private enum LocalFiles {
         defer { free(resolved) }
         return String(validatingCString: resolved)
     }
-    static func contains(_ file: String, in workspace: String) -> Bool {
+    static func paths(_ file: String, in workspace: String) -> (root: String, target: String)? {
+        if workspace.isEmpty { return file.isEmpty ? ("", "") : nil }
+        var directory = stat()
         guard workspace.hasPrefix("/"), !workspace.utf8.contains(0), !file.utf8.contains(0),
               file == file.trimmingCharacters(in: .whitespacesAndNewlines),
               !file.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains(".."),
-              let root = canonical(workspace) else { return false }
+              let root = canonical(workspace), stat(root, &directory) == 0,
+              directory.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { return nil }
+        if file.isEmpty { return (root, "") }
         // The editor accepts both separators, even on macOS.
         let normalized = file.replacingOccurrences(of: "\\", with: "/")
         let path = normalized.hasPrefix("/") ? normalized : workspace + "/" + normalized
@@ -86,11 +96,11 @@ private enum LocalFiles {
             var info = stat()
             let url = URL(fileURLWithPath: path)
             guard lstat(path, &info) != 0, errno == ENOENT, !url.lastPathComponent.isEmpty,
-                  let parent = canonical(url.deletingLastPathComponent().path) else { return false }
-            resolved = parent + "/" + url.lastPathComponent
+                  let parent = canonical(url.deletingLastPathComponent().path) else { return nil }
+            resolved = (parent == "/" ? "/" : parent + "/") + url.lastPathComponent
         }
         let prefix = root == "/" ? "/" : root + "/"
-        return resolved.utf8.starts(with: prefix.utf8) && resolved.utf8.count > prefix.utf8.count
+        return resolved.utf8.starts(with: prefix.utf8) && resolved.utf8.count > prefix.utf8.count ? (root, resolved) : nil
     }
 }
 
@@ -100,6 +110,7 @@ final class LocalAgentControl {
     private var listener: NWListener?
     private var starting: [CheckedContinuation<Void, Never>] = []
     private var peers: [String: Peer] = [:]
+    private var workspaceGen: UInt64 = 0
     private var workspace = "", active = "", error = ""
     private var token = Data()
     private var enabled = false, allow = false
@@ -125,9 +136,11 @@ final class LocalAgentControl {
                  "workspaceDir": .string(workspace), "error": .string(error)])
     }
     func setWorkspace(_ p: [String: JSONValue]) -> JSONValue {
-        workspace = p.string("workspaceDir")
-        active = p.string("activeFile")
-        return rpcOk()
+        let dir = p.string("workspaceDir"), file = p.string("activeFile")
+        if !dir.utf8.elementsEqual(workspace.utf8) || !file.utf8.elementsEqual(active.utf8) { workspaceGen += 1 }
+        workspace = dir
+        active = file
+        return rpcOk(["workspaceGen": .number(Double(workspaceGen))])
     }
     func setEnabled(_ p: [String: JSONValue]) async -> JSONValue {
         enabled = p.bool("enabled", default: enabled)
@@ -313,10 +326,9 @@ final class LocalAgentControl {
            schema["properties"]?["engine"]?["enum"]?.arrayValue?.contains(engine) != true {
             return reject(400, "Invalid engine")
         }
-        if ["inspect_pdf_region", "propose_edit", "navigate"].contains(tool), let field = args["file"] {
-            guard let file = field.stringValue, file.isEmpty || LocalFiles.contains(file, in: workspace) else {
-                return reject(403, "Path outside open workspace")
-            }
+        guard let file = (args["file"] ?? .string("")).stringValue,
+              let paths = LocalFiles.paths(file, in: workspace) else {
+            return reject(403, "Path outside open workspace")
         }
         if tool == "propose_edit", let field = args["apply_and_diff"] {
             guard let apply = field.boolValue else { return reject(400, "Invalid apply_and_diff") }
@@ -324,8 +336,9 @@ final class LocalAgentControl {
         }
         peer.waiting = true
         peer.data.removeAll()
-        owner?.emitToEditor(event: "localAgent.request", data: .object(["reqId": .string(id), "tool": .string(tool), "args": .object(args)]))
-        DispatchQueue.main.asyncAfter(deadline: .now() + (tool == "compile" ? 90 : 20)) { [weak self] in
+        owner?.emitToEditor(event: "localAgent.request", data: .object(["reqId": .string(id), "tool": .string(tool), "args": .object(args),
+            "workspaceDir": .string(paths.root), "targetFile": .string(paths.target), "workspaceGen": .number(Double(workspaceGen))]))
+        DispatchQueue.main.asyncAfter(deadline: .now() + (extendedWait(tool, args) ? 90 : 20)) { [weak self] in
             guard let self, self.peers[id]?.waiting == true else { return }
             self.send(id, 504, failure("Editor timed out"))
         }
@@ -360,13 +373,36 @@ final class LocalAgentControl {
         ("claudeDesktop", "Library/Application Support/Claude/claude_desktop_config.json", "Claude"),
         ("cursor", ".cursor/mcp.json", "cursor")
     ]
+    private static let configLock = NSLock()
+    private struct Config {
+        var status = "read_error", sha = "", text = ""
+        var bytes = Data()
+        init(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else {
+                if errno == ENOENT { status = "absent" }
+                return
+            }
+            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return }
+            guard info.st_size <= 512 * 1024 else { status = "too_large"; return }
+            guard let raw = LocalFiles.read(url, limit: 512 * 1024), raw.count == Int(info.st_size) else { return }
+            guard let decoded = String(data: raw, encoding: .utf8) else { status = "invalid_encoding"; return }
+            status = "loaded"
+            sha = FileAndWatchService.sha256Hex(raw)
+            bytes = raw
+            text = decoded
+        }
+    }
+
     static func detectClients() -> JSONValue {
+        configLock.lock()
+        defer { configLock.unlock() }
         let fm = FileManager.default
         let list: [JSONValue] = clients.map { c in
             let url = LocalFiles.home.appendingPathComponent(c.path)
             let folder = c.id == "claudeCode" ? LocalFiles.home.appendingPathComponent(".claude") : url.deletingLastPathComponent()
-            let exists = fm.fileExists(atPath: url.path)
-            let bytes = LocalFiles.read(url, limit: 512 * 1024)
+            let config = Config(url)
+            let exists = config.status != "absent"
             let application = c.id == "cursor" ? "Cursor" : c.binary
             let paths = ["/opt/homebrew/bin", "/usr/local/bin", LocalFiles.home.path + "/.local/bin"] +
                 ProcessInfo.processInfo.environment["PATH", default: ""].split(separator: ":").map(String.init)
@@ -376,12 +412,15 @@ final class LocalAgentControl {
                 paths.contains(where: { fm.isExecutableFile(atPath: $0 + "/" + c.binary) })
             return .object(["id": .string(c.id), "format": .string(c.id == "codex" ? "toml" : "json"),
                             "configPath": .string(url.path), "installed": .bool(installed), "configExists": .bool(exists),
-                            "content": .string(bytes.flatMap { String(data: $0, encoding: .utf8) } ?? "")])
+                            "status": .string(config.status), "sha256": .string(config.sha),
+                            "content": .string(config.text)])
         }
         return .object(["clients": .array(list), "exePath": .string(LocalFiles.exe.path)])
     }
     static func writeClientConfig(_ p: [String: JSONValue]) -> JSONValue {
-        var path = "", backup = "", message = ""
+        configLock.lock()
+        defer { configLock.unlock() }
+        var path = "", backup = "", message = "", sha = ""
         do {
             guard let c = clients.first(where: { $0.id == p.string("clientId") }),
                   let text = p["content"]?.stringValue, text.utf8.count <= 512 * 1024 else {
@@ -389,26 +428,55 @@ final class LocalAgentControl {
             }
             let file = LocalFiles.home.appendingPathComponent(c.path)
             path = file.path
-            var info = stat()
-            if lstat(path, &info) == 0 {
-                guard let bytes = LocalFiles.read(file, limit: 512 * 1024) else { throw RpcError.runtime("Cannot back up configuration") }
+            let absent = p["expectAbsent"] == .bool(true)
+            let expected = p.string("expectedSha256").lowercased()
+            let validHash = expected.utf8.count == 64 && expected.utf8.allSatisfy {
+                (48...57).contains($0) || (97...102).contains($0)
+            }
+            guard p["expectAbsent"] == nil || p["expectAbsent"]?.boolValue != nil,
+                  (absent ? p["expectedSha256"] == nil : validHash) else {
+                throw RpcError.invalidParams("Expected a SHA-256 or expectAbsent")
+            }
+            let current = Config(file)
+            guard (absent ? current.status == "absent" : current.status == "loaded" && current.sha == expected) else {
+                throw RpcError.runtime("Configuration changed or unreadable")
+            }
+            if !absent {
                 let dest = file.appendingPathExtension("bak")
-                try LocalFiles.save(bytes, to: dest)
+                try LocalFiles.save(current.bytes, to: dest)
                 backup = dest.path
-            } else if errno != ENOENT { throw RpcError.runtime("Cannot inspect configuration") }
-            try LocalFiles.save(Data(text.utf8), to: file)
+            }
+            let bytes = Data(text.utf8)
+            try LocalFiles.save(bytes, to: file, exclusive: absent)
+            sha = FileAndWatchService.sha256Hex(bytes)
         } catch { message = error.localizedDescription }
-        return .object(["ok": .bool(message.isEmpty), "path": .string(path), "backupPath": .string(backup), "error": .string(message)])
+        return .object(["ok": .bool(message.isEmpty), "path": .string(path), "backupPath": .string(backup), "sha256": .string(sha), "error": .string(message)])
     }
     static func setCliPath(_ on: Bool) -> JSONValue {
         let file = LocalFiles.shim, fm = FileManager.default
         var message = ""
         do {
+            var info = stat()
+            let present = lstat(file.path, &info) == 0
+            if present {
+                guard let dest = try? fm.destinationOfSymbolicLink(atPath: file.path),
+                      dest == LocalFiles.exe.path || URL(fileURLWithPath: dest).lastPathComponent.lowercased().hasPrefix("texline") else {
+                    throw RpcError.runtime("Existing CLI path belongs to another application")
+                }
+            } else if errno != ENOENT { throw RpcError.runtime("Cannot inspect CLI path") }
             if on && !LocalFiles.linked {
-                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.createSymbolicLink(at: file, withDestinationURL: LocalFiles.exe)
-            } else if !on && LocalFiles.linked {
-                try fm.removeItem(at: file)
+                let folder = file.deletingLastPathComponent()
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                if present {
+                    let temp = folder.appendingPathComponent(".texline-" + UUID().uuidString)
+                    try fm.createSymbolicLink(at: temp, withDestinationURL: LocalFiles.exe)
+                    defer { unlink(temp.path) }
+                    guard rename(temp.path, file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+                } else {
+                    try fm.createSymbolicLink(at: file, withDestinationURL: LocalFiles.exe)
+                }
+            } else if !on && present {
+                guard unlink(file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
             }
         } catch { message = error.localizedDescription }
         return .object(["ok": .bool(message.isEmpty), "cliPathEnabled": .bool(LocalFiles.linked),
@@ -514,7 +582,7 @@ private enum ProtocolBridge {
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         let len = socklen_t(MemoryLayout<timeval>.size)
         guard setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, len) == 0 else { return failure(offline) }
-        timeout.tv_sec = name == "compile" ? 96 : 26
+        timeout.tv_sec = extendedWait(name, args) ? 96 : 26
         guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, len) == 0 else { return failure(offline) }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -611,9 +679,15 @@ private enum ProtocolBridge {
         }
         func line() throws -> Data? {
             while buffer.firstIndex(of: 10) == nil {
-                guard buffer.count <= limit, try more() else { return nil }
+                guard buffer.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+                if !(try more()) {
+                    if buffer.isEmpty { return nil }
+                    throw CocoaError(.fileReadCorruptFile)
+                }
             }
-            guard let end = buffer.firstIndex(of: 10) else { return nil }
+            guard let end = buffer.firstIndex(of: 10), end - buffer.startIndex <= limit else {
+                throw CocoaError(.fileReadTooLarge)
+            }
             var bytes = Data(buffer[..<end])
             buffer.removeSubrange(...end)
             if bytes.last == 13 { bytes.removeLast() }
@@ -704,6 +778,11 @@ private enum ProtocolBridge {
         for key in schema["required"]?.arrayValue?.compactMap(\.stringValue) ?? [] where args[key] == nil {
             return failure("Missing --" + key)
         }
+        if let output {
+            guard output.lowercased().hasSuffix(".png") else { return failure("--out must end in .png") }
+            var info = stat()
+            if lstat(output, &info) == 0 { return failure("Output file already exists") }
+        }
         let response = call(name, args)
         if let output, response["ok"] == .bool(true) {
             guard var object = response.objectValue, var result = object.object("result"),
@@ -711,8 +790,17 @@ private enum ProtocolBridge {
                   let bytes = Data(base64Encoded: image), bytes.starts(with: [137,80,78,71,13,10,26,10]) else {
                 return failure("Cannot decode PNG")
             }
-            do { try bytes.write(to: URL(fileURLWithPath: output), options: .atomic) }
-            catch { return failure("Cannot save PNG") }
+            let fd = open(output, O_CREAT | O_WRONLY | O_EXCL | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return failure(errno == EEXIST ? "Output file already exists" : "Cannot save PNG") }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            do {
+                try handle.write(contentsOf: bytes)
+                try handle.synchronize()
+                try handle.close()
+            } catch {
+                unlink(output)
+                return failure("Cannot save PNG")
+            }
             object["result"] = .object(result)
             return .object(object)
         }

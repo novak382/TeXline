@@ -167,6 +167,13 @@ final class NativeCompanionServer: @unchecked Sendable {
         listener.start(queue: queue)
     }
 
+    func pdfClosed() {
+        queue.async { [self] in
+            displayed = ""
+            activeEditor = nil
+        }
+    }
+
     func stop() {
         queue.async { [self] in
             stopped = true
@@ -352,8 +359,12 @@ final class NativeCompanionServer: @unchecked Sendable {
             if let origin = h["origin"], origin != "http://" + authority && origin != "https://" + authority { return reply(peer, 403) }
             guard r.route == "/ws" else { return reply(peer, 404) }
             guard r.authorized(token) else { return reply(peer, 401) }
-            guard r.method == "GET", h["upgrade"]?.lowercased() == "websocket", h["connection"]?.lowercased().contains("upgrade") == true,
-                  h["sec-websocket-version"] == "13", let key = h["sec-websocket-key"], !key.isEmpty else { return reply(peer, 400) }
+            let tokens = h["connection", default: ""].split(separator: ",")
+            guard r.method == "GET", h["upgrade"]?.lowercased() == "websocket",
+                  tokens.contains(where: { $0.trimmingCharacters(in: .whitespaces).lowercased() == "upgrade" }),
+                  h["sec-websocket-version"] == "13", let key = h["sec-websocket-key"], key.utf8.count == 24,
+                  let decoded = Data(base64Encoded: key), decoded.count == 16,
+                  decoded.base64EncodedString() == key else { return reply(peer, 400) }
             let magic = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
             let accept = Data(Insecure.SHA1.hash(data: Data(magic.utf8))).base64EncodedString()
             peer.write(Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n".utf8))
@@ -896,9 +907,8 @@ final class NativeCompanionServer: @unchecked Sendable {
                 let dir: URL
                 if let doc = p.firstString("docDir") { dir = try path(doc) }
                 else { dir = try path(p.firstString("rootPath","path") ?? "", edit: true).deletingLastPathComponent() }
-                let cache = try path(dir.appendingPathComponent(".texline-cache").path, edit: true)
-                if Self.kind(cache) != nil { try FileManager.default.removeItem(at: cache) }
-                result = rpcOk(["removed": .array([.string(cache.path)])])
+                _ = try path(dir.appendingPathComponent(".texline-cache").path, edit: true)
+                result = tex.cleanCache(params: ["docDir": .string(dir.path)])
             case "synctex.forward", "synctex.inverse": return try syncRPC(peer, id, p, forward: method == "synctex.forward")
             case "git.run": result = .object(["ok": .bool(false), "exitCode": .number(1), "stdout": .string(""), "stderr": .string("Remote Git is disabled")])
             case "display.present", "display.forward":

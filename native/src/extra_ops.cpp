@@ -8,11 +8,132 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <sstream>
 
 namespace fs = std::filesystem;
 
 namespace texline {
+
+bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, std::string& err,
+                                bool prependBom, bool failIfExists, bool* outExistsConflict,
+                                const std::string& verifyExpectedSha, std::string* outActualSha,
+                                const std::function<bool()>& validate) {
+    if (outExistsConflict) *outExistsConflict = false;
+    static std::atomic<uint64_t> tmpSeq{0};
+    std::wstring tmp = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".tmp";
+    std::string bomBuf; if (prependBom) { bomBuf.reserve(content.size() + 3); bomBuf.append("\xEF\xBB\xBF", 3); bomBuf.append(content); }
+    const std::string& ref = prependBom ? bomBuf : content;
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = "Cannot create temporary file for saving"; return false; }
+    size_t off = 0; bool ok = true;
+    while (off < ref.size()) {
+        DWORD wr = 0, ch = (DWORD)std::min<size_t>(ref.size() - off, 65536);
+        if (!WriteFile(h, ref.data() + off, ch, &wr, nullptr) || wr == 0) { ok = false; break; }
+        off += wr;
+    }
+    if (ok && !FlushFileBuffers(h)) ok = false;
+    CloseHandle(h);
+    if (!ok) { DeleteFileW(tmp.c_str()); err = "Failed writing or flushing file contents"; return false; }
+    // Bound lock storage even for arbitrary remote paths. Collisions only serialize unrelated saves.
+    static std::mutex commits[64];
+    std::error_code pathError;
+    // ReplaceFileW can briefly deny opens of the leaf. Its resolved parent and name
+    // remain stable even while another writer is committing or creating the file.
+    auto target = fs::absolute(path, pathError);
+    auto key = pathError ? std::wstring{} :
+        (fs::canonical(target.parent_path(), pathError) / target.filename()).wstring();
+    if (pathError || key.empty()) { DeleteFileW(tmp.c_str()); err = "Cannot resolve save path"; return false; }
+    CharLowerBuffW(key.data(), DWORD(key.size()));
+    std::lock_guard commit(commits[std::hash<std::wstring>{}(key) % std::size(commits)]);
+    if (validate && !validate()) { DeleteFileW(tmp.c_str()); err = "Unsafe save path"; return false; }
+    if (!verifyExpectedSha.empty()) {
+        auto readHash = [](const std::wstring& file, std::string& hash) {
+            std::string bytes;
+            if (!readFileBytesFastW(file, bytes, 128ULL * 1024 * 1024, true)) return false;
+            hash = sha256Hex(bytes);
+            return true;
+        };
+        std::error_code ec;
+        if (!fs::exists(path, ec)) {
+            DeleteFileW(tmp.c_str());
+            if (outExistsConflict) *outExistsConflict = true;
+            if (outActualSha) outActualSha->clear();
+            err = "Target file disappeared before save";
+            return false;
+        }
+        std::string curSha;
+        if (!readHash(path, curSha)) {
+            DeleteFileW(tmp.c_str());
+            err = "Cannot verify existing file before save";
+            return false;
+        }
+        if (curSha != verifyExpectedSha) {
+            DeleteFileW(tmp.c_str());
+            if (outExistsConflict) *outExistsConflict = true;
+            if (outActualSha) *outActualSha = std::move(curSha);
+            err = "Target file changed concurrently";
+            return false;
+        }
+        std::wstring bak = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".bak";
+        bool repOk = false;
+        DWORD repErr = 0;
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            if (ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) { repOk = true; break; }
+            repErr = GetLastError();
+            if (repErr != ERROR_SHARING_VIOLATION && repErr != ERROR_LOCK_VIOLATION) break;
+            Sleep(100 + attempt * 80);
+        }
+        if (!repOk) {
+            // Win32 1177 (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) or 1176 can leave the sole surviving original at bak!
+            std::error_code rec;
+            bool pathStillThere = fs::exists(path, rec);
+            bool bakThere = fs::exists(bak, rec);
+            if (!pathStillThere && bakThere) {
+                if (MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+                    DeleteFileW(tmp.c_str());
+                    err = "Atomic save failed and original file was restored (Win32 error " + std::to_string(repErr) + ")";
+                    return false;
+                }
+                err = "Atomic save failed (Win32 error " + std::to_string(repErr) + "); original preserved at " + wideToUtf8(bak);
+                return false;
+            }
+            if (repErr == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 || repErr == ERROR_UNABLE_TO_MOVE_REPLACEMENT) {
+                err = "Atomic save incomplete (Win32 error " + std::to_string(repErr) + "); recovery files preserved";
+                return false;
+            }
+            DeleteFileW(tmp.c_str());
+            if (pathStillThere) DeleteFileW(bak.c_str());
+            err = "Verified atomic replace failed (Win32 error " + std::to_string(repErr) + ")";
+            return false;
+        }
+        std::string bakSha;
+        bool bakOk = readHash(bak, bakSha);
+        if (!bakOk || bakSha != verifyExpectedSha) {
+            bool restored = MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+            if (outExistsConflict) *outExistsConflict = true;
+            if (outActualSha) *outActualSha = bakOk ? std::move(bakSha) : std::string();
+            err = restored ? "Target file changed concurrently during replace" : ("Target changed concurrently and rollback failed; backup preserved at " + wideToUtf8(bak));
+            return false;
+        }
+        DeleteFileW(bak.c_str());
+        return true;
+    }
+    DWORD moveFlags = failIfExists ? MOVEFILE_WRITE_THROUGH : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    bool mvOk = false; DWORD lastLe = 0;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (MoveFileExW(tmp.c_str(), path.c_str(), moveFlags)) { mvOk = true; break; }
+        lastLe = GetLastError();
+        if (lastLe != ERROR_SHARING_VIOLATION && lastLe != ERROR_LOCK_VIOLATION) break;
+        Sleep(100 + attempt * 80);
+    }
+    if (!mvOk) {
+        DeleteFileW(tmp.c_str());
+        if (failIfExists && (lastLe == ERROR_ALREADY_EXISTS || lastLe == ERROR_FILE_EXISTS)) { if (outExistsConflict) *outExistsConflict = true; err = "Target file already exists"; return false; }
+        err = "Atomic replace failed"; return false;
+    }
+    return true;
+}
 
 static Json errJson(const std::string& msg) {
     Json r = Json::object(); r["ok"] = false; r["error"] = msg; return r;
@@ -345,7 +466,7 @@ Json copyAssetToFigures(const std::wstring& docDir, const std::wstring& srcFile)
     return res;
 }
 
-static bool decodeBase64Strict(const std::string& input, std::string& out, size_t maxBytes, bool allowEmpty = false) {
+bool decodeBase64Strict(const std::string& input, std::string& out, size_t maxBytes, bool allowEmpty) {
     static const int8_t T[256] = {
         -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
         -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-2,-1,-1,
@@ -491,6 +612,10 @@ Json cleanTexCache(const std::wstring& docDir, const std::wstring& userDataDir) 
     if (ec || !fs::is_directory(base, ec)) { res["error"] = "Invalid document directory"; return res; }
     bool anyRemoved = false;
     fs::path cache = base / L".texline-cache";
+    BuildLease local(cache.wstring());
+    std::optional<BuildLease> isolated;
+    if (!userDataDir.empty()) isolated.emplace(resolveBuildCacheDirW(base.wstring(), userDataDir, true));
+    if (!local || (isolated && !*isolated)) { res["error"] = "Build or cache cleanup in progress"; return res; }
     if (fs::exists(cache, ec)) {
         if (isReparsePoint(cache)) { res["error"] = "Refusing to remove symlink or junction cache directory"; return res; }
         fs::path canon = fs::weakly_canonical(cache, ec);

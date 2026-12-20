@@ -23,6 +23,7 @@ public:
     ~NativeCompanionServer();
     std::string start(const Options&, Sink);
     bool inverse(const Json&);
+    void pdfClosed();
     void stop();
     explicit operator bool() const { return bool(state); }
 private:

@@ -75,11 +75,16 @@ export function sanitizeProjectAgentsMd(raw: string, maxBytes = MAX_PROJECT_AGEN
     out = candidate;
   }
   if (!out) {
-    let slice = clean;
-    while (slice.length > 0 && enc.encode(slice).length > maxBytes) {
-      slice = slice.slice(0, Math.floor(slice.length * 0.85));
+    // Truncate on complete Unicode code points so surrogate pairs (emoji) and multi-byte UTF-8 are never split.
+    let used = 0;
+    let built = '';
+    for (const ch of clean) {
+      const n = enc.encode(ch).length;
+      if (used + n > maxBytes) break;
+      built += ch;
+      used += n;
     }
-    return slice.trim();
+    return built.trim();
   }
   return out.trim();
 }

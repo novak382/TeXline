@@ -85,8 +85,36 @@ function group(s: string, pos: number, open = '{'): Group | undefined {
   return;
 }
 
-function commands(): RegExp {
-  return /\\(?:[A-Za-z@]+|[^\n])/g;
+// Bounded brace-group parser for .aux records so malformed/unterminated groups
+// recover cleanly in linear time instead of scanning to EOF quadratically.
+function groupAux(s: string, pos: number, maxSpan = 8192, maxDepth = 32): Group | undefined {
+  const start = skipSpace(s, pos);
+  if (s[start] !== '{') return;
+
+  let depth = 0;
+  const limit = Math.min(s.length, start + 1 + maxSpan);
+
+  for (let i = start + 1; i < limit; i++) {
+    const c = s[i];
+    if (c === '\\') {
+      // A fresh \newlabel at the start of a line indicates an unterminated previous record.
+      if (s.startsWith('\\newlabel', i) && (i === start + 1 || s[i - 1] === '\n')) {
+        return;
+      }
+      i++;
+      continue;
+    }
+    if (depth === 0 && c === '}') {
+      return { value: s.slice(start + 1, i), end: i + 1 };
+    }
+    if (c === '{') {
+      depth++;
+      if (depth > maxDepth) return;
+    } else if (c === '}' && depth > 0) {
+      depth--;
+    }
+  }
+  return;
 }
 
 // Consume escaped percent signs and paired backslashes as TeX control
@@ -254,6 +282,10 @@ function hintKind(name: string): CiteTargetKind {
   }
 }
 
+function commands(): RegExp {
+  return /\\(?:[A-Za-z@]+|[^\n])/g;
+}
+
 export function parseAuxLabels(
   auxTexts: string[]
 ): Map<string, AuxLabelRecord> {
@@ -269,11 +301,11 @@ export function parseAuxLabels(
     while ((m = re.exec(s))) {
       if (m[0] !== '\\newlabel') continue;
 
-      const keyArg = group(s, re.lastIndex);
+      const keyArg = groupAux(s, re.lastIndex, 512, 8);
       if (!keyArg) continue;
 
       const key = keyArg.value.trim();
-      const body = group(s, keyArg.end);
+      const body = groupAux(s, keyArg.end, 8192, 32);
 
       if (!key || !body) continue;
 
@@ -283,7 +315,7 @@ export function parseAuxLabels(
       let at = 0;
 
       while (fields.length < 5) {
-        const arg = group(body.value, at);
+        const arg = groupAux(body.value, at, 4096, 24);
         if (!arg) break;
 
         fields.push(arg.value);

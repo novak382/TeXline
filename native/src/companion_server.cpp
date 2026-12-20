@@ -59,6 +59,14 @@ string trim(const string& s) {
     auto a = s.find_first_not_of(" \t");
     return a == string::npos ? "" : s.substr(a,s.find_last_not_of(" \t")-a+1);
 }
+bool validUpgrade(const string& connection, const string& key) {
+    string decoded;
+    if (key.size()!=24 || !decodeBase64Strict(key,decoded,16) || decoded.size()!=16 || encodeBase64(decoded)!=key)
+        return false;
+    istringstream tokens(connection);
+    for (string token; getline(tokens,token,','); ) if (lower(trim(token))=="upgrade") return true;
+    return false;
+}
 bool utf8(const string& s) {
     return s.empty() || (s.size() <= INT_MAX && MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0));
 }
@@ -178,15 +186,18 @@ Path rawPath(const string& text) {
     }
     return p;
 }
-Path real(const Path& p) {
-    Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
-                         nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr));
-    if (h.h == INVALID_HANDLE_VALUE) throw Denied();
+Path resolvedHandle(HANDLE handle) {
+    if (handle == INVALID_HANDLE_VALUE) throw Denied();
     wstring name(32768,0);
-    DWORD n = GetFinalPathNameByHandleW(h.h,name.data(),DWORD(name.size()),FILE_NAME_NORMALIZED);
+    DWORD n = GetFinalPathNameByHandleW(handle,name.data(),DWORD(name.size()),FILE_NAME_NORMALIZED);
     if (!n || n >= name.size()) throw Denied();
     name.resize(n);
     return Path(name.starts_with(L"\\\\?\\") ? name.substr(4) : name);
+}
+Path real(const Path& p) {
+    Handle h(CreateFileW(p.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                         nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr));
+    return resolvedHandle(h.h);
 }
 // Check every existing component, including dangling links. Rebase the
 // relative suffix on the owner's directory, never on a client drive spelling.
@@ -203,7 +214,7 @@ Path checked(const Path& root, const string& text, bool mutate = false) {
             auto err = GetLastError();
             if (same(a,root) || (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)) throw Denied();
         } else {
-            if (attr & FILE_ATTRIBUTE_REPARSE_POINT) throw Denied();
+            if (isRedirectingReparsePointAttrW(a.wstring(),attr)) throw Denied();
             if (!found) { last = a; found = true; }
         }
         if (same(a,root)) break;
@@ -232,30 +243,19 @@ Json written(const Path& file, const string& bytes) {
     r["ok"] = true; r["path"] = pathText(file); r["sha256"] = sha256Hex(bytes);
     return r;
 }
-// The caller serializes commits across RPC clients and HTTP uploads.
 Json atomicWrite(const Path& root, const Path& file, const string& bytes, const string& expected = {}) {
     checked(root,pathText(file),true);
     fs::create_directories(file.parent_path());
-    Path tmp = checked(root,pathText(file.parent_path()/(".texline-tmp-"+uuid())),true);
-    Handle f(CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
-    if (f.h == INVALID_HANDLE_VALUE) throw runtime_error("temporary file unavailable");
-    struct Cleanup {
-        Handle& f; Path path;
-        ~Cleanup() { f.close(); DeleteFileW(path.c_str()); }
-    } cleanup{f,tmp};
-    DWORD count = 0;
-    if (bytes.size() > MAXDWORD || !WriteFile(f.h,bytes.data(),DWORD(bytes.size()),&count,nullptr) ||
-        count != bytes.size() || !FlushFileBuffers(f.h)) throw runtime_error("write failed");
-    f.close();
-    checked(root,pathText(file),true);
-    bool exclusive = expected == "__ABSENT__";
-    if (!exclusive && !expected.empty()) {
-        string current = fs::exists(file) ? sha256Hex(readBytes(file)) : "";
-        if (current != expected) return obj({{"ok",false},{"conflict",true},{"currentSha256",current}});
-    }
-    if (!MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_WRITE_THROUGH | (exclusive ? 0 : MOVEFILE_REPLACE_EXISTING))) {
-        if (exclusive && fs::exists(file)) return obj({{"ok",false},{"conflict",true}});
-        throw runtime_error("atomic replace failed");
+    const bool exclusive = expected == "__ABSENT__" || (expected.empty() && ext(file)==".tex");
+    bool conflict = false;
+    string error, actual;
+    auto validate = [&] {
+        try { checked(root,pathText(file),true); return true; }
+        catch (...) { return false; }
+    };
+    if (!writeFileUtf8Atomic(file.wstring(),bytes,error,false,exclusive,&conflict,exclusive ? "" : expected,&actual,validate)) {
+        if (conflict) return obj({{"ok",false},{"conflict",true},{"currentSha256",actual}});
+        throw runtime_error(error);
     }
     return written(file,bytes);
 }
@@ -527,9 +527,11 @@ uint64_t decimal(string_view s) {
 }
 void streamFile(Peer& to, const Path& file, bool pdf, const string& range) {
     Handle f(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,
-                         OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+                         OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
     LARGE_INTEGER length{};
     if (f.h == INVALID_HANDLE_VALUE || !GetFileSizeEx(f.h,&length)) return reply(to,404);
+    // Allow hydration, but verify the opened object still matches the checked path.
+    if (!same(resolvedHandle(f.h),file)) throw Denied();
     uint64_t total = length.QuadPart, start = 0, limit = total;
     string headers = pdf ? "Accept-Ranges: bytes\r\nCache-Control: no-store\r\n" : "";
     int status = 200;
@@ -614,7 +616,7 @@ struct NativeCompanionServer::State {
         try {
             initial = rawPath(o.file);
             if (!initial.is_absolute() || (ext(initial)!=".tex" && ext(initial)!=".pdf") ||
-                !fs::is_regular_file(initial) || (GetFileAttributesW(initial.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)) return "file";
+                !fs::is_regular_file(initial) || isRedirectingReparsePointW(initial.wstring())) return "file";
         } catch (...) { return "file"; }
         try {
             root = real(initial.parent_path());
@@ -775,7 +777,7 @@ struct NativeCompanionServer::State {
         auto dest = dir/utf8ToWide(name);
         bool existing = inbox && GetFileAttributesW(dest.c_str())!=INVALID_FILE_ATTRIBUTES;
         if (existing) {
-            if ((GetFileAttributesW(dest.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) || !fs::is_regular_file(valid(dest,true)) ||
+            if (isRedirectingReparsePointW(dest.wstring()) || !fs::is_regular_file(valid(dest,true)) ||
                 fs::file_size(dest)!=length || sha256Hex(readBytes(dest,maxReview))!=hash) return reply(peer,409);
         } else if (!flag(atomicWrite(root,dest,bytes,"__ABSENT__"),"ok")) return reply(peer,409);
         reply(peer,existing?200:201,obj({{"name",name},{"sha256",hash}}).dump(),"Cache-Control: no-store\r\n");
@@ -792,8 +794,8 @@ struct NativeCompanionServer::State {
                 if (r.route!="/ws") return reply(peer,404);
                 if (!r.authorized(token)) return reply(peer,401);
                 auto key = h["sec-websocket-key"];
-                if (r.method!="GET" || lower(h["upgrade"])!="websocket" || key.empty() || h["sec-websocket-version"]!="13" ||
-                    lower(h["connection"]).find("upgrade")==string::npos) return reply(peer,400);
+                if (r.method!="GET" || lower(h["upgrade"])!="websocket" || h["sec-websocket-version"]!="13" ||
+                    !validUpgrade(h["connection"],key)) return reply(peer,400);
                 DWORD timeout = 0;
                 setsockopt(peer.fd,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout));
                 if (!peer.writeAll("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+
@@ -857,7 +859,7 @@ struct NativeCompanionServer::State {
             for (auto& file : entries) {
                 if (list.arr.size()>=limit) break;
                 auto name = pathText(file.filename()), rel = prefix+name;
-                if (ignored.count(name) || (GetFileAttributesW(file.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+                if (ignored.count(name) || isRedirectingReparsePointW(file.wstring())) continue;
                 bool isDir = fs::is_directory(file);
                 if (!figures) list.push(obj({{"name",name},{"relPath",rel},{"fullPath",pathText(file)},{"isDir",isDir},{"depth",depth}}));
                 else if (!isDir && types.count(ext(file))) list.push(rel);
@@ -961,7 +963,7 @@ struct NativeCompanionServer::State {
             if (!rel.ends_with(".json") || rel.starts_with('/') || rel.find("//")!=string::npos ||
                 rel.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")!=string::npos)
                 throw runtime_error("invalid store path");
-            for (auto& part : Path(rel)) if (part.native().find_first_not_of(L'.')==wstring::npos) throw runtime_error("invalid store path");
+            for (const auto& part : Path(rel)) if (part.native().find_first_not_of(L'.')==wstring::npos) throw runtime_error("invalid store path");
             auto file = valid(stateDir/L"store"/rel,true);
             if (method=="store.readJson") {
                 if (!fs::exists(file)) return obj({{"ok",true},{"exists",false},{"status","missing"},{"data",nullptr}});
@@ -1101,7 +1103,7 @@ struct NativeCompanionServer::State {
         if (fs::exists(cache)) {
             for (auto& item : fs::recursive_directory_iterator(cache)) {
                 auto attrs = GetFileAttributesW(item.path().c_str());
-                if (attrs!=INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) throw Denied();
+                if (isRedirectingReparsePointAttrW(item.path().wstring(),attrs)) throw Denied();
             }
         }
         return cache;
@@ -1171,7 +1173,8 @@ struct NativeCompanionServer::State {
         compiling = compiler.startCompile(tools,file.wstring(),engine,flag(p,"writeBack",!flag(p,"isolateCache")),L"",false,
             flag(p,"includeSynctex",true),
             [c](const string& chunk){c->emit("compile.log",obj({{"chunk",chunk}}));},
-            [this,c,id](const CompileResult& r){complete(c,id,r);},phase,nullptr,true);
+            [this,c,id](const CompileResult& r){complete(c,id,r);},phase,nullptr,true,
+            utf8ToWide(str(p,"approvedWorkspaceDir")));
         if (compiling) compileOwner = c;
         return compiling;
     }
@@ -1187,6 +1190,8 @@ struct NativeCompanionServer::State {
             auto dir = str(p,"docDir").empty() ? path(str(p,"rootPath",str(p,"path")),true).parent_path() : path(str(p,"docDir"));
             preview.cancel(true); previewOwner.reset();
             lock_guard writes(filesMutex);
+            BuildLease cleanup((dir/L".texline-cache").wstring());
+            if (!cleanup) return obj({{"ok",false},{"error","Build or cache cleanup in progress"}});
             auto cache = verifyCache(dir);
             fs::remove_all(cache);
             Json removed = Json::array(); removed.push(pathText(cache));
@@ -1289,6 +1294,12 @@ string NativeCompanionServer::start(const Options& options, Sink callback) {
         if (error.empty()) state = std::move(session);
         return error;
     } catch (...) { return "failed"; }
+}
+void NativeCompanionServer::pdfClosed() {
+    if (!state) return;
+    lock_guard lock(state->clientsMutex);
+    state->displayed.clear();
+    state->activeEditor.reset();
 }
 bool NativeCompanionServer::inverse(const Json& p) {
     if (!state || !state->desktop) return false;

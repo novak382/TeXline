@@ -243,9 +243,41 @@ bool detectLatexmkPhaseFromLine(std::string_view line, int& ioTexPass, CompilePh
     return false;
 }
 
+// Check the original spelling before canonicalization can hide a redirect.
+static bool approvedRoot(const fs::path& base, const fs::path& candidate) {
+    auto resolve = [](const fs::path& input) -> std::wstring {
+        if (!input.is_absolute() || input.native().find(L'\0') != std::wstring::npos ||
+            input.relative_path().native().find(L':') != std::wstring::npos) return {};
+        auto part = input.root_path();
+        for (const auto& segment : input.relative_path()) {
+            part /= segment;
+            if (isRedirectingReparsePointW(part.wstring())) return {};
+        }
+        HANDLE h = CreateFileW(input.c_str(),0,FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+        if (h == INVALID_HANDLE_VALUE) return {};
+        std::wstring path(32768,0);
+        DWORD n = GetFinalPathNameByHandleW(h,path.data(),DWORD(path.size()),FILE_NAME_NORMALIZED);
+        CloseHandle(h);
+        if (!n || n >= path.size()) return {};
+        path.resize(n);
+        return path;
+    };
+    auto root = resolve(base);
+    if (root.empty()) return false;
+    if (root.back() != L'\\') root += L'\\';
+    auto file = resolve(candidate);
+    return file.size() > root.size() && file.starts_with(root);
+}
+
 void detectRootAndEngine(const std::wstring& activeFile, const std::string& requestedEngine,
-                         std::wstring& outRootFile, std::string& outEngine) {
+                         std::wstring& outRootFile, std::string& outEngine,
+                         const std::wstring& approvedWorkspaceDir) {
     outRootFile = activeFile;
+    if (!approvedWorkspaceDir.empty() && !approvedRoot(approvedWorkspaceDir, activeFile)) {
+        outRootFile.clear();
+        return;
+    }
     std::string head = readHeadUtf8(activeFile, 8192), line, detectedProg;
     std::istringstream iss(head);
     for (int n = 0; n < 25 && std::getline(iss, line); ++n) {
@@ -257,7 +289,12 @@ void detectRootAndEngine(const std::wstring& activeFile, const std::string& requ
             if (auto eq = t.find('=', p); eq != std::string::npos) {
                 std::string rel = trimStr(t.substr(eq + 1));
                 std::error_code ec;
-                fs::path cand = fs::weakly_canonical(fs::path(activeFile).parent_path() / utf8ToWide(rel), ec);
+                auto requested = fs::path(activeFile).parent_path() / utf8ToWide(rel);
+                if (!approvedWorkspaceDir.empty() && !rel.empty() && !approvedRoot(approvedWorkspaceDir, requested)) {
+                    outRootFile.clear();
+                    return;
+                }
+                fs::path cand = fs::weakly_canonical(requested, ec);
                 if (!rel.empty() && !ec && fs::is_regular_file(cand, ec)) outRootFile = cand.wstring();
             }
         }
@@ -444,18 +481,32 @@ static bool resolveSynctexStampW(const fs::path& pdfP, uint64_t& outMtime, uint6
     fs::path dir = pdfP.parent_path();
     std::wstring stem = pdfP.stem().wstring();
     if (stem.empty()) return false;
-    if (statRegularFileW((dir / (stem + L".synctex.gz")).wstring(), outMtime, outSize, false)) return true;
-    if (statRegularFileW((dir / (stem + L".synctex")).wstring(), outMtime, outSize, false)) return true;
-    return false;
+    bool found = false;
+    for (auto suffix : {L".synctex.gz", L".synctex"}) {
+        uint64_t time, size;
+        if (statRegularFileW((dir / (stem + suffix)).wstring(), time, size) && (!found || time > outMtime)) {
+            outMtime = time;
+            outSize = size;
+            found = true;
+        }
+    }
+    return found;
 }
 
 static bool resolveEffectiveSynctexPdfW(const fs::path& requestedPdf, const std::wstring& fallbackDocDir,
                                         const std::wstring& userDataDir, fs::path& outPdf,
                                         uint64_t& outMtime, uint64_t& outSize) {
-    if (resolveSynctexStampW(requestedPdf, outMtime, outSize)) {
-        outPdf = requestedPdf;
-        return true;
-    }
+    bool found = false;
+    auto consider = [&](const fs::path& pdf) {
+        uint64_t time, size;
+        if (resolveSynctexStampW(pdf, time, size) && (!found || time > outMtime)) {
+            outPdf = pdf;
+            outMtime = time;
+            outSize = size;
+            found = true;
+        }
+    };
+    consider(requestedPdf);
     std::wstring stem = requestedPdf.stem().wstring();
     if (stem.empty()) return false;
     std::vector<fs::path> searchDirs;
@@ -467,20 +518,13 @@ static bool resolveEffectiveSynctexPdfW(const fs::path& requestedPdf, const std:
     }
     for (const auto& baseDir : searchDirs) {
         fs::path localCachePdf = baseDir / L".texline-cache" / (stem + L".pdf");
-        if (resolveSynctexStampW(localCachePdf, outMtime, outSize)) {
-            outPdf = localCachePdf;
-            return true;
-        }
+        consider(localCachePdf);
         if (!userDataDir.empty()) {
             fs::path isoDir(resolveBuildCacheDirW(baseDir.wstring(), userDataDir, true));
-            fs::path isoPdf = isoDir / (stem + L".pdf");
-            if (resolveSynctexStampW(isoPdf, outMtime, outSize)) {
-                outPdf = isoPdf;
-                return true;
-            }
+            consider(isoDir / (stem + L".pdf"));
         }
     }
-    return false;
+    return found;
 }
 
 namespace {
@@ -668,8 +712,9 @@ bool isRedirectingReparsePointAttrW(const std::wstring& path, DWORD attr) {
     if (h == INVALID_HANDLE_VALUE) return true; // Fail closed if reparse tag cannot be inspected
     DWORD tag = fd.dwReserved0;
     FindClose(h);
-    // Allow Windows Cloud Files API placeholders (OneDrive / Dropbox Files-On-Demand: IO_REPARSE_TAG_CLOUD* = 0x9000xxxx)
-    if ((tag & 0xFFFF0000U) == 0x90000000U) return false;
+    // IO_REPARSE_TAG_CLOUD and CLOUD_1 ... CLOUD_F differ only in bits 12..15.
+    // RECALL_ON_DATA_ACCESS alone never authorizes an unknown reparse tag.
+    if ((tag & 0xFFFF0FFFU) == 0x9000001AU) return false;
     return true;
 }
 
@@ -714,7 +759,9 @@ bool readFileBytesFastW(const std::wstring& path, std::string& out, size_t maxBy
     // Drain any concurrent append while still respecting maxBytes strictly
     char tail[16384];
     DWORD extra = 0;
-    while (ReadFile(h, tail, sizeof(tail), &extra, nullptr) && extra > 0) {
+    for (;;) {
+        if (!ReadFile(h, tail, sizeof(tail), &extra, nullptr)) { CloseHandle(h); return false; }
+        if (!extra) break;
         if (total + extra > maxBytes) { CloseHandle(h); return false; }
         buf.append(tail, extra);
         total += extra;
@@ -1374,26 +1421,57 @@ static uint64_t nowFileTime100ns() {
     return (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
 }
 
+namespace {
+std::mutex buildMutex;
+std::vector<const BuildLease*> builds;
+}
+BuildLease::BuildLease(const std::wstring& directory, const std::wstring& stem) : output(stem) {
+    std::error_code ec;
+    auto path = fs::weakly_canonical(directory, ec);
+    if (ec || path.empty()) return;
+    if (!path.has_filename()) path = path.parent_path();
+    dir = path.make_preferred().wstring();
+    std::lock_guard guard(buildMutex);
+    for (auto* active : builds) {
+        if (CompareStringOrdinal(dir.c_str(),-1,active->dir.c_str(),-1,TRUE) == CSTR_EQUAL &&
+            (output.empty() || active->output.empty() ||
+             CompareStringOrdinal(output.c_str(),-1,active->output.c_str(),-1,TRUE) == CSTR_EQUAL)) return;
+    }
+    builds.push_back(this);
+    held = true;
+}
+BuildLease::~BuildLease() {
+    if (!held) return;
+    std::lock_guard guard(buildMutex);
+    std::erase(builds, this);
+}
+
 bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& activeFile, const std::string& requestedEngine,
                                   bool writeBackToDocDir, const std::wstring& userDataDir, bool isolateLocalCache, bool includeSynctex,
                                   std::function<void(const std::string&)> onLogChunk,
                                   std::function<void(const CompileResult&)> onDone,
                                   std::function<void(const CompilePhaseEvent&)> onPhase,
-                                  std::function<bool(const std::wstring&)> checkSyncDir, bool companion) {
+                                  std::function<bool(const std::wstring&)> checkSyncDir, bool companion, const std::wstring& approvedWorkspaceDir) {
     if (m_running.exchange(true)) return false;
     m_cancelRequested.store(false);
     if (m_worker.joinable()) m_worker.join();
 
     m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, userDataDir, isolateLocalCache, includeSynctex,
                             onLogChunk = std::move(onLogChunk), onDone = std::move(onDone), onPhase = std::move(onPhase),
-                            companion, checkSyncDir = std::move(checkSyncDir)]() {
+                            companion, approvedWorkspaceDir, checkSyncDir = std::move(checkSyncDir)]() {
         auto t0 = std::chrono::steady_clock::now();
         CompileResult res;
         std::wstring rootFile; std::string engine;
         // Remote requests have already validated an explicit root and engine.
         // Do not let a magic comment redirect compilation outside that root.
         if (companion) { rootFile = activeFile; engine = requestedEngine; }
-        else detectRootAndEngine(activeFile, requestedEngine, rootFile, engine);
+        else detectRootAndEngine(activeFile, requestedEngine, rootFile, engine, approvedWorkspaceDir);
+        if (!approvedWorkspaceDir.empty() && !approvedRoot(approvedWorkspaceDir, rootFile)) {
+            res.rootPath = wideToUtf8(activeFile);
+            res.log = "Compilation root outside approved workspace or redirected";
+            res.diagnostics.push_back({res.rootPath, 0, "error", res.log});
+            m_running.store(false); if (onDone) onDone(res); return;
+        }
         res.engine = engine; res.rootPath = wideToUtf8(rootFile);
         std::wstring exe = (engine == "xelatex") ? tc.xelatex : (engine == "lualatex") ? tc.lualatex : (engine == "latexmk") ? tc.latexmk : tc.pdflatex;
         if (exe.empty()) {
@@ -1410,6 +1488,13 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         bool effectiveIsolate = isolateLocalCache || (checkSyncDir && checkSyncDir(workDir.wstring()));
         fs::path cacheDir(resolveBuildCacheDirW(workDir.wstring(), userDataDir, effectiveIsolate));
         std::wstring stem = rootP.stem().wstring();
+        BuildLease build(cacheDir.wstring(), stem);
+        BuildLease publish(workDir.wstring(), stem);
+        if (!build || !publish) {
+            res.log = "Build or cache cleanup in progress";
+            res.diagnostics.push_back({res.rootPath, 0, "error", res.log});
+            m_running.store(false); if (onDone) onDone(res); return;
+        }
         std::error_code ec;
         if (isRedirectingReparsePointW(cacheDir.wstring()) || (!cacheDir.parent_path().empty() && isRedirectingReparsePointW(cacheDir.parent_path().wstring()))) {
             res.log = "Refused symlinked build cache directory\n";
@@ -1481,7 +1566,9 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         int texPasses = 1;
 
         // Stage before launching TeX. Never reconstruct a build from a later disk edit.
-        const auto snapshot = cacheDir / (stem + L".input-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+        static std::atomic<uint64_t> snapshotSeq{0};
+        const auto snapshot = cacheDir / (stem + L".input-" + std::to_wstring(GetCurrentProcessId()) +
+                                          L"-" + std::to_wstring(++snapshotSeq) + L".tmp");
         const auto builtSrc = cacheDir / (stem + L".built-source.tex");
         if (!copyFileAtomicWithRetry(rootFile, snapshot.wstring(), &res.log)) {
             res.diagnostics.push_back({res.rootPath, 0, "error", res.log});
@@ -1583,9 +1670,9 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         res.exitCode = (int)exitCode; res.cancelled = m_cancelRequested.load();
         res.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         uint64_t curPdfTime = 0, curPdfSize = 0;
-        const bool publishable = !companion || (!exitCode && res.log.find("No pages of output.") == std::string::npos);
+        const bool publishable = (!companion || !exitCode) && res.log.find("No pages of output.") == std::string::npos;
         if (!res.cancelled && publishable && statRegularFileW(builtPdf.wstring(), curPdfTime, curPdfSize, false)) {
-            bool freshPdf = (exitCode == 0) || !hadPriorBuiltPdf || (curPdfTime != priorPdfTime);
+            bool freshPdf = curPdfSize > 0 && (!hadPriorBuiltPdf || curPdfTime != priorPdfTime || curPdfSize != priorPdfSize);
             if (freshPdf) {
                 res.localPdfPath = wideToUtf8(builtPdf.wstring());
                 if (exitCode == 0) {
@@ -1628,6 +1715,9 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         }
         res.diagnostics = parseTexDiagnostics(lastTexLog, res.rootPath);
         if (!bibErrMsg.empty()) res.diagnostics.push_back({res.rootPath, 1, "warning", bibErrMsg});
+        if (!res.cancelled && !exitCode && res.pdfPath.empty()) {
+            res.diagnostics.push_back({res.rootPath, 0, "error", "Compilation produced no fresh PDF"});
+        }
         res.ok = (!res.cancelled && exitCode == 0 && !res.pdfPath.empty());
         m_running.store(false);
         if (onDone) onDone(res);
