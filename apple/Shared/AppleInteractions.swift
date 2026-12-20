@@ -29,9 +29,9 @@ enum AppleInteractions {
         }
         if (!visible(zoomTarget) || !(scale > 0)) return;
         const ratio = scale / baseline;
-        if (ratio > 1.085 || ratio < 1/1.085) {
+        if (Number.isFinite(ratio) && Math.abs(Math.log(ratio)) > 0.001) {
           baseline = scale;
-          zoomTarget.dispatchEvent(new WheelEvent('wheel', {ctrlKey:true, deltaY:ratio>1?-1:1,cancelable:true}));
+          zoomTarget.dispatchEvent(new WheelEvent('wheel', {ctrlKey:true, clientX:x, clientY:y, deltaY:Math.max(-18,Math.min(18,-Math.log(ratio)/0.008)),cancelable:true}));
         }
       };
       const observe = () => {
@@ -90,9 +90,9 @@ enum AppleInteractions {
       // Native menus handle arrow keys and selection without focusing hidden HTML buttons.
       const styles = document.createElement('style');
       styles.textContent = '.menu-item:focus-visible{outline:2px solid var(--accent,#2563eb);outline-offset:-2px;background:var(--bg-hover)}';
-      // The desktop viewer reserves 44 CSS px in computeScale(). Wider
+      // The desktop viewer reserves 48 CSS px in computeScale(). Wider
       // padding creates phantom horizontal overflow even at Fit Width.
-      styles.textContent += '#pdf-scroll{padding-inline:22px}#pdf-scroll,#emb-pdf-scroll{align-items:safe center}';
+      styles.textContent += '#pdf-scroll{padding-inline:24px}#pdf-scroll,#emb-pdf-scroll{align-items:safe center}';
       document.head.appendChild(styles);
       // WebKit can keep an exiting display transition hit-testable, especially
       // when a window is inactive. Never let a closed menu intercept PDF input.

@@ -38,7 +38,7 @@ verify_dist(APPLE.parent/"dist")
 output.mkdir(parents=True)
 with tempfile.TemporaryDirectory(prefix="texline-archive-") as tmp:
     work = Path(tmp)
-    for name in ("macOS","iPadOS","Shared","Resources"):
+    for name in ("macOS","iPadOS","Shared","Config", "Resources"):
         shutil.copytree(APPLE/name,work/name)
     shutil.copy2(APPLE/"project.yml",work)
     def run(*cmd):

@@ -22,7 +22,7 @@ def wait(predicate, label):
 
 with tempfile.TemporaryDirectory(prefix="phone-check-") as directory:
     root = Path(directory)
-    for folder in ("macOS", "iPadOS", "Shared", "Resources", "companion"):
+    for folder in ("macOS", "iPadOS", "Shared", "Config", "Resources", "companion"):
         shutil.copytree(APPLE / folder, root / folder)
     (root / "project.yml").write_text((APPLE / "project.yml").read_text().replace("dev.texline.ipados", BUNDLE))
     shutil.copy2(APPLE / "tools/PhoneSmoke.swift", root / "iPadOS")

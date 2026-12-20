@@ -272,6 +272,10 @@ enum PadSmoke {
             }
             try await wait("Reconnected", "document.querySelector('.cm-content').innerText.includes('% Offline')")
             _ = try await transport.call(method: "app.init", params: [:])
+            transport.requestWorkspaceClose = { [weak transport] in transport?.finishWorkspaceClose() }
+            transport.forgetHost()
+            guard !transport.profile.isConfigured, !RemoteRpcTransport().profile.isConfigured,
+                  transport.connectionState != .connected else { throw RpcError.runtime("forget host") }
             record("PASS")
         } catch { record("FAIL " + error.localizedDescription) }
     }

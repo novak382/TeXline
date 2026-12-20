@@ -8,7 +8,9 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--runtime", default="com.apple.CoreSimulator.SimRuntime.iOS-18-1")
 parser.add_argument("--device", default="com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-8GB")
 parser.add_argument("--screenshot", type=Path)
+parser.add_argument("--native", type=Path, help="NativeFixture executable for loopback tests")
 args = parser.parse_args()
+server_command = [args.native.resolve(), "Remote + 测试/cycle.tex"] if args.native else ["node","test.mjs"]
 
 def sim(*cmd):
     return subprocess.check_output(["xcrun","simctl",*cmd], text=True, timeout=150).strip()
@@ -27,7 +29,7 @@ def wait(predicate, seconds=60):
 
 with tempfile.TemporaryDirectory(prefix="pad-check-") as directory:
     root = Path(directory)
-    for folder in ("macOS", "iPadOS", "Shared", "Resources", "companion"):
+    for folder in ("macOS", "iPadOS", "Shared", "Config", "Resources", "companion"):
         shutil.copytree(APPLE / folder, root / folder)
     shutil.copy2(APPLE / "project.yml", root)
     shutil.copy2(APPLE / "tools/iPadSmoke.swift", root / "iPadOS")
@@ -90,7 +92,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
         sim("terminate",device,BUNDLE)
         assert (docs/"Graph theory.pdf").read_bytes()==(root/"cycle.pdf").read_bytes()
         print("PASS offline first launch without server, local PDF, PencilKit, read copy, unchanged file")
-        with subprocess.Popen(["node","test.mjs"],cwd=root) as server:
+        with subprocess.Popen(server_command,cwd=root) as server:
             try:
                 wait(lambda:(root/"fixture.json").exists(),10)
                 for name in ["home","tmp"]: (root/name).mkdir()
@@ -157,7 +159,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                 server.terminate()
                 server.wait(10)
                 expect("Restart")
-                with subprocess.Popen(["node","test.mjs"],cwd=root) as restart:
+                with subprocess.Popen(server_command,cwd=root) as restart:
                     try:
                         expect("PASS")
                         assert "% Offline" not in (sample/"cycle.tex").read_text()

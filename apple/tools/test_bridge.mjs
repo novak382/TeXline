@@ -42,7 +42,7 @@ const pdf = new URL(buildPdfResourceUrl('/稿件/a+b.pdf'));
 assert.equal(pdf.searchParams.get('path'), '/稿件/a+b.pdf');
 assert.equal(pdf.searchParams.get('token'), 'test');
 
-const { bridge, NativeBridge } = await import(moduleUrl('nativeBridge.ts', { './platform': platform }));
+const { bridge, NativeBridge } = await import(moduleUrl('nativeBridge.ts', { './platform': platform, '../core/settingsSchema': moduleUrl('../core/settingsSchema.ts') }));
 const init = bridge.invoke('app.init');
 assert.equal(sockets[0].sent.length, 0);
 sockets[0].open();

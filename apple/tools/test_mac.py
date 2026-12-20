@@ -13,7 +13,7 @@ APPLE = Path(__file__).resolve().parents[1]
 SAMPLE = APPLE / "sample"
 
 
-def run(root, mode):
+def run(root, mode, cli=None):
     build = root / "source"
     for sub in ("Shared", "macOS", "tools"):
         shutil.copytree(APPLE / sub, build / sub)
@@ -64,7 +64,12 @@ def run(root, mode):
         print(app)
         return
     try:
-        subprocess.run([binary], cwd=root, env=env, check=True, timeout=150)
+        if cli:
+            from test_control import exercise
+            assert mode == "direct"
+            exercise(binary, root, env, main, cli.resolve())
+        else:
+            subprocess.run([binary], cwd=root, env=env, check=True, timeout=150)
     finally:
         if (root / "smoke.log").exists():
             print((root / "smoke.log").read_text())
@@ -73,9 +78,10 @@ def run(root, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["services", "smoke", "sandbox", "direct", "bundle"], default="services", nargs="?")
+    parser.add_argument("--cli", type=Path)
     args = parser.parse_args()
     if args.mode == "bundle":
         run(Path(tempfile.mkdtemp(prefix="texline-webkit-")), args.mode)
     else:
         with tempfile.TemporaryDirectory(prefix="texline-mac-") as directory:
-            run(Path(directory).resolve(), args.mode)
+            run(Path(directory).resolve(), args.mode, args.cli)

@@ -101,7 +101,14 @@ public final class FileAndWatchService: @unchecked Sendable {
             if exclusive {
                 // A link creates the destination atomically without replacing a concurrent save.
                 if Darwin.link(tmpUrl.path, targetUrl.path) != 0 {
-                    if errno == EEXIST { return .object(["ok": .bool(false), "conflict": .bool(true)]) }
+                    if errno == EEXIST {
+                        var hash = ""
+                        if (try? fm.attributesOfItem(atPath: path)[.type] as? FileAttributeType) == .typeRegular,
+                           let current = try? Data(contentsOf: targetUrl, options: .mappedIfSafe) {
+                            hash = Self.sha256Hex(current)
+                        }
+                        return .object(["ok": .bool(false), "conflict": .bool(true), "currentSha256": .string(hash)])
+                    }
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
             } else {

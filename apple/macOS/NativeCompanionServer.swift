@@ -37,6 +37,9 @@ final class NativeCompanionServer: @unchecked Sendable {
         let connection: NWConnection
         var input = Data()
         var request: Request?
+        var chunkLength: Int?
+        var decoded = Data()
+        var chunkCount = 0
         var web = false
         var responding = false
         var display = false
@@ -98,7 +101,7 @@ final class NativeCompanionServer: @unchecked Sendable {
         guard IPv4Address(host) != nil, parts.count == 4,
               host == "127.0.0.1" || parts[0] == 10 || host.hasPrefix("192.168.") ||
               host.hasPrefix("169.254.") || (parts[0] == 172 && (16...31).contains(parts[1])) else { throw Failure.network }
-        let entry = URL(fileURLWithPath: file)
+        let entry = URL(fileURLWithPath: Self.systemPath(file))
         guard file.hasPrefix("/"), !file.utf8.contains(0), ["tex", "pdf"].contains(entry.pathExtension.lowercased()),
               Self.regular(entry) else { throw Failure.file }
         let folder = entry.deletingLastPathComponent()
@@ -300,7 +303,11 @@ final class NativeCompanionServer: @unchecked Sendable {
                 guard !name.isEmpty, !name.contains(where: { $0.isWhitespace }), headers[name] == nil else { return nil }
                 headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             }
-            guard headers["host"]?.isEmpty == false, headers["transfer-encoding"] == nil else { return nil }
+            guard headers["host"]?.isEmpty == false else { return nil }
+            if let encoding = headers["transfer-encoding"] {
+                guard encoding.lowercased() == "chunked", headers["content-length"] == nil,
+                      headers["upgrade"] == nil, route == "/api/review" || route == "/api/review/inbox" else { return nil }
+            }
         }
 
         func authorized(_ token: String) -> Bool {
@@ -387,7 +394,7 @@ final class NativeCompanionServer: @unchecked Sendable {
         } else {
             guard let dist = Bundle.main.resourceURL?.appendingPathComponent("dist", isDirectory: true) else { return reply(peer, 404) }
             let rel = r.route == "/" ? "index.html" : String(r.route.dropFirst())
-            guard let url = try? Self.checked(rel, root: dist, edit: false) else { return reply(peer, 403) }
+            guard let url = try? Self.checked(rel, root: dist.standardizedFileURL, edit: false) else { return reply(peer, 403) }
             file = url
         }
         guard Self.regular(file), let handle = try? FileHandle(forReadingFrom: file),
@@ -430,11 +437,19 @@ final class NativeCompanionServer: @unchecked Sendable {
     }
     private static func regular(_ url: URL) -> Bool { kind(url) == .typeRegular }
 
+    // Foundation strips /private on existing system paths, but not on new files.
+    private static func systemPath(_ path: String) -> String {
+        if path.hasPrefix("/private/var/") || path.hasPrefix("/private/tmp/") {
+            return String(path.dropFirst(8))
+        }
+        return path
+    }
+
     private static func checked(_ raw: String, root: URL, edit: Bool) throws -> URL {
         let denied = RpcError.runtime("path outside workspace root")
         guard !raw.isEmpty, !raw.utf8.contains(0), kind(root) == .typeDirectory,
               root.resolvingSymlinksInPath().path == root.path else { throw denied }
-        let candidate = URL(fileURLWithPath: raw, relativeTo: root).absoluteURL.standardizedFileURL
+        let candidate = URL(fileURLWithPath: systemPath(raw), relativeTo: root).absoluteURL.standardizedFileURL
         guard candidate.path == root.path || candidate.path.hasPrefix(root.path + "/"),
               !edit || candidate.path != root.path,
               FileAndWatchService.isPathInsideRoot(candidate.path, root: root.path) else { throw denied }
@@ -473,7 +488,9 @@ final class NativeCompanionServer: @unchecked Sendable {
         guard r.method == "POST" else { return reply(peer, 405) }
         guard r.authorized(token) else { return reply(peer, 401) }
         guard h["content-type"] == "application/pdf" else { return reply(peer, 415) }
-        guard let length = Int(h["content-length"] ?? ""), (1...Self.maxReview).contains(length) else { return reply(peer, 413) }
+        let chunked = h["transfer-encoding"] != nil
+        let length = Int(h["content-length"] ?? "") ?? 0
+        guard chunked || (1...Self.maxReview).contains(length) else { return reply(peer, 413) }
         guard digest(h["x-texline-source"]) else { return reply(peer, 400) }
         var source: URL?
         if !inbox || r.query["path"] != nil {
@@ -483,15 +500,43 @@ final class NativeCompanionServer: @unchecked Sendable {
         let label = r.query["name"] ?? ""
         if inbox && (!digest(h["x-texline-content"]) || label.isEmpty || label.utf16.count > 160 ||
             label.unicodeScalars.contains(where: { $0.value < 32 || $0 == "/" || $0 == "\\" })) { return reply(peer, 400) }
-        if peer.input.count < length {
-            if h["expect"]?.lowercased() == "100-continue" {
-                peer.write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
-                peer.request?.headers.removeValue(forKey: "expect")
-            }
-            return true
+        if h["expect"]?.lowercased() == "100-continue" && (chunked || peer.input.count < length) {
+            peer.write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
+            peer.request?.headers.removeValue(forKey: "expect")
         }
-        let body = peer.input
-        guard body.count == length, body.starts(with: "%PDF-".utf8), body.suffix(1024).range(of: Data("%%EOF".utf8)) != nil else {
+        let body: Data
+        if chunked {
+            // Decode incrementally. Reject ambiguous framing, trailers and excess bytes.
+            let crlf = Data([13, 10])
+            while true {
+                if peer.chunkLength == nil {
+                    guard let end = peer.input.range(of: crlf) else { return peer.input.count <= 128 || reply(peer, 400) }
+                    let line = peer.input[..<end.lowerBound]
+                    let digits = line.prefix { $0 != 59 }
+                    guard line.count <= 128, !digits.isEmpty, digits.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                          let n = Int(String(decoding: digits, as: UTF8.self), radix: 16) else { return reply(peer, 400) }
+                    peer.chunkCount += 1
+                    guard n <= Self.maxReview - peer.decoded.count, peer.chunkCount <= 131072 else { return reply(peer, 413) }
+                    peer.chunkLength = n
+                    peer.input.removeFirst(end.upperBound - peer.input.startIndex)
+                }
+                guard let n = peer.chunkLength, peer.input.count >= n + 2 else { return true }
+                guard peer.input.dropFirst(n).starts(with: crlf) else { return reply(peer, 400) }
+                if n == 0 {
+                    guard peer.input.count == 2 else { return reply(peer, 400) }
+                    break
+                }
+                peer.decoded.append(peer.input.prefix(n))
+                peer.input.removeFirst(n + 2)
+                peer.chunkLength = nil
+            }
+            body = peer.decoded
+        } else {
+            if peer.input.count < length { return true }
+            guard peer.input.count == length else { return reply(peer, 400) }
+            body = peer.input
+        }
+        guard body.starts(with: "%PDF-".utf8), body.suffix(1024).range(of: Data("%%EOF".utf8)) != nil else {
             return reply(peer, 400)
         }
         let hash = FileAndWatchService.sha256Hex(body)

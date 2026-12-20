@@ -41,10 +41,11 @@ targets:
     settings:
       base:
         PRODUCT_NAME: TeXline
-        CURRENT_PROJECT_VERSION: "10"
+        CURRENT_PROJECT_VERSION: "11"
         PRODUCT_BUNDLE_IDENTIFIER: dev.texline.macos
         CODE_SIGN_ENTITLEMENTS: macOS/TeXlineMac.entitlements
         ENABLE_HARDENED_RUNTIME: YES
+        DEAD_CODE_STRIPPING: YES
         COMBINE_HIDPI_IMAGES: YES
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_KEY_CFBundleDisplayName: TeXline
@@ -95,7 +96,7 @@ targets:
         PRODUCT_NAME: TeXline Remote
         PRODUCT_BUNDLE_IDENTIFIER: dev.texline.ipados
         TARGETED_DEVICE_FAMILY: "1,2"
-        CURRENT_PROJECT_VERSION: "9"
+        CURRENT_PROJECT_VERSION: "10"
         SUPPORTS_MACCATALYST: NO
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_KEY_CFBundleDisplayName: TeXline

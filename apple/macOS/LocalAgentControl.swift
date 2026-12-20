@@ -669,13 +669,20 @@ private enum ProtocolBridge {
     }
 
     static func serve() -> Int32 {
-        let input = FileHandle.standardInput, output = FileHandle.standardOutput
+        let output = FileHandle.standardOutput
         var buffer = Data()
         let limit = maxBody + 4096
         func more() throws -> Bool {
-            guard let bytes = try input.read(upToCount: 8192), !bytes.isEmpty else { return false }
-            buffer.append(bytes)
-            return true
+            // FileHandle.read(upToCount:) can wait for a full buffer or EOF on
+            // a pipe. MCP clients keep stdin open while awaiting each reply.
+            var bytes = [UInt8](repeating: 0, count: 8192)
+            while true {
+                let count = Darwin.read(STDIN_FILENO, &bytes, 8192)
+                if count < 0 && errno == EINTR { continue }
+                guard count >= 0 else { throw POSIXError(.EIO) }
+                buffer.append(contentsOf: bytes.prefix(count))
+                return count > 0
+            }
         }
         func line() throws -> Data? {
             while buffer.firstIndex(of: 10) == nil {

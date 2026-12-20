@@ -82,6 +82,25 @@ struct MacSmoke {
         }
         throw RpcError.runtime(label + " timed out")
     }
+    static func capture(_ web: WKWebView, _ name: String) async throws {
+        #if TEXLINE_DIRECT
+        guard let output = ProcessInfo.processInfo.environment["TEXLINE_SHOTS"] else { return }
+        try await Task.sleep(for: .milliseconds(600))
+        // Hidden windows do not advance the CSS animation timeline.
+        _ = try await web.evaluateJavaScript("""
+            document.getAnimations().forEach(a => {
+              if (Number.isFinite(a.effect.getComputedTiming().endTime)) a.finish();
+              else { a.pause(); a.currentTime = 2400; }
+            })
+            """)
+        try await Task.sleep(for: .milliseconds(150))
+        let shot = try await web.takeSnapshot(configuration: nil)
+        guard let data = shot.tiffRepresentation, let image = NSBitmapImageRep(data: data),
+              let png = image.representation(using: .png, properties: [:]) else { throw RpcError.runtime(name) }
+        try png.write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+        #endif
+    }
+
     static func run(_ host: TeXlineMacController) async throws {
         guard let editor = host.editorSlot else { throw RpcError.runtime("editor missing") }
         let w = editor.webView
@@ -99,6 +118,45 @@ struct MacSmoke {
             }
             throw RpcError.runtime("missing command " + command)
         }
+        #if TEXLINE_DIRECT
+        if ProcessInfo.processInfo.environment["TEXLINE_CONTROL_TEST"] == "1" {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            guard home.resolvingSymlinksInPath() == root.appendingPathComponent("home", isDirectory: true).resolvingSymlinksInPath(),
+                  host.localAgent.status()["port"] == .number(0),
+                  host.localAgent.status()["enabled"] == .bool(false) else { throw RpcError.runtime("unsafe test profile or enabled by default") }
+            record("PASS local agent off")
+            try invokeMenu(",")
+            try await expect("settings") {
+                try await w.evaluateJavaScript("!!document.querySelector('.settings-rail-btn')") as? Bool == true
+            }
+            _ = try await w.evaluateJavaScript("[...document.querySelectorAll('.settings-rail-btn')].find(b=>b.textContent.includes('AI')).click()")
+            try await expect("AI linkage loaded") {
+                try await w.evaluateJavaScript("!!document.querySelector('[data-la-client=codex]:enabled')") as? Bool == true
+            }
+            try await capture(w, "AI-Linkage")
+            for client in ["codex","cursor"] {
+                for install in [true,false] {
+                    _ = try await w.evaluateJavaScript("document.querySelector('[data-la-client=\(client)]').click()")
+                    try await expect("config \(client) install=\(install)") {
+                        try await w.evaluateJavaScript("document.querySelector('[data-la-client=\(client)]:enabled')?.classList.contains('is-remove')===\(install)") as? Bool == true
+                    }
+                    let path = home.appendingPathComponent(client == "codex" ? ".codex/config.toml" : ".cursor/mcp.json")
+                    try FileManager.default.copyItem(at: path, to: root.appendingPathComponent("\(client)-\(install)"))
+                    try FileManager.default.copyItem(at: path.appendingPathExtension("bak"), to: root.appendingPathComponent("\(client)-\(install).bak"))
+                }
+            }
+            _ = try await w.evaluateJavaScript("document.querySelector('.la-row input').click();document.querySelector('#settings-save').click()")
+            try await expect("local control running") { host.localAgent.status()["running"] == .bool(true) }
+            for _ in 0..<900 {
+                if FileManager.default.fileExists(atPath: root.appendingPathComponent("finish").path) {
+                    host.localAgent.stop()
+                    exit(0)
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw RpcError.runtime("control timeout")
+        }
+        #endif
         let reviewDir = root.appendingPathComponent("Review")
         try FileManager.default.createDirectory(at: reviewDir, withIntermediateDirectories: true)
         let ledger: [String: JSONValue] = [
@@ -167,21 +225,18 @@ struct MacSmoke {
         for language in ["en", "zh"] {
             _ = try await w.evaluateJavaScript("document.querySelector('.ob-lang-btn[data-lang=\(language)]').click()")
             for (i, topic) in ["workspace", "ai", "sync", "tables", "beamer", "focus"].enumerated() {
-                let stem = "demo_\(topic)_\(language)"
-                _ = try await w.evaluateJavaScript("""
-                    document.querySelectorAll('.ob-tab-btn')[\(i)].click();
-                    window.guidePoster = new Image();
-                    guidePoster.src = document.querySelector('.ob-media-layer.active video').poster;
-                    """)
-                try await expect("Mac video and poster " + stem) {
+                _ = try await w.evaluateJavaScript("document.querySelectorAll('.ob-tab-btn')[\(i)].click()")
+                try await expect("Mac SVG \(topic) \(language)") {
                     try await w.evaluateJavaScript("""
-                        (()=>{const v=document.querySelector('.ob-media-layer.active video');
-                        return v.src.endsWith('/\(stem).mp4') && !v.error && !v.paused && v.currentTime > 0.1 &&
-                            v.videoWidth === 1728 && v.videoHeight === 972 && v.loop && v.muted &&
-                            guidePoster.src.endsWith('/\(stem)_poster.webp') && guidePoster.naturalWidth === 1728 &&
-                            ('\(topic)' !== 'focus' || document.querySelector('#ob-title').textContent.includes('⇧⌘F'));})()
+                        (()=>{const svg=document.querySelector('.ob-media-layer.active svg.ob-scene-\(topic)');
+                        const box=svg?.getBoundingClientRect(), title=document.querySelector('#ob-title').textContent;
+                        return !!box && box.width>0 && box.height>0 && !document.querySelector('video') &&
+                            document.querySelector('.ob-lang-btn.active').dataset.lang==='\(language)' &&
+                            /[一-龥]/.test(title)===('\(language)'==='zh') &&
+                            ('\(topic)' !== 'focus' || title.includes('⇧⌘F'));})()
                         """) as? Bool == true
                 }
+                if i == 0 { try await capture(w, "Welcome-" + language) }
             }
         }
         _ = try await w.evaluateJavaScript("document.querySelector('#ob-close').click()")
@@ -349,8 +404,12 @@ struct MacSmoke {
         try await colors("manual dark menu applies live", true, true)
         _ = host.saveSettings(params: ["pdfPaperColor": .string("white")])
         try await colors("white paper stays white in manual dark", true, false)
+        try await capture(w, "Editor-Dark")
+        try await capture(pdf, "PDF-Dark")
         try choose("浅色")
         try await colors("manual light restores both windows", false, false)
+        try await capture(w, "Editor-Light")
+        try await capture(pdf, "PDF-Light")
         try choose("跟随系统")
         _ = try await w.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:\"'\",metaKey:true,cancelable:true}))")
         try await expect("forward SyncTeX highlight") {
@@ -404,7 +463,7 @@ struct MacSmoke {
                 """) as? Bool == true
         }
         // A hidden window schedules no smooth scroll frames.
-        _ = try await pdf.evaluateJavaScript("document.documentElement.classList.add('reduce-motion')")
+        _ = try await pdf.evaluateJavaScript("document.documentElement.classList.add('reduce-motion');document.head.appendChild(document.createElement('style')).textContent=':root.reduce-motion #pdf-scroll * { transition: none !important }'")
         let stroke = """
             (()=>{const pane=document.getElementById('pdf-scroll');
               for(let n=0;n<8;n++) pane.dispatchEvent(new WheelEvent('wheel',
@@ -451,6 +510,13 @@ struct MacSmoke {
         try await expect("smart zoom returns to fit width") {
             try await pdf.evaluateJavaScript("beforeZoom === document.getElementById('pdf-zoom-label').textContent") as? Bool == true
         }
+        if ProcessInfo.processInfo.environment["TEXLINE_SHOTS"] != nil {
+            _ = try await pdf.evaluateJavaScript("document.querySelector('#btn-view-menu').click();[...document.querySelectorAll('.menu-item')].find(e=>e.textContent.includes('适合内容')).click()")
+            try await expect("fit content") {
+                try await pdf.evaluateJavaScript("!!document.querySelector('.pdf-fit-content')") as? Bool == true
+            }
+            try await capture(pdf, "Fit-Content")
+        }
         try invokeMenu("focus")
         try await expect("focus hides native and web controls") {
             guard editor.window.standardWindowButton(.closeButton)?.isHidden == true else { return false }
@@ -465,6 +531,7 @@ struct MacSmoke {
         try await expect("assistant drawer") {
             try await w.evaluateJavaScript("!!document.querySelector('#ag-prompt-in')") as? Bool == true
         }
+        try await capture(w, "Assistant")
         _ = try await w.evaluateJavaScript("""
             (()=>{let t=document.querySelector('#ag-prompt-in');t.value='Review this example';
             t.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#ag-send').click()})()
