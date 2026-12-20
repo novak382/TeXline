@@ -28,7 +28,7 @@ export const reviewStateField = StateField.define<ReviewEditorState>({
   create: () => EMPTY_STATE,
   update(value, tr) {
     let { suggestions, comments, suggestingMode, activeId } = value, changed = false;
-    if (tr.docChanged) {
+    if (tr.docChanged && (suggestions.length || comments.length)) {
       const n = tr.newDoc.length;
       suggestions = suggestions.map((s) => ({ ...s, from: clampPos(tr.changes.mapPos(s.from, 1), n), to: clampPos(tr.changes.mapPos(s.to, -1), n) }));
       comments = comments.map((c) => ({ ...c, from: clampPos(tr.changes.mapPos(c.from, 1), n), to: clampPos(tr.changes.mapPos(c.to, -1), n) }));
@@ -112,11 +112,19 @@ export class ReviewExtensionHost {
   private createPresentationExtensions(): Extension {
     if (!this.visible) return [];
     const decos = EditorView.decorations.compute([reviewStateField], (s) => buildReviewDecorations(s, this.callbacks.onInspectItem));
+    // Markers depend on mapped review positions, never on the viewport or caret.
+    let previous: ReviewEditorState | undefined;
+    let markers: RangeSet<GutterMarker> = RangeSet.empty;
+    const reviewClass = EditorView.editorAttributes.from(reviewStateField, rv => ({
+      class: rv.suggestions.length || rv.comments.some(c => !c.resolved) ? 'has-review-ticks' : '',
+    }));
     const revGutter = gutter({
       class: 'cm-review-gutter',
       markers: (view) => {
         const rv = view.state.field(reviewStateField, false);
         if (!rv || (!rv.suggestions.length && !rv.comments.length)) return RangeSet.empty;
+        if (rv === previous) return markers;
+        previous = rv;
         const lineKinds = new Map<number, { comment?: string; change?: string }>(), doc = view.state.doc;
         for (const c of rv.comments) if (!c.resolved) { const lf = doc.lineAt(clampPos(c.from, doc.length)).from; const cur = lineKinds.get(lf) || {}; cur.comment = c.id; lineKinds.set(lf, cur); }
         for (const s of rv.suggestions) { const lf = doc.lineAt(clampPos(s.from, doc.length)).from; const cur = lineKinds.get(lf) || {}; cur.change = s.id; lineKinds.set(lf, cur); }
@@ -124,7 +132,8 @@ export class ReviewExtensionHost {
         for (const [lf, info] of Array.from(lineKinds.entries()).sort((a, b2) => a[0] - b2[0])) {
           b.add(lf, lf, new ReviewGutterTick(info.comment && info.change ? 'both' : info.change ? 'change' : 'comment', info.change || info.comment || ''));
         }
-        return b.finish();
+        markers = b.finish();
+        return markers;
       },
       domEventHandlers: {
         mousedown: (_v, _l, ev) => {
@@ -134,7 +143,7 @@ export class ReviewExtensionHost {
         },
       },
     });
-    return [decos, revGutter];
+    return [decos, reviewClass, revGutter];
   }
 
   public createExtension(): Extension {

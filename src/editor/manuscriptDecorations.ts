@@ -1,4 +1,4 @@
-import { Extension, StateEffect, StateField, Text } from '@codemirror/state';
+import { Extension, RangeSet, RangeValue, StateEffect, StateField, Text } from '@codemirror/state';
 import { Decoration, DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 import { foldService } from '@codemirror/language';
 import { Lang, tr } from '../ui/i18n';
@@ -128,6 +128,47 @@ export const preambleFoldField = StateField.define<{ folded: boolean; lang: Lang
   provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
 });
 
+// CM asks for folds on every visible heading after an edit. Index only boundaries,
+// remapping untouched positions with the document's change set.
+const sectionStart = /^\s*\\(part|chapter|section|subsection|subsubsection)\*?(\[[^\]]*\])?\{/;
+class FoldBoundary extends RangeValue {
+  constructor(readonly rank: number) { super(); }
+}
+function boundaries(doc: Text, first: number, last: number) {
+  const found = [];
+  const iter = doc.iterLines(first, last + 1);
+  let pos = doc.line(first).from;
+  while (!iter.next().done) {
+    const line = iter.value;
+    if (line.includes('\\')) {
+      const section = sectionStart.exec(line);
+      if (section) found.push(new FoldBoundary(HEADING_LEVEL[section[1]]).range(pos));
+      else if (/^\s*\\end\{document\}/.test(line)) found.push(new FoldBoundary(0).range(pos));
+    }
+    pos += line.length + 1;
+  }
+  return found;
+}
+const foldBoundaries = StateField.define<RangeSet<FoldBoundary>>({
+  create: state => RangeSet.of(boundaries(state.doc, 1, state.doc.lines)),
+  update(index, tr) {
+    if (!tr.docChanged) return index;
+    const doc = tr.newDoc;
+    let mapped = index.map(tr.changes), last = 0;
+    tr.changes.iterChangedRanges((_a, _b, from, to) => {
+      const first = Math.max(last + 1, doc.lineAt(from).number);
+      last = doc.lineAt(to).number;
+      if (first > last) return;
+      const start = doc.line(first).from, end = doc.line(last).to;
+      mapped = mapped.update({
+        filterFrom: start, filterTo: end, filter: pos => pos < start || pos > end,
+        add: boundaries(doc, first, last),
+      });
+    });
+    return mapped;
+  },
+});
+
 export const latexFoldService = foldService.of((state, lineStart, lineEnd) => {
   const doc = state.doc, line = doc.lineAt(lineStart), text = line.text;
   const envM = /^\s*\\begin\{([a-zA-Z*]+)\}/.exec(text);
@@ -140,17 +181,13 @@ export const latexFoldService = foldService.of((state, lineStart, lineEnd) => {
       if (closeRe.test(t) && --depth === 0) return { from: lineEnd, to: doc.line(ln).to };
     }
   }
-  const secM = /^\s*\\(part|chapter|section|subsection|subsubsection)\*?(\[[^\]]*\])?\{/.exec(text);
+  const secM = sectionStart.exec(text);
   if (secM) {
-    const rank = HEADING_LEVEL[secM[1]] ?? 1;
+    const rank = HEADING_LEVEL[secM[1]];
     let endLine = doc.lines;
-    for (let ln = line.number + 1; ln <= doc.lines; ln++) {
-      const t = doc.line(ln).text;
-      if (t.indexOf('\\') === -1) continue;
-      if (/^\s*\\end\{document\}/.test(t)) { endLine = ln - 1; break; }
-      const nextM = /^\s*\\(part|chapter|section|subsection|subsubsection)\*?(\[[^\]]*\])?\{/.exec(t);
-      if (nextM && (HEADING_LEVEL[nextM[1]] ?? 1) <= rank) { endLine = ln - 1; break; }
-    }
+    const next = state.field(foldBoundaries).iter(lineEnd + 1);
+    while (next.value && next.value.rank > rank) next.next();
+    if (next.value) endLine = doc.lineAt(next.from).number - 1;
     while (endLine > line.number && doc.line(endLine).text.trim() === '') endLine--;
     if (endLine > line.number) return { from: lineEnd, to: doc.line(endLine).to };
   }
@@ -170,4 +207,4 @@ export function getLastManuscriptBuildMs(view: EditorView): number {
   return view.state.field(manuscriptField, false)?.lastBuildMs ?? 0;
 }
 
-export const livingManuscriptExtension: Extension = [manuscriptField, preambleFoldField, latexFoldService];
+export const livingManuscriptExtension: Extension = [manuscriptField, preambleFoldField, foldBoundaries, latexFoldService];

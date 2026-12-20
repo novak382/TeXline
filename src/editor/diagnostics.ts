@@ -37,7 +37,10 @@ export const diagnosticsField = StateField.define<DiagState>({
     if (trObj.docChanged && val.items.length) return { ...val, lineDecos: val.lineDecos.map(trObj.changes), gutterMarkers: val.gutterMarkers.map(trObj.changes) };
     return val;
   },
-  provide: (f) => EditorView.decorations.from(f, (v) => v.lineDecos),
+  provide: (f) => [
+    EditorView.decorations.from(f, (v) => v.lineDecos),
+    EditorView.editorAttributes.from(f, v => ({ class: v.gutterMarkers.size ? 'has-diagnostics' : '' })),
+  ],
 });
 
 export function createInlineDiagnosticsExtension(getLang: () => Lang): Extension {

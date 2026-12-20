@@ -1,4 +1,5 @@
 import { bridge, AppSettings, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
+import { pdfSyncBeam } from './syncOptics';
 import { PdfViewerController } from '../pdf/pdfViewer';
 import type { PdfResolvedDest } from '../pdf/pdfLinkPreview';
 import {
@@ -147,6 +148,7 @@ export class EmbeddedPdfPaneController {
     this.mountDom();
     const viewerCallbacks: ConstructorParameters<typeof PdfViewerController>[2] & { onPinLinkDest?: (req: EmbeddedPdfPinLinkRequest) => void } = {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
+      onSyncBeam: pdfSyncBeam,
       onSyncCancel: cb.onSyncCancel,
       onPointToCite: (req) => void this.triggerPointToCite(req),
       onOpticalDeltaChange: (delta, hasReflow) => {

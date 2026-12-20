@@ -200,6 +200,7 @@ export class PinnedReferencePanel {
     this.resolvedAuxNumber = '';
     this.unbindEscListener();
     this.rootEl.classList.remove('visible');
+    document.getElementById('editor-pane')?.classList.toggle('has-pinned-ref', false);
   }
 
   public destroy(): void {
@@ -242,6 +243,7 @@ export class PinnedReferencePanel {
     this.refreshLanguage();
     this.jumpBtn.disabled = false;
     this.rootEl.classList.add('visible');
+    document.getElementById('editor-pane')?.classList.toggle('has-pinned-ref', true);
     this.bindEscListener();
     await this.refreshContent(pdfPath, isCertifiedClean, !this.resolvedAuxNumber);
   }

@@ -229,6 +229,7 @@ export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: 
 export interface PdfViewerCallbacks {
   onInverseSync: (page: number, xPt: number, yPt: number) => void;
   onSyncCancel?: () => void;
+  onSyncBeam?: (scroll: HTMLElement, anchor: HTMLElement, width: number, dir: 'forward' | 'inverse', offset: number) => (() => void) | undefined;
   onPointToCite?: (req: CiteClickRequest) => void;
   onOpticalDeltaChange?: (delta: OpticalBuildDelta, hasReflow: boolean) => void;
   onStatusChange: (currentPage: number, numPages: number, zoomPercent: number) => void;
@@ -1623,6 +1624,7 @@ export class PdfViewerController {
   }
 
   private syncBox?: HTMLElement;
+  private removeSyncBeam?: () => void;
   private syncTimer = 0;
   private syncJump = 0;
 
@@ -1630,6 +1632,8 @@ export class PdfViewerController {
     ++this.syncJump;
     if (this.syncTimer) window.clearTimeout(this.syncTimer);
     this.syncTimer = 0;
+    this.removeSyncBeam?.();
+    this.removeSyncBeam = undefined;
     if (this.syncBox) {
       this.syncBox.remove();
       this.syncBox = undefined;
@@ -1643,7 +1647,7 @@ export class PdfViewerController {
     return () => jump === this.syncJump && !this.destroyed;
   }
 
-  async highlightSyncBox(pageNum: number, xPt: number, yPt: number, _wPt: number, hPt: number,
+  async highlightSyncBox(pageNum: number, xPt: number, yPt: number, wPt: number, hPt: number,
     scroll = true, dir: 'forward' | 'inverse' = 'forward'): Promise<boolean> {
     this.clearSyncBox();
     const jump = this.syncJump;
@@ -1657,20 +1661,26 @@ export class PdfViewerController {
     if (stale() || !meta.geometryVerified) return false;
     if (scroll) {
       this.pushHistory();
+      // Lock the viewport before measuring the cross-pane path, including on long jumps.
       const top = (yPt - hPt) * meta.scale;
-      this.scrollEl.scrollTo({ top: Math.max(0, this.getPageOffsetTop(meta.wrap) + top - this.scrollEl.clientHeight * 0.35), behavior: this.scrollBehavior() });
+      this.scrollEl.scrollTo({ top: Math.max(0, this.getPageOffsetTop(meta.wrap) + top - this.scrollEl.clientHeight * 0.35), behavior: 'instant' });
     }
     if (!meta.hydrated || meta.stale) await this.hydratePage(doc, meta, token);
     if (stale()) return false;
     // Win32 supplies SyncTeX v (box bottom, falling back to y). Only scrolling subtracts hPt.
-    const s = meta.scale, right = Math.max(16, Math.round(xPt * s) - 6);
+    if (this.scrollEl.closest('.shell.focus-mode, .pdf-shell.sync-hidden')) return true;
+    const s = meta.scale, pageWidth = Math.round(meta.widthPt * s);
+    const left = Math.min(pageWidth - 12, Math.max(0, Math.round(xPt * s)));
+    const right = Math.max(16, left - 6);
+    const width = Math.min(pageWidth - left, Math.max(12, Number.isFinite(wPt) ? Math.round(wPt * s) : 0));
     const box = this.syncBox = document.createElement('div');
     box.className = 'pdf-synctex-highlight';
     box.dataset.syncDir = dir;
     box.style.right = `calc(100% - ${right}px)`;
     box.style.top = `${Math.max(0, Math.round(yPt * s) - 2)}px`;
     meta.wrap.appendChild(box);
-    this.syncTimer = window.setTimeout(() => this.clearSyncBox(), dir === 'forward' ? 1200 : 580);
+    this.removeSyncBeam = this.callbacks.onSyncBeam?.(this.scrollEl, box, width, dir, left - right);
+    this.syncTimer = window.setTimeout(() => this.clearSyncBox(), dir === 'forward' ? 1200 : 680);
     return true;
   }
 

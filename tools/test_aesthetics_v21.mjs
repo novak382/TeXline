@@ -285,9 +285,9 @@ test('Cross-author v2.1 Wave 1+2 CSS contracts match @editor-craft (#8/#29), @wo
   assert.equal(themeCss.includes('.tl-diag-quickfix-hint'), false, 'Obsolete multi-row .tl-diag-quickfix-hint should be removed');
   assert.equal(themeCss.includes('.tl-diag-quickfix-raw'), false, 'Obsolete multi-row .tl-diag-quickfix-raw should be removed');
   assert.match(themeCss, /\.shell\.focus-mode\s+\.tl-diag-quickfix\s*\{\s*display:\s*none\s*!important;\s*\}/);
-  assert.match(themeCss, /\.shell\.single-window-mode\s+\.editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{[^}]*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*12px\);/s);
+  assert.match(themeCss, /\.shell\.single-window-mode\s+\.editor-pane\.has-diagnostics-panel\s+\.tl-diag-quickfix\s*\{[^}]*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*12px\);/s);
   assert.ok(ipadCss.includes('.tl-diag-quickfix'), 'ipad.css must style .tl-diag-quickfix for touch');
-  assert.match(ipadCss, /#editor-pane:has\(>\s*\.diag-drawer\.visible\)\s+\.tl-diag-quickfix\s*\{\s*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*12px\)/);
+  assert.match(ipadCss, /#editor-pane\.has-diagnostics-panel\s+\.tl-diag-quickfix\s*\{\s*bottom:\s*calc\(min\(176px,\s*34%\)\s*\+\s*12px\)/);
   assert.match(ipadCss, /\.pad-immersive\s+:is\([^)]*\.tl-diag-quickfix[^)]*\)\s*\{\s*display:\s*none\s*!important\s*\}/);
 
   // @pdf-engine #11 & #32 (.pdf-zoom-stage + .pdf-zoom-hud)

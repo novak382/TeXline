@@ -6,7 +6,7 @@ desktop with a private `--user-data-dir`, asserting four mechanical visual invar
   1. Topbar icon-button uniformity (size, radius, alignment, zero plastic borders)
   2. PDF `fitContent` zero-clipping & symmetric centering (`>= 8px` margins, no horiz scrollbar)
   3. 6-scene bilingual (zh + en) vector onboarding zero `<text>` overflow & zero overlap
-  4. Inline tabs, footer, virtualized outline and Focus Mode
+  4. Inline tabs, footer, 60/2,000-row outline geometry and reuse, SyncTeX optics and Focus Mode
 
 Also captures PNG screenshots (Light Classic, Dark Obsidian, Paper Sepia, Settings,
 Onboarding zh/en) for visual inspection without touching any user files or foreground windows.
@@ -120,10 +120,25 @@ def main() -> int:
         status = "PASS" if item.get("ok") else "FAIL"
         print(f"  [{status}] {key}: {json.dumps(item, ensure_ascii=False)[:220]}")
 
+    craft = invs.get("uxCraft", {})
+    required = (
+        "tabs", "footer", "underscore", "highlightOff", "numbersOff", "sync", "focus",
+        "reduced", "inverse", "cleanup", "live", "revert", "virtual", "expand",
+        "sidebarNonVirtNoSquash", "sidebarVirtualNoSquash", "sidebarNoopSkip", "sidebarScrolled", "sidebarEllipsis",
+        "opticalForward", "opticalInverse", "opticalFocus", "opticalCancel", "opticalTimeout",
+    )
+    failed = [key for key in required if craft.get(key) is not True]
+    shot = out_dir / "geo_sync.png"
+    if not shot.is_file() or shot.stat().st_size < 1024:
+        failed.append(shot.name)
+    print(f"  uxCraft {len(required)} required checks, render median {craft.get('renderMedianMs')} ms")
+    if failed:
+        print(f"  Missing or failed: {', '.join(failed)}", file=sys.stderr)
+
     if report.get("error"):
         print(f"  [ERROR] {report['error']}", file=sys.stderr)
 
-    if not report.get("allPassed"):
+    if failed or not report.get("allPassed"):
         print("\nGEOMETRY INVARIANTS FAILED", file=sys.stderr)
         print(json.dumps(report, indent=2, ensure_ascii=False), file=sys.stderr)
         return 1

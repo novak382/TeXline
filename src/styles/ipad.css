@@ -57,8 +57,8 @@
   overflow-x:auto; scrollbar-width:none;
 }
 .platform-ipados.pad-typing #shell .tl-diag-quickfix { bottom:58px }
-.platform-ipados #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 12px) }
-.platform-ipados.pad-typing #shell.single-window-mode #editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 58px) }
+.platform-ipados #shell.single-window-mode #editor-pane.has-diagnostics-panel .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 12px) }
+.platform-ipados.pad-typing #shell.single-window-mode #editor-pane.has-diagnostics-panel .tl-diag-quickfix { bottom:calc(min(176px, 34%) + 58px) }
 .platform-ipados #shell .tl-diag-quickfix-btn { min-height:34px; padding:0 12px; border-radius:17px }
 .platform-ipados #shell :is(.tl-diag-quickfix-icon-btn,.tl-diag-quickfix-close) { min-width:32px; min-height:32px; border-radius:16px }
 .platform-ipados #shell:not(.focus-mode) > #chrome-top::after { left:0; right:0 }

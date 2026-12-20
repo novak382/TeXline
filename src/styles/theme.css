@@ -74,6 +74,9 @@
   --lens-night-hover: #10192a;
   --lens-shadow: rgba(0, 0, 0, 0.09);
   --accent-cool: #2563eb;
+  --optical-core: #f6fcff;
+  --optical-beam: #2563eb;
+  --optical-glow: rgba(37, 99, 235, 0.38);
   --line-tint: rgba(13, 15, 18, 0.022);
   --selection-tint: rgba(37, 99, 235, 0.12);
   --compile-surface: #ffffff;
@@ -242,6 +245,9 @@
   --lens-night-hover: #10192a;
   --lens-shadow: rgba(0, 0, 0, 0.09);
   --accent-cool: #9a5b25;
+  --optical-core: #f8fcff;
+  --optical-beam: #315ed0;
+  --optical-glow: rgba(49, 94, 208, 0.32);
   --tex-prose: #231e18;
   --tex-comment: #8b7f70;
   --tex-delimiter: #a14d1c;
@@ -321,6 +327,9 @@
   --lens-night-hover: #10192a;
   --lens-shadow: rgba(0, 0, 0, 0.09);
   --accent-cool: #60a5fa;
+  --optical-core: #f1fbff;
+  --optical-beam: #579dff;
+  --optical-glow: rgba(66, 145, 255, 0.52);
   --accent-danger: #f87171;
   --accent-warn: #fbbf24;
   --line-tint: rgba(255, 255, 255, 0.032);
@@ -443,6 +452,9 @@
   --lens-night-hover: #10192a;
   --lens-shadow: rgba(0, 0, 0, 0.09);
   --accent-cool: #88c0d0;
+  --optical-core: #f1fdff;
+  --optical-beam: #67b5ff;
+  --optical-glow: rgba(88, 162, 244, 0.46);
   --tex-delimiter: #88c0d0;
   --tex-delimiter-tint: rgba(136, 192, 208, 0.14);
   --tex-section: #81a1c1;
@@ -481,6 +493,9 @@
   --lens-night-hover: #10192a;
   --lens-shadow: rgba(0, 0, 0, 0.09);
   --accent-cool: #818cf8;
+  --optical-core: #f6faff;
+  --optical-beam: #779dff;
+  --optical-glow: rgba(96, 130, 255, 0.48);
   --tex-delimiter: #818cf8;
   --tex-delimiter-tint: rgba(129, 140, 248, 0.14);
   --tex-section: #a5b4fc;
@@ -519,6 +534,9 @@
   --lens-night-hover: #10192a;
   --lens-shadow: rgba(0, 0, 0, 0.09);
   --accent-cool: #34d399;
+  --optical-core: #efffff;
+  --optical-beam: #57b4ff;
+  --optical-glow: rgba(69, 162, 245, 0.46);
   --tex-delimiter: #34d399;
   --tex-delimiter-tint: rgba(52, 211, 153, 0.14);
   --tex-section: #6ee7b7;
@@ -678,9 +696,9 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
 .buffer-tabs::-webkit-scrollbar { height: 0; display: none; }
 .buffer-tabs.visible { display: flex; }
 .shell.focus-mode .buffer-tabs { display: none !important; }
-.shell:has(.buffer-tabs.visible) #btn-file-tree { padding: 0 5px; gap: 2px; min-width: 42px; flex: none; }
-.shell:has(.buffer-tabs.visible) #btn-file-tree .title-file-name,
-.shell:has(.buffer-tabs.visible) #btn-file-tree .title-dirty { display: none; }
+.shell.has-buffer-tabs #btn-file-tree { padding: 0 5px; gap: 2px; min-width: 42px; flex: none; }
+.shell.has-buffer-tabs #btn-file-tree .title-file-name,
+.shell.has-buffer-tabs #btn-file-tree .title-dirty { display: none; }
 .buffer-tab {
   position: relative; flex: none; max-width: 194px; min-width: 72px; height: 30px; padding: 0 6px 0 10px;
   border: none; border-radius: 5px 5px 0 0; background: transparent;
@@ -913,17 +931,20 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   padding: 0 9px; font-size: 12px; outline: none; transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 .sidebar-filter-input:focus { border-color: rgba(37, 99, 235, 0.45); box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.10); }
-.sidebar-list { flex: 1 1 auto; overflow-y: auto; padding: 6px 8px 16px; display: flex; flex-direction: column; gap: 1.5px; }
+/* Scroll containers absorb the height constraint, their rows keep intrinsic height. */
+.palette-row, .completion-row, .welcome-recent-row, .diag-item, .beamer-frame-row,
+.ld-commit-row, .git-hunk-card, .pf-row, .sd-card, .sidebar-empty, .sidebar-head, .sidebar-filter-wrap,
+:is(.sd-body:not(.ag-body), .sd-list, .ag-feed, .ext-diff-list, .settings-page, .workbench-inspector,
+    .em-hunk-scroll, .pf-issue-scroll, .project-popover, .palette-list, .completion-popup) > * { flex-shrink: 0; }
+.sidebar-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; padding: 6px 8px 16px; display: flex; flex-direction: column; gap: 1.5px; }
 .sidebar-list.is-virtualized { gap: 0; }
 .sidebar-list.is-virtualized > .sb-virt-spacer { flex: 0 0 auto; pointer-events: none; }
 .sidebar-list.is-virtualized > .sb-virt-slice { flex: 0 0 auto; display: flex; flex-direction: column; gap: 0; }
-.sidebar-list.is-virtualized .sidebar-item {
-  flex: 0 0 auto; box-sizing: border-box; height: 29px; margin: 0 !important;
-  padding-top: 0; padding-bottom: 0; display: flex; align-items: center;
-}
-.sidebar-list.is-virtualized .sidebar-item.ol-sec { align-items: center; }
+.sidebar-list.is-virtualized .sidebar-item { height: 29px; margin: 0 !important; }
 .sidebar-item {
-  width: 100%; border: none; background: transparent; text-align: left; padding: 5.5px 9px; border-radius: 7px;
+  flex: 0 0 auto; box-sizing: border-box; min-height: 29px; line-height: 20px;
+  display: flex; align-items: center; min-width: 0;
+  width: 100%; border: none; background: transparent; text-align: left; padding: 0 9px; border-radius: 7px;
   font-size: 12.4px; color: var(--ink-secondary); cursor: pointer; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; contain: layout style; transition: background-color 0.1s ease, color 0.1s ease;
 }
@@ -932,8 +953,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .sidebar-item.level-2 { padding-left: 20px; font-size: 12px; }
 .sidebar-item.level-3 { padding-left: 30px; font-size: 11.6px; color: var(--ink-muted); }
 .sidebar-item.ol-sec {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 6px; position: relative;
-  padding: 5.5px 9px 5.5px 12px;
+  justify-content: space-between; gap: 6px; position: relative; padding-left: 12px;
 }
 .sidebar-item.ol-sec.level-1 { font-size: 12.5px; font-weight: 500; color: var(--ink-primary); }
 .sidebar-item.ol-sec.level-1 + .sidebar-item.ol-sec.level-1, .sidebar-item.ol-sec.level-2 + .sidebar-item.ol-sec.level-1, .sidebar-item.ol-sec.level-3 + .sidebar-item.ol-sec.level-1 {
@@ -981,14 +1001,14 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   --ms-inset: 8px; --ms-row: calc(var(--editor-size) * var(--editor-lh));
   font-family: var(--editor-font) !important; overflow: auto; padding: 0; line-height: var(--editor-lh);
 }
-#editor-host .cm-scroller:has(> .cm-lineWrapping) { justify-content: flex-start; }
-.shell.focus-mode #editor-host .cm-scroller:has(> .cm-lineWrapping) { justify-content: safe center; }
+#editor-host .cm-editor.is-wrapped .cm-scroller { justify-content: flex-start; }
+.shell.focus-mode #editor-host .cm-editor.is-wrapped .cm-scroller { justify-content: safe center; }
 #editor-host .cm-content {
   width: auto; max-width: none; margin: 0; padding: 16px 0 160px; caret-color: var(--ink-primary);
   font-variant-ligatures: none;
 }
 #editor-host .cm-content.cm-lineWrapping { flex: 1 1 0%; min-inline-size: 0; max-inline-size: none; }
-#editor-host .cm-line { padding: 0 24px 0 var(--ms-inset); transition: color 0.16s ease; }
+#editor-host .cm-line { padding: 0 24px 0 var(--ms-inset); }
 #editor-host .cm-gutters {
   background: transparent !important; border-right: none !important; color: var(--tex-comment);
   padding-inline: 2px 0; font-variant-numeric: tabular-nums;
@@ -998,7 +1018,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 #editor-host .cm-lineNumbers .cm-gutterElement {
   min-width: 24px; padding: 0 4px 0 6px; font-size: 11.8px; line-height: var(--ms-row);
   color: var(--tex-comment); position: relative; display: flex; align-items: flex-start;
-  justify-content: flex-end; transition: color 0.12s ease;
+  justify-content: flex-end;
 }
 #editor-host .cm-gutters .cm-activeLineGutter { background: transparent !important; }
 #editor-host .cm-lineNumbers .cm-activeLineGutter { background: transparent !important; color: var(--ink-primary); font-weight: 600; }
@@ -1009,7 +1029,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   width: 16px; height: 2px; border-radius: 0; background: var(--accent-cool); pointer-events: none;
 }
 #editor-host .cm-gutters:hover .cm-lineNumbers :is(.cm-activeLineGutter, .cm-synctex-pulse)::before { opacity: 0; }
-#editor-host .cm-lineNumbers:has(.cm-synctex-pulse) .cm-activeLineGutter:not(.cm-synctex-pulse)::before,
+#editor-host .has-synctex-pulse .cm-lineNumbers .cm-activeLineGutter:not(.cm-synctex-pulse)::before,
 .shell:is(.focus-mode, .no-hl-line) #editor-host .cm-lineNumbers :is(.cm-activeLineGutter, .cm-synctex-pulse)::before,
 .shell.focus-mode .pdf-synctex-highlight, .pdf-shell.sync-hidden .pdf-synctex-highlight { display: none; }
 .tl-tok-comment { color: var(--tex-comment); font-style: italic; }
@@ -1095,7 +1115,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .tl-peek-cite-item + .tl-peek-cite-item { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .tl-peek-meta { font-size: 11.6px; color: var(--ink-muted); margin-top: 2px; }
 #editor-host .cm-diag-gutter { width: 0; min-width: 0; overflow: hidden; }
-#editor-host .cm-diag-gutter:has(.tl-diag-dot) { width: 9px; overflow: visible; }
+#editor-host .has-diagnostics .cm-diag-gutter { width: 9px; overflow: visible; }
 #editor-host .cm-diag-gutter .cm-gutterElement { display: flex; align-items: center; justify-content: center; padding: 0; }
 .tl-diag-dot { width: 5.5px; height: 5.5px; border-radius: 50%; display: inline-block; }
 .tl-diag-dot.is-error { background: var(--accent-danger); }
@@ -1245,31 +1265,88 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   color: var(--ink-muted) !important; background: transparent !important;
 }
 .cm-line.cm-scope-hidden { display: none; }
-/* Both ends use the same easing and timeline. Without animation the registered widths hold. */
-#editor-host .cm-lineNumbers .cm-synctex-pulse::before {
-  --sync-rest: 16px; --sync-hold: 4px; width: var(--sync-hold);
-}
-.pdf-synctex-highlight {
-  --sync-rest: 0px; --sync-hold: 12px; width: var(--sync-hold);
-  position: absolute; height: 2px; border-radius: 0; background: var(--accent-cool); pointer-events: none;
-}
-.cm-synctex-forward::before, .pdf-synctex-highlight[data-sync-dir="forward"] {
-  animation: syncForward 1200ms cubic-bezier(0.45, 0, 0.55, 1) both;
-}
-.cm-synctex-inverse::before, .pdf-synctex-highlight[data-sync-dir="inverse"] {
-  animation: syncInverse 580ms cubic-bezier(0.45, 0, 0.55, 1) both;
-}
+/* SyncTeX. Layout stays fixed, including the 16px line-number rule. */
+#editor-host .cm-lineNumbers .cm-synctex-pulse::before { transform-origin: left center; }
+.cm-synctex-forward::before { animation: syncForward 1200ms cubic-bezier(0.45, 0, 0.55, 1) both; }
+.cm-synctex-inverse::before { animation: syncInverse 680ms cubic-bezier(0.45, 0, 0.55, 1) both; }
 @keyframes syncForward {
-  0%, 100% { width: var(--sync-rest); }
-  13.333333%, 86.666667% { width: var(--sync-hold); } /* 160–1040 ms */
+  0%, 100% { transform: scaleX(1); }
+  13.333333%, 86.666667% { transform: scaleX(0.25); }
 }
 @keyframes syncInverse {
-  0%, 72.413793% { width: var(--sync-hold); } /* 0–420 ms */
-  100% { width: var(--sync-rest); }
+  0%, 58% { transform: scaleX(0.25); }
+  100% { transform: scaleX(1); }
 }
+.pdf-synctex-highlight {
+  position: absolute; z-index: 4; width: 12px; height: 2px; border-radius: 0; background: var(--accent-cool); pointer-events: none;
+}
+.pdf-synctex-highlight[data-sync-dir="forward"] { animation: opticalLock 1120ms ease-out both; }
+.pdf-synctex-highlight[data-sync-dir="inverse"] { animation: opticalRelease 680ms ease-out both; }
+@keyframes opticalLock {
+  0%, 26%, 100% { opacity: 0; }
+  33%, 80% { opacity: 1; }
+}
+@keyframes opticalRelease {
+  0%, 28% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.sync-optics {
+  position: absolute; inset: 0; z-index: 18; contain: strict; pointer-events: none; overflow: hidden;
+}
+.sync-optics * { pointer-events: none; }
+.optical-track {
+  position: absolute; height: 12px; overflow: hidden;
+  --flight: 160ms; --departure: 0ms; --curve: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.optical-entry { --departure: 218ms; --flight: 170ms; }
+.optical-sweep { --departure: 356ms; --flight: 400ms; --curve: cubic-bezier(0.25, 0.7, 0.32, 1); }
+.optical-ray {
+  position: absolute; inset: 5px 0; height: 2px;
+  animation: opticalFlight var(--flight) var(--curve) var(--departure) both;
+}
+.optical-ray::before, .optical-ray::after { content: ''; position: absolute; right: 0; height: 2px; }
+.optical-ray::before {
+  width: 100%; max-width: 360px; transform-origin: right center;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--optical-beam) 7%, transparent) 32%,
+    color-mix(in srgb, var(--optical-beam) 24%, transparent) 58%,
+    color-mix(in srgb, var(--optical-beam) 62%, transparent) 81%, var(--optical-beam) 97%);
+  animation: opticalTrail var(--flight) ease-in-out var(--departure) both;
+}
+.optical-ray::after {
+  width: 6px; background: linear-gradient(90deg, var(--optical-beam), var(--optical-core) 80%);
+  box-shadow: -5px 0 4px 1px var(--optical-glow), 0 0 2px var(--optical-beam);
+}
+@keyframes opticalFlight {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+@keyframes opticalTrail {
+  0%, 100% { transform: scaleX(0); }
+  34% { transform: scaleX(1); }
+}
+.optical-track { animation: opticalPass var(--flight) linear var(--departure) both; }
+@keyframes opticalPass {
+  0%, 100% { opacity: 0; }
+  6%, 80% { opacity: 1; }
+}
+.optical-prism {
+  inset: auto auto auto calc(50% - 1px); width: 2px; height: 48px;
+  contain: layout style; overflow: visible;
+  background: linear-gradient(transparent, var(--optical-beam) 38%, var(--optical-core) 50%, var(--optical-beam) 62%, transparent);
+  box-shadow: 0 0 4px var(--optical-glow);
+  animation: opticalRelay 118ms cubic-bezier(0.34, 0, 0.22, 1) 128ms both;
+}
+@keyframes opticalRelay {
+  0% { opacity: 0; transform: translate3d(0, 0, 0); }
+  19%, 78% { opacity: 1; }
+  100% { opacity: 0; transform: translate3d(0, var(--travel-y), 0); }
+}
+.shell.focus-mode .sync-optics, .pdf-shell.sync-hidden .sync-optics,
+.reduce-motion .sync-optics { display: none !important; }
 .reduce-motion .cm-synctex-pulse::before, .reduce-motion .pdf-synctex-highlight { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .cm-synctex-pulse::before, .pdf-synctex-highlight { animation: none !important; }
+  .sync-optics { display: none !important; }
 }
 .cm-panels {
   background: var(--bg-chrome) !important; border-bottom: 1px solid var(--border) !important;
@@ -2434,11 +2511,11 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   margin-top: 42px; position: relative; z-index: 40;
 }
 .shell:not(.focus-mode) .external-banner.visible ~ .scope-banner.visible { margin-top: 0; }
-.shell:not(.focus-mode):has(> .external-banner.visible, > .scope-banner.visible) .sidebar, .shell:not(.focus-mode):has(> .external-banner.visible, > .scope-banner.visible) .beamer-preview-pane {
+.shell:not(.focus-mode) > :is(.external-banner, .scope-banner).visible ~ .workspace .sidebar, .shell:not(.focus-mode) > :is(.external-banner, .scope-banner).visible ~ .workspace .beamer-preview-pane {
   padding-top: 0;
 }
-.shell:not(.focus-mode):has(> .external-banner.visible, > .scope-banner.visible) #editor-host .cm-content { padding-top: 16px; }
-.shell:not(.focus-mode):has(> .external-banner.visible, > .scope-banner.visible) .tl-find-bar { top: 10px; }
+.shell:not(.focus-mode) > :is(.external-banner, .scope-banner).visible ~ .workspace #editor-host .cm-content { padding-top: 16px; }
+.shell:not(.focus-mode) > :is(.external-banner, .scope-banner).visible ~ .workspace .tl-find-bar { top: 10px; }
 .shell.pdf-night-mode .pdf-header {
   background: var(--pdf-night-chrome);
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.10); color: var(--pdf-night-ink);
@@ -2924,7 +3001,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 .status-btn.has-pending { color: var(--accent-cool); font-weight: 500; }
 .cm-review-gutter { width: 0; min-width: 0; padding: 0; overflow: hidden; background: transparent; }
-.cm-review-gutter:has(.cm-rev-tick) { width: 6px; min-width: 6px; overflow: visible; }
+.has-review-ticks .cm-review-gutter { width: 6px; min-width: 6px; overflow: visible; }
 .cm-rev-tick {
   width: 2px; height: 15px; margin: 4px auto 0; border-radius: 1.5px; cursor: pointer;
   transition: transform 0.14s var(--spring), opacity 0.14s ease;
@@ -4702,14 +4779,12 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 
 /* Focus Mode Purity: Suppress Diagnostic Gutter Dots, Wavy Underlines, Lint Marks & Tooltips */
 .shell.focus-mode #editor-host .cm-diag-gutter,
-.shell.focus-mode #editor-host .cm-diag-gutter:has(.tl-diag-dot),
 .shell.focus-mode #editor-host .tl-diag-dot,
 .shell.focus-mode #editor-host .cm-lint-marker,
 .shell.focus-mode #editor-host .cm-gutter-lint,
 .shell.focus-mode #editor-host .cm-review-gutter,
 .shell.focus-mode .tl-diag-tooltip,
 body.focus-mode #editor-host .cm-diag-gutter,
-body.focus-mode #editor-host .cm-diag-gutter:has(.tl-diag-dot),
 body.focus-mode #editor-host .tl-diag-dot,
 body.focus-mode #editor-host .cm-lint-marker,
 body.focus-mode #editor-host .cm-gutter-lint,
@@ -4771,13 +4846,13 @@ body.focus-mode #editor-host .cm-lintRange-info {
   display: inline-flex;
   animation: popReveal 0.16s var(--spring);
 }
-.shell.single-window-mode .editor-pane:has(> .diag-drawer.visible) .tl-diag-quickfix {
+.shell.single-window-mode .editor-pane.has-diagnostics-panel .tl-diag-quickfix {
   bottom: calc(min(176px, 34%) + 12px);
 }
-.shell.single-window-mode .editor-pane:has(> .pinned-ref-drawer.visible):not(:has(> .diag-drawer.visible)) .tl-diag-quickfix {
+.shell.single-window-mode .editor-pane.has-pinned-ref:not(.has-diagnostics-panel) .tl-diag-quickfix {
   bottom: calc(min(var(--pin-height, 212px), 36%) + 12px);
 }
-.shell.single-window-mode .editor-pane:has(> .pinned-ref-drawer.visible):has(> .diag-drawer.visible) .tl-diag-quickfix {
+.shell.single-window-mode .editor-pane.has-pinned-ref.has-diagnostics-panel .tl-diag-quickfix {
   bottom: calc(min(176px, 34%) + min(var(--pin-height, 212px), 36%) + 12px);
 }
 .shell.focus-mode .tl-diag-quickfix { display: none !important; }
@@ -4923,6 +4998,7 @@ body.focus-mode #editor-host .cm-lintRange-info {
 
 /* Two-Stage GPU Cursor-Anchored PDF Zoom Stage (.pdf-zoom-stage) & Optical Zoom HUD (.pdf-zoom-hud) */
 .pdf-zoom-stage {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -5469,7 +5545,7 @@ body.focus-mode #editor-host .cm-lintRange-info {
   color: var(--pdf-lens-ink); background: var(--surface-paper-white); border-radius: 10px;
   border: 1px solid var(--border-strong); box-shadow: 0 3px 12px var(--lens-shadow);
 }
-.tex-preview-lens[hidden], body:has(.shell.focus-mode) .tex-preview-lens { display: none; }
+.tex-preview-lens[hidden], body.focus-mode .tex-preview-lens { display: none; }
 .tex-preview-lens header {
   position: relative; display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
   font: 500 12px/1.4 var(--font-ui, 'Segoe UI', sans-serif); user-select: none; cursor: grab; touch-action: none;

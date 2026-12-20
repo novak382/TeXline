@@ -1,4 +1,5 @@
 import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
+import { pdfSyncBeam } from './syncOptics';
 import { PdfViewerController } from '../pdf/pdfViewer';
 import {
   CiteClickRequest, PointToCitePayload, PointToCiteResult,
@@ -48,6 +49,9 @@ export class PdfWindowApp {
   private pendingForwardSync: { page: number; x: number; y: number; w: number; h: number } | null = null;
   private loadingPdf = false;
   private syncVisuals?: BroadcastChannel;
+  private syncId = 0;
+  private inverseId = -Date.now();
+  private cancelledForward = 0;
   private syncMeta: PdfSyncMetaPayload | null = null;
   private lastLoadAt = 0;
   private pendingExternalReload = false;
@@ -110,7 +114,8 @@ export class PdfWindowApp {
 
     this.viewer = new PdfViewerController(this.bodyEl, document.getElementById('pdf-scroll')!, {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
-      onSyncCancel: () => this.syncVisuals?.postMessage('cleared'),
+      onSyncBeam: pdfSyncBeam,
+      onSyncCancel: () => this.syncVisuals?.postMessage({ type: 'cleared', id: this.syncId }),
       onPointToCite: (req) => this.triggerPointToCite(req),
       onOpticalDeltaChange: (delta, hasReflow) => {
         if (delta.hasPrevBuild && hasReflow && !this.viewer.isBlinkActive() && !this.viewer.isOnionDiffActive() && !this.viewer.isSplitCompareActive()) {
@@ -146,7 +151,11 @@ export class PdfWindowApp {
       this.syncVisuals = new BroadcastChannel('texline.sync-visuals');
       this.syncVisuals.onmessage = ({ data }) => {
         if (data === 'hide' || data === 'show') this.shellEl.classList.toggle('sync-hidden', data === 'hide');
-        if (data === 'cancel' || data === 'hide') {
+        if (data?.type === 'cancel') {
+          this.cancelledForward = Math.max(this.cancelledForward, data.id);
+          if (data.id !== this.syncId) return;
+        }
+        if (data?.type === 'cancel' || data === 'hide') {
           this.pendingForwardSync = null;
           this.viewer.clearSyncBox();
         }
@@ -474,9 +483,14 @@ export class PdfWindowApp {
     bridge.invoke('pdf.watch', { path: this.currentPdfPath, isSync }).catch(() => {});
   }
 
-  private async showForwardSync({ page, x, y, w, h }: NonNullable<AppInitPayload['pendingForwardSync']>): Promise<void> {
-    if (await this.viewer.highlightSyncBox(page, x, y, w, h, true, 'forward')) {
-      this.syncVisuals?.postMessage('registered');
+  private async showForwardSync({ page, x, y, w, h, syncId }: NonNullable<AppInitPayload['pendingForwardSync']> & { syncId?: number }): Promise<void> {
+    this.pendingForwardSync = null;
+    if (syncId && syncId <= this.cancelledForward) return;
+    // Retire the old marker under its own ID before registering a new one.
+    this.viewer.clearSyncBox();
+    this.syncId = syncId ?? 0;
+    if (await this.viewer.highlightSyncBox(page, x, y, w, h, true, 'forward') && syncId) {
+      this.syncVisuals?.postMessage({ type: 'registered', id: syncId });
     }
   }
 
@@ -484,7 +498,9 @@ export class PdfWindowApp {
     if (!this.currentPdfPath) return;
     this.pendingForwardSync = null;
     const current = this.viewer.beginInverseSync();
-    this.syncVisuals?.postMessage('inverse');
+    // Negative IDs keep inverse clicks distinct from editor-originated jumps.
+    this.syncId = --this.inverseId;
+    this.syncVisuals?.postMessage({ type: 'inverse', id: this.syncId });
     const fbDir = this.syncMeta?.docDir || '';
     let res = await bridge.invoke<{ routed?: boolean; ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.currentPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
     if (!current()) return;
@@ -494,7 +510,7 @@ export class PdfWindowApp {
     }
     if (res?.routed || (res?.ok && res.line)) {
       void this.viewer.highlightSyncBox(page, xPt, yPt, 0, 0, false, 'inverse');
-      if (!res.routed) await bridge.invoke('window.editorInverseSync', { file: res.file || '', line: res.line, col: res.col || 0 });
+      if (!res.routed) await bridge.invoke('window.editorInverseSync', { file: res.file || '', line: res.line, col: res.col || 0, syncId: this.syncId });
     } else this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData');
   }
 

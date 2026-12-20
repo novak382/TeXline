@@ -46,7 +46,7 @@ const EMPTY_LABEL_MAP: ReadonlyMap<string, NormalizedGhostLabel> = new Map();
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const LABEL_DECL_RE = /\\label\s*\{([^}]+)\}/g;
 const REF_CALL_RE = /\\(ref|eqref|cref|Cref|autoref)\*?\s*\{([^}]+)\}/g;
-const INLINE_DOC_LABEL_SCAN_LIMIT = 4000;
+const INLINE_DOC_LABEL_SCAN_LIMIT = 1500;
 const INCREMENTAL_CHANGED_LINE_LIMIT = 250;
 const UNRESOLVED_REF_DECO = Decoration.mark({ class: 'tl-ref-unresolved' });
 
@@ -395,19 +395,18 @@ export const ghostLabelStateField = StateField.define<GhostLabelState>({
         } else {
           // O(changed lines) incremental addition on 50k-line books; full reconciliation
           // follows asynchronously via LatexEditorController's idle outline refresh.
-          const cloned = new Set(docLabels);
-          let added = false;
+          const additions = new Set<string>();
           let count = 0;
           tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
             if (count > INCREMENTAL_CHANGED_LINE_LIMIT) return;
             const sB = newDoc.lineAt(Math.max(0, Math.min(fromB, newDoc.length))).number;
             const eB = newDoc.lineAt(Math.max(0, Math.min(toB, newDoc.length))).number;
             for (let ln = sB; ln <= eB && count <= INCREMENTAL_CHANGED_LINE_LIMIT; ln++, count++) {
-              if (extractLineLabelsInto(newDoc.line(ln).text, cloned)) added = true;
+              extractLineLabelsInto(newDoc.line(ln).text, additions);
             }
           });
-          if (added) {
-            docLabels = cloned;
+          if (Array.from(additions).some(key => !docLabels.has(key))) {
+            docLabels = new Set([...docLabels, ...additions]);
             changed = true;
           }
         }

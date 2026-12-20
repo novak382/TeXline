@@ -2,6 +2,7 @@ import { ReviewMicroBar, isCurrentReviewRange, type ReviewTarget } from './edito
 import type { ConnectionHost, LocalAgentStatusPayload } from './features/agent/localAgentPanel';
 import { previewRpc, type PreviewDone } from './bridge/nativeBridge';
 import { draftFormula, estimateCounters, extractPreamble, extractPreviewBlock, FragmentCache } from './features/preview/liveTexPreview';
+import { sourceSyncBeam } from './ui/syncOptics';
 import { PdfPreviewLens } from './pdf/pdfPreviewLens';
 import {
   bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS, sanitizeSettings,
@@ -213,11 +214,15 @@ class TeXEditorApp {
   private dirtySinceCompile = false;
   private lastDirtyUiState: boolean | null = null;
   private sidebarDirty = false;
+  private sidebarSignature: unknown[] = [];
   private completionSymbolsDirty = false;
   private structTimer: number | null = null;
+  private structIdle: number | null = null;
   private beamerRefreshTimer: number | null = null;
   private pauseCompileTimer: number | null = null;
   private workspaceSaveTimer: number | null = null;
+  private workspaceDue = 0;
+  private boundsDirty = false;
   private focusNameObserver: ResizeObserver | null = null;
   private externalReadCache = new Map<string, { mtimeMs: number; size: number; content: string }>();
   private analysisEpoch = 0;
@@ -240,6 +245,7 @@ class TeXEditorApp {
     botSpacer: HTMLElement | null;
     sliceHost: HTMLElement | null;
   } | null = null;
+  private sidebarResize?: ResizeObserver;
   private sbViewH = 0;
   private sbScrollTop = 0;
   private externalSyncLock = false;
@@ -368,7 +374,7 @@ class TeXEditorApp {
       },
       onOpenLog: () => {
         document.getElementById('diag-tab-log')?.click();
-        this.diagDrawerEl.classList.add('visible');
+        this.setDiagnosticsPanel(true);
         this.renderDiagBody();
       },
     });
@@ -408,16 +414,34 @@ class TeXEditorApp {
       },
       onCursorStats: (st) => {
         const sel = st.selectedChars > 0 ? ' · ' + (st.selectedLines > 1 ? tr(this.lang, 'selCharsLines', { chars: st.selectedChars, lines: st.selectedLines }) : tr(this.lang, 'selChars', { chars: st.selectedChars })) : '';
-        this.statusPosEl.textContent = tr(this.lang, 'linePos', { line: st.line, total: st.totalLines });
-        this.statusPosEl.title = sel.slice(3);
+        const label = tr(this.lang, 'linePos', { line: st.line, total: st.totalLines });
+        if (this.statusPosEl.textContent !== label) this.statusPosEl.textContent = label;
+        if (this.statusPosEl.title !== sel.slice(3)) this.statusPosEl.title = sel.slice(3);
       },
-      onOutlineChange: (h, l, act) => { this.cachedHeadings = h; this.cachedLabels = l; this.activeHeading = act; this.updateScopeChromeVisibility(); this.renderSidebar(); this.syncFocusSectionPill(act); },
+      onOutlineChange: (h, l, act) => {
+        this.cachedHeadings = h; this.cachedLabels = l; this.activeHeading = act;
+        this.updateScopeChromeVisibility();
+        // Project sections/theorems are published together by refreshArticleAndSymbols.
+        if (this.settings.sidebarTab === 'labels' || (this.settings.sidebarTab === 'sections' && !this.articleStruct?.sections.length))
+          this.renderSidebar();
+        else this.syncActiveOutlineRow();
+        this.syncFocusSectionPill(act);
+      },
       onActiveHeadingChange: (act) => {
         if (this.activeHeading?.line === act?.line && this.activeHeading?.title === act?.title) return;
         this.activeHeading = act; this.syncActiveOutlineRow(); this.syncFocusSectionPill(act);
       },
+      onSyncBeam: sourceSyncBeam,
+      onEditorScroll: () => {
+        // Both controllers coalesce placement in their own rAF and recheck visibility.
+        if (this.previewVisible) this.previewLens?.followCaret();
+        if (this.settings.contextChipsEnabled && this.contextChips.getCurrent())
+          this.contextChips.update(this.editor.view, this.focusMode);
+        if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || this.verifyMode || !this.workspaceMemory) return;
+        this.workspaceDue = performance.now() + 1500;
+        if (this.workspaceSaveTimer === null) this.scheduleWorkspaceSnapshot(1500);
+      },
       onCursorActivity: moved => {
-        if (this.previewVisible && moved === undefined) this.previewLens?.followCaret();
         if (this.previewVisible && moved) {
           const pos = this.editor.view.state.selection.main.head;
           if (!this.previewRange || pos < this.previewRange.from || pos > this.previewRange.to)
@@ -425,7 +449,6 @@ class TeXEditorApp {
           else this.previewLens?.followCaret();
         }
         if (this.settings.contextChipsEnabled) this.contextChips.update(this.editor.view, this.focusMode);
-        else this.contextChips.hide();
         this.scheduleWorkspaceSnapshot();
       },
       onUserKeystroke: () => { if (this.focusMode && this.focusBarVisible) this.setFocusBarVisible(false); },
@@ -473,15 +496,20 @@ class TeXEditorApp {
       this.syncVisuals.onmessage = ({ data }) => {
         if (data === 'ready') {
           this.syncVisuals?.postMessage(this.focusMode ? 'hide' : 'show');
-        } else if (data === 'registered') {
-          if (!this.remoteSyncActive) this.syncVisuals?.postMessage('cancel');
-          else if (!this.focusMode && this.pendingForwardLine !== null) this.editor.highlightSyncLine(this.pendingForwardLine, 'forward');
+        } else if (data?.type === 'inverse') {
+          this.registerRemoteInverse(data.id);
+        } else if (data?.type === 'registered') {
+          // The native event and BroadcastChannel are independent queues.
+          if (data.id !== this.remoteSyncId) {
+            this.syncVisuals?.postMessage({ type: 'cancel', id: data.id });
+            return;
+          }
+          if (!this.focusMode && this.pendingForwardLine !== null) this.editor.highlightSyncLine(this.pendingForwardLine, 'forward');
           this.pendingForwardLine = null;
-        } else if (data === 'inverse' || (data === 'cleared' && this.pendingForwardLine === null)) {
-          if (data === 'inverse') ++this.forwardJump;
+        } else if (data?.type === 'cleared' && data.id === this.remoteSyncId) {
+          this.remoteSyncId = null;
           this.pendingForwardLine = null;
           this.editor.highlightSyncLine(null);
-          this.remoteSyncActive = data === 'inverse';
         }
       };
     }
@@ -640,7 +668,7 @@ class TeXEditorApp {
 
   private bindNativeEvents(): void {
     bridge.on('window.state', (st: { maximized: boolean }) => {
-      this.updateMaxIcons(st.maximized); this.shellEl.classList.toggle('maximized', st.maximized); this.scheduleWorkspaceSnapshot();
+      this.updateMaxIcons(st.maximized); this.shellEl.classList.toggle('maximized', st.maximized); this.scheduleBoundsSnapshot();
     });
     bridge.on('remote.connectionState', (ev: { connected: boolean }) => {
       if (!ev.connected) return;
@@ -701,7 +729,8 @@ class TeXEditorApp {
     bridge.on('editor.requestLayoutMode', (ev: { mode?: WindowLayoutMode }) => {
       if (ev?.mode === 'single' || ev?.mode === 'dual') void this.setWindowLayoutMode(ev.mode, true);
     });
-    bridge.on('editor.inverseSync', async (ev: { file?: string; line?: number }) => {
+    bridge.on('editor.inverseSync', async (ev: { file?: string; line?: number; syncId?: number }) => {
+      if (ev?.syncId && this.syncVisuals && !this.registerRemoteInverse(ev.syncId)) return;
       if (this.padReading()) await this.setPadMode('source');
       if (ev?.file) {
         const same = IS_MACOS
@@ -1064,6 +1093,10 @@ class TeXEditorApp {
     this.sidebarFilterWrap = document.getElementById('sidebar-filter-wrap')!;
     this.sidebarFilterInput = document.getElementById('sidebar-filter-input') as HTMLInputElement;
     this.sidebarListEl = document.getElementById('sidebar-list')!;
+    this.sidebarSignature = [];
+    if (this.sbVirtual?.rafId != null) window.cancelAnimationFrame(this.sbVirtual.rafId);
+    this.sbVirtual = null;
+    this.sbScrollTop = 0;
     const mode = document.getElementById('btn-sidebar-mode')!;
     mode.onclick = ev => {
       ev.stopPropagation();
@@ -1087,14 +1120,21 @@ class TeXEditorApp {
       if (vis) this.sidebarFilterInput.focus(); else { this.sidebarFilterInput.value = ''; this.renderSidebar(); }
     });
     this.sidebarFilterInput?.addEventListener('input', () => this.renderSidebar());
+    this.sidebarResize?.disconnect();
+    this.sidebarResize = new ResizeObserver(() => {
+      const height = this.sidebarListEl.clientHeight;
+      if (!height || height === this.sbViewH) return;
+      this.sbViewH = height;
+      this.paintVirtualSidebarWindow(false);
+    });
+    this.sidebarResize.observe(this.sidebarListEl);
     this.sidebarListEl.addEventListener('scroll', () => {
       this.sbScrollTop = this.sidebarListEl.scrollTop;
-      if (!this.sbVirtual || this.sbVirtual.rafId !== null) return;
+      if (!this.sbVirtual?.sliceHost || this.sbVirtual.rafId !== null) return;
       this.sbVirtual.rafId = window.requestAnimationFrame(() => {
         if (!this.sbVirtual) return;
         this.sbVirtual.rafId = null;
-        this.sbViewH = this.sidebarListEl.clientHeight || this.sbViewH || 600;
-        this.paintVirtualSidebarWindow(false, { height: this.sbViewH, top: this.sbScrollTop });
+        this.paintVirtualSidebarWindow(false);
       });
     }, { passive: true });
     this.sidebarListEl.addEventListener('click', (ev) => {
@@ -1238,8 +1278,8 @@ class TeXEditorApp {
     }
     this.scopeBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openScopePopover(ev.currentTarget as HTMLElement); });
     on('btn-scope-reset', 'click', () => this.setSectionScope(null));
-    this.problemBtn.addEventListener('click', () => { this.diagDrawerEl.classList.toggle('visible'); this.renderDiagBody(); });
-    this.focusErrBtn.addEventListener('click', () => { this.setFocusMode(false); this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); });
+    this.problemBtn.addEventListener('click', () => { this.setDiagnosticsPanel(!this.diagDrawerEl.classList.contains('visible')); this.renderDiagBody(); });
+    this.focusErrBtn.addEventListener('click', () => { this.setFocusMode(false); this.setDiagnosticsPanel(true); this.renderDiagBody(); });
     this.pdfBtn.addEventListener('click', () => void this.handlePdfButtonClick());
     this.bindSplitResizer();
     this.compileMainBtn.addEventListener('click', () => this.isCompiling ? this.stopCompile() : void this.compileCurrentFile());
@@ -1291,7 +1331,7 @@ class TeXEditorApp {
       void this.refreshArticleAndSymbols();
     });
 
-    on('diag-close', 'click', () => this.diagDrawerEl.classList.remove('visible'));
+    on('diag-close', 'click', () => this.setDiagnosticsPanel(false));
     for (const m of ['issues', 'log'] as const) {
       on(`diag-tab-${m}`, 'click', () => {
         this.diagTabMode = m;
@@ -1326,7 +1366,7 @@ class TeXEditorApp {
       else if (ev.key === 'Enter') { ev.preventDefault(); const cmd = this.paletteFiltered[this.paletteSelIdx]; this.closeCommandPalette(); cmd?.run(); }
     });
     window.addEventListener('focus', () => void this.handleExternalChange());
-    window.addEventListener('resize', () => this.scheduleWorkspaceSnapshot());
+    window.addEventListener('resize', () => this.scheduleBoundsSnapshot());
     window.addEventListener('beforeunload', () => { this.disposeAppObservers(); void this.captureWorkspaceStateNow(true); });
     window.addEventListener('pagehide', () => this.disposeAppObservers());
     window.addEventListener('blur', () => void this.recovery?.flush());
@@ -1470,7 +1510,7 @@ class TeXEditorApp {
   private scheduleWordCountUpdate(immediate = false): void {
     if (this.wordCountTimer !== null) { window.clearTimeout(this.wordCountTimer); this.wordCountTimer = null; }
     if (!this.isExtEnabled('wordCount') || !this.editor) return;
-    const delay = immediate ? 0 : (this.editor.getLineCount() > 15000 ? 1200 : 380);
+    const delay = immediate ? 0 : (this.editor.getLineCount() > 1500 ? 1500 : 380);
     this.wordCountTimer = window.setTimeout(() => {
       this.wordCountTimer = null;
       if (!this.isExtEnabled('wordCount') || !this.editor) return;
@@ -1572,6 +1612,7 @@ class TeXEditorApp {
     this.applyGhostLabelsVisible(!enable);
     if (enable && this.beamerCtrl?.isActive()) { this.beamerPausedByFocus = true; this.beamerCtrl.exit(); }
     else if (!enable && this.beamerPausedByFocus) { this.beamerPausedByFocus = false; this.beamerCtrl?.enter(); }
+    document.body.classList.toggle('focus-mode', enable);
     this.shellEl.classList.toggle('focus-mode', enable); this.setFocusBarVisible(false);
     this.layoutSwitchSeq++;
     this.syncLayoutClasses();
@@ -1634,9 +1675,9 @@ class TeXEditorApp {
   private syncActiveOutlineRow(): void {
     if (this.beamerCtrl?.isActive() || this.settings.sidebarTab !== 'sections') return;
     const prev = this.sidebarListEl.querySelector<HTMLElement>('.sidebar-item.ol-sec.active');
+    const next = this.activeHeading && this.sidebarListEl.querySelector<HTMLElement>(`.sidebar-item.ol-sec[data-sec-key="${CSS.escape(`${this.currentFilePath.toLowerCase()}#${this.activeHeading.line}`)}"]`);
+    if (prev === next) return;
     if (prev) { prev.classList.remove('active'); prev.removeAttribute('aria-current'); }
-    if (!this.activeHeading) return;
-    const next = this.sidebarListEl.querySelector<HTMLElement>(`.sidebar-item.ol-sec[data-sec-key="${CSS.escape(`${this.currentFilePath.toLowerCase()}#${this.activeHeading.line}`)}"]`);
     if (next) { next.classList.add('active'); next.setAttribute('aria-current', 'location'); }
   }
 
@@ -1652,6 +1693,9 @@ class TeXEditorApp {
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.sbIdx = String(idx);
+    const titleEl = document.createElement('span');
+    titleEl.className = 'ol-title';
+    b.append(titleEl);
     if (kind === 'sections' && item.target) {
       const obj: ArticleTheoremObj = item.target;
       b.className = 'sidebar-item ' + (item.caption ? 'ol-detail' : 'ol-theorem');
@@ -1667,22 +1711,22 @@ class TeXEditorApp {
           if (ev.key === (open ? 'ArrowLeft' : 'ArrowRight')) { ev.preventDefault(); arrow.click(); }
         };
       }
-      b.append(item.caption || [obj.displayKind, obj.title || obj.label].filter(Boolean).join(' · '));
+      titleEl.textContent = item.caption || [obj.displayKind, obj.title || obj.label].filter(Boolean).join(' · ');
       return b;
     }
     if (kind === 'theorems') {
       b.className = 'sidebar-item';
-      b.textContent = `${item.displayKind}${item.title ? ` · ${item.title}` : item.label ? ` (${item.label})` : ''}`;
+      titleEl.textContent = `${item.displayKind}${item.title ? ` · ${item.title}` : item.label ? ` (${item.label})` : ''}`;
       b.title = `L${item.startLine}`;
       return b;
     }
     if (kind === 'files') {
       b.className = `sidebar-item${item.fullPath.toLowerCase() === this.currentFilePath.toLowerCase() ? ' active' : ''}`;
-      b.textContent = item.relPath; b.title = item.fullPath;
+      titleEl.textContent = item.relPath; b.title = item.fullPath;
       return b;
     }
     if (kind === 'labels') {
-      b.className = 'sidebar-item'; b.textContent = item.name; b.title = `L${item.line}`;
+      b.className = 'sidebar-item'; titleEl.textContent = item.name; b.title = `L${item.line}`;
       return b;
     }
     const { h, idx: numIdx } = item;
@@ -1692,8 +1736,6 @@ class TeXEditorApp {
     if (isAct) b.setAttribute('aria-current', 'location');
     const rawTitle = h.isPreamble ? tr(l, 'preambleLabel') : h.title;
     b.title = `${rawTitle} (L${h.line})`;
-    const titleEl = document.createElement('span');
-    titleEl.className = 'ol-title';
     titleEl.textContent = h.isExternal ? `${rawTitle} ↗` : rawTitle;
     const folioEl = document.createElement('span');
     folioEl.className = 'ol-folio';
@@ -1705,7 +1747,7 @@ class TeXEditorApp {
     lnEl.className = 'ol-line';
     lnEl.textContent = `L${h.line}`;
     folioEl.append(idxEl, lnEl);
-    b.append(titleEl, folioEl);
+    b.append(folioEl);
     return b;
   }
 
@@ -1719,9 +1761,20 @@ class TeXEditorApp {
     const start = Math.max(0, Math.floor(top / v.rowH) - overscan);
     const end = Math.min(total, Math.ceil((top + viewH) / v.rowH) + overscan);
     if (!force && start === v.lastStart && end === v.lastEnd) return;
+    const oldStart = v.lastStart, oldEnd = v.lastEnd;
     v.lastStart = start; v.lastEnd = end;
     v.topSpacer.style.height = `${start * v.rowH}px`;
     v.botSpacer.style.height = `${Math.max(0, total - end) * v.rowH}px`;
+    // Wheel scrolling usually moves the slice by one row. Keep overlapping
+    // buttons (including focus) and only build the newly exposed edges.
+    if (!force && start < oldEnd && end > oldStart) {
+      const host = v.sliceHost;
+      for (let i = oldStart; i < start; i++) host.firstElementChild?.remove();
+      for (let i = oldEnd; i > end; i--) host.lastElementChild?.remove();
+      for (let i = oldStart - 1; i >= start; i--) host.prepend(this.buildSidebarRow(v.kind, v.items[i], i, this.lang));
+      for (let i = oldEnd; i < end; i++) host.append(this.buildSidebarRow(v.kind, v.items[i], i, this.lang));
+      return;
+    }
     const frag = document.createDocumentFragment(), l = this.lang;
     for (let i = start; i < end; i++) frag.appendChild(this.buildSidebarRow(v.kind, v.items[i], i, l));
     v.sliceHost.replaceChildren(frag);
@@ -1732,19 +1785,84 @@ class TeXEditorApp {
     if (!this.settings.showOutline || this.focusMode) { this.sidebarDirty = true; return; }
     this.sidebarDirty = false;
     const prevVirt = this.sbVirtual;
-    if (prevVirt?.rafId != null) { window.cancelAnimationFrame(prevVirt.rafId); }
     const l = this.lang, q = (this.sidebarFilterInput?.value || '').trim().toLowerCase();
+    const kind = this.settings.sidebarTab;
+    // Exact primitive tuple, excluding source excerpts and the moving cursor.
+    // Single-pass comparison against the previous flat tuple avoids allocating
+    // a 20k+ array on no-op refreshes while still detecting in-place mutations.
+    const unchanged = (rows: any[]) => {
+      const prev = this.sidebarSignature;
+      let same = prev.length > 0 && prev[0] === kind && prev[1] === q && prev[2] === l
+        && prev[3] === this.currentFilePath && prev[4] === rows.length && prev[5] === this.expandedTheorems.size;
+      let k = 6;
+      if (same) {
+        for (const id of this.expandedTheorems) {
+          if (prev[k++] !== id) { same = false; break; }
+        }
+      }
+      if (same) {
+        for (let i = 0; i < rows.length; ++i) {
+          const row = rows[i];
+          if (row.h) {
+            const h = row.h;
+            if (prev[k] !== 1 || prev[k + 1] !== h.filePath || prev[k + 2] !== h.line || prev[k + 3] !== h.level
+              || prev[k + 4] !== h.title || prev[k + 5] !== h.isPreamble || prev[k + 6] !== h.isExternal || prev[k + 7] !== row.idx) {
+              same = false; break;
+            }
+            k += 8;
+          } else if (kind === 'files') {
+            if (prev[k] !== row.fullPath || prev[k + 1] !== row.relPath) { same = false; break; }
+            k += 2;
+          } else if (kind === 'labels') {
+            if (prev[k] !== row.name || prev[k + 1] !== row.line) { same = false; break; }
+            k += 2;
+          } else {
+            const obj = row.target ?? row;
+            if (prev[k] !== 2 || prev[k + 1] !== obj.id || prev[k + 2] !== obj.filePath || prev[k + 3] !== obj.startLine
+              || prev[k + 4] !== obj.displayKind || prev[k + 5] !== obj.title || prev[k + 6] !== obj.label
+              || prev[k + 7] !== obj.linkedProofFile || prev[k + 8] !== obj.linkedProofLine
+              || prev[k + 9] !== obj.refSites?.length || prev[k + 10] !== row.caption) {
+              same = false; break;
+            }
+            k += 11;
+          }
+        }
+      }
+      if (same && k === prev.length) {
+        if (prevVirt) prevVirt.items = rows;
+        this.syncActiveOutlineRow();
+        return true;
+      }
+      const signature: unknown[] = [kind, q, l, this.currentFilePath, rows.length, this.expandedTheorems.size];
+      for (const id of this.expandedTheorems) signature.push(id);
+      for (let i = 0; i < rows.length; ++i) {
+        const row = rows[i];
+        if (row.h) {
+          const h = row.h;
+          signature.push(1, h.filePath, h.line, h.level, h.title, h.isPreamble, h.isExternal, row.idx);
+        } else if (kind === 'files') signature.push(row.fullPath, row.relPath);
+        else if (kind === 'labels') signature.push(row.name, row.line);
+        else {
+          const obj = row.target ?? row;
+          signature.push(2, obj.id, obj.filePath, obj.startLine, obj.displayKind, obj.title, obj.label,
+            obj.linkedProofFile, obj.linkedProofLine, obj.refSites?.length, row.caption);
+        }
+      }
+      this.sidebarSignature = signature;
+      if (prevVirt?.rafId != null) window.cancelAnimationFrame(prevVirt.rafId);
+      return false;
+    };
     const resetDom = () => {
       this.sbVirtual = null;
       this.sidebarListEl.classList.remove('is-virtualized');
       this.sidebarListEl.replaceChildren();
     };
     const empty = (key: Parameters<typeof tr>[1]) => {
+      if (unchanged([])) return;
       resetDom();
       this.sidebarListEl.innerHTML = `<div class="sidebar-empty"><span>${tr(l, key)}</span></div>`;
     };
 
-    let kind: 'sections' | 'theorems' | 'files' | 'labels' = this.settings.sidebarTab;
     let items: any[] = [];
     if (kind === 'theorems') {
       items = (this.articleStruct?.theorems || []).filter((t) => !q || t.displayKind.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.label.toLowerCase().includes(q));
@@ -1758,41 +1876,38 @@ class TeXEditorApp {
     } else {
       const allSecs = this.articleStruct?.sections.length ? this.articleStruct.sections : this.cachedHeadings.map((h) => ({ ...h, filePath: this.currentFilePath, isExternal: false, isAbstract: false }));
       let n1 = 0, n2 = 0, n3 = 0;
-      items = allSecs.map((h) => {
-        let idx = '';
-        if (!h.isPreamble && !h.isAbstract && !h.starred) {
-          if (h.level === 1) { n1++; n2 = 0; n3 = 0; idx = String(n1).padStart(2, '0'); }
-          else if (h.level === 2) { n1 ||= 1; n2++; n3 = 0; idx = `${n1}.${n2}`; }
-          else { n1 ||= 1; n2 ||= 1; n3++; idx = `${n1}.${n2}.${n3}`; }
-        }
-        return { h, idx };
-      });
-      const sections = items;
-      items = [];
       const objects = this.articleStruct?.theorems ?? [];
-      const linked = new Set<string>(), expanded = new Set<string>();
-      for (const obj of objects) {
+      const linked = new Set<string>(), expanded = this.expandedTheorems.size ? new Set<string>() : this.expandedTheorems;
+      for (let i = 0; i < objects.length; ++i) {
+        const obj = objects[i];
         if (obj.linkedProofLine) linked.add(obj.linkedProofFile + ':' + obj.linkedProofLine);
-        if (this.expandedTheorems.has(obj.id)) expanded.add(obj.id);
+        if (this.expandedTheorems.size && this.expandedTheorems.has(obj.id)) expanded.add(obj.id);
       }
       this.expandedTheorems = expanded;
       let pos = 0;
-      for (let i = -1; i < sections.length; ++i) {
-        const section = sections[i];
-        const matches = section && (!q || section.h.title.toLowerCase().includes(q));
-        if (matches) items.push(section);
+      for (let i = -1; i < allSecs.length; ++i) {
+        const h = i >= 0 ? allSecs[i] : null;
+        let idx = '';
+        if (h && !h.isPreamble && !h.isAbstract && !h.starred) {
+          if (h.level === 1) { n1++; n2 = 0; n3 = 0; idx = n1 < 10 ? '0' + n1 : String(n1); }
+          else if (h.level === 2) { n1 ||= 1; n2++; n3 = 0; idx = `${n1}.${n2}`; }
+          else { n1 ||= 1; n2 ||= 1; n3++; idx = `${n1}.${n2}.${n3}`; }
+        }
+        const matches = Boolean(h && (!q || h.title.toLowerCase().includes(q)));
+        if (matches) items.push({ h, idx });
         while (pos < objects.length && (objects[pos].sectionIndex ?? -1) <= i) {
           const obj = objects[pos++];
-          if (obj.env === 'proof' && linked.has(obj.filePath + ':' + obj.startLine)) continue;
+          if (obj.env === 'proof' && linked.size && linked.has(obj.filePath + ':' + obj.startLine)) continue;
           if (!matches && q && ![obj.displayKind, obj.title, obj.label].some(x => x.toLowerCase().includes(q))) continue;
           items.push({ target: obj });
-          if (!expanded.has(obj.id)) continue;
+          if (!expanded.size || !expanded.has(obj.id)) continue;
           if (obj.linkedProofLine) items.push({ target: { filePath: obj.linkedProofFile, startLine: obj.linkedProofLine }, caption: tr(l, 'outlineProof') });
           for (const site of obj.refSites ?? []) items.push({ target: { filePath: site.filePath, startLine: site.line }, caption: tr(l, 'outlineRef') + ' · L' + site.line });
         }
       }
       if (!items.length) {
         if (!q) return empty('emptySections');
+        if (unchanged([])) return;
         resetDom();
         const div = document.createElement('div'); div.className = 'sidebar-empty';
         div.innerHTML = `<span>${tr(l, 'emptySectionsFilter')}</span><button type="button" class="btn-link-muted" id="sb-clear-filter" style="padding:2px 0">${tr(l, 'clearFilter')}</button>`;
@@ -1801,13 +1916,15 @@ class TeXEditorApp {
       }
     }
 
-    if (items.length > 160) {
+    if (unchanged(items)) return;
+    if (items.length > 80) {
       const reuse = Boolean(prevVirt?.sliceHost && prevVirt.topSpacer && prevVirt.botSpacer && prevVirt.sliceHost.isConnected);
       let topSpacer: HTMLElement, sliceHost: HTMLElement, botSpacer: HTMLElement;
       if (reuse) {
         topSpacer = prevVirt!.topSpacer!;
         sliceHost = prevVirt!.sliceHost!;
         botSpacer = prevVirt!.botSpacer!;
+        this.sbScrollTop = this.sidebarListEl.scrollTop;
       } else {
         this.sbViewH = this.sidebarListEl.clientHeight || 600;
         this.sbScrollTop = this.sidebarListEl.scrollTop;
@@ -1824,6 +1941,7 @@ class TeXEditorApp {
       const viewport = { height: this.sbViewH || 600, top: this.sbScrollTop };
       this.sbVirtual = { kind, items, rowH: 29, lastStart: -1, lastEnd: -1, rafId: null, topSpacer, botSpacer, sliceHost };
       this.paintVirtualSidebarWindow(true, viewport);
+      if (!reuse && viewport.top) this.sidebarListEl.scrollTop = viewport.top;
       return;
     }
 
@@ -1934,6 +2052,7 @@ class TeXEditorApp {
   public renderBufferTabs(): void {
     if (!this.bufferTabsEl) return;
     const show = this.openBuffers.length >= 2 && !this.focusMode;
+    this.shellEl.classList.toggle('has-buffer-tabs', show);
     this.bufferTabsEl.classList.toggle('visible', show);
     if (!show) { if (this.bufferTabsEl.childElementCount) this.bufferTabsEl.innerHTML = ''; return; }
     const counts = new Map<string, number>();
@@ -2704,11 +2823,14 @@ class TeXEditorApp {
       this.previewRange = undefined;
       if (!this.previewAllowed()) return;
     }
+    // Block validation checks the complete TeX nesting. Wait for a typing pause
+    // on long papers, but keep explicit requests immediate.
+    const delay = !edit ? 0 : !edit.manual && this.editor.view.state.doc.lines > 1500 ? 220 : 16;
     this.previewTimer = window.setTimeout(() => {
       void this.runLivePreview(revision, edit).finally(() => {
         if (revision === this.previewRevision) this.previewTimer = 0;
       });
-    }, edit ? 16 : 0);
+    }, delay);
   }
 
   private async runLivePreview(revision: number, edit?: { from: number; to: number; manual?: boolean; navigation?: boolean }): Promise<void> {
@@ -2824,10 +2946,21 @@ class TeXEditorApp {
       this.requestAutoBuild(true);
     }, performance.now() < this.warmDocumentUntil ? 220 : 650);
   }
-  private scheduleWorkspaceSnapshot(): void {
+  private scheduleBoundsSnapshot(): void {
+    this.boundsDirty = true;
+    this.scheduleWorkspaceSnapshot();
+  }
+  private scheduleWorkspaceSnapshot(delay = 650): void {
     if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || this.verifyMode || !this.workspaceMemory) return;
-    if (this.workspaceSaveTimer) window.clearTimeout(this.workspaceSaveTimer);
-    this.workspaceSaveTimer = window.setTimeout(() => { this.workspaceSaveTimer = null; void this.captureWorkspaceStateNow(false); }, 650);
+    this.workspaceDue = performance.now() + delay;
+    if (this.workspaceSaveTimer !== null) return;
+    const save = () => {
+      const remaining = this.workspaceDue - performance.now();
+      if (remaining > 1) { this.workspaceSaveTimer = window.setTimeout(save, remaining); return; }
+      this.workspaceSaveTimer = null;
+      void this.captureWorkspaceStateNow(false);
+    };
+    this.workspaceSaveTimer = window.setTimeout(save, delay);
   }
   public async captureWorkspaceStateNow(flush = false): Promise<void> {
     if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || !bridge.isNative || this.verifyMode || !this.workspaceMemory) return;
@@ -2840,6 +2973,8 @@ class TeXEditorApp {
       lastTotalLines: this.editor.getLineCount(),
       pdfPaperColor: this.settings.pdfPaperColor,
     });
+    if (!flush && !this.boundsDirty) return;
+    this.boundsDirty = false;
     const [edB, pdfB] = await Promise.all([
       bridge.invoke<WindowBounds & { open?: boolean }>('window.getBounds', { target: 'editor' }).catch(() => null),
       bridge.invoke<WindowBounds & { open?: boolean }>('window.getBounds', { target: 'pdf' }).catch(() => null),
@@ -3038,6 +3173,11 @@ class TeXEditorApp {
     this.pdfBtn.setAttribute('aria-label', tip);
     if (isSingle) this.pdfBtn.setAttribute('aria-pressed', String(isOpen));
     else this.pdfBtn.removeAttribute('aria-pressed');
+  }
+
+  private setDiagnosticsPanel(visible: boolean): void {
+    this.diagDrawerEl.classList.toggle('visible', visible);
+    document.getElementById('editor-pane')?.classList.toggle('has-diagnostics-panel', visible);
   }
 
   private syncPanelHostParentage(): void {
@@ -3346,6 +3486,7 @@ class TeXEditorApp {
     if (IS_IPADOS) mode = 'single';
     const lSeq = ++this.layoutSwitchSeq;
     const prev = prevOverride ?? this.settings.windowLayoutMode;
+    if (prev !== mode) this.cancelSync();
     this.settings.windowLayoutMode = mode;
     if (!IS_IPADOS && mode === 'single' && persist) this.settings.singleWindowPdfVisible = true;
     if (persist) {
@@ -3406,6 +3547,7 @@ class TeXEditorApp {
     }
     this.layoutSwitchSeq++;
     const next = forceVisible !== undefined ? forceVisible : !(this.settings.singleWindowPdfVisible !== false);
+    if (!next) this.cancelSync();
     this.settings.singleWindowPdfVisible = next;
     this.saveSettings({ singleWindowPdfVisible: next });
     this.syncLayoutClasses();
@@ -4071,7 +4213,7 @@ class TeXEditorApp {
         const eng = formatEngineLabel(rawEng, l);
         return warnN ? tr(l, 'compileDoneWarn', { engine: eng, sec, w: warnN }) : tr(l, 'compileDone', { engine: eng, sec });
       });
-      if (this.settings.autoHideOutput) this.diagDrawerEl.classList.remove('visible');
+      if (this.settings.autoHideOutput) this.setDiagnosticsPanel(false);
       this.diagQuickFix?.hide();
       void this.refreshAuxGhostLabels(this.docGeneration);
     } else {
@@ -4110,6 +4252,18 @@ class TeXEditorApp {
     }
   }
 
+  private lastInverseId = 0;
+  private registerRemoteInverse(id: number): boolean {
+    // Whichever queue wins (visual notification or native navigation) retires the
+    // old pulse once. A late notification must never erase the new one.
+    if (id >= this.lastInverseId) return this.remoteSyncId === id;
+    this.lastInverseId = this.remoteSyncId = id;
+    ++this.forwardJump;
+    this.pendingForwardLine = null;
+    this.editor.highlightSyncLine(null);
+    return true;
+  }
+
   private inverseJump(line: number): void {
     ++this.forwardJump;
     this.editor.jumpToLine(line);
@@ -4119,15 +4273,15 @@ class TeXEditorApp {
   private forwardJump = 0;
   private syncVisuals?: BroadcastChannel;
   private pendingForwardLine: number | null = null;
-  private remoteSyncActive = false;
+  private remoteSyncId: number | null = null;
 
   private cancelSync(): void {
     ++this.forwardJump;
     this.editor.highlightSyncLine(null);
     this.embeddedPdf?.clearSyncBox();
     this.pendingForwardLine = null;
-    if (this.remoteSyncActive) this.syncVisuals?.postMessage('cancel');
-    this.remoteSyncActive = false;
+    if (this.remoteSyncId !== null) this.syncVisuals?.postMessage({ type: 'cancel', id: this.remoteSyncId });
+    this.remoteSyncId = null;
   }
 
   async triggerForwardSync(opts?: { line?: number; col?: number; silent?: boolean }): Promise<boolean> {
@@ -4149,7 +4303,7 @@ class TeXEditorApp {
       if (jump !== this.forwardJump || snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
     }
     if (res.ok && res.page && res.page > 0 && Number.isFinite(res.x) && Number.isFinite(res.y)) {
-      const fx = res.x!, fy = res.y!, fw = res.w ?? 180, fh = res.h ?? 14;
+      const fx = res.x!, fy = res.y!, fw = res.w ?? 0, fh = res.h ?? 14;
       if (IS_IPADOS && this.padChoice === 'source') {
         const reply = await bridge.invoke<{delivered:number}>('display.forward', {path:snapPdf, page:res.page,
           x:fx, y:fy, w:fw, h:fh}).catch(() => null);
@@ -4168,9 +4322,11 @@ class TeXEditorApp {
         if (jump !== this.forwardJump || snapGen !== this.docGeneration || !this.isSingleWindowSplitVisible()) return false;
         if (!await emb.highlightSyncBox(res.page, fx, fy, fw, fh)) return false;
       } else {
-        this.remoteSyncActive = true;
-        if (this.syncVisuals) this.pendingForwardLine = line;
-        await bridge.invoke('window.pdfForwardSync', { page: res.page, x: fx, y: fy, w: fw, h: fh });
+        if (this.syncVisuals) {
+          this.remoteSyncId = jump;
+          this.pendingForwardLine = line;
+        }
+        await bridge.invoke('window.pdfForwardSync', { page: res.page, x: fx, y: fy, w: fw, h: fh, syncId: jump });
         if (this.syncVisuals) return jump === this.forwardJump;
       }
       if (!this.focusMode && jump === this.forwardJump && snapGen === this.docGeneration) this.editor.highlightSyncLine(line, 'forward');
@@ -4397,7 +4553,7 @@ class TeXEditorApp {
       triggerForwardSync: () => void this.triggerForwardSync(),
       togglePointToCite: () => void this.togglePointToCiteFromEditor(),
       openPreflightCheck: () => void this.openPreflightCheck(),
-      showDiagnosticsLog: () => { this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); },
+      showDiagnosticsLog: () => { this.setDiagnosticsPanel(true); this.renderDiagBody(); },
       openEnvDiagnostics: () => void this.openEnvDiagnostics(),
       handlePdfButtonClick: () => void this.handlePdfButtonClick(),
       navigateReviewHunk: (delta) => void this.navigateReviewHunk(delta),
@@ -4451,7 +4607,7 @@ class TeXEditorApp {
       onToggleCustomSyncDir: () => void this.toggleCustomSyncDir(),
       onRemoteCompile: () => void this.compileViaRemoteSsh(),
       onCleanRebuild: () => void this.cleanCacheAndRebuild(),
-      onShowLog: () => { this.diagDrawerEl.classList.add('visible'); this.renderDiagBody(); },
+      onShowLog: () => { this.setDiagnosticsPanel(true); this.renderDiagBody(); },
       onEnvDiag: () => void this.openEnvDiagnostics(),
     }, this.getMenuUiPrimitives());
   }
@@ -4946,6 +5102,9 @@ class TeXEditorApp {
 
   // ---- Lazy Advanced Features ----
   private disposeAppObservers(): void {
+    this.cancelScheduledArticleAnalysis();
+    if (this.workspaceSaveTimer !== null) window.clearTimeout(this.workspaceSaveTimer);
+    this.workspaceSaveTimer = null;
     this.dismissPreview(true);
     this.previewOff?.();
     window.clearTimeout(this.statusTimer);
@@ -4954,9 +5113,14 @@ class TeXEditorApp {
     this.previewLens = undefined;
     this.focusNameObserver?.disconnect();
     this.focusNameObserver = null;
+    this.sidebarResize?.disconnect();
   }
 
   private cancelScheduledArticleAnalysis(): void {
+    if (this.structIdle !== null) {
+      window.cancelIdleCallback(this.structIdle);
+      this.structIdle = null;
+    }
     if (this.structTimer !== null) {
       window.clearTimeout(this.structTimer);
       this.structTimer = null;
@@ -4966,8 +5130,16 @@ class TeXEditorApp {
   private scheduleArticleAnalysis(): void {
     this.cancelScheduledArticleAnalysis();
     const lines = this.editor ? this.editor.getLineCount() : 0;
-    const delay = lines > 20000 ? 1200 : lines > 5000 ? 600 : 260;
-    this.structTimer = window.setTimeout(() => { this.structTimer = null; void this.refreshArticleAndSymbols(); }, delay);
+    const delay = lines > 10000 ? 1200 : lines > 2500 ? 700 : 420;
+    this.structTimer = window.setTimeout(() => {
+      this.structTimer = null;
+      if (lines > 1500 && typeof window.requestIdleCallback === 'function') {
+        this.structIdle = window.requestIdleCallback(() => {
+          this.structIdle = null;
+          void this.refreshArticleAndSymbols();
+        }, { timeout: 500 });
+      } else void this.refreshArticleAndSymbols();
+    }, delay);
   }
 
   public clearExternalCaches(): void {
@@ -5125,7 +5297,7 @@ class TeXEditorApp {
         this.completionSymbolsDirty = true;
       } else {
         this.completionSymbolsDirty = false;
-        this.editor.refreshCompletionSymbols(bibTexts);
+        this.editor.refreshCompletionSymbols(bibTexts, undefined, text);
       }
       const mRes = setDynamicKatexMacros(macros);
       if (mRes.changed) this.editor.bumpMathMacros(mRes.version);

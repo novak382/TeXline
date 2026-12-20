@@ -3965,7 +3965,10 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
       const line = pulse(), box = overlay();
       if (!line || !box || !line.classList.contains('cm-synctex-' + dir) || box.dataset.syncDir !== dir) return false;
       const src = getComputedStyle(line, '::before'), pdf = getComputedStyle(box);
-      return square(src, 4) && square(pdf, 12) && src.backgroundColor === pdf.backgroundColor
+      const scale = new DOMMatrixReadOnly(src.transform === 'none' ? undefined : src.transform).a;
+      return square(src, 16) && Math.abs(scale - (src.animationName === 'none' ? 1 : 0.25)) < 0.01
+        && pdf.width === '12px' && pdf.height === '2px' && pdf.pointerEvents === 'none'
+        && pdf.borderRadius === '0px' && pdf.display !== 'none' && src.backgroundColor === pdf.backgroundColor
         && getComputedStyle(line, '::after').content === 'none' && getComputedStyle(box, '::after').content === 'none';
     };
     const numeral = active(), rule = getComputedStyle(numeral, '::before');
@@ -3983,10 +3986,36 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     ux.numbersOff = !active();
     app.editor.setLineNumbersVisible(true);
     await sleep(80);
+    const optics = () => Array.from(shell.querySelectorAll<HTMLElement>('.sync-optics'));
+    const clean = () => !pulse() && !overlay() && !optics().length && !shell.querySelector('.has-synctex-pulse');
+    const opticalPath = (dir: 'forward' | 'inverse') => {
+      const parts = optics(), forward = dir === 'forward';
+      const source = shell.querySelector<HTMLElement>('.optical-source .optical-track');
+      const entry = shell.querySelector<HTMLElement>('.optical-pdf .optical-track');
+      const sweep = shell.querySelector<HTMLElement>('.optical-pdf .optical-sweep');
+      const prism = shell.querySelector<HTMLElement>('#split-resizer .optical-prism');
+      const animations = parts.flatMap(el => el.getAnimations({ subtree: true }));
+      return parts.length === 3 && parts.every(el => el.dataset.syncDir === dir && getComputedStyle(el).pointerEvents === 'none')
+        && !!source && !!entry && source.offsetWidth > 0 && entry.offsetWidth > 0
+        && (source.style.transform === 'scaleX(-1)') === !forward && (entry.style.transform === 'scaleX(-1)') === !forward
+        && (forward ? !!sweep && sweep.offsetWidth >= 12 : !sweep)
+        && !!prism && prism.offsetWidth === 2 && prism.offsetHeight === 48
+        && animations.length >= 5 && animations.every(animation =>
+          (animation.effect as KeyframeEffect).getKeyframes().every(frame =>
+            Object.keys(frame).every(prop => ['offset', 'computedOffset', 'easing', 'composite', 'transform', 'opacity'].includes(prop))));
+    };
     const didSync = await app.triggerForwardSync({ line: syncLine, col: 1 });
-    await sleep(320);
-    ux.sync = didSync && registered('forward') && pulse()?.textContent === String(syncLine);
+    ux.opticalForward = opticalPath('forward');
+    // Pin the sweep at a known frame for capture even on slower hidden desktops.
+    const shot = [...optics().flatMap(el => el.getAnimations({ subtree: true })),
+      ...(overlay()?.getAnimations() ?? []), ...(pulse()?.getAnimations({ subtree: true }) ?? [])];
+    for (const anim of shot) { anim.pause(); anim.currentTime = 460; }
+    await sleep(48);
+    const sweep = shell.querySelector<HTMLElement>('.optical-sweep');
+    ux.sync = didSync && registered('forward') && pulse()?.textContent === String(syncLine)
+      && !!sweep && Number(getComputedStyle(sweep).opacity) > 0 && Number(getComputedStyle(overlay()!).opacity) === 1;
     await capture('geo_sync.png', 0);
+    for (const anim of shot) anim.play();
     const mark = overlay();
     if (mark) {
       const page = Number(mark.parentElement!.dataset.page);
@@ -3994,17 +4023,29 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
       const rect = mark.getBoundingClientRect(), paper = mark.parentElement!.getBoundingClientRect();
       const x = (rect.right - paper.left + 6) / scale, y = (rect.bottom - paper.top) / scale;
       shell.classList.add('focus-mode');
-      ux.focus = !!pulse() && getComputedStyle(pulse()!, '::before').display === 'none' && getComputedStyle(mark).display === 'none';
+      ux.focus = !!pulse() && getComputedStyle(pulse()!, '::before').display === 'none' && getComputedStyle(mark).display === 'none'
+        && optics().every(el => getComputedStyle(el).display === 'none');
+      (app as any).cancelSync();
+      ux.opticalCancel = clean();
+      await pdfViewer.highlightSyncBox(page, x, y, 0, 0, false, 'forward');
+      ux.opticalFocus = clean();
       shell.classList.remove('focus-mode');
       shell.classList.add('reduce-motion');
+      await app.triggerForwardSync({ line: syncLine, col: 1 });
       ux.reduced = registered('forward') && getComputedStyle(pulse()!, '::before').animationName === 'none'
-        && getComputedStyle(mark).animationName === 'none';
+        && getComputedStyle(overlay()!).animationName === 'none' && optics().length === 0;
       shell.classList.toggle('reduce-motion', app.settings.reduceMotion);
+      const previous = overlay();
       await (embPane as any).handleInverseSync(page, x, y);
       await sleep(100);
-      ux.inverse = !mark.isConnected && registered('inverse');
-      await sleep(540);
-      ux.cleanup = !pulse() && !overlay() && square(getComputedStyle(active(), '::before'), 16);
+      ux.inverse = !!previous && !previous.isConnected && registered('inverse');
+      ux.opticalInverse = opticalPath('inverse');
+      await sleep(650);
+      ux.cleanup = clean() && square(getComputedStyle(active(), '::before'), 16);
+      await app.triggerForwardSync({ line: syncLine, col: 1 });
+      const restarted = opticalPath('forward');
+      await sleep(1280);
+      ux.opticalTimeout = restarted && clean();
     } else ux.inverse = false;
     const oldSize = app.settings.editorFontSize;
     await app.openSettings('writing');
@@ -4022,19 +4063,82 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     const oldMode = app.settings.sidebarTab, oldOutline = app.settings.showOutline;
     const { analyzeArticleStructure } = await import('./features/article/articleManager');
     const book = Array.from({ length: 1000 }, (_, i) => [
-      '\\section{Bound ' + i + '}', '\\begin{lemma}\\label{lem:' + i + '}', 'x', '\\end{lemma}',
+      '\\section{Bound ' + i + (i ? '' : ' · 谱半径估计与长标题下的上下行距 Spectral radius and eigenvalues') + '}',
+      '\\begin{lemma}\\label{lem:' + i + '}', 'x', '\\end{lemma}',
       '\\begin{proof}', 'y', '\\end{proof}', '\\ref{lem:' + i + '}', ...Array(42).fill('text'),
     ].join('\n')).join('\n');
-    app.articleStruct = await analyzeArticleStructure(app.currentFilePath, book);
+    const list = document.getElementById('sidebar-list')!;
+    const noSquash = (virtual: boolean) => {
+      const rows = Array.from(list.querySelectorAll<HTMLElement>('.sidebar-item'));
+      const bounds = list.getBoundingClientRect();
+      let prev = -Infinity, visible = 0;
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
+        ++visible;
+        if (rect.height < 26 || (virtual && rect.height !== 29) || rect.top < prev - 0.1 || row.scrollHeight > row.clientHeight) return false;
+        prev = rect.bottom;
+        const label = row.querySelector<HTMLElement>('.ol-title');
+        if (!label || label.scrollHeight > label.clientHeight || getComputedStyle(label).textOverflow !== 'ellipsis') return false;
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const ink = range.getBoundingClientRect(), clip = label.getBoundingClientRect();
+        if (!ink.height || ink.top < clip.top - 0.5 || ink.bottom > clip.bottom + 0.5 || clip.top < rect.top || clip.bottom > rect.bottom) return false;
+        const arrow = row.querySelector('.ol-expand')?.getBoundingClientRect();
+        if (arrow && (arrow.right > clip.left || Math.abs(arrow.top + arrow.height / 2 - rect.top - rect.height / 2) > 0.5)) return false;
+      }
+      return visible > 1 && list.clientHeight > 0 && list.scrollHeight > list.clientHeight;
+    };
+    const noTeardown = async (refresh = false) => {
+      const first = list.querySelector('.sidebar-item');
+      let changed = false;
+      const observer = new MutationObserver(() => { changed = true; });
+      observer.observe(list, { childList: true, subtree: true });
+      app.renderSidebar();
+      if (refresh) await app.refreshArticleAndSymbols();
+      changed ||= observer.takeRecords().length > 0;
+      observer.disconnect();
+      return !changed && !!first && first === list.querySelector('.sidebar-item');
+    };
+    const sample = book.split('\\section').slice(1, 31).map(s => '\\section' + s).join('');
     app.settings.showOutline = true;
     app.settings.sidebarTab = 'sections';
     (app as any).sidebarAutoHiddenBySingle = false;
     (app as any).updateSidebarVisibility();
     app.renderSidebar();
+    await app.refreshArticleAndSymbols();
+    app.renderSidebar();
+    const keptReal = await noTeardown(true);
+    app.articleStruct = await analyzeArticleStructure(app.currentFilePath, sample);
+    app.renderSidebar();
+    await sleep(220);
+    const small = app.getSidebarDomStats();
+    ux.sidebarNonVirtNoSquash = !small.virtualized && small.totalItems === 60 && small.renderedButtons === 60 && noSquash(false);
+    const firstTitle = list.querySelector<HTMLElement>('.ol-title');
+    ux.sidebarEllipsis = !!firstTitle && firstTitle.scrollWidth > firstTitle.clientWidth;
+    // Same headings, destinations and ref counts, different source excerpts.
+    app.articleStruct = await analyzeArticleStructure(app.currentFilePath, sample.replaceAll('\nx\n', '\nx + 1\n'));
+    const keptSmall = await noTeardown();
+    app.articleStruct = await analyzeArticleStructure(app.currentFilePath, book);
+    app.renderSidebar();
     const stats = app.getSidebarDomStats();
+    ux.sidebarVirtualNoSquash = noSquash(true);
+    const waitScroll = async (top: number) => {
+      list.scrollTop = top;
+      list.dispatchEvent(new Event('scroll'));
+      await new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+      await sleep(32);
+    };
+    await waitScroll(29000);
+    const middle = list.querySelector<HTMLElement>('[data-sb-idx="1000"]');
+    const keptMiddle = await noTeardown();
+    ux.sidebarScrolled = !!middle && Math.abs(list.scrollTop - 29000) < 1 && noSquash(true);
+    ux.sidebarNoopSkip = keptReal && keptSmall && keptMiddle;
+    await waitScroll(0);
     ux.virtual = stats.virtualized && stats.totalItems === 2000 && stats.renderedButtons < 160;
-    document.querySelector<HTMLElement>('.ol-expand')?.click();
-    ux.expand = app.getSidebarDomStats().totalItems === 2002;
+    const firstExpand = list.querySelector<HTMLElement>('[data-sb-idx="1"] .ol-expand');
+    firstExpand?.click();
+    ux.expand = !!firstExpand && app.getSidebarDomStats().totalItems === 2002 && noSquash(true);
     await capture('geo_outline_map.png', 160);
     const timings: number[] = [];
     for (let run = 0; run < 15; ++run) {

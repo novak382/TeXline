@@ -52,7 +52,9 @@ export interface EditorCallbacks {
   onCursorStats: (stats: CursorStats) => void;
   onOutlineChange: (headings: OutlineHeading[], labels: LabelAnchor[], activeHeading: OutlineHeading | null) => void;
   onActiveHeadingChange?: (activeHeading: OutlineHeading | null) => void;
-  onCursorActivity?: (moved?: boolean) => void;
+  onCursorActivity?: (moved: boolean) => void;
+  onEditorScroll?: () => void;
+  onSyncBeam?: (view: EditorView, line: number, dir: SyncDirection) => (() => void) | undefined;
   onUserKeystroke: () => void;
   onContextMenu: (x: number, y: number) => void;
   onOpenFind: () => void;
@@ -119,7 +121,10 @@ const pulseLineField = StateField.define<RangeSet<GutterMarker>>({
     }
     return markers;
   },
-  provide: (f) => lineNumberMarkers.from(f),
+  provide: (f) => [
+    lineNumberMarkers.from(f),
+    EditorView.editorAttributes.from(f, markers => ({ class: markers.size ? 'has-synctex-pulse' : '' })),
+  ],
 });
 
 const citeFlashField = StateField.define<DecorationSet>({
@@ -352,10 +357,15 @@ export function buildSpotlightDecorations(
 export function buildSpotlightExtension() {
   return ViewPlugin.fromClass(class {
     decorations: DecorationSet;
-    constructor(view: EditorView) { this.decorations = this.compute(view); }
-    update(u: ViewUpdate) { if (u.docChanged || u.selectionSet || u.viewportChanged) this.decorations = this.compute(u.view); }
-    compute(view: EditorView): DecorationSet {
-      return buildSpotlightDecorations(view.state.doc, view.visibleRanges, computeActiveSemanticBlock(view.state));
+    private active: LineBlockRange;
+    constructor(view: EditorView) {
+      this.active = computeActiveSemanticBlock(view.state);
+      this.decorations = buildSpotlightDecorations(view.state.doc, view.visibleRanges, this.active);
+    }
+    update(u: ViewUpdate) {
+      if (u.docChanged || u.selectionSet) this.active = computeActiveSemanticBlock(u.state);
+      if (u.docChanged || u.selectionSet || u.viewportChanged)
+        this.decorations = buildSpotlightDecorations(u.state.doc, u.view.visibleRanges, this.active);
     }
   }, { decorations: (v) => v.decorations });
 }
@@ -563,7 +573,8 @@ const selectionContrastPlugin = ViewPlugin.fromClass(class {
         const from = Math.max(r.from, vr.from), to = Math.min(r.to, vr.to);
         if (to <= from) continue;
         items.push({ from, to, deco: mark });
-        for (let ln = doc.lineAt(from).number; ln <= doc.lineAt(Math.max(from, to - 1)).number; ln++) {
+        const last = doc.lineAt(to - 1).number;
+        for (let ln = doc.lineAt(from).number; ln <= last; ln++) {
           if (!seen.has(ln)) { seen.add(ln); const lf = doc.line(ln).from; items.push({ from: lf, to: lf, deco: lineMark }); }
         }
       }
@@ -602,6 +613,7 @@ export class LatexEditorController {
   private savedDoc: Text | null;
   private currentVersion = 0;
   private pulseTimer: number | null = null;
+  private removeSyncBeam?: () => void;
   private citeFlashTimer: number | null = null;
   private outlineTimer: number | null = null;
   private outlineIdleId: number | null = null;
@@ -726,7 +738,7 @@ export class LatexEditorController {
         return false;
       },
       contextmenu: (ev) => { ev.preventDefault(); this.callbacks.onContextMenu(ev.clientX, ev.clientY); return true; },
-      scroll: () => { this.callbacks.onCursorActivity?.(); return false; },
+      scroll: () => { this.callbacks.onEditorScroll?.(); return false; },
     });
 
     const updateListener = EditorView.updateListener.of((u) => {
@@ -736,13 +748,13 @@ export class LatexEditorController {
         let from = u.state.doc.length, to = 0;
         u.changes.iterChangedRanges((_a, _b, start, end) => { from = Math.min(from, start); to = Math.max(to, end); });
         this.callbacks.onDocChange(this.isDirty(), { from, to });
-        this.scheduleOutlineUpdate();
+        this.scheduleOutlineUpdate(u);
       }
       if (this.completion) {
         try { for (const tr of u.transactions) this.completion.handleDocUpdate(tr); }
         catch { this.completion.resetForDocumentSwitch(); }
       }
-      if (u.docChanged || u.selectionSet || u.geometryChanged) {
+      if (u.docChanged || u.selectionSet) {
         this.emitCursorStats();
         this.emitActiveHeading(false);
         this.callbacks.onCursorActivity?.(u.selectionSet && !u.docChanged);
@@ -759,7 +771,7 @@ export class LatexEditorController {
       this.lineNumComp.of(this.createLineNumbersExtension()), foldGutter({ openText: '▾', closedText: '▸' }),
       highlightActiveLineGutter(), highlightActiveLine(), history(), drawSelection(), dropCursor(),
       this.indentComp.of(indentUnit.of('  ')), this.autoIndentComp.of(indentOnInput()),
-      bracketMatching(), this.wrapComp.of(EditorView.lineWrapping),
+      bracketMatching(), this.wrapComp.of(this.wrapExtension()),
       search({ createPanel: () => ({ dom: document.createElement('div'), top: true }) }),
       ...texlineSyntaxExtension, livingManuscriptExtension, liveMathExtension, ghostLabelsExtension(),
       createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, citeFlashField, scopeField,
@@ -807,7 +819,7 @@ export class LatexEditorController {
     this.view.dispatch({
       effects: [
         this.lineNumComp.reconfigure(this.lineNumbersVisible ? this.createLineNumbersExtension() : []),
-        this.wrapComp.reconfigure(this.wordWrapEnabled ? EditorView.lineWrapping : []),
+        this.wrapComp.reconfigure(this.wrapExtension()),
         this.autoIndentComp.reconfigure(this.autoIndentEnabled ? indentOnInput() : []),
         this.indentComp.reconfigure(indentUnit.of(this.indentStr)),
         this.spotlightComp.reconfigure(this.spotlightEnabled ? buildSpotlightExtension() : []),
@@ -837,7 +849,14 @@ export class LatexEditorController {
     this.view.dispatch({ effects: setDocLabelsEffect.of(next) });
   }
 
+  private cancelOutlineUpdate(): void {
+    if (this.outlineTimer !== null) window.clearTimeout(this.outlineTimer);
+    if (this.outlineIdleId !== null) window.cancelIdleCallback(this.outlineIdleId);
+    this.outlineTimer = this.outlineIdleId = null;
+  }
+
   private refreshOutlineNow(): void {
+    this.cancelOutlineUpdate();
     const parsed = extractOutlineAndLabelsFromDoc(this.view.state.doc);
     this.cachedHeadings = parsed.headings;
     this.cachedLabels = parsed.labels;
@@ -857,9 +876,9 @@ export class LatexEditorController {
   acceptSuggestion(id: string) { return acceptSingleSuggestion(this.view, id); }
   acceptAllSuggestions() { return acceptAllSuggestionsAtomic(this.view); }
   rejectAllSuggestions(ids?: string[]) { return rejectSuggestionsAtomic(this.view, ids); }
-  refreshCompletionSymbols(bibTexts: string[] = [], projectFiles?: readonly string[]): void {
+  refreshCompletionSymbols(bibTexts: string[] = [], projectFiles?: readonly string[], text = this.getText()): void {
     if (projectFiles) this.completion.setProjectFiles(projectFiles);
-    this.completion.scanDocumentSymbols(this.getText(), bibTexts);
+    this.completion.scanDocumentSymbols(text, bibTexts);
   }
   setCompletionProjectFiles(projectFiles: readonly string[]): void {
     this.completion.setProjectFiles(projectFiles);
@@ -886,8 +905,6 @@ export class LatexEditorController {
     this.clearPulseTimer();
     this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
-    if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
-    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
     this.currentVersion = snap.currentVersion; this.savedDoc = snap.savedDoc;
     this.currentScopeRange = snap.scopeRange ? { ...snap.scopeRange } : null;
     this.view.setState(snap.state);
@@ -900,8 +917,6 @@ export class LatexEditorController {
     this.clearPulseTimer();
     this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
-    if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
-    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') { (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null; }
     this.currentScopeRange = null; this.currentVersion = 0;
     this.view.setState(EditorState.create({ doc: text, extensions: this.baseExtensions }));
     this.savedDoc = recovered ? null : this.view.state.doc;
@@ -928,7 +943,10 @@ export class LatexEditorController {
   isDirty(): boolean { return !this.savedDoc || !this.view.state.doc.eq(this.savedDoc); }
 
   setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? this.createLineNumbersExtension() : []) }); }
-  setWordWrap(v: boolean): void { this.wordWrapEnabled = v; this.view.dispatch({ effects: this.wrapComp.reconfigure(v ? EditorView.lineWrapping : []) }); }
+  private wrapExtension() {
+    return this.wordWrapEnabled ? [EditorView.lineWrapping, EditorView.editorAttributes.of({ class: 'is-wrapped' })] : [];
+  }
+  setWordWrap(v: boolean): void { this.wordWrapEnabled = v; this.view.dispatch({ effects: this.wrapComp.reconfigure(this.wrapExtension()) }); }
   setAutoIndent(v: boolean): void { this.autoIndentEnabled = v; this.view.dispatch({ effects: this.autoIndentComp.reconfigure(v ? indentOnInput() : []) }); }
   setIndentWidth(w: number): void { this.indentStr = ' '.repeat(Math.max(1, Math.min(8, w))); this.view.dispatch({ effects: this.indentComp.reconfigure(indentUnit.of(this.indentStr)) }); }
   setSpotlightEnabled(v: boolean): void { this.spotlightEnabled = v; this.view.dispatch({ effects: this.spotlightComp.reconfigure(v ? buildSpotlightExtension() : []) }); }
@@ -1079,6 +1097,8 @@ export class LatexEditorController {
   private clearPulseTimer(): void {
     if (this.pulseTimer !== null) window.clearTimeout(this.pulseTimer);
     this.pulseTimer = null;
+    this.removeSyncBeam?.();
+    this.removeSyncBeam = undefined;
   }
 
   highlightSyncLine(line: number | null, dir: SyncDirection = 'forward'): void {
@@ -1088,7 +1108,8 @@ export class LatexEditorController {
     }
     if (line === null || !Number.isInteger(line) || line < 1 || line > this.getLineCount()) return;
     this.view.dispatch({ effects: setPulseLineEffect.of({ line, dir }) });
-    this.pulseTimer = window.setTimeout(() => this.highlightSyncLine(null), dir === 'forward' ? 1200 : 580);
+    this.removeSyncBeam = this.callbacks.onSyncBeam?.(this.view, line, dir);
+    this.pulseTimer = window.setTimeout(() => this.highlightSyncLine(null), dir === 'forward' ? 1200 : 680);
   }
 
   openFind(): void { this.callbacks.onOpenFind(); }
@@ -1112,13 +1133,21 @@ export class LatexEditorController {
     });
   }
 
-  private scheduleOutlineUpdate(): void {
-    if (this.outlineTimer) window.clearTimeout(this.outlineTimer);
-    if (this.outlineIdleId !== null && typeof (window as any).cancelIdleCallback === 'function') {
-      (window as any).cancelIdleCallback(this.outlineIdleId); this.outlineIdleId = null;
+  private scheduleOutlineUpdate(update: ViewUpdate): void {
+    // Line-local grammar: ordinary single-line prose edits cannot move or rename an anchor.
+    if (!this.outlineTimer && this.outlineIdleId === null) {
+      const structural = /\\(?:part|chapter|section|subsection|subsubsection|label|documentclass|begin\{document\})/;
+      let needed = false;
+      update.changes.iterChangedRanges((a, b, c, d) => {
+        if (needed) return;
+        const before = update.startState.doc.lineAt(a), after = update.state.doc.lineAt(c);
+        needed = b > before.to || d > after.to || structural.test(before.text) || structural.test(after.text);
+      });
+      if (!needed) return;
     }
+    this.cancelOutlineUpdate();
     const lines = this.view.state.doc.lines;
-    const delay = lines > 20000 ? 800 : lines > 5000 ? 420 : 180;
+    const delay = lines > 10000 ? 900 : lines > 2500 ? 540 : 300;
     const run = () => {
       const parsed = extractOutlineAndLabelsFromDoc(this.view.state.doc);
       this.cachedHeadings = parsed.headings;
@@ -1130,8 +1159,8 @@ export class LatexEditorController {
     };
     this.outlineTimer = window.setTimeout(() => {
       this.outlineTimer = null;
-      if (lines > 5000 && typeof (window as any).requestIdleCallback === 'function') {
-        this.outlineIdleId = (window as any).requestIdleCallback(() => { this.outlineIdleId = null; run(); }, { timeout: 600 });
+      if (lines > 1500 && typeof window.requestIdleCallback === 'function') {
+        this.outlineIdleId = window.requestIdleCallback(() => { this.outlineIdleId = null; run(); }, { timeout: 500 });
       } else {
         run();
       }

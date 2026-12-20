@@ -220,13 +220,17 @@ export function buildMacroSnippet(sig: ExtractedMacroSignature): { label: string
 export function extractLatexMacros(texSource: string, target: Record<string, string> = {}): Record<string, string> {
   if (!HAS_MACRO_DECL_RE.test(texSource)) return target;
   const src = stripCommentsAndVerbatim(texSource);
+  // Jump between declarations instead of allocating a control sequence for every math command.
+  const declaration = /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator|def)(?![a-zA-Z])/g;
   let count = Object.keys(target).length;
   for (let i = 0; i < src.length && count < MAX_MACROS;) {
-    if (src[i] !== '\\') { i++; continue; }
-    const cs = readCtrl(src, i);
-    if (!cs) { i += 2; continue; }
-    let pos = cs.end;
-    if (cs.name === '\\newcommand' || cs.name === '\\renewcommand' || cs.name === '\\providecommand') {
+    declaration.lastIndex = i;
+    const match = declaration.exec(src);
+    if (!match) break;
+    if (isEscaped(src, match.index)) { i = declaration.lastIndex; continue; }
+    const name = match[0];
+    let pos = declaration.lastIndex;
+    if (name === '\\newcommand' || name === '\\renewcommand' || name === '\\providecommand') {
       if (src[pos] === '*') pos++;
       const mt = readMacroTarget(src, skipWs(src, pos));
       if (!mt) { i = pos + 1; continue; }
@@ -242,7 +246,7 @@ export function extractLatexMacros(texSource: string, target: Record<string, str
       if (!hasDefault && isSafeMacro(mt.name, body.content)) { if (!(mt.name in target)) count++; target[mt.name] = body.content.trim(); }
       i = body.end; continue;
     }
-    if (cs.name === '\\DeclareMathOperator') {
+    if (name === '\\DeclareMathOperator') {
       const starred = src[pos] === '*'; if (starred) pos++;
       const mt = readMacroTarget(src, skipWs(src, pos));
       if (!mt) { i = pos + 1; continue; }
@@ -252,7 +256,7 @@ export function extractLatexMacros(texSource: string, target: Record<string, str
       if (op && isSafeMacro(mt.name, exp)) { if (!(mt.name in target)) count++; target[mt.name] = exp; }
       i = body.end; continue;
     }
-    if (cs.name === '\\def') {
+    if (name === '\\def') {
       const m = readCtrl(src, skipWs(src, pos));
       if (!m) { i = pos + 1; continue; }
       const after = skipWs(src, m.end);

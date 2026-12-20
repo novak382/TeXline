@@ -1,5 +1,25 @@
 # 最近版本与验证基线
 
+## Windows 2.2.0 · 2026-12-21 跨窗精密光学光束、大纲修复与长文去卡顿版（已构建待关窗替换，分支 `v2.3-ux-craft`）
+
+在下方 `137_` 守恒蓝线版基础上，彻底修复长文大纲行压缩裁切与多项真实卡顿热路径，并落地「跨窗精密光学 SyncTeX 光束 + 中缝棱镜折射」动效（未改 C++ 原生引擎、RPC 协议或 TeX 字体渲染）：
+
+- **大纲行压扁裁切根治与虚拟滚动增强（[theme.css](../src/styles/theme.css)、[main.ts](../src/main.ts)）：**
+  - 修复 `.sidebar-list`（纵向 Flex 滚动容器）下非虚拟化 `.sidebar-item` 因 `overflow: hidden` 且缺少 `flex: 0 0 auto` 导致 25–160 项真实论文行高被压扁截断的缺陷，并同步排查全仓 Flex 滚动列表行均显式锁定 `flex-shrink: 0`；
+  - 统一四类侧栏行高（`29 px` 垂直居中、单行省略号不截字形），虚拟滚动阈值由 `160` 降至 `80`，滚动时保留重叠 DOM 节点，复用虚拟容器时同步读取实时 `scrollTop`。
+- **长文打字与滚动卡顿系统性消除（[main.ts](../src/main.ts)、[latexEditor.ts](../src/editor/latexEditor.ts)、[manuscriptDecorations.ts](../src/editor/manuscriptDecorations.ts)、[reviewExtension.ts](../src/editor/reviewExtension.ts)、[ghostLabels.ts](../src/editor/ghostLabels.ts)、[completionEngine.ts](../src/features/completion/completionEngine.ts)、[theme.css](../src/styles/theme.css)）：**
+  - 移除编辑器热路径 `:has(...)` 子树重算与 `.cm-line` 逐行颜色过渡，改由轻量状态类控制；
+  - 拆分滚动事件与光标活动回调，避免每次滚动触发布局测量与无谓 `window.getBounds` 原生 IPC 往返；工作区快照合并节流；
+  - 为 `renderSidebar()` 引入零分配单遍结构比对（未变化零 DOM 重建，2,000 项侧栏重绘中位数实测 `1.10 ms`），同步修复长稿折叠边界全扫描、审阅槽滚动重建、幽灵标签扫描、实时预览输入后 16 ms 全文扫描与 5,000 标签补全排序（`2.15 ms`，90/90 结果与前版等价）。
+- **跨窗精密光学 SyncTeX 光束与中缝棱镜折射（[syncOptics.ts](../src/ui/syncOptics.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[themes.json](../src/ui/themes.json)、[theme.css](../src/styles/theme.css)）：**
+  - 六套配色同步新增 `--optical-core` / `--optical-beam` / `--optical-glow` 单一事实来源色值（全仓 0 裸 `#hex`）；
+  - 显式正向 SyncTeX 时，源码行基线射出白蓝内核彗星光束，单窗分栏经中缝 `#split-resizer` 的 `2 × 48 px` 棱镜折射纵移对准目标高度（双窗模式经既有同步通道接续），再由 PDF 左侧切入沿公式基线扫亮并收束为 `12 px` 锚线；反向 SyncTeX 镜像倒放；
+  - 纯 GPU `transform` / `opacity` 合成，单光束守恒，取消、改稿、切换文档、专注模式及减弱动效下立即清理或静默退让，静止写作零开销且完整保留 `137_` 活徽标。
+- **门禁、隐藏桌面实拍与构建状态：**
+  - `sync_themes.py --check`（6 套配色）、`check_rpc_schema.py --check`（113 RPC / 39 事件）、`npm run build`、`python build_native.py`、`lint_redlines_v21`（20/20，0 警告，1776 键双语 1:1 零中文句号，17 处 `backdrop-filter`）、`test_arch_consolidation`（8/8）、`test_aesthetics_v21`（16/16）、`test_editor_craft_v21`（26/26）、`test_p0_regressions_v23`（10/10）、`test_local_agent_v23`（6/6）与 `test_v23_ux_craft`（16/16，5 万行热扫描中位数 `2.52 ms`）全部通过；
+  - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（`26.9 s`；`uxCraft` **24/24** 含 60 项非虚拟化不压扁、2,000 项滚动与展开不裁切、正反向光束与自动清理、`renderMedianMs = 1.10 ms`），并目检光束扫亮帧、展开态大纲与三套核心主题截图；未替代物理键鼠、真实中文输入法、前台 DWM 与双屏实测；
+  - 成品已就绪于工作树 `release/`（`TeXline-v2.exe` `2,363,392` 字节，SHA-256 `9B241E7B1FC8BAA01E509E93EAFDF39639318530C194E033C22767EE2C918CD6`；`release/dist/` `282` 个文件，清单 SHA-256 `021F6BA22232D5567F6C31C37F91D102EF2958E88A51A3159FF9911B85517DC3`；主项目 + 工作树总计 `2.124 GB` `< 5 GB`）。因用户当前开有编辑器窗口（`path1217-Wang-appendix.tex`），未强关亦未另建暂存目录，待用户关闭该窗口后直接原子替换至 `D:\TeXworks-Research\`。
+
 ## Windows 2.2.0 · 2026-12-20 纯减法极简与 `137_` 守恒蓝线版（已安装，分支 `v2.3-ux-craft`）
 
 基于下方界面动效版与内存优先版，在不新增后台轮询、不改动原生 TeX 字体保真与双窗独立架构的前提下，完成面向科研高频写作与 AI 联动的纯减法前端重构，并确立「活徽标 `137_` + 16 px 守恒 SyncTeX 蓝线」品牌视觉签名：

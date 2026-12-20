@@ -624,14 +624,19 @@ function fuzzySubsequenceScoreLow(q: string, target: string): number | null {
   if (!q) return 0;
   const tgt = target.toLowerCase();
   if (tgt === q) return -120;
-  if (tgt.startsWith(q)) return -55 + (tgt.length - q.length) * 0.04;
+  // Reject impossible subsequences before scanning long shared prefixes.
+  if (q.length > tgt.length || tgt.indexOf(q[q.length - 1], q.length - 1) < 0) return null;
   const subIdx = tgt.indexOf(q);
-  if (subIdx >= 0) {
-    const boundary = subIdx === 0 || !isAsciiAlnum(tgt.charCodeAt(subIdx - 1));
+  if (subIdx === 0) return -55 + (tgt.length - q.length) * 0.04;
+  if (subIdx > 0) {
+    const boundary = !isAsciiAlnum(tgt.charCodeAt(subIdx - 1));
     return (boundary ? -28 : -16) + subIdx * 0.2 + (tgt.length - q.length) * 0.04;
   }
   if (q.length < 2) return null;
+  return scoreNonContiguous(q, target, tgt);
+}
 
+function scoreNonContiguous(q: string, target: string, tgt: string): number | null {
   let qi = 0;
   let lastIdx = -1;
   let gapPenalty = 0;
@@ -639,7 +644,7 @@ function fuzzySubsequenceScoreLow(q: string, target: string): number | null {
   let runBonus = 0;
   const qLen = q.length;
   const tLen = tgt.length;
-  for (let ti = 0; ti < tLen && qi < qLen; ti++) {
+  for (let ti = 0; ti <= tLen - (qLen - qi) && qi < qLen; ti++) {
     if (tgt.charCodeAt(ti) === q.charCodeAt(qi)) {
       if (lastIdx >= 0) {
         if (ti === lastIdx + 1) runBonus += 2.5;
@@ -746,6 +751,23 @@ function formatLabelDetail(
   return t('comp.cmdLabel');
 }
 
+// Keep just the visible prefix of the stable (score, label) ordering. Format
+// details only for winners, especially on an empty query over a large bibliography.
+interface SymbolMatch { index: number; label: string; sortKey: number }
+function retainMatch(best: SymbolMatch[], limit: number, index: number, label: string, sortKey: number): void {
+  if (limit <= 0) return;
+  let lo = 0, hi = best.length;
+  if (hi >= limit && sortKey > best[hi - 1].sortKey) return;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1, other = best[mid];
+    if (sortKey < other.sortKey || (sortKey === other.sortKey && label.localeCompare(other.label) < 0)) hi = mid;
+    else lo = mid + 1;
+  }
+  if (lo >= limit) return;
+  best.splice(lo, 0, { index, label, sortKey });
+  if (best.length > limit) best.pop();
+}
+
 export function rankLabelCandidates(
   labels: readonly (string | LabelCompletionMeta)[],
   query: string,
@@ -756,15 +778,16 @@ export function rankLabelCandidates(
 ): CompletionItem[] {
   const qLow = query.trim().toLowerCase();
   const isEqRef = refCommand.toLowerCase() === 'eqref';
-  const scored: CompletionItem[] = [];
-  const defaultLabelDetail = t('comp.cmdLabel');
+  // A digit in a label query must occur literally, regardless of case folding.
+  const digit = qLow.match(/[0-9]/)?.[0];
+  const scored: SymbolMatch[] = [];
 
   for (let i = 0; i < labels.length; i++) {
     const raw = labels[i];
     const isStr = typeof raw === 'string';
     const key = isStr ? raw : raw.key;
+    if (digit && !key.includes(digit) && (isStr || !raw.context?.includes(digit))) continue;
     let matchScore = fuzzySubsequenceScoreLow(qLow, key);
-    let detail = '';
 
     if (matchScore === null) {
       if (!qLow) continue;
@@ -775,27 +798,16 @@ export function rankLabelCandidates(
       if (matchScore === null) continue;
     }
 
-    if (isStr && !auxMap?.size) {
-      detail = defaultLabelDetail;
-    } else {
-      detail = formatLabelDetail(key, isStr ? undefined : raw, auxMap);
-    }
-
     let score = matchScore;
     if (isEqRef && (/^(?:eq|eqn)[:._-]/i.test(key) || auxMap?.get(key)?.kind === 'equation')) score -= 18;
     score -= computeUsageBonus(tracker, 'label', key);
-    scored.push({
-      label: key,
-      detail,
-      insertText: key,
-      isSnippet: false,
-      kind: 'label',
-      sortKey: score,
-    });
+    retainMatch(scored, limit, i, key, score);
   }
-
-  scored.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
-  return scored.slice(0, limit);
+  return scored.map(({ index, label, sortKey }) => {
+    const raw = labels[index];
+    const detail = formatLabelDetail(label, typeof raw === 'string' ? undefined : raw, auxMap);
+    return { label, detail, insertText: label, isSnippet: false, kind: 'label', sortKey };
+  });
 }
 
 function compactBibAuthor(rawAuthor: string): string {
@@ -830,7 +842,7 @@ export function rankCiteCandidates(
   limit = 24,
 ): CompletionItem[] {
   const qLow = query.trim().toLowerCase();
-  const scored: CompletionItem[] = [];
+  const scored: SymbolMatch[] = [];
 
   for (let i = 0; i < cites.length; i++) {
     const c = cites[i];
@@ -845,19 +857,11 @@ export function rankCiteCandidates(
     }
     if (matchScore === null) continue;
 
-    let score = matchScore - computeUsageBonus(tracker, 'cite', c.key);
-    scored.push({
-      label: c.key,
-      detail: formatCiteDetail(c),
-      insertText: c.key,
-      isSnippet: false,
-      kind: 'cite',
-      sortKey: score,
-    });
+    retainMatch(scored, limit, i, c.key, matchScore - computeUsageBonus(tracker, 'cite', c.key));
   }
-
-  scored.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
-  return scored.slice(0, limit);
+  return scored.map(({ index, label, sortKey }) => ({
+    label, detail: formatCiteDetail(cites[index]), insertText: label, isSnippet: false, kind: 'cite', sortKey,
+  }));
 }
 
 const IMAGE_EXT_RE = /\.(?:pdf|png|jpe?g|eps|svg|webp|tiff?)$/i;
@@ -1158,11 +1162,11 @@ export function suggestLabelPrefixesForContext(
   doc: Text,
   pos: number,
   query = '',
-  existingLabels: readonly string[] = [],
+  existingLabels: readonly string[] | ReadonlySet<string> = [],
 ): CompletionItem[] {
   const q = query.trim().toLowerCase();
   const ctx = detectLabelContext(doc, pos);
-  const existingSet = existingLabels.length ? new Set(existingLabels) : null;
+  const existingSet = 'has' in existingLabels ? existingLabels : new Set(existingLabels);
   const items: CompletionItem[] = [];
   const seen = new Set<string>();
 
@@ -1420,7 +1424,10 @@ export class CompletionController {
   private projectMacros: ExtractedMacroSignature[] = [];
   private projectEnvs: string[] = [...BUILTIN_ENVS];
   private projectLabels: LabelCompletionMeta[] = [];
+  private labelKeys = new Set<string>();
+  private mergedLabels?: { aux: ReadonlyMap<string, NormalizedGhostLabel>; rows: LabelCompletionMeta[] };
   private projectCites: CiteCompletionEntry[] = [];
+  private bibCache?: { texts: string[]; entries: CiteCompletionEntry[]; keys: Set<string> };
   private projectFiles: string[] = [];
   private auxLabelsOverride: ReadonlyMap<string, NormalizedGhostLabel> | null = null;
   private sessions: ActiveSnippetSession[] = [];
@@ -1557,15 +1564,19 @@ export class CompletionController {
       }
     }
     this.projectLabels = labelMetas;
+    this.labelKeys = labelSeen;
+    this.mergedLabels = undefined;
 
-    const cites: CiteCompletionEntry[] = [], seen = new Set<string>();
-    for (const bt of bibTexts) {
-      scanBibEntriesForCompletion(bt, seen, cites);
+    let cached = this.bibCache;
+    if (!cached || cached.texts.length !== bibTexts.length || !bibTexts.every((text, i) => text === cached!.texts[i])) {
+      const entries: CiteCompletionEntry[] = [], keys = new Set<string>();
+      for (const bt of bibTexts) scanBibEntriesForCompletion(bt, keys, entries);
+      this.bibCache = cached = { texts: bibTexts.slice(), entries, keys };
     }
-    if (docText.includes('\\bibitem')) {
-      for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-        if (!seen.has(m[1])) { seen.add(m[1]); cites.push({ key: m[1], title: 'bibitem' }); }
-      }
+    if (!docText.includes('\\bibitem')) { this.projectCites = cached.entries; return; }
+    const cites = cached.entries.slice(), seen = new Set(cached.keys);
+    for (const m of docText.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
+      if (!seen.has(m[1])) { seen.add(m[1]); cites.push({ key: m[1], title: 'bibitem' }); }
     }
     this.projectCites = cites;
   }
@@ -1635,20 +1646,24 @@ export class CompletionController {
 
     const labelM = /\\label\{([^{}\s]*)$/.exec(before);
     if (labelM) {
-      const ranked = suggestLabelPrefixesForContext(state.doc, pos, labelM[1], this.projectLabels.map((l) => l.key));
+      const ranked = suggestLabelPrefixesForContext(state.doc, pos, labelM[1], this.labelKeys);
       this.presentCandidates(pos - labelM[1].length, pos, ranked);
       return;
     }
     const refM = /\\((?:eq|page|auto|name|[cC])?ref)\*?\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
     if (refM) {
       const auxMap = this.getLiveAuxLabels();
-      // Merge any extra labels known from .aux that live in other \input subfiles
-      const allLabels: LabelCompletionMeta[] = [...this.projectLabels];
+      // Both inputs are replaced atomically on analysis or .aux refresh.
+      let allLabels = this.projectLabels;
       if (auxMap?.size) {
-        const seen = new Set(allLabels.map((l) => l.key));
-        for (const [k, entry] of auxMap.entries()) {
-          if (!seen.has(k)) allLabels.push({ key: k, auxNum: entry.num, auxKind: entry.kind });
+        if (this.mergedLabels?.aux !== auxMap) {
+          const rows = this.projectLabels.slice();
+          for (const [key, entry] of auxMap) {
+            if (!this.labelKeys.has(key)) rows.push({ key, auxNum: entry.num, auxKind: entry.kind });
+          }
+          this.mergedLabels = { aux: auxMap, rows };
         }
+        allLabels = this.mergedLabels.rows;
       }
       const ranked = rankLabelCandidates(allLabels, refM[2], refM[1], this.getUsageTracker(), 24, auxMap);
       this.presentCandidates(pos - refM[2].length, pos, ranked);
@@ -1819,7 +1834,10 @@ export class CompletionController {
     if (clearProjectData) {
       this.projectFiles = [];
       this.projectCites = [];
+      this.bibCache = undefined;
       this.projectLabels = [];
+      this.labelKeys.clear();
+      this.mergedLabels = undefined;
       this.auxLabelsOverride = null;
     }
   }
