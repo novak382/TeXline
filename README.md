@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote (Xcode preview)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
+[Download for Windows · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote (Xcode preview)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
 
 TeXline is a native, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
 
@@ -12,13 +12,13 @@ Suppose you ask an assistant to shorten a proof. It trims a sentence you were ha
 
 TeXline shows proposed changes alongside the original text. Accept the shorter sentence, reject the stronger claim, then check the result in the PDF. If another tool edits the file on disk while you have unsaved work, you can compare the two versions and merge individual changes.
 
-The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint on Windows and the Mac direct preview. For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
+The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint on Windows and the Mac direct preview, or expose TeXline itself to local agents via `TeXline --mcp` and `TeXline ctl` (one-click setup in **Settings → AI Linkage**, disabled by default). For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
 
 ## From the PDF back to the source
 
 Compile twice and focus the PDF, then press **Shift+B** to overlay the two builds — red marks the previous version and blue marks the new one. Switch to **Split** to compare pagination and layout on either side of a curtain.
 
-Double-click text in the PDF to jump back to the matching source line via SyncTeX. To cite a labeled equation, leave the cursor in your source and **Ctrl+Shift-click** the equation in the PDF to insert `\eqref{...}` (or press **Ctrl+Alt+R** to arm Point to Cite).
+Double-click text in the PDF to jump back to the matching source line via SyncTeX, or use **Alt+Click** / **Ctrl+Alt+J** in the source to jump forward. To cite a labeled equation, leave the cursor in your source and **Ctrl+Shift-click** the equation in the PDF to insert `\eqref{...}` (or press **Ctrl+Alt+R** to arm Point to Cite).
 
 ## Writing and typesetting
 
@@ -40,7 +40,7 @@ Pair your computer with [TeXline Remote (build 9)](https://github.com/novak382/T
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-Both the Windows installer and macOS build 10 DMG bundle the Quick Connect runtime — no separate Node.js installation is required. Open a saved document, press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac, choose **Pair & Remember**, and scan the QR code.
+Windows 2.2.0 runs Quick Connect natively on Win32 Winsock2 (zero bundled Node.js), and macOS build 10 DMG bundles its Quick Connect runtime — no separate Node.js installation is required on either platform. Open a saved document, press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac, choose **Pair & Remember**, and scan the QR code.
 
 Use a dedicated project folder on a trusted LAN. The default connection is unencrypted, and pairing credentials allow reading, writing and compiling files in the shared folder. Keep QR codes and pairing links private.
 
@@ -51,11 +51,11 @@ Use a dedicated project folder on a trusted LAN. The default connection is unenc
 ### Windows (10 / 11 x64)
 
 1. Requires Microsoft Edge WebView2 Runtime, plus [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/) for local compilation.
-2. Download [TeXline-2.0.1-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) (`48.62 MB`) and verify its hash against [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/SHA256SUMS).
-3. Run the per-user installer (no administrator privileges needed) and launch TeXline from the Start menu. Quick Connect and 12 offline walkthroughs are included.
+2. Download [TeXline-2.2.0-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) (`3.45 MB`) and verify its hash against [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/SHA256SUMS).
+3. Run the per-user installer (no administrator privileges needed) and launch TeXline from the Start menu. Includes native Winsock2 Quick Connect, built-in vector walkthroughs, local MCP/CLI agent control (`TeXline --mcp` / `TeXline ctl`), and full offline PDF.js fonts.
 
 ```powershell
-Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\TeXline-2.2.0-Setup-x64.exe -Algorithm SHA256
 ```
 
 ### macOS (14+ · Apple silicon & Intel)

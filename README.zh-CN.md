@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 安装程序 · 48.62 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe) · [下载 macOS DMG 预览版 · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote（Xcode 预览）](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
+[下载 Windows 安装程序 · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [下载 macOS DMG 预览版 · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote（Xcode 预览）](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
 
 TeXline 是一款原生轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -12,13 +12,13 @@ TeXline 是一款原生轻量、本地优先的 LaTeX 编辑器，提供 Windows
 
 在 TeXline 里，你可以对照原文，接受第一处，拒绝第二处，再检查 PDF。即使是其他工具直接改写了磁盘上的文件，你也可以把它和手里还没保存的草稿逐处比较，选出要合并的改动。
 
-AI 助手按需开启。Windows 版与 Mac 直发预览版均可接入 Codex CLI、Claude Code、Gemini CLI、Ollama 或兼容 OpenAI 的接口。需要在本机推理时，可在 Ollama 中选用本地模型；使用云端模型时，所发送的文本会交给相应服务商处理。
+AI 助手按需开启。Windows 版与 Mac 直发预览版均可接入 Codex CLI、Claude Code、Gemini CLI、Ollama 或兼容 OpenAI 的接口；也可以在「设置 → AI 联动」按需启用本地回环 MCP / CLI 控制面（`TeXline --mcp` 与 `TeXline ctl`，默认关闭），一键接入 Codex、Claude Code、Claude Desktop 或 Cursor。需要在本机推理时，可在 Ollama 中选用本地模型；使用云端模型时，所发送的文本会交给相应服务商处理。
 
 ## 从 PDF 回到源码
 
 编译两次后将焦点放在 PDF 上，按 **Shift+B** 查看叠影对比——红色表示上一版内容，蓝色表示本次编译内容，也可以切换到**卷帘**逐行核对版面与换页变化。
 
-双击 PDF 正文即可通过 SyncTeX 跳回对应源码。要引用已标记的公式，先把光标留在源码中，按住 **Ctrl+Shift** 点击 PDF 里的公式即可自动插入 `\eqref{...}`（或按 **Ctrl+Alt+R** 开启指向引用）。
+双击 PDF 正文即可通过 SyncTeX 跳回对应源码，源码中按 **Alt+Click** 或 **Ctrl+Alt+J** 可正向跳至 PDF。要引用已标记的公式，先把光标留在源码中，按住 **Ctrl+Shift** 点击 PDF 里的公式即可自动插入 `\eqref{...}`（或按 **Ctrl+Alt+R** 开启指向引用）。
 
 ## 写论文时
 
@@ -40,7 +40,7 @@ AI 助手按需开启。Windows 版与 Mac 直发预览版均可接入 Codex CLI
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="iPad 手写批注" />
 
-Windows 安装程序与 macOS 构建 10 DMG 均已内置快捷联动运行时，无需另装 Node.js。打开已保存的文稿，Windows 按 **Ctrl+Alt+I**，Mac 按 **⌘⌥I**，选择「配对并记住」后用 iPad 或 iPhone 扫码。
+Windows 2.2.0 的快捷联动已改由原生 Win32 Winsock2 实现（不再捆绑 Node.js），macOS 构建 10 DMG 内置联动运行时，两端均无需另装 Node.js。打开已保存的文稿，Windows 按 **Ctrl+Alt+I**，Mac 按 **⌘⌥I**，选择「配对并记住」后用 iPad 或 iPhone 扫码。
 
 只在可信局域网共享独立项目目录。默认连接为明文，配对凭据允许读写和编译共享目录内的文件，请勿公开二维码或配对链接。
 
@@ -51,11 +51,11 @@ Windows 安装程序与 macOS 构建 10 DMG 均已内置快捷联动运行时，
 ### Windows（10 / 11 x64）
 
 1. 系统需已安装 Microsoft Edge WebView2 Runtime；本地编译需安装 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
-2. 下载 [TeXline-2.0.1-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe)（`48.62 MB`），并与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/SHA256SUMS) 核对哈希。
-3. 双击运行单用户安装程序（无需管理员权限），安装后从开始菜单启动。已内置快捷联动与 12 段离线演示。
+2. 下载 [TeXline-2.2.0-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe)（`3.45 MB`），并与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/SHA256SUMS) 核对哈希。
+3. 双击运行单用户安装程序（无需管理员权限），安装后从开始菜单启动。已内置原生 Winsock2 快捷联动、纯矢量入门引导、本地 MCP / CLI 代理控制与完整离线 PDF.js 字体。
 
 ```powershell
-Get-FileHash .\TeXline-2.0.1-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\TeXline-2.2.0-Setup-x64.exe -Algorithm SHA256
 ```
 
 ### macOS（14+ · Apple 芯片与 Intel）
