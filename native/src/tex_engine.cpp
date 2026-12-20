@@ -1,4 +1,8 @@
 #include "tex_engine.h"
+#ifdef TEXLINE_WARM_DOCUMENT
+#include <zlib.h>
+#include <future>
+#endif
 #include "extra_ops.h"
 #include <objbase.h>
 #include <condition_variable>
@@ -16,6 +20,7 @@
 #include <limits>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -1267,8 +1272,52 @@ static bool hasFatalTexError(const std::string& log, DWORD exitCode, const fs::p
     return log.find("! Emergency stop") != std::string::npos || log.find("Fatal error occurred") != std::string::npos;
 }
 
+// A stale Windows/Fonts entry in a read-only TeX Live cache otherwise
+// forces a full scan every time. Preserve fonts.conf, search paths and
+// fontconfig's own invalidation. Seed once to avoid rescanning TeX Live too.
+static fs::path texLiveRoot(const fs::path& exe) {
+    std::error_code ec;
+    const auto root = exe.parent_path().parent_path().parent_path();
+    if (!root.is_absolute() || !fs::is_regular_file(root / L"texmf-dist/web2c/texmf.cnf", ec)) return {};
+    return root;
+}
+
+static std::wstring fontCacheFor(const fs::path& exe, const fs::path& profile) {
+    if (profile.empty() || GetEnvironmentVariableW(L"FC_CACHEDIR", nullptr, 0) ||
+        GetEnvironmentVariableW(L"FONTCONFIG_FILE", nullptr, 0) ||
+        GetEnvironmentVariableW(L"FONTCONFIG_PATH", nullptr, 0)) return {};
+    const auto root = texLiveRoot(exe);
+    if (root.empty()) return {};
+    const auto src = root / L"texmf-var/fonts/cache";
+    const auto parent = profile / L"fontconfig";
+    const auto dir = parent / workDirHashHexW(root.wstring());
+    std::error_code ec;
+    if (!fs::is_directory(src, ec) || isRedirectingReparsePointW(parent.wstring()) ||
+        isRedirectingReparsePointW(dir.wstring())) return {};
+    static std::mutex seedLock;
+    std::lock_guard guard(seedLock);
+    if (!fs::is_directory(dir, ec)) {
+        fs::create_directories(parent, ec);
+        if (ec) return {};
+        auto tmp = dir;
+        tmp += L".seed-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        if (!fs::create_directory(tmp, ec)) return {};
+        for (fs::directory_iterator it(src, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& path = it->path();
+            if (path.filename().wstring().find(L".cache-") == std::wstring::npos ||
+                isRedirectingReparsePointW(path.wstring()) || !it->is_regular_file(ec)) continue;
+            CopyFileW(path.c_str(), (tmp / path.filename()).c_str(), TRUE);
+        }
+        if (!MoveFileW(tmp.c_str(), dir.c_str())) {
+            fs::remove_all(tmp, ec);
+            if (!fs::is_directory(dir, ec)) return {};
+        }
+    }
+    return dir.generic_wstring();
+}
+
 static std::vector<wchar_t> buildEnvBlockPrepend(const std::vector<std::pair<std::wstring, std::wstring>>& prepends,
-                                                 bool preview = false) {
+                                                 bool preview = false, const std::wstring& fontCache = {}, bool compact = false) {
     struct Entry { std::wstring key, upper, val; };
     std::vector<Entry> entries;
     auto toUp = [](std::wstring s) { for (auto& c : s) c = (wchar_t)towupper(c); return s; };
@@ -1282,6 +1331,18 @@ static std::vector<wchar_t> buildEnvBlockPrepend(const std::vector<std::pair<std
         }
         FreeEnvironmentStringsW(raw);
     }
+    // Only the disposable TeX Live workers use smaller Web2C tables. Never
+    // change a user's environment or the limits on the normal fallback run.
+    if (compact) {
+        for (const auto& [k,v] : std::initializer_list<std::pair<std::wstring,std::wstring>>{
+                {L"font_mem_size",L"1600000"}, {L"pool_size",L"1800000"},
+                {L"hash_extra",L"100000"}, {L"max_strings",L"180000"}}) {
+            auto u = toUp(k);
+            if (std::none_of(entries.begin(), entries.end(), [&](const Entry& e) { return e.upper == u; }))
+                entries.push_back({k,u,v});
+        }
+    }
+    if (!fontCache.empty()) entries.push_back({L"FC_CACHEDIR", L"FC_CACHEDIR", fontCache});
     for (const auto& kv : prepends) {
         std::wstring up = toUp(kv.first);
         bool found = false;
@@ -1308,6 +1369,115 @@ static std::vector<wchar_t> buildEnvBlockPrepend(const std::vector<std::pair<std
     block.push_back(L'\0');
     return block;
 }
+
+std::vector<wchar_t> texBuildEnvironment(const std::wstring& exe, const std::wstring& profile, bool restricted) {
+    auto name = toLowerWide(fs::path(exe).filename().wstring());
+    auto fonts = name == L"xelatex.exe" || name == L"latexmk.exe" ? fontCacheFor(exe, profile) : std::wstring{};
+    if (!restricted && fonts.empty()) return {};
+    return buildEnvBlockPrepend({}, restricted, fonts);
+}
+
+struct UniquePipe {
+    HANDLE value = nullptr;
+    UniquePipe() = default;
+    UniquePipe(const UniquePipe&) = delete;
+    UniquePipe& operator=(const UniquePipe&) = delete;
+    void close() { if (value) CloseHandle(value); value = nullptr; }
+    HANDLE release() { HANDLE h = value; value = nullptr; return h; }
+    ~UniquePipe() { close(); }
+};
+
+// All processes (including format builders and xdvipdfmx) belong to a private job.
+// The parent owns only the write end of stdin and the read end of merged stdout/stderr.
+struct EnginePipes {
+    UniquePipe job, process, input, output;
+    bool start(const std::wstring& exe, const fs::path& dir, std::wstring command, std::vector<wchar_t>& env) {
+        SECURITY_ATTRIBUTES sec{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        UniquePipe reader, writer;
+        if (!CreatePipe(&reader.value, &input.value, &sec, 0) ||
+            !SetHandleInformation(input.value, HANDLE_FLAG_INHERIT, 0) ||
+            !CreatePipe(&output.value, &writer.value, &sec, 256 * 1024) ||
+            !SetHandleInformation(output.value, HANDLE_FLAG_INHERIT, 0)) return false;
+        job.value = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return false;
+
+        SIZE_T bytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+        std::vector<unsigned char> attributes(bytes);
+        STARTUPINFOEXW si{};
+        si.StartupInfo.cb = sizeof(si);
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.StartupInfo.wShowWindow = SW_HIDE;
+        si.StartupInfo.hStdInput = reader.value;
+        si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = writer.value;
+        si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+        HANDLE inherited[] = {reader.value, writer.value};
+        PROCESS_INFORMATION pi{};
+        if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes)) return false;
+        bool created = UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                inherited, sizeof(inherited), nullptr, nullptr) &&
+            CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                env.empty() ? nullptr : env.data(), dir.c_str(), &si.StartupInfo, &pi);
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+        if (!created) return false;
+        process.value = pi.hProcess;
+        const bool started = AssignProcessToJobObject(job.value, pi.hProcess) && ResumeThread(pi.hThread) != DWORD(-1);
+        CloseHandle(pi.hThread);
+        if (!started) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, 1000); }
+        else SetPriorityClass(process.value, BELOW_NORMAL_PRIORITY_CLASS);
+        return started;
+    }
+
+};
+
+// Stock Web2C waits at ** for a file name. No document is opened, no
+// preamble executed, and no auxiliary file held until the normal build
+// lease, save and snapshot have all succeeded. Never reuse a TeX state.
+struct TexStartup : EnginePipes {
+    std::function<bool(const fs::path&, const std::atomic<bool>&, std::string&)> document;
+    int checkpointLine = 0;
+    std::function<bool()> ready;
+    fs::path root, cache;
+    std::wstring exe;
+    static bool eligible(const fs::path& root, const fs::path& exe) {
+        const auto engine = toLowerWide(exe.filename().wstring());
+        if ((engine != L"xelatex.exe" && engine != L"pdflatex.exe") || texLiveRoot(exe).empty()) return false;
+        // Keep Web2C first-line format handling and unusual command-line names on the original path.
+        const auto name = root.filename().wstring();
+        if (name.empty() || name.front() == L'-' || name.front() == L' ' || name.size() > 240) return false;
+        for (wchar_t ch : name) {
+            if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+                (ch >= L'0' && ch <= L'9') || ch == L' ' || ch == L'.' || ch == L'_' || ch == L'-') continue;
+            if (engine != L"xelatex.exe" || ch < 0x4e00 || ch > 0x9fff) return false;
+        }
+        const auto head = readHeadUtf8(root.wstring(), 512);
+        return !head.empty() && head.find("%&") == std::string::npos;
+    }
+    static std::shared_ptr<TexStartup> prepare(const fs::path& root, const fs::path& cache,
+                                               const std::wstring& exe, const fs::path& profile) {
+        if (!eligible(root, exe)) return {};
+        auto p = std::make_shared<TexStartup>();
+        p->root = root; p->cache = cache; p->exe = exe;
+        auto env = texBuildEnvironment(exe, profile.wstring());
+        auto cmd = quoteArg(exe) + L" -synctex=1 -interaction=nonstopmode -file-line-error -output-directory=" +
+                   quoteArg(cache.generic_wstring());
+        if (!p->start(exe, root.parent_path(), cmd, env)) return {};
+        return p;
+    }
+    bool feed(const fs::path& file, const fs::path& dir, const std::wstring& engine) {
+        if (root != file || cache != dir || exe != engine || !eligible(file, engine) ||
+            WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT) return false;
+        const auto line = "\"" + wideToUtf8(root.filename().wstring()) + "\"\n";
+        SetPriorityClass(process.value, NORMAL_PRIORITY_CLASS);
+        DWORD n = 0;
+        bool ok = WriteFile(input.value, line.data(), DWORD(line.size()), &n, nullptr) && n == line.size();
+        input.close();
+        return ok;
+    }
+};
 
 CompileManager::~CompileManager() { stopCompile(); if (m_worker.joinable()) m_worker.join(); }
 
@@ -1371,7 +1541,13 @@ bool CompileManager::runStep(const std::wstring& cmdLine, const std::wstring& wo
         return false;
     }
     ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    return collectStep(hJob, hRead, pi.hProcess, outLog, outExitCode, onLogChunk, onLogLine);
+}
 
+bool CompileManager::collectStep(HANDLE hJob, HANDLE hRead, HANDLE process, std::string& outLog, DWORD& outExitCode,
+                                 const std::function<void(const std::string&)>& onLogChunk,
+                                 const std::function<void(std::string_view)>& onLogLine) {
     outLog.reserve(16384);
     char buf[4096]; DWORD nRead = 0;
     std::string lineCarry;
@@ -1407,9 +1583,9 @@ bool CompileManager::runStep(const std::wstring& cmdLine, const std::wstring& wo
         if (lineCarry.back() == '\r') lineCarry.pop_back();
         onLogLine(lineCarry);
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    GetExitCodeProcess(pi.hProcess, &outExitCode);
-    CloseHandle(hRead); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    WaitForSingleObject(process, INFINITE);
+    GetExitCodeProcess(process, &outExitCode);
+    CloseHandle(hRead); CloseHandle(process);
     { std::lock_guard<std::mutex> lk(m_mutex); if (m_activeJob == hJob) m_activeJob = nullptr; }
     if (hJob) CloseHandle(hJob);
     return !m_cancelRequested.load();
@@ -1451,14 +1627,15 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                                   std::function<void(const std::string&)> onLogChunk,
                                   std::function<void(const CompileResult&)> onDone,
                                   std::function<void(const CompilePhaseEvent&)> onPhase,
-                                  std::function<bool(const std::wstring&)> checkSyncDir, bool companion, const std::wstring& approvedWorkspaceDir) {
+                                  std::function<bool(const std::wstring&)> checkSyncDir, bool companion, const std::wstring& approvedWorkspaceDir,
+                                  std::shared_ptr<TexStartup> startup) {
     if (m_running.exchange(true)) return false;
     m_cancelRequested.store(false);
     if (m_worker.joinable()) m_worker.join();
 
     m_worker = std::thread([this, tc, activeFile, requestedEngine, writeBackToDocDir, userDataDir, isolateLocalCache, includeSynctex,
                             onLogChunk = std::move(onLogChunk), onDone = std::move(onDone), onPhase = std::move(onPhase),
-                            companion, approvedWorkspaceDir, checkSyncDir = std::move(checkSyncDir)]() {
+                            companion, approvedWorkspaceDir, startup = std::move(startup), checkSyncDir = std::move(checkSyncDir)]() mutable {
         auto t0 = std::chrono::steady_clock::now();
         CompileResult res;
         std::wstring rootFile; std::string engine;
@@ -1591,9 +1768,34 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                 }
             };
         }
-        const auto restrictedEnv = companion ? buildEnvBlockPrepend({}, true) : std::vector<wchar_t>{};
-        const auto* texEnv = companion ? &restrictedEnv : nullptr;
-        bool stepOk = runStep(texCmd, workDir.wstring(), texEnv, pass1Log, exitCode, onLogChunk, latexmkWatcher);
+        const auto environment = texBuildEnvironment(exe, userDataDir, companion);
+        const auto* texEnv = environment.empty() ? nullptr : &environment;
+        auto runTex = [&](std::string& log) {
+            auto p = std::move(startup);
+            if (p && !companion && !m_cancelRequested.load() && p->document &&
+                p->root == rootP && p->cache == cacheDir && p->exe == exe && !prevAuxSig.empty() &&
+                p->document(snapshot, m_cancelRequested, log)) {
+                exitCode = 0;
+                if (onLogChunk) onLogChunk(log);
+                return true;
+            }
+            if (p && p->document) p.reset();
+            if (p && !companion && !m_cancelRequested.load() && p->feed(rootP, cacheDir, exe)) {
+                {
+                    std::lock_guard lock(m_mutex);
+                    if (m_cancelRequested.load()) return false;
+                    m_activeJob = p->job.value;
+                }
+                return collectStep(p->job.release(), p->output.release(), p->process.release(), log, exitCode, onLogChunk);
+            }
+            return runStep(texCmd, workDir.wstring(), texEnv, log, exitCode, onLogChunk, latexmkWatcher);
+        };
+        // A first build commonly needs a second pass. Overlap only engine
+        // startup, never let two passes read or write the auxiliary files together.
+        auto second = !companion && prevAuxSig.empty() && (engine == "xelatex" || engine == "pdflatex")
+            ? TexStartup::prepare(rootP, cacheDir, exe, userDataDir) : nullptr;
+        bool stepOk = runTex(pass1Log);
+        startup = std::move(second);
         res.log.append(pass1Log);
         lastTexLog = std::move(pass1Log);
 
@@ -1657,7 +1859,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                 emitPhase({"pass2", "tex" + std::to_string(texPasses), engine, engine, texPasses});
                 emitHeader("TeXline Smart Compile · Pass " + std::to_string(texPasses));
                 std::string nextLog;
-                if (!runStep(texCmd, workDir.wstring(), texEnv, nextLog, exitCode, onLogChunk)) { res.log.append(nextLog); break; }
+                if (!runTex(nextLog)) { res.log.append(nextLog); break; }
                 res.log.append(nextLog);
                 lastTexLog = std::move(nextLog);
                 if (hasFatalTexError(lastTexLog, exitCode, builtPdf)) break;
@@ -1740,10 +1942,10 @@ std::string previewToken() {
     return sha256Hex(std::string(reinterpret_cast<const char*>(&id), sizeof(id))).substr(0, 32);
 }
 struct PreviewConfig {
-    fs::path root, cache, previews;
+    fs::path root, cache, previews, profile;
     std::wstring engine;
     std::string preamble, hash;
-    int generation = 0;
+    int generation = 0, editLine = 0;
     bool slides = false, cjk = false, fmt = false;
     PreviewManager::Emit emit;
 };
@@ -1786,68 +1988,22 @@ bool previewWrite(const fs::path& file, const std::string& bytes) {
     DeleteFileW(tmp.c_str());
     return false;
 }
-struct UniquePipe {
-    HANDLE value = nullptr;
-    UniquePipe() = default;
-    UniquePipe(const UniquePipe&) = delete;
-    UniquePipe& operator=(const UniquePipe&) = delete;
-    void close() { if (value) CloseHandle(value); value = nullptr; }
-    ~UniquePipe() { close(); }
-};
-
-// All processes (including format builders and xdvipdfmx) belong to a private job.
-// The parent owns only the write end of stdin and the read end of merged stdout/stderr.
-struct PreviewProcess {
-    UniquePipe job, process, input, output;
+struct PreviewProcess : EnginePipes {
     std::string tail;
     bool launch(const PreviewConfig& c, const fs::path& dir, const std::wstring& args) {
-        SECURITY_ATTRIBUTES sec{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-        UniquePipe reader, writer;
-        if (!CreatePipe(&reader.value, &input.value, &sec, 0) ||
-            !SetHandleInformation(input.value, HANDLE_FLAG_INHERIT, 0) ||
-            !CreatePipe(&output.value, &writer.value, &sec, 0) ||
-            !SetHandleInformation(output.value, HANDLE_FLAG_INHERIT, 0)) return false;
-        job.value = CreateJobObjectW(nullptr, nullptr);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return false;
-
-        SIZE_T bytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-        std::vector<unsigned char> attributes(bytes);
-        STARTUPINFOEXW si{};
-        si.StartupInfo.cb = sizeof(si);
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-        si.StartupInfo.wShowWindow = SW_HIDE;
-        si.StartupInfo.hStdInput = reader.value;
-        si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = writer.value;
-        si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-        HANDLE inherited[] = {reader.value, writer.value};
-        PROCESS_INFORMATION pi{};
-        auto env = buildEnvBlockPrepend({{L"TEXINPUTS", L".;" + c.root.parent_path().wstring()}}, true);
+        auto env = buildEnvBlockPrepend({{L"TEXINPUTS", L".;" + c.root.parent_path().wstring()}}, true,
+            toLowerWide(fs::path(c.engine).filename().wstring()) == L"xelatex.exe" ? fontCacheFor(c.engine, c.profile) : std::wstring{}, !texLiveRoot(c.engine).empty() && !c.fmt);
         std::wstring command = quoteArg(c.engine) + L" -no-shell-escape -halt-on-error -synctex=0 " + args;
-        if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes)) return false;
-        bool created = UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                inherited, sizeof(inherited), nullptr, nullptr) &&
-            CreateProcessW(c.engine.c_str(), command.data(), nullptr, nullptr, TRUE,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                env.data(), dir.c_str(), &si.StartupInfo, &pi);
-        DeleteProcThreadAttributeList(si.lpAttributeList);
-        if (!created) return false;
-        process.value = pi.hProcess;
-        const bool started = AssignProcessToJobObject(job.value, pi.hProcess) && ResumeThread(pi.hThread) != DWORD(-1);
-        CloseHandle(pi.hThread);
-        if (!started) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, 1000); }
-        else SetPriorityClass(process.value, BELOW_NORMAL_PRIORITY_CLASS);
-        return started;
+        return start(c.engine, dir, std::move(command), env);
     }
 
     // Only active while TeX is running. Idle READY workers sleep on a condition variable.
     bool drain(const std::string& marker, bool untilReady, TimePoint& ack,
-               const std::atomic<uint64_t>& epoch, uint64_t expected, int seconds = 15) {
+               const std::atomic<uint64_t>& epoch, uint64_t expected, int seconds = 15,
+               const std::atomic<bool>* cancelled = nullptr) {
         const auto deadline = PreviewClock::now() + std::chrono::seconds(seconds);
         char buf[8192];
-        while (epoch.load() == expected && PreviewClock::now() < deadline) {
+        while (epoch.load() == expected && (!cancelled || !cancelled->load()) && PreviewClock::now() < deadline) {
             DWORD available = 0, n = 0;
             if (PeekNamedPipe(output.value, nullptr, 0, nullptr, &available, nullptr) && available) {
                 if (!ReadFile(output.value, buf, (std::min)(available, DWORD(sizeof(buf))), &n, nullptr)) break;
@@ -1856,7 +2012,7 @@ struct PreviewProcess {
                     ack = PreviewClock::now();
                     if (untilReady) return true;
                 }
-                if (tail.size() > 32768) tail.erase(0, tail.size() - 16384);
+                if (tail.size() > (cancelled ? 1024u * 1024u : 32768u)) tail.erase(0, tail.size() - 16384);
                 continue;
             }
             if (WaitForSingleObject(process.value, 3) == WAIT_OBJECT_0) {
@@ -1879,12 +2035,49 @@ struct PreviewProcess {
 };
 
 struct PreviewWorker {
-    PreviewProcess proc;
+    PreviewProcess proc, converter;
+    bool splitXdv = false;
     std::string key = previewToken();
     fs::path dir;
     double readyMs = 0;
     bool keep = false;
+    // Prime the stock XDV converter in parallel with XeTeX.
+    bool primeConverter(const PreviewConfig& c, bool document = false) {
+        if (toLowerWide(fs::path(c.engine).filename().wstring()) != L"xelatex.exe" ||
+            texLiveRoot(c.engine).empty()) return false;
+        const auto exe = fs::path(c.engine).parent_path() / L"xdvipdfmx.exe";
+        auto env = buildEnvBlockPrepend({{L"TEXINPUTS", L".;" + c.root.parent_path().wstring()}}, true,
+                                       fontCacheFor(c.engine, c.profile));
+        return converter.start(exe.wstring(), dir, quoteArg(exe.wstring()) + (document ? L" -q -o driver.pdf" : L" -q -z 1 -o driver.pdf"), env);
+    }
+
+    bool convert(const std::atomic<uint64_t>& epoch, uint64_t version,
+                 const std::atomic<bool>* cancelled = nullptr, const std::wstring& stem = L"driver",
+                 const fs::path& inputDir = {}) {
+        if (!splitXdv) return true;
+        std::string xdv;
+        if (version != epoch.load() || !safePreviewPath(dir) ||
+            !readFileBytesFastW(((inputDir.empty() ? dir : inputDir) / (stem + L".xdv")).wstring(), xdv, 64 * 1024 * 1024, true) ||
+            xdv.empty()) return false;
+        SetPriorityClass(converter.process.value, NORMAL_PRIORITY_CLASS);
+        // Drain diagnostics while writing. On timeout/cancel the job closure
+        // breaks the write even if the converter stopped reading mid-stream.
+        bool sent = false;
+        std::thread send([&] {
+            DWORD count = 0;
+            sent = WriteFile(converter.input.value, xdv.data(), DWORD(xdv.size()), &count, nullptr)
+                && count == xdv.size();
+            converter.input.close();
+        });
+        TimePoint unused;
+        bool ok = converter.drain("", false, unused, epoch, version, 15, cancelled);
+        if (!ok) TerminateJobObject(converter.job.value, 1);
+        send.join();
+        return sent && ok;
+    }
+
     ~PreviewWorker() {
+        converter.stop();
         proc.stop();
         if (!dir.empty() && safePreviewPath(dir)) {
             std::error_code ec;
@@ -1897,6 +2090,9 @@ struct PreviewWorker {
         }
     }
 };
+#ifdef TEXLINE_WARM_DOCUMENT
+#include "warm_document.inc"
+#endif
 struct Fragment {
     int revision = 0;
     bool hit = false;
@@ -1917,18 +2113,20 @@ struct PreviewManager::State {
     std::condition_variable wake;
     std::atomic<uint64_t> epoch{0};
     std::optional<PreviewConfig> active;
+    std::shared_ptr<TexStartup> startup;
     std::optional<Fragment> newest;
-    bool closing = false, ready = false, running = false, warm = false;
+    bool closing = false, warm = false;
     int revision = -1;
     TimePoint expires{};
     std::deque<fs::path> published;
     std::unordered_set<std::string> failedFormats;
     std::map<std::string, fs::path> formats;
-    std::thread coordinator, executor;
+    std::thread coordinator;
 
     void reset(bool release) {
         ++epoch;
-        warm = ready = false;
+        startup.reset();
+        warm = false;
         newest.reset();
         if (release) { active.reset(); revision = -1; }
         wake.notify_all();
@@ -1936,7 +2134,6 @@ struct PreviewManager::State {
     ~State() {
         { std::lock_guard lock(mutex); closing = true; reset(true); }
         if (coordinator.joinable()) coordinator.join();
-        if (executor.joinable()) executor.join();
         std::error_code ec;
         for (const auto& pdf : published) if (safePreviewPath(pdf)) fs::remove_all(pdf.parent_path(), ec);
         for (const auto& item : formats) if (safePreviewPath(item.second)) fs::remove(item.second, ec);
@@ -2010,12 +2207,15 @@ struct PreviewManager::State {
             if (!previewWrite(dir / L"driver.tex", driver)) return {};
             bool fmt = useFormat(c, dir, version);
             if (version != epoch.load()) return {};
+            worker->splitXdv = worker->primeConverter(c);
             TimePoint ack;
             if (worker->proc.launch(c, dir, fmt ? L"-interaction=scrollmode -fmt=./warm driver.tex" :
-                                                  L"-interaction=scrollmode driver.tex") &&
-                worker->proc.drain("TEXLINE-READY-" + worker->key, true, ack, epoch, version, 90)) {
-                worker->readyMs = elapsedMs(start);
-                return worker;
+                                                  worker->splitXdv ? L"-no-pdf -interaction=scrollmode driver.tex" :
+                                                  L"-interaction=scrollmode driver.tex")) {
+                if (worker->proc.drain("TEXLINE-READY-" + worker->key, true, ack, epoch, version, 90)) {
+                    worker->readyMs = elapsedMs(start);
+                    return worker;
+                }
             }
             if (!fmt || epoch.load() != version) break;
             rejectFormat(c);
@@ -2035,7 +2235,7 @@ struct PreviewManager::State {
             previewWrite(worker->dir / L"piece.tex", f.piece) &&
             WriteFile(proc.input.value, "go\n", 3, &n, nullptr) && n == 3) {
             proc.input.close();
-            if (proc.drain("TEXLINE-ACK-" + worker->key, false, ack, epoch, version)) {
+            if (proc.drain("TEXLINE-ACK-" + worker->key, false, ack, epoch, version) && worker->convert(epoch, version)) {
                 std::string pdf;
                 if (ack != TimePoint{} && readFileBytesFastW(file.wstring(), pdf, 64 * 1024 * 1024, true) &&
                     pdf.starts_with("%PDF-") && trimSv(pdf).ends_with("%%EOF")) {
@@ -2058,49 +2258,74 @@ struct PreviewManager::State {
                 }
                 c.emit("tex.preview.done", result);
             }
-            running = false;
-            wake.notify_all();
+
         }
         if (!evicted.empty() && safePreviewPath(evicted)) {
             std::error_code ec; fs::remove_all(evicted.parent_path(), ec);
         }
     }
 
+    // One active edit session, one standby. A requested TeX fragment
+    // borrows the budget exclusively. No process is spawned just to open a file.
     void loop() {
         std::unique_lock lock(mutex);
         while (!closing) {
-            wake.wait(lock, [&] { return closing || (active && warm); });
-            if (closing) break;
-            const auto c = *active;
-            const auto version = epoch.load();
-            lock.unlock();
-            auto worker = prewarm(c, version);
-            lock.lock();
-            if (epoch.load() != version) continue;
-            if (!worker) {
-                if (newest) c.emit("tex.preview.done", previewEvent(c, *newest, "prewarm"));
-                newest.reset(); warm = false;
+            if (!active || (!warm && !newest)) {
+                if (startup) {
+                    if (wake.wait_until(lock, expires) == std::cv_status::timeout &&
+                        PreviewClock::now() >= expires) reset(false);
+                } else wake.wait(lock);
                 continue;
             }
-            ready = true;
-            expires = PreviewClock::now() + std::chrono::seconds(30);
-            Json ev = Json::object();
-            ev["generation"] = c.generation; ev["preambleHash"] = c.hash; ev["workerReadyMs"] = worker->readyMs;
-            c.emit("tex.preview.ready", ev);
-            while (epoch.load() == version && (!newest || running)) {
-                if (wake.wait_until(lock, expires) == std::cv_status::timeout && PreviewClock::now() >= expires) {
-                    reset(false);
-                    break;
+            const auto c = *active;
+            const auto version = epoch.load();
+            warm = false;
+            if (newest) {
+                auto old = std::move(startup);
+                lock.unlock();
+                old.reset();
+                auto worker = prewarm(c, version);
+                lock.lock();
+                if (epoch.load() != version || !newest) continue;
+                Fragment f = std::move(*newest);
+                newest.reset();
+                if (!worker) {
+                    c.emit("tex.preview.done", previewEvent(c, f, "prewarm"));
+                    continue;
+                }
+                Json ev = Json::object();
+                ev["generation"] = c.generation;
+                ev["preambleHash"] = c.hash;
+                ev["workerReadyMs"] = worker->readyMs;
+                c.emit("tex.preview.ready", ev);
+                lock.unlock();
+                execute(c, std::move(f), std::move(worker), version);
+                lock.lock();
+                continue;
+            }
+            if (startup && (!startup->checkpointLine || !c.editLine ||
+                            c.editLine >= startup->checkpointLine)) continue;
+            auto old = std::move(startup);
+            lock.unlock();
+            old.reset();
+            std::shared_ptr<TexStartup> slot;
+#ifdef TEXLINE_WARM_DOCUMENT
+            if (TexStartup::eligible(c.root,c.engine) && safePreviewPath(c.previews)) {
+                std::error_code ec;
+                fs::create_directories(c.previews,ec);
+                if (!ec && safePreviewPath(c.previews) && epoch.load() == version) {
+                    slot = std::make_shared<TexStartup>();
+                    slot->root = c.root; slot->cache = c.cache; slot->exe = c.engine;
+                    primeDocument(c,*slot);
+                    if (!slot->document) slot.reset();
                 }
             }
-            if (epoch.load() != version) continue;
-            ready = false;
-            Fragment f = std::move(*newest);
-            newest.reset();
-            if (executor.joinable()) executor.join();
-            running = true;
-            executor = std::thread(&State::execute, this, c, std::move(f), std::move(worker), version);
-            // Start exactly one replacement while the consumed worker closes its PDF.
+#endif
+            if (!slot && epoch.load() == version)
+                slot = TexStartup::prepare(c.root, c.cache, c.engine, c.profile);
+            lock.lock();
+            if (epoch.load() != version || PreviewClock::now() >= expires) continue;
+            startup = std::move(slot);
         }
     }
 };
@@ -2113,6 +2338,7 @@ Json PreviewManager::prepare(const TexToolchain& tc, const std::wstring& root, c
     Json result = Json::object();
     result["ok"] = false;
     PreviewConfig c;
+    c.profile = userDataDir;
     c.root = fs::path(root).lexically_normal();
     uint64_t sourceTime, sourceSize;
     if (!safePreviewPath(c.root) || !statRegularFileW(c.root.wstring(), sourceTime, sourceSize) ||
@@ -2145,11 +2371,18 @@ Json PreviewManager::prepare(const TexToolchain& tc, const std::wstring& root, c
         state->reset(true);
         state->active = c;
     }
-    state->warm = true;
-    state->expires = PreviewClock::now() + std::chrono::seconds(30);
+    if (params.get("editing") && params.get("editing")->asBool()) {
+        state->active->editLine = params.get("editLine") ? params.get("editLine")->asInt() : 0;
+        state->warm = true;
+        state->expires = PreviewClock::now() + std::chrono::seconds(12);
+    }
     if (!state->coordinator.joinable()) state->coordinator = std::thread(&State::loop, state.get());
     state->wake.notify_all();
-    result["ok"] = true; result["preambleHash"] = c.hash; result["ready"] = state->ready;
+    const auto& slot = state->startup;
+    result["ok"] = true; result["preambleHash"] = c.hash;
+    result["ready"] = false;
+    result["warmDocument"] = slot && slot->ready && slot->ready() &&
+        (!slot->checkpointLine || state->active->editLine >= slot->checkpointLine);
     return result;
 }
 
@@ -2179,14 +2412,20 @@ Json PreviewManager::request(const Json& params) {
         }
     }
     f.piece += source + "\n\\par\\clearpage\n";
-    f.hit = state->ready && !state->running;
+    f.hit = false;
     state->revision = f.revision;
     state->newest = std::move(f);
-    state->warm = true;
-    state->expires = PreviewClock::now() + std::chrono::seconds(30);
+    state->warm = false;
     state->wake.notify_all();
     reply["ok"] = true;
     return reply;
+}
+
+std::shared_ptr<TexStartup> PreviewManager::beginCompile() {
+    std::lock_guard lock(state->mutex);
+    auto startup = std::move(state->startup);
+    state->reset(true);
+    return startup;
 }
 
 void PreviewManager::cancel(bool release) {

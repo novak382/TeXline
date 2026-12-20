@@ -18,7 +18,7 @@ function load(file, deps = {}) {
   return exports;
 }
 
-const { extractPreviewBlock, extractPreamble, estimateCounters, FragmentCache } = load('src/features/preview/liveTexPreview.ts');
+const { draftFormula, extractPreviewBlock, extractPreamble, estimateCounters, FragmentCache } = load('src/features/preview/liveTexPreview.ts');
 const { computeInkedCropBounds: crop } = load('src/pdf/pdfPreviewLens.ts', { '../ui/i18n': {} });
 const tex = String.raw;
 const pre = tex`% \begin{document}
@@ -29,11 +29,11 @@ const pre = tex`% \begin{document}
 \numberwithin{equation}{section}
 \begin{document}
 `;
-const parse = (body, header = pre) => {
+const parse = (body, header = pre, manual = true) => {
   const text = header + body + '\n\\end{document}';
   const pos = text.indexOf('|');
   assert.ok(pos >= 0);
-  return extractPreviewBlock(text.replace('|', ''), pos);
+  return extractPreviewBlock(text.replace('|', ''), pos, undefined, manual);
 };
 const header = extractPreamble(pre);
 assert.equal(header.bodyStart, pre.lastIndexOf('\n'));
@@ -84,6 +84,21 @@ for (const body of [
 assert.equal(extractPreamble(pre.replace('{amsmath}', '{amsmath}\\catcode32=12 ')), null);
 assert.equal(parse(tex`% \begin{align} fake
 \[x|\]`)?.kind, 'math');
+assert.equal(parse('中文段落中的 $x^2$ 测试|')?.kind, 'paragraph');
+for (const body of ['中文 $x|', '中文 % 注释|', '\\begin{verbatim}\n中文|\n\\end{verbatim}',
+  '\\section{中文|}', '\\begin{itemize}\n中文|\n\\end{itemize}']) assert.equal(parse(body), null);
+const prose = parse('First line with $x^2$\n第二行含 \\(a+b\\) 测试|\nThird line\n\nNext paragraph');
+assert.equal(prose.kind, 'paragraph');
+assert.equal(prose.source, 'First line with $x^2$\n第二行含 \\(a+b\\) 测试\nThird line');
+assert.equal(draftFormula(prose), null);
+for (const raw of ['普通文字|', 'English text|', '普通文字| $a$', '普通文字 $a$ 后面|', '\\begin{proof}证明|\\end{proof}'])
+  assert.equal(parse(raw, pre, false), null);
+for (const raw of ['正文 $x|+y$ 文字', 'See \\(x+|y\\)', '\\begin{lemma}$x+|y$\\end{lemma}'])
+  assert.equal(draftFormula(parse(raw, pre, false)), 'x+y');
+assert.equal(parse('Plain English|')?.kind, 'paragraph');
+assert.equal(parse('Chapter \\input{foo}|'), null);
+assert.equal(parse('Unclosed \\(x|'), null);
+assert.equal(draftFormula(parse('\\[x^2|\\]')), 'x^2');
 const prefix = pre + tex`\section{A}\subsection{A1}
 \begin{lemma}One\end{lemma}\begin{theorem}Two\end{theorem}
 \begin{equation}x\end{equation}
@@ -187,7 +202,7 @@ for (const file of ['src/main.ts', 'src/editor/latexEditor.ts', 'src/ui/i18n.ts'
   'src/bridge/platform.ts', 'src/pdf/pdfViewer.ts', 'src/pdf/pdfOpticalStage.ts', 'src/pdf/pdfPreviewLens.ts',
   'src/features/preview/liveTexPreview.ts', 'src/styles/theme.css', 'apple/macOS/TexEngineService.swift',
   'apple/Shared/RpcProtocol.swift', 'apple/macOS/RpcDispatcher.swift', 'apple/companion/server.mjs',
-  'native/src/tex_engine.cpp', 'native/src/tex_engine.h', 'native/src/main.cpp', 'tools/v22_live_test.py', 'tools/test_v22_preview.mjs']) {
+  'native/src/tex_engine.cpp', 'native/src/warm_document.inc', 'native/src/tex_engine.h', 'native/src/main.cpp', 'tools/v22_live_test.py', 'tools/test_v22_preview.mjs']) {
   assert.doesNotMatch(read(file), /\u3002|[.]kbd-cap/, file);
 }
 assert.equal((read('src/styles/theme.css').match(/(?:-webkit-)?backdrop-filter\s*:/g) || []).length, 17);
@@ -210,18 +225,21 @@ async function testScheduler() {
     async invoke(name, payload) {
       calls.push({ name, payload });
       if (suspend) await suspend;
-      return { ok: true, preambleHash: 'sha' };
+      return { ok: true, preambleHash: 'sha', warmDocument: true };
     },
   };
   const rpc = { prepare: 'prepare', request: 'request', cancel: 'cancel', release: 'release' };
   const App = Function('window', 'bridge', 'previewRpc', 'FragmentCache', 'extractPreamble', 'extractPreviewBlock',
-    'estimateCounters', ctor + '\nreturn App;')({
+    'estimateCounters', 'draftFormula', 'PdfPreviewLens', ctor + '\nreturn App;')({
     setTimeout(fn, ms) { timers.set(++serial, { fn, ms }); return serial; },
     clearTimeout(id) { timers.delete(id); },
-  }, mock, rpc, FragmentCache, extractPreamble, extractPreviewBlock, estimateCounters);
+  }, mock, rpc, FragmentCache, extractPreamble, extractPreviewBlock, estimateCounters, draftFormula, class {
+    context() {} hide() {} invalidate() {} clear() {}
+    waitForTex() {} busy() {} async draft(formula) { assert.equal(formula, 'u+v'); return true; }
+  });
   const text = pre + '\\[u+v\\]\n\\end{document}';
   const from = text.indexOf('u+v'), edit = { from, to: from + 1 };
-  const view = { composing: false, state: { selection: { main: { head: from + 1 } } } };
+  const view = { composing: false, state: { doc: { lineAt: () => ({ number: 4 }) }, selection: { main: { head: from + 1 } } } };
   const app = Object.assign(new App(), {
     currentFilePath: 'paper.tex', docGeneration: 5, settings: { liveTexPreview: true, preferredEngine: 'auto' },
     editor: { view, isSuggestingMode: () => suggesting, getText: () => text },
@@ -237,8 +255,13 @@ async function testScheduler() {
   app.scheduleLivePreview();
   await fire(0);
   assert.deepEqual(calls.map(c => c.name), ['prepare']);
+  assert.ok(app.warmDocumentUntil > performance.now());
+  assert.equal(calls[0].payload.editing, false);
+  app.dismissPreview(true);
+  assert.equal(calls.at(-1).name, 'release');
+  assert.equal(app.previewPrepared, false);
   app.scheduleLivePreview({ from: 0, to: 2 });
-  await fire(120);
+  await fire(16);
   assert.equal(calls.at(-1).name, 'prepare');
   for (const key of ['focusMode', 'isCompiling', 'dirtyExtState', 'activeConflictBanner']) {
     app[key] = true; app.scheduleLivePreview(edit); app[key] = false;
@@ -251,14 +274,24 @@ async function testScheduler() {
   app.settings.liveTexPreview = false; app.scheduleLivePreview(edit); app.settings.liveTexPreview = true;
   assert.equal(timers.size, 0);
   for (let i = 0; i < 8; i++) app.scheduleLivePreview(edit);
-  await fire(120);
+  await fire(16);
+  assert.equal(app.previewVisible, true);
+  assert.equal(calls.filter(c => c.name === 'request').length, 0);
+  assert.equal(calls.at(-1).payload.editing, true);
+  const beforeNavigation = calls.length;
+  app.scheduleLivePreview({ ...edit, navigation: true });
+  await fire(16);
+  assert.equal(app.previewVisible, true);
+  assert.equal(calls.length, beforeNavigation, 'Moving the caret must not wake TeX');
+  app.scheduleLivePreview({ ...edit, manual: true });
+  await fire(16);
   assert.equal(calls.filter(c => c.name === 'request').length, 1);
   assert.equal(calls.at(-1).payload.source, '\\[u+v\\]');
   assert.equal(calls.at(-1).payload.generation, 5);
   let resume;
   suspend = new Promise(r => { resume = r; });
   app.scheduleLivePreview(edit);
-  await fire(120);
+  await fire(16);
   app.dismissPreview(true);
   resume();
   await new Promise(r => setImmediate(r));
@@ -268,6 +301,44 @@ async function testScheduler() {
   console.log('PASS scheduler debounce, guards, release during prepare');
 }
 await testScheduler();
+
+// Edits during a build coalesce. Never save a later unrequested edit
+// or restart a cancelled build when the completion event is delivered.
+async function testBuildQueue() {
+  const methods = main.slice(main.indexOf('  private pendingAutoBuild?'), main.indexOf('  private scheduleWorkspaceSnapshot'));
+  const code = ts.transpileModule('class App {\n' + methods + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const App = Function(code + '\nreturn App;')();
+  let version = 1, dirty = true, runs = 0;
+  const app = Object.assign(new App(), {
+    currentFilePath: 'paper.tex', docGeneration: 1, settings: { autoCompileMode: 'onPause' },
+    editor: { view: { composing: false }, isDirty: () => dirty, getDocVersion: () => version },
+    externalBannerEl: { classList: { contains: () => false } },
+    compileCurrentFile(open) { assert.equal(open, false); runs++; },
+  });
+  async function finish(change = () => {}, cancelled = false) {
+    app.isCompiling = true;
+    for (let i = 0; i < 3; ++i) { version++; app.requestAutoBuild(dirty); }
+    change();
+    app.isCompiling = false;
+    app.drainAutoBuild(cancelled);
+    await Promise.resolve();
+  }
+  await finish();
+  assert.equal(runs, 1);
+  await finish(() => version++);
+  await finish(() => app.docGeneration++);
+  await finish(undefined, true);
+  await finish(() => app.settings.autoCompileMode = 'manual');
+  assert.equal(runs, 1);
+  app.settings.autoCompileMode = 'onSave'; dirty = false;
+  await finish();
+  await finish(() => dirty = true);
+  assert.equal(runs, 2);
+  console.log('PASS auto compile coalescing, version, mode, cancellation and dirty guards');
+}
+await testBuildQueue();
 
 const scratch = path.resolve('.tmp-v22');
 const created = !fs.existsSync(scratch);

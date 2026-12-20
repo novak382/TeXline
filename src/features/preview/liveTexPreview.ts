@@ -1,5 +1,5 @@
 export interface PreviewBlock {
-  kind: 'math' | 'theorem' | 'tikz' | 'frame';
+  kind: 'math' | 'theorem' | 'tikz' | 'frame' | 'paragraph';
   environment: string;
   from: number;
   to: number;
@@ -39,7 +39,7 @@ export function extractPreamble(text: string): PreviewPreamble | null {
 
 function kindOf(name: string): PreviewBlock['kind'] | null {
   if (name === 'frame' || name === 'tikzpicture') return name === 'frame' ? 'frame' : 'tikz';
-  if (name === '\\[' || name === '$$' || display.test(name)) return 'math';
+  if (name === '\\[' || name === '\\(' || name === '$' || name === '$$' || display.test(name)) return 'math';
   return theorem.test(name) ? 'theorem' : null;
 }
 
@@ -57,38 +57,90 @@ function hasContent(name: string, body: string): boolean {
   return !!content.replace(/[\s{}&]/g, '');
 }
 
-export function extractPreviewBlock(text: string, cursor: number, header = extractPreamble(text)): PreviewBlock | null {
+// Prose is explicit (Alt+P) only. Never detach an arbitrary macro,
+// list item, command argument or literal line from its enclosing context.
+function proseLine(source: string): boolean {
+  if (!source.trim() || /[%#&]|\$\$|\\(?:begin|end|verb|input|include|label|section|item|write|read|catcode|def)/.test(source) ||
+      unsafe.test(source)) return false;
+  return !/[\\{}$]/.test(source.replace(/\\[$%{}]|\$(?:\\.|[^$\\\n])+\$|\\\(.+?\\\)/g, ''));
+}
+
+function paragraph(text: string, cursor: number, lo: number, hi: number): PreviewBlock | null {
+  if (cursor < lo || cursor > hi) return null;
+  const start = (pos: number) => Math.max(lo, text.lastIndexOf('\n', pos - 1) + 1);
+  const end = (pos: number) => {
+    const nl = text.indexOf('\n', pos);
+    return nl < 0 ? hi : Math.min(hi, nl);
+  };
+  let from = start(cursor), to = end(cursor);
+  if (to - from > 2048 || !proseLine(text.slice(from, to))) return null;
+  for (let i = 0; i < 3 && from > lo; i++) {
+    const prev = start(from - 1);
+    if (to - prev > 2048 || !proseLine(text.slice(prev, from - 1))) break;
+    from = prev;
+  }
+  for (let i = 0; i < 3 && to < hi; i++) {
+    const next = end(to + 1);
+    if (next - from > 2048 || !proseLine(text.slice(to + 1, next))) break;
+    to = next;
+  }
+  const source = text.slice(from, to);
+  if (!/[\p{L}\p{N}]/u.test(source)) return null;
+  return { kind: 'paragraph', environment: '', from, to, source };
+}
+
+export function draftFormula(block: PreviewBlock): string | null {
+  if (block.kind !== 'math' || block.source.length > 4096 || /(^|[^\\])%/.test(block.source)) return null;
+  const env = block.environment.replace(/\*$/, '');
+  let text = block.source.replace(/\\label\s*\{[^{}]*\}/g, '');
+  if (env === '$') text = text.slice(1, -1);
+  else if (env === '\\[' || env === '$$' || env === '\\(') text = text.slice(2, -2);
+  else {
+    text = text.replace(/^\\begin\s*\{[^{}]*\}/, '').replace(/\\end\s*\{[^{}]*\}$/, '');
+    const inner = env === 'align' ? 'aligned' : env === 'gather' ? 'gathered' : env === 'alignat' ? 'alignedat' : '';
+    if (inner) text = '\\begin{' + inner + '}' + text + '\\end{' + inner + '}';
+    else if (env !== 'equation') return null;
+  }
+  return text.trim() || null;
+}
+
+export function extractPreviewBlock(text: string, cursor: number, header = extractPreamble(text), manual = false): PreviewBlock | null {
   if (!header || cursor < header.bodyStart || cursor > text.length) return null;
   const clean = mask(text, cursor);
   if (!clean || unsafe.test(clean.slice(0, cursor))) return null;
-  const token = /\\(begin|end)\s*\{([^{}]+)\}|\\[\[\]]|\$\$|\\[{}$]|[{}]/g;
+  const token = /\\(begin|end)\s*\{([^{}]+)\}|\\[\[\]()]|\$\$?|\\[{}$]|[{}]/g;
   token.lastIndex = header.bodyStart;
   const stack: { name: string; from: number; start: number; depth: number; blocked: boolean }[] = [];
-  let depth = 0, chosen: PreviewBlock | null = null;
+  let depth = 0, chosen: PreviewBlock | null = null, nested: boolean | undefined;
   for (let match; (match = token.exec(clean));) {
     const [raw, op, env] = match;
     const top = stack.at(-1);
+    if (match.index >= cursor) nested ??= Boolean(top) || depth > 0;
     if (top && literal.test(top.name) && (op !== 'end' || env !== top.name)) continue;
     if (raw === '{') { depth++; continue; }
     if (raw === '}') { if (--depth < 0) return null; continue; }
     if (/^\\[{}$]$/.test(raw)) continue;
-    if (env === 'document') return op === 'end' && !stack.length && depth === 0 ? chosen : null;
-    if (op === 'begin' || raw === '\\[' || (raw === '$$' && top?.name !== '$$')) {
+    if (env === 'document') {
+      if (op !== 'end' || stack.length || depth !== 0) return null;
+      return chosen ?? (manual && !nested && !header.slides ? paragraph(text, cursor, header.bodyStart, match.index) : null);
+    }
+    if (op === 'begin' || raw === '\\[' || raw === '\\(' || ((raw === '$$' || raw === '$') && top?.name !== raw)) {
       stack.push({ name: env || raw, from: match.index, start: token.lastIndex, depth, blocked: literal.test(env) });
       continue;
     }
-    if (!top || top.depth !== depth || top.name !== (env || (raw === '\\]' ? '\\[' : raw))) return null;
+    if (!top || top.depth !== depth || top.name !== (env || (raw === '\\]' ? '\\[' : raw === '\\)' ? '\\(' : raw))) return null;
     stack.pop();
     if (top.blocked && stack.length) stack[stack.length - 1].blocked = true;
     const to = token.lastIndex;
     if (cursor < top.from || cursor > to) continue;
     if (top.blocked) return null;
     const kind = kindOf(top.name);
-    if (!kind) continue;
+    if (!kind || (!manual && (kind === 'theorem' || kind === 'frame'))) continue;
+    if ((top.name === '$' || top.name === '\\(') && (cursor <= top.from || /\n\s*\n/.test(clean.slice(top.start, match.index)))) continue;
     const body = clean.slice(top.start, match.index);
     if (!hasContent(top.name, body) || unsafe.test(body) || to - top.from > 262144) return null;
     if (kind === 'tikz' && /\b(?:remember\s+picture|overlay)\b/i.test(body)) return null;
-    // Prefer the complete enclosing theorem or frame, preserving fragile line boundaries.
+    // Only an explicit request expands a formula to the enclosing theorem or frame.
     chosen = { kind, environment: top.name, from: top.from, to, source: text.slice(top.from, to) };
   }
   return null; // No matching end of the document.

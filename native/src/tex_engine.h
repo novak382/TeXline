@@ -27,6 +27,7 @@ struct CompileResult {
 };
 
 TexToolchain discoverTexToolchain();
+std::vector<wchar_t> texBuildEnvironment(const std::wstring& exe, const std::wstring& profile, bool restricted = false);
 void detectRootAndEngine(const std::wstring& activeFile, const std::string& requestedEngine, std::wstring& outRootFile, std::string& outEngine,
                          const std::wstring& approvedWorkspaceDir = {});
 std::vector<Diagnostic> parseTexDiagnostics(const std::string& log, const std::string& defaultFile);
@@ -41,6 +42,7 @@ Json runSynctexForward(const TexToolchain& tc, const std::wstring& texPath, int 
 Json runSynctexInverse(const TexToolchain& tc, const std::wstring& pdfPath, int page, double x, double y, const std::wstring& fallbackDocDir = L"", const std::wstring& userDataDir = L"");
 Json readAuxGroupTexts(const std::wstring& pdfPath, const std::wstring& docDir, const std::wstring& userDataDir);
 
+struct TexStartup;
 class PreviewManager {
 public:
     using Emit = std::function<void(const std::string&, const Json&)>;
@@ -50,6 +52,7 @@ public:
                  bool isolated, const Json& params, Emit emit);
     Json request(const Json& params);
     void cancel(bool release);
+    std::shared_ptr<TexStartup> beginCompile();
     bool allowsPdf(const std::wstring& path);
 private:
     struct State;
@@ -77,13 +80,17 @@ public:
                       std::function<void(const std::string& chunk)> onLogChunk, std::function<void(const CompileResult& result)> onDone,
                       std::function<void(const CompilePhaseEvent& phase)> onPhase = nullptr,
                       std::function<bool(const std::wstring& workDir)> checkSyncDir = nullptr,
-                      bool companion = false, const std::wstring& approvedWorkspaceDir = {});
+                      bool companion = false, const std::wstring& approvedWorkspaceDir = {},
+                      std::shared_ptr<TexStartup> startup = {});
     void stopCompile();
     bool isRunning() const { return m_running.load(); }
 private:
     bool runStep(const std::wstring& cmdLine, const std::wstring& workDir, const std::vector<wchar_t>* envBlock,
                  std::string& outLog, DWORD& outExitCode, const std::function<void(const std::string&)>& onLogChunk,
                  const std::function<void(std::string_view)>& onLogLine = nullptr);
+    bool collectStep(HANDLE job, HANDLE reader, HANDLE process, std::string& log, DWORD& code,
+                     const std::function<void(const std::string&)>& chunk,
+                     const std::function<void(std::string_view)>& line = nullptr);
     std::mutex m_mutex;
     std::atomic<bool> m_running{false}, m_cancelRequested{false};
     HANDLE m_activeJob = nullptr;

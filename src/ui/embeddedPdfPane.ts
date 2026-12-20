@@ -1223,6 +1223,8 @@ export class EmbeddedPdfPaneController {
     const spaceAbove = aTop - 10;
     const openUp = spaceAbove >= Math.min(ph, 220) || spaceAbove > sh - aBot;
     pop.style.left = `${Math.max(8, Math.min(sw - pw - 8, alignRight ? aRight - pw : aLeft))}px`;
+    pop.style.transformOrigin = Math.max(0, Math.min(pw, (aLeft + aRight) / 2 - parseFloat(pop.style.left))) + 'px ' + (openUp ? 'bottom' : 'top');
+    pop.style.setProperty('--pop-offset', openUp ? '5px' : '-5px');
     pop.style.top = `${openUp ? Math.max(8, aTop - ph - 8) : Math.min(sh - ph - 8, aBot + 8)}px`;
     pop.style.maxHeight = `${Math.max(140, openUp ? aTop - 18 : sh - aBot - 18)}px`;
     pop.style.overflowY = pop.scrollHeight > parseInt(pop.style.maxHeight, 10) ? 'auto' : '';

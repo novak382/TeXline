@@ -76,10 +76,10 @@ def build_mxe() -> bytes:
         "/usr/lib/mxe/usr/bin/x86_64-w64-mingw32.static-g++ -std=c++20 -Os -s -ffunction-sections -fdata-sections -Wall -Wextra "
         "-Wno-unused-parameter -Wno-unknown-pragmas -Wno-missing-field-initializers -Wno-cast-function-type "
         "-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DNTDDI_VERSION=0x0A000005 "
-        "-Ivendor/webview2 -Isrc "
+        "-Ivendor/webview2 -Isrc -DTEXLINE_WARM_DOCUMENT "
         f"{' '.join(SOURCES)} app.o "
         "-mwindows -municode -Wl,--gc-sections "
-        f"{LIBS} "
+        f"{LIBS} -lz "
         "-o TeXline-v2.exe\n"
         "ls -lh TeXline-v2.exe\n"
     )

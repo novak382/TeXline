@@ -284,7 +284,8 @@ static bool isValidUtf8Bytes(const std::string& s) {
 }
 
 Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>& args,
-                    const std::wstring& workDir, const std::string& stdinData, DWORD timeoutMs) {
+                    const std::wstring& workDir, const std::string& stdinData, DWORD timeoutMs,
+                    const std::vector<wchar_t>& environment) {
     Json res = Json::object(); res["ok"] = false; res["exitCode"] = -1; res["stdout"] = ""; res["stderr"] = "";
     std::wstring resolved = (exePath.find_first_of(L"\\/") == std::wstring::npos) ? findBinary(exePath) : exePath;
     if (resolved.empty()) { res["stderr"] = "Executable not found: " + wideToUtf8(exePath); return res; }
@@ -315,7 +316,9 @@ Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>
     si.StartupInfo.hStdOutput = hOutW; si.StartupInfo.hStdError = hErrW; si.StartupInfo.hStdInput = hInR; si.lpAttributeList = attrList;
     PROCESS_INFORMATION pi{};
     BOOL ok = CreateProcessW(resolved.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                             CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT |
+                                 (environment.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT),
+                             environment.empty() ? nullptr : const_cast<wchar_t*>(environment.data()),
                              workDir.empty() ? nullptr : workDir.c_str(), &si.StartupInfo, &pi);
     DeleteProcThreadAttributeList(attrList); CloseHandle(hOutW); CloseHandle(hErrW); CloseHandle(hInR);
     if (!ok) { CloseHandle(hOutR); CloseHandle(hErrR); CloseHandle(hInW); res["stderr"] = "CreateProcessW failed"; return res; }
@@ -432,7 +435,7 @@ Json compileTempTexToPdf(const TexToolchain& tc, const std::wstring& workDir, co
         : std::vector<std::wstring>{L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-output-directory=" + outArg, texArg};
 
     auto t0 = std::chrono::steady_clock::now();
-    Json proc = runProcessArgs(exe, args, baseDir.wstring(), "", 45000);
+    Json proc = runProcessArgs(exe, args, baseDir.wstring(), "", 45000, texBuildEnvironment(exe, userDataDir));
     int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     fs::path pdfFile = outDir / (wBase + L".pdf");
     bool pdfOk = fs::is_regular_file(pdfFile, ec);

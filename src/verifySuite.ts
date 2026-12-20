@@ -1950,7 +1950,65 @@ async function verifyV21VisualSuite(app: TeXlineAppInstance, verifyDir: string):
   }
 }
 
-async function verifyV22Preview(app: TeXlineAppInstance, dir: string): Promise<void> {
+// Only operates on a freshly created fixture under the isolated verify directory.
+async function verifyWarmEdits(app: TeXlineAppInstance, dir: string, long: boolean): Promise<void> {
+  const results: Record<string, any> = { builds: [] };
+  const file = joinWinPath(dir, 'paper.tex');
+  const marker = (name: string) => bridge.invoke('debug.writeText', {
+    path: joinWinPath(dir, 'warm-phase.txt'), text: name,
+  });
+  try {
+    const text = '\\documentclass{ctexart}\n\\usepackage{amsmath,amssymb,amsthm,graphicx}\n\\usepackage{hyperref}\n' +
+      '\\begin{document}\n\\section{Test}\\label{sec:test}\n' +
+      ('中文排版速度测试，中国统计学和随机矩阵中的特征值\u3002Sample2 $\\lambda_1=\\max_{\\|x\\|=1}x^\\top A x$. See \\ref{sec:test}.\n\n').repeat(long ? 500 : 2) +
+      '\\end{document}\n';
+    const wr = await bridge.invoke<{ok: boolean}>('file.write', { path: file, content: text, expectedSha256: '__ABSENT__' });
+    if (!wr?.ok) throw new Error('Expected a new isolated paper fixture');
+    app.verifyLivePreview = true;
+    app.settings.liveTexPreview = true;
+    app.settings.preferredEngine = 'xelatex';
+    app.settings.autoCompileMode = 'manual';
+    if (!await app.openFileByPath(file)) throw new Error('Open failed');
+    const view = app.editor.view;
+    const change = (index: number, insert: string) => {
+      const from = index + 6;
+      view.dispatch({changes: {from, to: from + 1, insert}, selection: {anchor: from + 1},
+        annotations: Transaction.userEvent.of('input.type'), scrollIntoView: true});
+    };
+    const last = text.lastIndexOf('Sample2');
+    await marker('open');
+    await sleep(2200);
+    for (let i = 3; i <= 7; i++) {
+      change(last, String(i));
+      await sleep(i === 6 ? 250 : 6500);
+      if (i === 3) await marker('warm');
+      await sleep(450);
+      if (document.querySelector('.tex-preview-lens:not([hidden])')) throw new Error('Prose triggered preview');
+      const t = performance.now();
+      const r = await app.compileCurrentFile(false);
+      results.builds.push({edit: i, ok: r?.ok, engineMs: r?.durationMs, wallMs: Math.round(performance.now()-t),
+        warm: r?.log.includes('TeXline warm document'), checkpoint: r?.log.includes('(paragraphs)')});
+      if (!r?.ok) throw new Error('Build failed');
+      await marker('pass' + i);
+      await sleep(300);
+    }
+    change(last, '8');
+    await marker('inactive');
+    await sleep(14000);
+    await marker('released');
+    await sleep(1000);
+    // Return the editor to the last published revision so closing needs no prompt.
+    undo(view);
+    if (app.editor.isDirty()) await app.compileCurrentFile(false);
+    results.allPassed = results.builds.every((b: any) => b.ok);
+  } catch (err) { results.error = String(err); }
+  finally {
+    await bridge.invoke('debug.writeText', {path: joinWinPath(dir, 'warm-report.json'), text: JSON.stringify(results,null,2)});
+    await bridge.invoke('window.close');
+  }
+}
+
+async function verifyV22Preview(app: TeXlineAppInstance, dir: string, chinese = false, motion = false): Promise<void> {
   const results: Record<string, any> = { checks: {}, allPassed: false };
   const file = joinWinPath(dir, 'preview-' + Date.now() + '.tex');
   const read = () => bridge.invoke('file.read', { path: file });
@@ -1958,15 +2016,15 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string): Promise<v
   const ready = bridge.on('tex.preview.ready', ev => { results.ready = ev; });
   try {
     const text = [
-      '\\documentclass{article}', '\\usepackage{amsmath}', '\\begin{document}',
-      '\\section{Spectral estimates}', 'For a real symmetric matrix we have',
+      chinese ? '\\documentclass{ctexart}' : '\\documentclass{article}', '\\usepackage{amsmath}', '\\begin{document}',
+      '\\section{Spectral estimates}', chinese ? '对任意实对称矩阵 $A$，考虑其最大特征值' : 'For a real symmetric matrix $A$ we have',
       '\\begin{equation}', '\\lVert A \\rVert_2 = x', '\\end{equation}', '\\end{document}', '',
     ].join('\n');
     await bridge.invoke('file.write', { path: file, content: text, expectedSha256: '__ABSENT__' });
     const original = await read();
     app.verifyLivePreview = true;
     app.settings.liveTexPreview = true;
-    app.settings.preferredEngine = 'pdflatex';
+    app.settings.preferredEngine = chinese ? 'xelatex' : 'pdflatex';
     app.settings.autoCompileMode = 'manual';
     if (!await app.openFileByPath(file)) throw new Error('Opening verification fixture failed');
     const until = async (check: () => boolean, ms: number) => {
@@ -1974,28 +2032,152 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string): Promise<v
       while (!check() && Date.now() - start < ms) await sleep(50);
       return check();
     };
-    results.checks.prepared = await until(() => Boolean(results.ready), 45000);
     const view = app.editor.view;
+    const plain = view.state.doc.toString().indexOf(chinese ? '最大' : 'real');
+    const change = (from: number, to: number, insert: string) =>
+      view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length },
+        annotations: Transaction.userEvent.of('input.type'), scrollIntoView: true });
+    const hidden = () => !document.querySelector('.tex-preview-lens:not([hidden])');
+    const toggle = () => view.contentDOM.dispatchEvent(new KeyboardEvent('keydown',
+      {altKey: true, code: 'KeyP', key: 'p', bubbles: true, cancelable: true}));
+    change(plain, plain, chinese ? '绝对值' : 'any ');
+    await sleep(350);
+    results.checks.proseQuiet = hidden() && !results.fragment;
     const from = view.state.doc.toString().indexOf('= x') + 2;
     const insert = '\\max_{1\\leq i\\leq n}|\\lambda_i(A)|';
+    const editStart = performance.now();
     view.dispatch({ changes: { from, to: from + 1, insert }, selection: { anchor: from + insert.length },
       annotations: Transaction.userEvent.of('input.type'), scrollIntoView: true });
+    const draft = () => document.querySelector<HTMLElement>('.tex-preview-lens:not([hidden])[data-mode="draft"] .preview-draft');
+    while (!draft() && performance.now() - editStart < 1400) await sleep(5);
+    results.draftMs = Math.round(performance.now() - editStart);
+    results.checks.draft = !!draft()?.querySelector('.katex');
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    results.draftFrameMs = Math.round(performance.now() - editStart);
+    await sleep(220);
+    const panel = document.querySelector<HTMLElement>('.tex-preview-lens')!;
+    const box = panel.getBoundingClientRect(), caret = view.coordsAtPos(view.state.selection.main.head);
+    results.checks.anchored = !!caret && (box.bottom < caret.top || box.top > caret.bottom) &&
+      box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+    results.draftShot = await bridge.invoke('debug.capturePng', {
+      target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_draft.png'),
+    });
+    const exactStart = performance.now();
+    if (chinese) document.querySelector<HTMLButtonElement>('.preview-typeset')?.click();
+    else toggle();
+    results.checks.pendingDraft = await until(() => panel.getAttribute('aria-busy') === 'true' && !!draft(), 900);
+    if (motion) {
+      await sleep(615);
+      results.waitingShot = await bridge.invoke('debug.capturePng', {
+        target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_waiting.png'),
+      });
+    }
     const lens = () => document.querySelector<HTMLCanvasElement>('.tex-preview-lens:not([hidden]) canvas');
-    if (!await until(() => !!lens(), 20000)) throw new Error('Preview did not appear');
+    while (!lens() && performance.now() - editStart < 20000) await sleep(8);
+    if (!lens()) throw new Error('Preview did not appear');
+    results.requestToCanvasMs = Math.round(performance.now() - exactStart);
+    results.checks.prepared = !!results.ready;
     const canvas = lens()!;
     const { width, height } = canvas;
     const pixels = canvas.getContext('2d')!.getImageData(0, 0, width, height).data;
     results.checks.realPageTwo = results.fragment?.outcome === 'ok' && results.fragment.previewPage === 2 && canvas.dataset.page === '2';
     results.checks.croppedInk = canvas.getBoundingClientRect().height > 0 && height < Number(canvas.dataset.fullHeight)
       && pixels.some((value, index) => index % 4 === 0 && value < 128 && pixels[index + 3] > 0);
+    const end = from + insert.length;
+    change(end, end, '+a');
+    results.checks.updated = await until(() => !!draft() && !lens() && !!draft()!.textContent?.includes('+'), 1400);
+    const repeat = performance.now();
+    change(end, end + 2, '');
+    while (!lens() && performance.now() - repeat < 2000) await sleep(8);
+    results.repeatToCanvasMs = Math.round(performance.now() - repeat);
+    results.checks.reusedCanvas = lens() === canvas;
     const after = await read();
     results.checks.unsaved = app.editor.isDirty() && after.sha256 === original.sha256 && after.content === original.content
       && (after.stat as { mtimeMs?: number } | undefined)?.mtimeMs === (original.stat as { mtimeMs?: number } | undefined)?.mtimeMs;
+    const settledStart = performance.now();
+    results.checks.settled = await until(() => panel.getAttribute('aria-busy') === 'false' &&
+      !panel.getAnimations({subtree:true}).length, 900);
+    results.settledMs = Math.round(performance.now() - settledStart);
+    results.checks.actionHidden = getComputedStyle(document.querySelector('.preview-typeset')!).display === 'none';
     results.shot = await bridge.invoke('debug.capturePng', {
       target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_preview.png'),
     });
+    const anchor = view.state.doc.toString().indexOf('$A$') + 2;
+    view.dispatch({ selection: { anchor } });
+    results.checks.inlineOnly = await until(() => !!draft()?.querySelector('.katex') &&
+      !draft()!.textContent?.includes(chinese ? '矩阵' : 'matrix'), 900);
+    view.dispatch({ selection: { anchor: plain } });
+    results.checks.closedOnProse = await until(hidden, 600);
+    toggle();
+    results.checks.manualProse = await until(() => !!lens(), 20000);
+    toggle();
+    results.checks.closed = await until(hidden, 600);
+    if (motion) {
+      const tab = (key: string) => document.querySelector<HTMLButtonElement>('.sidebar-tab-btn[data-tab="' + key + '"]');
+      tab('labels')?.click();
+      await sleep(240);
+      results.checks.sidebar = tab('labels')?.getAttribute('aria-selected') === 'true';
+      tab('sections')?.click();
+      document.getElementById('btn-main-menu')?.click();
+      await sleep(280);
+      results.checks.menu = !!document.querySelector('#popover-menu.visible .menu-item');
+      await bridge.invoke('debug.capturePng', {
+        target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_menu.png'),
+      });
+      document.getElementById('btn-main-menu')?.click();
+
+      const oldMotion = document.documentElement.classList.contains('reduce-motion');
+      document.documentElement.classList.add('reduce-motion');
+      try {
+        view.dispatch({ selection: {anchor} });
+        change(anchor, anchor, 'B');
+        results.checks.reduced = await until(() => !!draft() && !panel.getAnimations({subtree:true}).length, 1000);
+        view.dispatch({ selection: {anchor: plain} });
+        results.checks.closedReduced = await until(hidden, 500);
+      } finally { document.documentElement.classList.toggle('reduce-motion', oldMotion); }
+      const start = view.state.doc.toString().indexOf('Spectral');
+      const item = { id: 'motion-test', from: start, to: start + 8, source: 'agent' as const,
+        oldText: 'Spectral', replacement: 'Eigenvalue', author: 'Test' };
+      app.editor.setReviewItems([item], []);
+      results.checks.agent = !!document.querySelector('.cm-tc-ins.source-agent');
+      const before = view.state.doc.toString();
+      results.checks.reject = app.editor.rejectAllSuggestions([item.id]).count === 1 && view.state.doc.toString() === before;
+      app.editor.setReviewItems([{...item, id: 'motion-accept'}], []);
+      results.checks.accept = app.editor.acceptSuggestion('motion-accept').ok && view.state.doc.toString().includes('Eigenvalue');
+      results.checks.undo = undo(view) && view.state.doc.toString() === before;
+      app.editor.setReviewItems([], []);
+      app.setFocusMode(true);
+      await sleep(220);
+      results.checks.focus = getComputedStyle(panel).display === 'none' &&
+        getComputedStyle(document.querySelector('.chrome-top')!).display === 'none' && !document.querySelector('.cm-tc-ins');
+      app.setFocusMode(false);
+      const { PdfOpticalStage } = await import('./pdf/pdfOpticalStage');
+      const stage = new PdfOpticalStage({maxSnapshots: 1});
+      const wrap = document.createElement('div'), paper = document.createElement('canvas');
+      wrap.style.cssText = 'position:fixed;left:20px;top:90px;width:240px;height:130px;pointer-events:none';
+      paper.width = 240; paper.height = 130;
+      const ctx = paper.getContext('2d')!;
+      ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 240, 130);
+      wrap.appendChild(paper); document.body.appendChild(wrap);
+      const page = {pageNum: 1, wrap, canvas: paper};
+      try {
+        stage.capturePreviousBuild(file, [page], 1);
+        stage.onPageReloaded(page, paper, true);
+        results.checks.noUnchangedAnimation = wrap.children.length === 1;
+        ctx.fillStyle = 'black'; ctx.fillRect(30, 40, 102, 10);
+        const report = stage.onPageReloaded(page, paper, true);
+        const layer = wrap.querySelector('.pdf-optical-reveal-canvas');
+        results.checks.diff = !!report?.hasChanges && !!layer;
+        stage.setBlinkMode(true, [page]);
+        results.checks.reuse = !!layer && wrap.querySelector('.pdf-lighttable-overlay') === layer;
+        stage.setBlinkMode(false, [page]);
+        stage.onPageReloaded(page, paper, true);
+        results.checks.cleaned = await until(() => wrap.children.length === 1, 1700);
+      } finally { stage.destroy(); wrap.remove(); }
+    }
     const done = await app.compileCurrentFile(false);
-    results.checks.dismissed = !!done?.ok && !!done.pdfPath && !lens();
+    results.compileMs = done?.durationMs;
+    results.checks.dismissed = !!done?.ok && !!done.pdfPath && hidden();
     results.allPassed = Object.values(results.checks).every(v => v === true);
   } catch (error) { results.error = String(error); }
   finally {
@@ -2009,7 +2191,8 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   const geoMarker = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GEOMETRY_INVARIANTS_MODE.json') }).catch(() => null);
   if (geoMarker?.content) return verifyGeometryInvariants(app, verifyDir);
   const v22Preview = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V22_PREVIEW_MODE.json') }).catch(() => null);
-  if (v22Preview?.content) return verifyV22Preview(app, verifyDir);
+  if (v22Preview?.content?.includes('warm-edits')) return verifyWarmEdits(app, verifyDir, v22Preview.content.includes('long'));
+  if (v22Preview?.content) return verifyV22Preview(app, verifyDir, v22Preview.content.includes('ctexart'), v22Preview.content.includes('motion'));
   const v21Visual = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V21_VISUAL_MODE.json') }).catch(() => null);
   if (v21Visual?.content) return verifyV21VisualSuite(app, verifyDir);
   const gifDemo = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GIF_DEMO_MODE.json') }).catch(() => null);

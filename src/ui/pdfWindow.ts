@@ -1148,6 +1148,8 @@ export class PdfWindowApp {
     const pw = pop.offsetWidth || 210, ph = pop.offsetHeight || 220;
     const spaceBelow = window.innerHeight - r.bottom - 8, openUp = spaceBelow < ph + 8 && r.top - 8 > spaceBelow;
     pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pw - 8, alignRight ? r.right - pw : r.left))}px`;
+    pop.style.transformOrigin = Math.max(0, Math.min(pw, r.left + r.width / 2 - parseFloat(pop.style.left))) + 'px ' + (openUp ? 'bottom' : 'top');
+    pop.style.setProperty('--pop-offset', openUp ? '5px' : '-5px');
     pop.style.top = `${openUp ? Math.max(8, r.top - ph - 5) : Math.min(window.innerHeight - ph - 8, r.bottom + 5)}px`;
     pop.style.maxHeight = `${Math.max(120, openUp ? r.top - 14 : window.innerHeight - r.bottom - 14)}px`;
     pop.style.overflowY = pop.scrollHeight > parseInt(pop.style.maxHeight, 10) ? 'auto' : '';

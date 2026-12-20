@@ -504,7 +504,8 @@ export class PdfOpticalStage {
         if (PdfOpticalStage.isReflowReport(report, this.cur - this.prev)) this.reflows.add(n);
         else this.reflows.delete(n);
 
-        if (!this.opts.isReduceMotion?.()) {
+        if (report.hasChanges && !this.blink && !this.split && !this.onion &&
+            !this.opts.isReduceMotion?.() && distance(page.wrap) === 0) {
           this.reveal(page, prev, report);
         }
       }
@@ -525,29 +526,20 @@ export class PdfOpticalStage {
     const { wrap, pageNum } = page;
     const doc = wrap.ownerDocument;
     const win = doc.defaultView;
-    const { width: w, height: h } = wrap.getBoundingClientRect();
+    if (!win || doc.hidden) return;
 
-    if (!win || !w || !h) return;
-
-    const night = this.opts.isNightMode?.() ?? false;
-    const dpr = Math.min(2, win.devicePixelRatio || 1);
-    const layer = doc.createElement('canvas');
-
-    layer.width = Math.max(1, Math.round(w * dpr));
-    layer.height = Math.max(1, Math.round(h * dpr));
-
-    const ctx = layer.getContext('2d');
-
-    if (!ctx) {
-      release(layer);
-      return;
-    }
-
-    // Draw immediately to avoid a one-frame flash of the new bitmap.
-    ctx.scale(layer.width / w, layer.height / h);
-    ctx.drawImage(prev, 0, 0, w, h);
-
-    mount(layer, wrap, 'pdf-optical-reveal-canvas');
+    // Borrow the existing comparison snapshot. No full-page allocation or
+    // per-frame canvas repaint. Blink/split cancel this before taking ownership.
+    prev.style.clipPath = '';
+    mount(prev, wrap, 'pdf-optical-reveal-canvas');
+    const fade = prev.animate([{opacity: 1}, {opacity: 0}], {
+      duration: 185, easing: 'cubic-bezier(.24,.7,.22,1)', fill: 'forwards',
+    });
+    const detach = () => {
+      if (prev.className === 'pdf-optical-reveal-canvas' && prev.parentNode === wrap) prev.remove();
+      fade.cancel();
+    };
+    fade.onfinish = detach;
 
     const blooms: HTMLElement[] = [];
     const isReflow = PdfOpticalStage.isReflowReport(report, this.cur - this.prev);
@@ -563,7 +555,7 @@ export class PdfOpticalStage {
           top: b.yFrac * 100 + '%',
           width: b.wFrac * 100 + '%',
           height: b.hFrac * 100 + '%',
-          animationDelay: b.yFrac * 340 + 'ms'
+          animationDelay: b.yFrac * 155 + 'ms'
         });
 
         blooms.push(node);
@@ -580,102 +572,19 @@ export class PdfOpticalStage {
         width: '86%',
         height: '2px',
         top: originY * 100 + '%',
-        animationDelay: Math.round(originY * 320) + 'ms'
+        animationDelay: Math.round(originY * 155) + 'ms'
       });
       blooms.push(horizon);
     }
 
-    let raf: number | undefined;
-    let timer: number | undefined;
-
     const cancel = () => {
-      if (raf !== undefined) win.cancelAnimationFrame(raf);
-      if (timer !== undefined) win.clearTimeout(timer);
-
-      if (layer.width) release(layer);
-
-      for (const b of blooms) b.remove();
-
+      win.clearTimeout(timer);
+      detach();
+      for (const node of blooms) node.remove();
       this.animations.delete(pageNum);
     };
-
+    const timer = win.setTimeout(cancel, blooms.length ? 1160 : 240);
     this.animations.set(pageNum, cancel);
-
-    const start = win.performance.now();
-    const duration = report.hasChanges ? 440 : 300;
-    const wakeH = report.hasChanges ? 36 : 22;
-
-    const frame = (now: number) => {
-      const t = Math.max(0, (now - start) / duration);
-
-      if (t >= 1 || !layer.parentNode) {
-        raf = undefined;
-        release(layer);
-
-        if (!blooms.length) cancel();
-        return;
-      }
-
-      const f = 1 - (1 - t) ** 3;
-      const y = f * h;
-      const edgeFade = Math.min(1, t * 7.5) * Math.min(1, (1 - t) * 4.5);
-
-      ctx.clearRect(0, 0, w, h);
-
-      // Only the lower portion contains the previous build. Everything
-      // above the optical curtain remains transparent over the live PDF canvas.
-      if (f < 1) {
-        const sy = f * prev.height;
-
-        ctx.drawImage(
-          prev,
-          0, sy, prev.width, prev.height - sy,
-          0, y, w, h - y
-        );
-      }
-
-      // Atmospheric optical trailing veil with subtle sapphire-indigo dispersion
-      const wake = ctx.createLinearGradient(0, y - wakeH, 0, y);
-      const wakePeak = report.hasChanges ? (night ? 0.17 : 0.115) : (night ? 0.09 : 0.065);
-      const wakeEdge = report.hasChanges ? (night ? 0.30 : 0.22) : (night ? 0.14 : 0.10);
-
-      wake.addColorStop(0, 'rgba(59,130,246,0)');
-      wake.addColorStop(0.58, `rgba(99,102,241,${(wakePeak * 0.55 * edgeFade).toFixed(3)})`);
-      wake.addColorStop(0.88, `rgba(59,130,246,${(wakePeak * edgeFade).toFixed(3)})`);
-      wake.addColorStop(1, `rgba(147,197,253,${(wakeEdge * edgeFade).toFixed(3)})`);
-
-      ctx.fillStyle = wake;
-      ctx.fillRect(0, y - wakeH, w, wakeH);
-
-      // Subtle forward optical glow grazing just ahead of the curtain
-      const aheadH = report.hasChanges ? 7 : 4;
-      const ahead = ctx.createLinearGradient(0, y, 0, y + aheadH);
-      ahead.addColorStop(0, `rgba(59,130,246,${((report.hasChanges ? 0.14 : 0.08) * edgeFade).toFixed(3)})`);
-      ahead.addColorStop(1, 'rgba(59,130,246,0)');
-      ctx.fillStyle = ahead;
-      ctx.fillRect(0, y, w, aheadH);
-
-      // Razor-thin specular aperture filament tapered gracefully to 0 at margins
-      const beam = ctx.createLinearGradient(0, y, w, y);
-      const aMid = ((report.hasChanges ? 0.72 : 0.42) * edgeFade).toFixed(3);
-      const aCore = ((report.hasChanges ? 0.96 : 0.62) * edgeFade).toFixed(3);
-      beam.addColorStop(0, 'rgba(59,130,246,0)');
-      beam.addColorStop(0.10, `rgba(37,99,235,${aMid})`);
-      beam.addColorStop(0.50, `rgba(224,242,254,${aCore})`);
-      beam.addColorStop(0.90, `rgba(37,99,235,${aMid})`);
-      beam.addColorStop(1, 'rgba(59,130,246,0)');
-
-      ctx.fillStyle = beam;
-      ctx.fillRect(0, y - 0.65, w, 1.3);
-
-      raf = win.requestAnimationFrame(frame);
-    };
-
-    raf = win.requestAnimationFrame(frame);
-
-    if (blooms.length) {
-      timer = win.setTimeout(cancel, 1350);
-    }
   }
 
   private ensureWorker(): OpticalWorkerLike | null {

@@ -1,5 +1,5 @@
 import { previewRpc, type PreviewDone } from './bridge/nativeBridge';
-import { estimateCounters, extractPreamble, extractPreviewBlock, FragmentCache } from './features/preview/liveTexPreview';
+import { draftFormula, estimateCounters, extractPreamble, extractPreviewBlock, FragmentCache } from './features/preview/liveTexPreview';
 import { PdfPreviewLens } from './pdf/pdfPreviewLens';
 import {
   bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS, sanitizeSettings,
@@ -386,7 +386,14 @@ class TeXEditorApp {
         if (this.activeHeading?.line === act?.line && this.activeHeading?.title === act?.title) return;
         this.activeHeading = act; this.syncActiveOutlineRow(); this.syncFocusSectionPill(act);
       },
-      onCursorActivity: () => {
+      onCursorActivity: moved => {
+        if (this.previewVisible && moved === undefined) this.previewLens?.followCaret();
+        if (this.previewVisible && moved) {
+          const pos = this.editor.view.state.selection.main.head;
+          if (!this.previewRange || pos < this.previewRange.from || pos > this.previewRange.to)
+            this.scheduleLivePreview({ from: pos, to: pos, navigation: true });
+          else this.previewLens?.followCaret();
+        }
         if (this.settings.contextChipsEnabled) this.contextChips.update(this.editor.view, this.focusMode);
         else this.contextChips.hide();
         this.scheduleWorkspaceSnapshot();
@@ -427,6 +434,27 @@ class TeXEditorApp {
     };
     this.editor = new LatexEditorController(document.getElementById('editor-host')!, preloaded?.content ?? '', editorCallbacks);
 
+    this.editor.view.contentDOM.addEventListener('keydown', e => {
+      if (e.altKey && e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+          !e.repeat && !e.isComposing && this.previewAllowed()) {
+        e.preventDefault();
+        if (this.previewPending || (this.previewVisible && !this.previewLens?.hasDraft)) this.dismissPreview(false);
+        else {
+          const pos = this.editor.view.state.selection.main.head;
+          this.scheduleLivePreview({ from: pos, to: pos, manual: true });
+        }
+      }
+    }, true);
+    // CodeMirror can deliver the final IME change while composing is still true.
+    this.editor.view.contentDOM.addEventListener('compositionend', () => {
+      const gen = this.docGeneration, revision = this.previewRevision;
+      requestAnimationFrame(() => {
+        if (gen !== this.docGeneration || revision !== this.previewRevision || !this.editor.isDirty()) return;
+        const pos = this.editor.view.state.selection.main.head;
+        this.scheduleLivePreview({ from: pos, to: pos });
+        this.schedulePauseAutoCompile();
+      });
+    });
     const initialBuf = this.createEmptyBufferEntry();
     if (preloaded?.path) {
       initialBuf.filePath = preloaded.path;
@@ -444,15 +472,20 @@ class TeXEditorApp {
     this.startupMetrics.nativeBootMs = Math.round(init?.bootElapsedMs || 0);
     const coldBufId = initialBuf.id, coldGen = this.docGeneration;
     this.bindNativeEvents();
-    this.previewOff = bridge.on(previewRpc.done, (ev: PreviewDone) => {
+    const offDone = bridge.on(previewRpc.done, (ev: PreviewDone) => {
       const pending = this.previewPending;
       if (!pending || ev.generation !== this.docGeneration || ev.revision !== this.previewRevision ||
           pending.hash !== ev.preambleHash || !this.previewAllowed()) return;
       this.previewPending = null;
-      if (ev.outcome !== 'ok' || ev.previewPage !== 2 || !ev.pdfPath) return;
+      if (ev.outcome !== 'ok' || ev.previewPage !== 2 || !ev.pdfPath) { this.previewLens?.failed(); return; }
       this.previewCache.set(pending.key, ev.pdfPath);
       void this.paintPreview(ev.pdfPath, pending.frame);
     });
+    const offReady = bridge.on(previewRpc.ready, (ev: {generation: number; preambleHash: string}) => {
+      if (this.previewPending?.hash === ev.preambleHash && this.docGeneration === ev.generation)
+        this.previewLens?.phase('previewWaiting');
+    });
+    this.previewOff = () => { offReady(); offDone(); };
     const priorDrafts = this.recovery?.list();
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       this.startupMetrics.firstEditorPaintMs = Math.round(performance.now());
@@ -957,7 +990,7 @@ class TeXEditorApp {
     const l = this.lang;
     const tabs: [AppSettings['sidebarTab'], string][] = [['sections', tr(l, 'tabSections')], ['theorems', tr(l, 'tabTheorems')], ['files', tr(l, 'tabFiles')], ['labels', tr(l, 'tabLabels')]];
     return `<div class="sidebar-head sidebar-tabs-head"><div class="sidebar-tabs" role="tablist">${tabs.map(([id, lbl]) =>
-      `<button type="button" role="tab" class="sidebar-tab-btn${this.settings.sidebarTab === id ? ' active' : ''}" data-tab="${id}">${lbl}</button>`).join('')
+      `<button type="button" role="tab" aria-selected="${this.settings.sidebarTab === id}" class="sidebar-tab-btn${this.settings.sidebarTab === id ? ' active' : ''}" data-tab="${id}">${lbl}</button>`).join('')
     }</div><button class="tb-btn" id="btn-sidebar-filter" title="${tr(l, 'filterTitle')}" style="width:24px;height:24px;flex:none">${ICONS.search}</button></div>
     <div class="sidebar-filter-wrap" id="sidebar-filter-wrap"><input class="sidebar-filter-input" id="sidebar-filter-input" placeholder="${tr(l, 'filterPlaceholder')}" /></div>
     <div class="sidebar-list" id="sidebar-list"></div>`;
@@ -969,10 +1002,21 @@ class TeXEditorApp {
     this.sidebarListEl = document.getElementById('sidebar-list')!;
     this.sidebarEl.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach((btn) => btn.addEventListener('click', () => {
       const next = btn.dataset.tab as AppSettings['sidebarTab'];
-      if (!next) return;
+      if (!next || next === this.settings.sidebarTab) return;
+      const previous = this.sidebarEl.querySelector<HTMLElement>('.sidebar-tab-btn.active');
+      const offset = (previous?.offsetLeft ?? btn.offsetLeft) - btn.offsetLeft;
       this.settings.sidebarTab = next; this.saveSettings({ sidebarTab: next });
-      this.sidebarEl.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === next));
+      this.sidebarEl.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach(b => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-selected', String(b === btn));
+      });
       this.renderSidebar();
+      btn.style.setProperty('--tab-travel', offset + 'px');
+      if (!document.documentElement.classList.contains('reduce-motion') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        this.sidebarListEl.getAnimations().filter(a => a.id === 'sidebar-switch').forEach(a => a.cancel());
+        this.sidebarListEl.animate([{opacity: .52, transform: 'translateX(' + (offset < 0 ? 7 : -7) + 'px)'},
+          {opacity: 1, transform: 'none'}], {id: 'sidebar-switch', duration: 180, easing: 'cubic-bezier(.18,.8,.25,1)'});
+      }
     }));
     document.getElementById('btn-sidebar-filter')?.addEventListener('click', () => {
       const vis = this.sidebarFilterWrap.classList.toggle('visible');
@@ -2220,7 +2264,7 @@ class TeXEditorApp {
       const ok = await job && docGen === this.docGeneration;
       if (ok && !silent && this.saveInFlight === job && !this.editor.isDirty()) {
         this.setStatus((l) => tr(l, 'saved'));
-        if (this.settings.autoCompileMode === 'onSave' && !this.isCompiling) void this.compileCurrentFile(false);
+        if (this.settings.autoCompileMode === 'onSave') this.requestAutoBuild(false);
       }
       return { ok, docGen, savedVersion, filePath: ok ? this.currentFilePath : path };
     } finally {
@@ -2380,7 +2424,7 @@ class TeXEditorApp {
           this.statusDiffBtn.textContent = tr(this.lang, 'extReviewDiff'); this.statusDiffBtn.style.display = 'inline-flex';
           void this.refreshArticleAndSymbols();
           if (this.beamerCtrl?.isActive()) this.beamerCtrl.refreshFrames();
-          if ((this.settings.autoCompileMode === 'onSave' || this.settings.autoCompileMode === 'onPause') && !this.isCompiling) void this.compileCurrentFile(false);
+          if (this.settings.autoCompileMode === 'onSave' || this.settings.autoCompileMode === 'onPause') this.requestAutoBuild(false);
         } else {
           this.dirtyExtState = { add: diff.addedLines, del: diff.removedLines, sha256: rd.sha256 || '' };
           this.syncActiveBufferMeta(false);
@@ -2428,9 +2472,12 @@ class TeXEditorApp {
   private previewLens?: PdfPreviewLens;
   private previewOff?: () => void;
   private previewTimer = 0;
+  private fragmentTimer = 0;
+  private previewRange?: { from: number; to: number };
   private previewRevision = 0;
   private previewVisible = false;
   private previewPrepared = false;
+  private warmDocumentUntil = 0;
   private previewPending: { hash: string; key: string; frame: boolean } | null = null;
   private readonly previewCache = new FragmentCache();
   public verifyLivePreview = false;
@@ -2444,67 +2491,159 @@ class TeXEditorApp {
 
   private dismissPreview(release: boolean): void {
     ++this.previewRevision;
+    window.clearTimeout(this.fragmentTimer);
+    this.fragmentTimer = 0;
+    this.previewRange = undefined;
+    if (release) this.warmDocumentUntil = 0;
     window.clearTimeout(this.previewTimer);
     this.previewTimer = 0;
     this.previewPending = null;
     this.previewVisible = false;
     this.previewLens?.hide();
-    if (release) this.previewCache.clear();
+    if (release) { this.previewCache.clear(); this.previewLens?.clear(); }
     if (this.previewPrepared) void bridge.invoke(release ? previewRpc.release : previewRpc.cancel).catch(() => {});
     if (release) this.previewPrepared = false;
   }
 
+  private typesetPreview(): void {
+    if (!this.previewAllowed()) return;
+    const pos = this.editor.view.state.selection.main.head;
+    this.scheduleLivePreview({ from: pos, to: pos, manual: true });
+  }
+
   private async paintPreview(path: string, frame: boolean): Promise<void> {
     const revision = this.previewRevision;
-    this.previewLens ??= new PdfPreviewLens(() => this.dismissPreview(false));
+    this.previewLens ??= new PdfPreviewLens(() => this.dismissPreview(false), () => this.typesetPreview());
     this.previewVisible = true;
     const shown = await this.previewLens.show(path, frame, this.lang, this.settings.pdfPaperColor);
     if (revision !== this.previewRevision) return;
-    if (!shown) this.previewCache.clear();
+    if (!shown) { this.previewCache.clear(); this.previewLens.failed(); }
     if (!this.previewAllowed()) this.dismissPreview(false);
-    else this.previewVisible = shown;
+    else this.previewVisible = shown || this.previewLens.visible;
   }
 
-  private scheduleLivePreview(edit?: { from: number; to: number }): void {
+  private scheduleLivePreview(edit?: { from: number; to: number; manual?: boolean; navigation?: boolean }): void {
     window.clearTimeout(this.previewTimer);
+    window.clearTimeout(this.fragmentTimer);
+    this.fragmentTimer = 0;
     const revision = ++this.previewRevision;
     this.previewPending = null;
-    this.previewVisible = false;
-    this.previewLens?.hide();
     this.previewTimer = 0;
-    if (!this.previewAllowed()) return;
+    this.previewLens?.invalidate();
+    if (!this.previewAllowed() || !edit) {
+      this.previewLens?.hide();
+      this.previewVisible = false;
+      this.previewRange = undefined;
+      if (!this.previewAllowed()) return;
+    }
     this.previewTimer = window.setTimeout(() => {
       void this.runLivePreview(revision, edit).finally(() => {
         if (revision === this.previewRevision) this.previewTimer = 0;
       });
-    }, edit ? 120 : 0);
+    }, edit ? 16 : 0);
   }
 
-  private async runLivePreview(revision: number, edit?: { from: number; to: number }): Promise<void> {
+  private async runLivePreview(revision: number, edit?: { from: number; to: number; manual?: boolean; navigation?: boolean }): Promise<void> {
     if (revision !== this.previewRevision || !this.previewAllowed()) return;
     const text = this.editor.getText(), header = extractPreamble(text);
     if (!header) { this.dismissPreview(true); return; }
     const preambleEdit = !edit || edit.from < header.bodyStart;
     const cursor = this.editor.view.state.selection.main.head;
-    const block = preambleEdit ? null : extractPreviewBlock(text, cursor, header);
-    if (!preambleEdit && (!block || edit.from < block.from || edit.to > block.to)) return;
+    const block = preambleEdit ? null : extractPreviewBlock(text, cursor, header, edit?.manual);
+    if (!block || !edit || edit.from < block.from || edit.to > block.to) {
+      this.previewVisible = false;
+      this.previewRange = undefined;
+      this.previewLens?.hide();
+      if (block || edit?.manual) return;
+    } else {
+      this.previewRange = { from: block.from, to: block.to };
+      this.previewLens ??= new PdfPreviewLens(() => this.dismissPreview(false), () => this.typesetPreview());
+      const view = this.editor.view;
+      this.previewLens.context(view.state.doc.lineAt(block.from).number, view.state.doc.lineAt(block.to).number,
+        () => view.coordsAtPos(view.state.selection.main.head));
+      const formula = draftFormula(block);
+      if (formula) {
+        const shown = await this.previewLens.draft(formula, block.environment !== '$' && block.environment !== '\\(', this.lang, this.settings.pdfPaperColor, edit.manual);
+        if (revision !== this.previewRevision) return;
+        this.previewVisible = shown;
+        if (!shown) this.previewLens.hide();
+      } else {
+        this.previewVisible = false;
+        this.previewLens.hide();
+      }
+      if (!this.previewAllowed()) { this.dismissPreview(false); return; }
+    }
+    // Moving between formulas can update the draft without starting or renewing TeX.
+    if (edit?.navigation) return;
     const generation = this.docGeneration;
+    // A draft never launches a second TeX job. Only an explicit request
+    // (or a block KaTeX cannot render) needs the true fragment worker.
+    const exact = !!block && (!!edit?.manual || !this.previewVisible);
+    if (exact) {
+      this.warmDocumentUntil = 0;
+      if (edit?.manual) {
+        this.previewLens?.waitForTex(this.lang, this.settings.pdfPaperColor);
+        this.previewVisible = true;
+      }
+      this.previewLens?.busy(true);
+    }
     this.previewPrepared = true;
-    const prepared = await bridge.invoke<{ ok: boolean; preambleHash: string }>(previewRpc.prepare, {
+    const prepared = await bridge.invoke<{ ok: boolean; preambleHash: string; warmDocument?: boolean }>(previewRpc.prepare, {
       generation, filePath: this.currentFilePath, engine: this.settings.preferredEngine, isolateCache: this.isDropboxDoc,
       preamble: header.preamble, slides: header.slides,
+      editing: !!edit && !edit.manual && !exact && !preambleEdit,
+      editLine: edit ? this.editor.view.state.doc.lineAt(edit.from).number : 0,
     }).catch(() => null);
-    if (!prepared?.ok || !block || generation !== this.docGeneration || revision !== this.previewRevision || !this.previewAllowed()) return;
+    if (generation !== this.docGeneration || revision !== this.previewRevision || !this.previewAllowed()) return;
+    if (!prepared?.ok) { if (exact) this.previewLens?.failed(); return; }
+    this.warmDocumentUntil = prepared.warmDocument ? performance.now() + 11000 : 0;
+    if (!block) return;
     const hash = prepared.preambleHash;
     const counters = estimateCounters(text.slice(0, block.from), this.currentAuxLabels);
     const key = JSON.stringify([hash, counters, block.source]);
     const hit = this.previewCache.get(key);
     if (hit) { void this.paintPreview(hit, block.kind === 'frame'); return; }
-    this.previewPending = { hash, key, frame: block.kind === 'frame' };
-    const res = await bridge.invoke<{ ok: boolean }>(previewRpc.request, {
-      generation, revision, preambleHash: hash, source: block.source, counters,
-    }).catch(() => null);
-    if (!res?.ok && revision === this.previewRevision) this.previewPending = null;
+    if (!exact) return;
+    const submit = () => {
+      this.fragmentTimer = 0;
+      if (revision !== this.previewRevision || generation !== this.docGeneration || !this.previewAllowed()) return;
+      this.previewPending = { hash, key, frame: block.kind === 'frame' };
+      void bridge.invoke<{ ok: boolean }>(previewRpc.request, {
+        generation, revision, preambleHash: hash, source: block.source, counters,
+      }).catch(() => null).then(res => {
+        if (!res?.ok && revision === this.previewRevision) {
+          this.previewPending = null;
+          this.previewLens?.failed();
+        }
+      });
+    };
+    // Don't consume a one-shot TeX worker for every intermediate keystroke.
+    if (!edit?.manual) this.fragmentTimer = window.setTimeout(submit, 300);
+    else submit();
+  }
+
+  private pendingAutoBuild?: { gen: number; path: string; version: number; mode: string; dirty: boolean };
+
+  private requestAutoBuild(dirty: boolean): void {
+    const mode = this.settings.autoCompileMode;
+    if (mode === 'manual' || !this.currentFilePath || this.editor.view.composing ||
+        this.externalBannerEl.classList.contains('visible') || this.editor.isDirty() !== dirty) return;
+    const version = this.editor.getDocVersion();
+    if (this.isCompiling) {
+      this.pendingAutoBuild = { gen: this.docGeneration, path: this.currentFilePath, version, mode, dirty };
+    } else void this.compileCurrentFile(false);
+  }
+
+  private drainAutoBuild(cancelled: boolean): void {
+    const next = this.pendingAutoBuild;
+    this.pendingAutoBuild = undefined;
+    if (!next || cancelled) return;
+    queueMicrotask(() => {
+      if (!this.isCompiling && this.docGeneration === next.gen && this.currentFilePath === next.path &&
+          this.editor.getDocVersion() === next.version && this.settings.autoCompileMode === next.mode) {
+        this.requestAutoBuild(next.dirty);
+      }
+    });
   }
 
   private schedulePauseAutoCompile(): void {
@@ -2514,8 +2653,8 @@ class TeXEditorApp {
     this.pauseCompileTimer = window.setTimeout(() => {
       this.pauseCompileTimer = null;
       if (gen !== this.docGeneration || path !== this.currentFilePath || version !== this.editor.getDocVersion() || this.settings.autoCompileMode !== 'onPause') return;
-      if (!this.isCompiling && !this.editor.view.composing && this.editor.isDirty() && !this.externalBannerEl.classList.contains('visible')) void this.compileCurrentFile(false);
-    }, 1600);
+      this.requestAutoBuild(true);
+    }, performance.now() < this.warmDocumentUntil ? 220 : 650);
   }
   private scheduleWorkspaceSnapshot(): void {
     if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || this.verifyMode || !this.workspaceMemory) return;
@@ -3581,6 +3720,7 @@ class TeXEditorApp {
 
   private setCompileUi(busy: boolean): void {
     this.compileMainBtn.classList.toggle('is-compiling', busy);
+    this.compileMainBtn.setAttribute('aria-busy', String(busy));
     const cloudMode = !busy && this.isDropboxDoc && this.dropboxWriteBack;
     this.compileMainBtn.classList.toggle('is-cloud-sync', cloudMode);
     this.compileMainBtn.innerHTML = busy ? ICONS.stop : (cloudMode ? ICONS.playCloud : ICONS.play);
@@ -3599,6 +3739,7 @@ class TeXEditorApp {
     if (opts?.agentSafe && (!this.currentFilePath || this.editor.isDirty() || !this.lastKnownSha256)) {
       return null;
     }
+    this.pendingAutoBuild = undefined;
     this.isCompiling = true;
     const saveRes = (this.currentFilePath && !this.editor.isDirty() && this.lastKnownSha256)
       ? { ok: true, docGen: this.docGeneration, savedVersion: this.editor.getDocVersion(), filePath: this.currentFilePath }
@@ -3659,6 +3800,7 @@ class TeXEditorApp {
   private handleCompileDone(ev: CompileDoneEvent): void {
     const { activeCompileGen: cGen, activeCompileBufId: cBufId, activeCompilePath: cPath, activeCompileVersion: cVer } = this;
     this.isCompiling = false; this.setCompileUi(false);
+    this.drainAutoBuild(!!ev.cancelled);
     this.dismissPreview(true);
     this.scheduleLivePreview();
     if (ev.cancelled) this.setCompilePhase('');
@@ -3838,6 +3980,8 @@ class TeXEditorApp {
     if (alignRight && left < 8) left = Math.min(window.innerWidth - sw - 8, popRect.right + 6);
     if (!alignRight && left + sw > window.innerWidth - 8) left = Math.max(8, popRect.left - sw - 6);
     const availH = Math.max(140, window.innerHeight - 16), usedH = Math.min(sh, availH);
+    portal.style.transformOrigin = (left < trRect.left ? 'right ' : 'left ') +
+      Math.min(usedH, Math.max(15, trRect.top + trRect.height / 2 - Math.max(8, Math.min(window.innerHeight - usedH - 8, trRect.top - 6)))) + 'px';
     portal.style.left = `${Math.round(left)}px`;
     portal.style.top = `${Math.round(Math.max(8, Math.min(window.innerHeight - usedH - 8, trRect.top - 6)))}px`;
     if (sh > availH) { portal.style.maxHeight = `${availH}px`; portal.style.overflowY = 'auto'; }
@@ -3857,6 +4001,8 @@ class TeXEditorApp {
     const spaceBelow = window.innerHeight - r.bottom - 8, openUp = spaceBelow < ph + 8 && r.top - 8 > spaceBelow;
     const availH = Math.max(120, openUp ? r.top - 14 : window.innerHeight - r.bottom - 14), usedH = Math.min(ph, availH);
     pop.style.left = `${left}px`; pop.style.top = `${openUp ? Math.max(8, r.top - usedH - 5) : Math.min(window.innerHeight - usedH - 8, r.bottom + 5)}px`;
+    pop.style.transformOrigin = Math.min(pw, Math.max(0, r.left + r.width / 2 - left)) + 'px ' + (openUp ? 'bottom' : 'top');
+    pop.style.setProperty('--pop-offset', openUp ? '5px' : '-5px');
     if (pop.id !== 'popover-menu') { pop.style.maxHeight = `${availH}px`; if (ph > availH) pop.style.overflowY = 'auto'; }
     this.activePopover = pop;
   }
@@ -3925,7 +4071,7 @@ class TeXEditorApp {
       isPaletteVisible: () => this.paletteBackdrop.classList.contains('visible'),
       isEditorComposing: () => Boolean(this.editor?.view?.composing),
       dismissPreviewIfActive: () => {
-        if (this.previewPending || this.previewTimer || this.previewVisible) this.dismissPreview(false);
+        if (this.previewPending || this.previewTimer || this.fragmentTimer || this.previewVisible) this.dismissPreview(false);
       },
       handleEscape: () => {
         if (document.querySelector('body > .modal-backdrop.visible')) return;

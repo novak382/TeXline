@@ -7,7 +7,8 @@
 namespace texline {
 
 Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>& args,
-                    const std::wstring& workDir, const std::string& stdinData = "", DWORD timeoutMs = 20000);
+                    const std::wstring& workDir, const std::string& stdinData = "", DWORD timeoutMs = 20000,
+                    const std::vector<wchar_t>& environment = {});
 Json diagnoseEnvironment(const TexToolchain& tc);
 Json formatLatexDocument(const TexToolchain& tc, const std::wstring& workDir, const std::string& content, int indentWidth,
                          const std::wstring& userDataDir = L"", bool isolateCache = false);

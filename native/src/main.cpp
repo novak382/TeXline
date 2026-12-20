@@ -1186,7 +1186,6 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         TexToolchain tc = snapshotTexTools();
         bool isoCache = bArg(p, "isolateCache", false) || isSyncDirFromSettings(fs::path(fpW).parent_path().wstring());
         bool incSync = p && p->get("includeSynctex") ? bArg(p, "includeSynctex", true) : !isoCache;
-        g_app.previews.cancel(true);
         bool started = g_app.compiler.startCompile(tc, fpW, sArg(p, "engine", "auto"), bArg(p, "writeBack", true),
             g_app.userDataDir, isoCache, incSync,
             [](const std::string& ch) { Json ev = Json::object(); ev["chunk"] = ch; emitEvent(g_app.editorWin, "compile.log", ev); },
@@ -1220,7 +1219,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 emitEventAll("compile.state", ps);
             },
             [](const std::wstring& resolvedDir) { return isSyncDirFromSettings(resolvedDir); },
-            false, wArg(p, "approvedWorkspaceDir"));
+            false, wArg(p, "approvedWorkspaceDir"), g_app.previews.beginCompile());
         Json res = Json::object(); res["started"] = started; return reply(res);
     }
     if (m == "tex.stop") { g_app.compiler.stopCompile(); stopRemoteCompileSsh(); return ok(); }

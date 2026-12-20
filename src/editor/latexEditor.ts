@@ -52,7 +52,7 @@ export interface EditorCallbacks {
   onCursorStats: (stats: CursorStats) => void;
   onOutlineChange: (headings: OutlineHeading[], labels: LabelAnchor[], activeHeading: OutlineHeading | null) => void;
   onActiveHeadingChange?: (activeHeading: OutlineHeading | null) => void;
-  onCursorActivity?: () => void;
+  onCursorActivity?: (moved?: boolean) => void;
   onUserKeystroke: () => void;
   onContextMenu: (x: number, y: number) => void;
   onOpenFind: () => void;
@@ -737,7 +737,7 @@ export class LatexEditorController {
       if (u.docChanged || u.selectionSet || u.geometryChanged) {
         this.emitCursorStats();
         this.emitActiveHeading(false);
-        this.callbacks.onCursorActivity?.();
+        this.callbacks.onCursorActivity?.(u.selectionSet && !u.docChanged);
         if (this.typewriterEnabled && u.selectionSet) {
           const head = u.state.selection.main.head;
           window.requestAnimationFrame(() => this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'center' }) }));

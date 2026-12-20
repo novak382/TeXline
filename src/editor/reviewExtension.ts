@@ -197,6 +197,30 @@ export class ReviewExtensionHost {
       },
     });
 
+    // Feedback is local to rendered lines. It never dispatches or changes history.
+    const resolution = EditorView.updateListener.of(({ view, transactions }) => {
+      if (!this.visible || !transactions.some(t => t.isUserEvent('review')) ||
+          view.dom.ownerDocument.documentElement.classList.contains('reduce-motion') ||
+          view.dom.ownerDocument.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const lines = new Set<HTMLElement>();
+      for (const tr of transactions) for (const effect of tr.effects) {
+        if (!effect.is(transitionSuggestionsEffect) || effect.value.nextStatus === 'pending') continue;
+        const accept = effect.value.nextStatus === 'accepted';
+        for (const item of effect.value.items) {
+          if (lines.size >= 6) return;
+          const pos = tr.changes.mapPos(item.from, -1);
+          if (pos < view.viewport.from || pos > view.viewport.to) continue;
+          const { node } = view.domAtPos(pos);
+          const line = (node.nodeType === 1 ? node as HTMLElement : node.parentElement)?.closest<HTMLElement>('.cm-line');
+          if (!line || lines.has(line)) continue;
+          lines.add(line);
+          const ink = accept ? 'rgba(16,165,120,.15)' : 'rgba(127,128,161,.13)';
+          line.animate([{backgroundColor: ink, boxShadow: 'inset 3px 0 ' + ink}, {}],
+            {duration: 360, easing: 'cubic-bezier(.2,.72,.35,1)'});
+        }
+      }
+    });
+
     const historySync = EditorView.updateListener.of((upd) => {
       const applied: { id: string; status: 'pending' | 'accepted' | 'rejected' }[] = [];
       for (const tr of upd.transactions) {
@@ -206,7 +230,7 @@ export class ReviewExtensionHost {
       if (applied.length) cb.onReviewStatusTransitions(applied);
     });
 
-    return [reviewStateField, reviewHistoryInverter, suggestFilter, imeSuggestHandlers, historySync, this.presentationComp.of(this.createPresentationExtensions())];
+    return [reviewStateField, reviewHistoryInverter, suggestFilter, imeSuggestHandlers, resolution, historySync, this.presentationComp.of(this.createPresentationExtensions())];
   }
 
   public setPresentationVisible(view: EditorView, visible: boolean): void {

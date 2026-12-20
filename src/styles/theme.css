@@ -4133,7 +4133,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   position: absolute; pointer-events: none; z-index: 5; border-radius: 4px;
   background: linear-gradient(90deg, rgba(37, 99, 235, 0.088) 0%, rgba(59, 130, 246, 0.036) 56%, rgba(37, 99, 235, 0) 100%);
   transform-origin: left center;
-  animation: pdfDiffBloom 1.32s var(--ease-out) both;
+  animation: pdfDiffBloom .92s var(--ease-out) both;
 }
 .pdf-diff-bloom::before {
   content: ''; position: absolute; left: -3px; top: 1px; bottom: 1px; width: 2px; border-radius: 99px;
@@ -4161,7 +4161,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   background: linear-gradient(90deg, transparent 0%, rgba(37, 99, 235, 0.58) 14%, rgba(147, 197, 253, 0.96) 50%, rgba(37, 99, 235, 0.58) 86%, transparent 100%);
   box-shadow: 0 0 14px rgba(37, 99, 235, 0.34);
   transform-origin: center center;
-  animation: pdfReflowHorizon 1.18s var(--ease-out) both;
+  animation: pdfReflowHorizon .95s var(--ease-out) both;
 }
 .pdf-window-body.tint-night .pdf-reflow-horizon {
   background: linear-gradient(90deg, transparent 0%, rgba(96, 165, 250, 0.72) 14%, rgba(224, 242, 254, 0.96) 50%, rgba(96, 165, 250, 0.72) 86%, transparent 100%);
@@ -4572,8 +4572,14 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   border-radius: 1px;
 }
 @keyframes compileExposureFlow {
-  0% { background-position: 200% 0; }
-  100% { background-position: -100% 0; }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+:root:is([data-compile-phase="pass1"],[data-compile-phase="bib"],[data-compile-phase="pass2"],[data-compile-phase="sync"])
+.shell:not(.focus-mode) > .chrome-top { overflow: clip; }
+:root:is([data-compile-phase="pass1"],[data-compile-phase="bib"],[data-compile-phase="pass2"],[data-compile-phase="sync"])
+.shell:not(.focus-mode) > .chrome-top::after {
+  width: 40%; right: auto; border-radius: 2px;
 }
 @keyframes compileExposureSuccess {
   0% { opacity: 0.92; }
@@ -4597,8 +4603,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
     color-mix(in srgb, var(--accent-cool) 24%, transparent) 70%,
     color-mix(in srgb, var(--accent-cool) 12%, transparent) 100%
   );
-  background-size: 220% 100%;
-  animation: compileExposureFlow 1.35s linear infinite;
+  animation: compileExposureFlow 1.4s ease-in-out 95ms infinite both;
 }
 :root[data-compile-phase="bib"] .shell:not(.focus-mode) > .chrome-top::after {
   opacity: 1;
@@ -4610,8 +4615,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
     color-mix(in srgb, var(--tex-ref) 28%, transparent) 70%,
     color-mix(in srgb, var(--tex-ref) 14%, transparent) 100%
   );
-  background-size: 220% 100%;
-  animation: compileExposureFlow 1.15s linear infinite;
+  animation: compileExposureFlow 1.15s ease-in-out infinite;
 }
 :root[data-compile-phase="pass2"] .shell:not(.focus-mode) > .chrome-top::after,
 :root[data-compile-phase="sync"] .shell:not(.focus-mode) > .chrome-top::after {
@@ -4624,8 +4628,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
     color-mix(in srgb, var(--accent-cool) 38%, transparent) 68%,
     color-mix(in srgb, var(--accent-cool) 20%, transparent) 100%
   );
-  background-size: 220% 100%;
-  animation: compileExposureFlow 0.95s linear infinite;
+  animation: compileExposureFlow .95s ease-in-out infinite;
 }
 :root[data-compile-phase="success"] .shell:not(.focus-mode) > .chrome-top::after {
   background: linear-gradient(
@@ -5446,22 +5449,150 @@ body.focus-mode #editor-host .cm-lintRange-info {
 .shell.reduce-motion .pdf-zoom-hud {
   transform: translateX(-50%) !important;
 }
-/* Real TeX fragment on the selected PDF paper, independent of the chrome theme. */
+/* Keep the eye on the source: tactile controls, motion only for state changes. */
+:root {
+  --tl-settle: cubic-bezier(.17,.84,.26,1);
+  --tl-press: 85ms;
+}
+:is(.tb-btn,.pdf-dock-btn,.btn-subtle,.btn-save,.btn-primary,.sd-btn-sm,.ag-quick-chip,.ag-seg-btn) {
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease,
+    box-shadow 120ms ease, transform 155ms var(--tl-settle);
+}
+:is(.tb-btn,.pdf-dock-btn,.btn-subtle,.btn-save,.btn-primary,.sd-btn-sm,.ag-quick-chip,.ag-seg-btn):active:not(:disabled) {
+  transform: scale(.965); transition-duration: var(--tl-press);
+}
+:is(.tb-btn,.pdf-dock-btn,.menu-item,.sidebar-tab-btn,.ag-seg-btn,.sd-btn-sm):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-cool) 72%, transparent); outline-offset: -2px;
+}
+.toggle-row input[type=checkbox]::after { transition: transform 185ms var(--spring), width 90ms ease; }
+.toggle-row input[type=checkbox]:active:enabled::after { width: 18px; }
+.toggle-row input[type=checkbox]:active:enabled:checked::after { transform: translateX(12px); }
+.popover:not(.visible), .submenu-panel:not(.visible), .side-drawer:not(.visible) { pointer-events: none; }
+.popover:not(.visible) { transform: translateY(var(--pop-offset,-5px)) scale(.98); }
+@starting-style {
+  .popover.visible { transform: translateY(var(--pop-offset,-5px)) scale(.966); }
+}
+.menu-item { transition: background-color 100ms ease, color 100ms ease; }
+.menu-item > span:first-child { transition: transform 135ms var(--tl-settle); }
+.menu-item:is(:hover,:focus-visible):not(:disabled) > span:first-child { transform: translateX(2px); }
+.sidebar-tabs { position: relative; overflow: hidden; }
+.sidebar-tab-btn { position: relative; overflow: visible; flex: 1 1 auto; border-bottom: none; }
+.sidebar-tab-btn.active::after {
+  content: ''; position: absolute; bottom: 1px; left: 12%; right: 12%; height: 2px; border-radius: 2px;
+  background: var(--accent-cool); transform-origin: center;
+  animation: sidebarTravel 190ms var(--tl-settle);
+}
+@keyframes sidebarTravel { from { transform: translateX(var(--tab-travel,0)); } to { transform: none; } }
+@keyframes tlArrive { from { opacity: .22; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.sidebar-filter-wrap.visible, .completion-popup.visible, .tl-find-bar.visible, .pdf-find-bar.visible {
+  animation: tlArrive 145ms var(--tl-settle);
+}
+.sd-busy-bar { position: relative; overflow: hidden; }
+.sd-busy-bar::after {
+  content: ''; position: absolute; left: 0; bottom: 0; height: 1px; width: 52%;
+  background: linear-gradient(90deg, transparent, var(--accent-cool), #9270f3, transparent);
+  animation: lensSweep 1.6s ease-in-out infinite;
+}
+.ag-turn-live { display: inline-flex; align-items: center; gap: 6px; }
+.ag-turn-live::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%;
+  background: linear-gradient(135deg, #45b4ff, var(--accent-cool) 45%, #b075ff);
+  animation: tlSignal 1.25s ease-in-out alternate infinite;
+}
+@keyframes tlSignal { from { opacity: .48; transform: scale(.82); } to { opacity: 1; transform: scale(1.12); } }
+@keyframes reviewInk { from { background-color: color-mix(in srgb, var(--accent-cool) 21%, transparent); } }
+.cm-tc-ins.source-agent, .cm-tc-del.source-agent { animation: reviewInk 360ms var(--tl-settle); }
+.shell.focus-mode :is(.cm-tc-ins,.cm-rev-tick,.sd-busy-bar) { display: none !important; }
+.shell.focus-mode .cm-tc-del { all: unset; }
+.shell.focus-mode .editor-pane { animation: tlPaper 220ms var(--tl-settle); }
+@keyframes tlPaper { from { opacity: .86; } to { opacity: 1; } }
+:root.reduce-motion :is(.ag-turn-live,.sd-busy-bar)::before,
+:root.reduce-motion :is(.sd-busy-bar,.tex-preview-lens header,.shell > .chrome-top)::after { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .ag-turn-live::before, .sd-busy-bar::after, .tex-preview-lens header::after, .shell > .chrome-top::after { animation: none !important; }
+}
+
+/* The paper stays opaque. Only the controls use the cooler interference colours. */
 .tex-preview-lens {
+  --lens-blue: #2354cc;
+  --lens-violet: #7553df;
+  --lens-tint: color-mix(in srgb, var(--lens-blue) 8%, transparent);
   position: fixed; z-index: 75; inset: auto 24px 46px auto;
-  width: max-content; min-width: 116px; max-width: min(640px, calc(100vw - 48px));
-  background: var(--surface-paper-white); color: var(--pdf-lens-ink); border-radius: 7px; overflow: hidden;
-  box-shadow: var(--pdf-paper-shadow, 0 6px 26px rgba(17, 24, 39, 0.125), 0 0 0 1px rgba(17, 24, 39, 0.063));
+  box-sizing: border-box; contain: layout paint; width: max-content; min-width: min(326px, calc(100vw - 20px));
+  max-width: min(640px, calc(100vw - 20px)); overflow: hidden;
+  color: var(--pdf-lens-ink); background: var(--surface-paper-white); border-radius: 15px;
+  box-shadow: 0 0 0 1px rgba(39,52,107,.11), 0 2px 5px rgba(28,35,80,.055),
+    0 14px 40px -9px rgba(25,38,82,.19), 0 3px 20px -8px rgba(100,91,214,.1);
 }
 .tex-preview-lens[hidden], body:has(.shell.focus-mode) .tex-preview-lens { display: none; }
-.tex-preview-lens header { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 16px; font-size: 12px; }
-.tex-preview-lens button { background: transparent; border: 0; color: inherit; font: 18px/26px sans-serif; width: 26px; padding: 0; cursor: pointer; }
-.tex-preview-lens canvas { display: block; margin: auto; max-width: 100%; max-height: 48vh; height: auto; object-fit: contain; mix-blend-mode: multiply; }
+.tex-preview-lens header {
+  position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px;
+  font: 500 12px/1.4 var(--font-ui, 'Segoe UI', sans-serif); user-select: none; cursor: grab; touch-action: none;
+  background: radial-gradient(ellipse 50% 150% at 3% 0, var(--lens-tint), transparent),
+    linear-gradient(112deg, transparent 30%, color-mix(in srgb, var(--lens-violet) 5%, transparent) 84%, transparent);
+}
+.tex-preview-lens header::before, .tex-preview-lens header::after {
+  content: ''; position: absolute; bottom: 0; left: 0; height: 1px; width: 100%; pointer-events: none;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--lens-blue) 16%, transparent) 15%,
+    color-mix(in srgb, var(--lens-violet) 17%, transparent) 82%, transparent);
+}
+.tex-preview-lens header::after {
+  opacity: 0; width: 100%; height: 1.5px;
+  background: linear-gradient(90deg, transparent, #4299ff 26%, #7561fc 54%, #bf88f7 72%, transparent);
+}
+@keyframes previewSweep { from { background-position: -110% 0; } to { background-position: 210% 0; } }
+@keyframes lensSweep { from { transform: translateX(-100%); } to { transform: translateX(196%); } }
+.tex-preview-lens[aria-busy=true] header::after {
+  opacity: 1; background-size: 52% 100%; background-repeat: no-repeat;
+  animation: previewSweep 1.55s ease-in-out 90ms infinite both;
+}
+.tex-preview-lens header:active { cursor: grabbing; }
+.tex-preview-lens .preview-mark { display: flex; width: 18px; flex: none; color: var(--lens-blue); }
+.preview-mark svg { width: 100%; height: 18px; }
+.preview-mark path:nth-child(2) { color: var(--lens-violet); }
+.preview-mark path:nth-child(3) { opacity: .55; }
+.tex-preview-lens[data-mode=tex] .preview-mark path { color: var(--lens-blue); }
+.tex-preview-lens[data-mode=tex] .preview-title, .tex-preview-lens[aria-busy=true] .preview-title { color: var(--lens-blue); }
+.tex-preview-lens[data-mode=error] .preview-title { color: var(--accent-danger); }
+.tex-preview-lens .preview-title { font-weight: 600; white-space: nowrap; }
+.tex-preview-lens .preview-lines { opacity: .8; font-size: 11px; margin-right: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tex-preview-lens .preview-content { overflow: auto; max-height: min(40vh, calc(100vh - 136px)); overscroll-behavior: contain; }
+.tex-preview-lens .preview-draft {
+  box-sizing: border-box; width: max-content; min-width: 100%; padding: 19px 22px 21px;
+  color: #141928; font: 17px/1.6 'Times New Roman', 'SimSun', serif; text-align: center;
+}
+.tex-preview-lens .katex-display { margin: 0; }
+.tex-preview-lens .preview-placeholder {
+  height: 64px; background: linear-gradient(90deg, transparent, var(--lens-tint), transparent) center / 70% 2px no-repeat;
+}
+.tex-preview-lens button {
+  display: grid; place-items: center; background: transparent; border: 0; border-radius: 7px;
+  color: inherit; font: 18px/1 sans-serif; width: 25px; height: 25px; padding: 0; cursor: pointer;
+  transition: background-color 120ms ease, transform 85ms ease-out, color 120ms ease;
+}
+.tex-preview-lens button[hidden] { display: none; }
+.tex-preview-lens button.preview-typeset {
+  width: auto; padding: 0 10px; font: inherit; color: var(--lens-blue); background: var(--lens-tint);
+  white-space: nowrap; font-weight: 550;
+}
+.tex-preview-lens button:hover:enabled { background: color-mix(in srgb, currentColor 10%, transparent); }
+.tex-preview-lens button.preview-typeset:hover:enabled { background: var(--lens-blue); color: var(--surface-paper-white); }
+.tex-preview-lens button:active:enabled { transform: scale(.965); }
+.tex-preview-lens button:focus-visible { outline: 2px solid var(--lens-blue); outline-offset: 2px; }
+.tex-preview-lens button.preview-typeset:disabled { opacity: .55; cursor: progress; }
+.tex-preview-lens canvas { display: block; margin: auto; max-width: 100%; height: auto; }
+.tex-preview-lens:is([data-paper=warm],[data-paper=cool],[data-paper=sage]) canvas { mix-blend-mode: multiply; }
 .tex-preview-lens[data-paper="warm"] { background: var(--pdf-paper-warm); color: var(--pdf-lens-warm-ink); }
 .tex-preview-lens[data-paper="cool"] { background: var(--pdf-paper-cool); }
 .tex-preview-lens[data-paper="sage"] { background: var(--pdf-paper-sage); }
-.tex-preview-lens[data-paper="night"] { background: var(--pdf-night-paper); color: var(--pdf-lens-night-ink); }
+.tex-preview-lens[data-paper="night"] {
+  background: var(--pdf-night-paper); color: var(--pdf-lens-night-ink); --lens-blue: #a6c8ff; --lens-violet: #bcacff;
+  box-shadow: 0 0 0 1px #ffffff24, 0 14px 40px -8px #0006;
+}
+.tex-preview-lens[data-paper="night"] .preview-draft { color: #f2f2f2; }
+.tex-preview-lens[data-paper="night"] button.preview-typeset:hover:enabled { color: #10192a; }
 .tex-preview-lens[data-paper="night"] canvas { filter: invert(0.89) hue-rotate(180deg) contrast(0.96); mix-blend-mode: lighten; }
+@media (max-width: 390px) { .tex-preview-lens .preview-lines { visibility: hidden; width: 0; } }
 .reduce-motion .tex-preview-lens, .reduce-motion .tex-preview-lens * { transition: none; animation: none; }
 
 @media (prefers-reduced-motion: reduce) {
