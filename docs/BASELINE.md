@@ -1,6 +1,6 @@
 # 最近版本与验证基线
 
-## Windows 2.2.0 · 2026-12-21 跨窗精密光学光束、大纲修复与长文去卡顿版（已构建待关窗替换，分支 `v2.3-ux-craft`）
+## Windows 2.2.0 · 2026-12-21 跨窗精密光学光束、大纲修复与长文去卡顿版（已安装，分支 `v2.3-ux-craft`）
 
 在下方 `137_` 守恒蓝线版基础上，彻底修复长文大纲行压缩裁切与多项真实卡顿热路径，并落地「跨窗精密光学 SyncTeX 光束 + 中缝棱镜折射」动效（未改 C++ 原生引擎、RPC 协议或 TeX 字体渲染）：
 
@@ -18,7 +18,12 @@
 - **门禁、隐藏桌面实拍与构建状态：**
   - `sync_themes.py --check`（6 套配色）、`check_rpc_schema.py --check`（113 RPC / 39 事件）、`npm run build`、`python build_native.py`、`lint_redlines_v21`（20/20，0 警告，1776 键双语 1:1 零中文句号，17 处 `backdrop-filter`）、`test_arch_consolidation`（8/8）、`test_aesthetics_v21`（16/16）、`test_editor_craft_v21`（26/26）、`test_p0_regressions_v23`（10/10）、`test_local_agent_v23`（6/6）与 `test_v23_ux_craft`（16/16，5 万行热扫描中位数 `2.52 ms`）全部通过；
   - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（`26.9 s`；`uxCraft` **24/24** 含 60 项非虚拟化不压扁、2,000 项滚动与展开不裁切、正反向光束与自动清理、`renderMedianMs = 1.10 ms`），并目检光束扫亮帧、展开态大纲与三套核心主题截图；未替代物理键鼠、真实中文输入法、前台 DWM 与双屏实测；
-  - 成品已就绪于工作树 `release/`（`TeXline-v2.exe` `2,363,392` 字节，SHA-256 `9B241E7B1FC8BAA01E509E93EAFDF39639318530C194E033C22767EE2C918CD6`；`release/dist/` `282` 个文件，清单 SHA-256 `021F6BA22232D5567F6C31C37F91D102EF2958E88A51A3159FF9911B85517DC3`；主项目 + 工作树总计 `2.124 GB` `< 5 GB`）。因用户当前开有编辑器窗口（`path1217-Wang-appendix.tex`），未强关亦未另建暂存目录，待用户关闭该窗口后直接原子替换至 `D:\TeXworks-Research\`。
+  - 用户关闭编辑器窗口并授权结束 3 个后台 `--mcp` 助手后，已原子安装至 `D:\TeXworks-Research\`（未新增快捷方式，未动 `.webview2-data` 与个人设置）：
+    - `D:\TeXworks-Research\TeXline.exe`：`2,363,392` 字节，SHA-256 `9B241E7B1FC8BAA01E509E93EAFDF39639318530C194E033C22767EE2C918CD6`；
+    - `D:\TeXworks-Research\WebView2Loader.dll`：SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`；
+    - `D:\TeXworks-Research\dist\`：`282` 个文件，清单 SHA-256 `021F6BA22232D5567F6C31C37F91D102EF2958E88A51A3159FF9911B85517DC3`；
+    - 回退快照：`D:\TeXworks-Research\validation\latest-rollback\`（原 `TeXline.exe` SHA-256 `57361C0CDE77C8D7D5DF4992475F88612FDD91AECF276CA2F9BB4CB8A0FB2B0A` + `WebView2Loader.dll` + `dist/`）；
+    - 目录体积实测：主项目 `2.021 GB` + 工作树 `0.102 GB` = `2.124 GB`（远低于 `5 GB` 上限）。
 
 ## Windows 2.2.0 · 2026-12-20 纯减法极简与 `137_` 守恒蓝线版（已安装，分支 `v2.3-ux-craft`）
 
