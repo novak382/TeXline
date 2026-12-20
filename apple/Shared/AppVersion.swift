@@ -2,7 +2,7 @@
 import Foundation
 
 enum TeXlineVersion {
-    static let fallback = "2.1.0"
+    static let fallback = "2.2.0"
     static var current: String {
         if let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, !v.isEmpty {
             return v

@@ -1,10 +1,10 @@
 {
-  "version": "2.1.0",
+  "version": "2.2.0",
   "releaseDate": "2026-12-20",
   "platform": "Windows 10 / 11 x64",
-  "runtimeFootprint": "126.16 MB",
-  "exeSizeBytes": 5969123,
-  "exeSizeLabel": "5.97 MB",
+  "runtimeFootprint": "9.30 MB",
+  "exeSizeBytes": 2266112,
+  "exeSizeLabel": "2.27 MB",
   "githubRepo": "https://github.com/novak382/TeXline",
   "releasesUrl": "https://github.com/novak382/TeXline/releases",
   "issuesUrl": "https://github.com/novak382/TeXline/issues",
@@ -12,19 +12,19 @@
     "windows": {
       "labelEn": "Windows installer",
       "labelZh": "Windows 安装程序",
-      "filename": "TeXline-2.1.0-Setup-x64.exe",
-      "url": "/downloads/TeXline-2.1.0-Setup-x64.exe",
-      "size": "48.71 MB",
-      "sha256": "EEF367B00A3B9479A77AB7CCA7EE69B9C9DD28772B336F12B4EA01D461B42896",
+      "filename": "TeXline-2.2.0-Setup-x64.exe",
+      "url": "/downloads/TeXline-2.2.0-Setup-x64.exe",
+      "size": "3.45 MB",
+      "sha256": "830631E18A25DA14423804BF1E76E5E823BF4DFAD33E2F4B0F1CF945D5DFE652",
       "quickConnect": true,
-      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.1.0-setup/TeXline-2.1.0-Setup-x64.exe",
-      "bundledNode": "24.24.0",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe",
+      "nativeCompanion": "Win32 Winsock2",
       "signed": false
     },
     "coreBinary": {
-      "filename": "TeXline.exe (v2.1.0 native host)",
-      "size": "5,969,123 bytes",
-      "sha256": "667C3137288B5C815DBBA461FA00C3BB340B1DEB2561D08131EDE3B988754EC0"
+      "filename": "TeXline.exe (v2.2.0 native host)",
+      "size": "2,266,112 bytes",
+      "sha256": "F8FDACFDBC9E845B0F84E0EBBFC5BC4813C909ED9568B20925046E8DE776C756"
     },
     "mac": {
       "labelEn": "macOS DMG preview",
@@ -99,5 +99,5 @@
     "pairingGuide": "https://github.com/novak382/TeXline/blob/d78737883200a5325b2add2852a94cacdf95d7b8/docs/IPAD_REMOTE.md",
     "appStore": false
   },
-  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.0.1-setup"
+  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.2.0-setup"
 }

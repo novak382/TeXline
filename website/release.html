@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <title>TeXline 2.1.0 — Release, Checksums &amp; Source</title>
+  <title>TeXline 2.2.0 — Release, Checksums &amp; Source</title>
   <meta name="description" content="Get TeXline for Windows and macOS, verify your download, and pair TeXline Remote on iOS.">
   <link rel="canonical" href="https://texline.dev/release">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
@@ -45,24 +45,24 @@
   <main id="main" class="subpage-main">
     <div class="wrap">
 
-      <header class="subpage-head"><h1>TeXline 2.1.0</h1></header>
+      <header class="subpage-head"><h1>TeXline 2.2.0</h1></header>
       <section class="doc-section" id="downloads">
         <div data-lang-block="en">
           <h2>Windows 10/11 x64</h2>
-          <p><a href="/downloads/TeXline-2.1.0-Setup-x64.exe" download>Download installer · 48.71 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.1.0-setup">GitHub release</a></p>
-          <p>Verify the unsigned installer, close TeXline and run the EXE. Open TeXline from the Start menu. Quick Connect and 12 offline demos are included. No separate Node.js installation is needed. Requires WebView2 and a local TeX distribution for typesetting.</p>
+          <p><a href="/downloads/TeXline-2.2.0-Setup-x64.exe" download>Download installer · 3.45 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.2.0-setup">GitHub release</a></p>
+          <p>Verify the unsigned installer, close TeXline and run the EXE. Open TeXline from the Start menu. Quick Connect now runs natively on Win32 Winsock2 with zero bundled Node.js, and onboarding uses crisp vector scenes. Requires WebView2 and a local TeX distribution for typesetting.</p>
           <p>Uninstall through Windows Settings. Your local profile stays on this PC. An existing portable copy keeps its own drafts and settings.</p>
           <p><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">Personal non-commercial research license</a></p>
         </div>
         <div data-lang-block="zh" hidden>
           <h2>Windows 10/11 x64</h2>
-          <p><a href="/downloads/TeXline-2.1.0-Setup-x64.exe" download>下载安装程序 · 48.71 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.1.0-setup">GitHub 版本说明</a></p>
-          <p>此安装程序尚未签名。校验后关闭 TeXline，双击 EXE 安装，从开始菜单打开。已内置快捷联动和 12 段离线演示，无需另装 Node.js。需要 WebView2，本地排版需 TeX Live 或 MiKTeX</p>
+          <p><a href="/downloads/TeXline-2.2.0-Setup-x64.exe" download>下载安装程序 · 3.45 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.2.0-setup">GitHub 版本说明</a></p>
+          <p>此安装程序尚未签名。校验后关闭 TeXline，双击 EXE 安装，从开始菜单打开。快捷联动已改由原生 Win32 Winsock2 实现，不再捆绑 Node.js，入门引导改用纯矢量动画。需要 WebView2，本地排版需 TeX Live 或 MiKTeX</p>
           <p>在 Windows 设置中卸载，保留本机用户数据。旧便携版中的草稿与设置仍在原目录</p>
           <p><a href="https://github.com/novak382/TeXline/blob/main/LICENSE">个人非商业研究许可</a></p>
         </div>
-        <div class="code-block">Get-FileHash .\TeXline-2.1.0-Setup-x64.exe -Algorithm SHA256</div>
-        <p>Windows · SHA-256<br><code>EEF367B00A3B9479A77AB7CCA7EE69B9C9DD28772B336F12B4EA01D461B42896</code></p>
+        <div class="code-block">Get-FileHash .\TeXline-2.2.0-Setup-x64.exe -Algorithm SHA256</div>
+        <p>Windows · SHA-256<br><code>830631E18A25DA14423804BF1E76E5E823BF4DFAD33E2F4B0F1CF945D5DFE652</code></p>
       </section>
 
       <section class="doc-section" id="mac">
@@ -122,6 +122,16 @@
         </div>
       </section>
       <div data-lang-block="en">
+        <section class="doc-section" id="v22-highlights">
+          <h2>Windows 2.2.0 changes</h2>
+          <ul>
+            <li>Native Win32 C++20 Winsock2 Quick Connect server replaces the bundled Node.js runtime and vector SVG walkthroughs replace offline MP4 videos, cutting the Windows installer from 48.71 MB to 3.45 MB (9.30 MB installed) while keeping full offline PDF.js CMap and font fidelity.</li>
+            <li>Local AI Agent control plane: run <code>TeXline --mcp</code> (stdio MCP server) or <code>TeXline ctl</code> over a loopback-only authenticated channel with one-click setup in Settings for Codex, Claude Code, Claude Desktop, and Cursor. Agents can read workspace state, compile, crop PDF regions around a source line, propose edits into inline Track Changes, and navigate source and PDF together.</li>
+            <li>Upgraded SyncTeX navigation with unconditional <code>Alt+Click</code> and <code>Ctrl+Alt+J</code> forward jump while always isolating <code>.synctex.gz</code> inside <code>.texline-cache</code>, fixed Fit Content PDF centering using measured ink bounds, redesigned the AI drawer with multi-turn memory, Markdown/KaTeX rendering, inline mini-diffs, and automatic project <code>AGENTS.md</code> loading, and expanded LaTeX completion to 250+ commands with live <code>.aux</code> numbers, <code>.bib</code> previews, and project file paths.</li>
+            <li>Architectural consolidation: strict 1:1 typed i18n catalogs, single-source version, settings schema, command registry, semantic theme tokens, three-platform RPC schema, and 28 security and stability fixes across local agent, native companion, and editor core.</li>
+          </ul>
+        </section>
+
         <section class="doc-section" id="v21-highlights">
           <h2>Windows 2.1.0 changes</h2>
           <ul>
@@ -155,6 +165,16 @@
         </section>
       </div>
       <div data-lang-block="zh" hidden>
+        <section class="doc-section" id="v22-highlights-zh">
+          <h2>Windows 2.2.0 更新</h2>
+          <ul>
+            <li>原生 Win32 C++20 Winsock2 伴侣服务替代随包 Node.js，6 组纯矢量引导动画替代离线 MP4 视频，配合 <code>woff2</code> 字体与二进制裁剪，Windows 安装包由 48.71 MB 降至 3.45 MB（解包安装 9.30 MB），同时完整保留 PDF.js 离线 CMap 与字体忠实度。</li>
+            <li>新增本地 AI 代理控制面：支持无窗口 <code>TeXline --mcp</code>（标准 stdio MCP）与 <code>TeXline ctl</code> 命令行，经仅限 <code>127.0.0.1</code> 的鉴权回环信道提供读写状态、编译体检、按源码行裁剪 PDF 局部视觉自检、安全提案入审阅与双窗同步跳转，并在设置「AI 联动」提供 Codex、Claude Code、Claude Desktop 与 Cursor 一键无损接入。</li>
+            <li>重构 SyncTeX 双向跳转（新增无冲突 <code>Alt+Click</code> 与 <code>Ctrl+Alt+J</code> 正向跳转，云盘目录亦始终在 <code>.texline-cache</code> 产出同步文件），按真实墨迹外框修复 PDF「适合内容」居中防裁切；重做 AI 抽屉（多轮记忆、Markdown/KaTeX、内联红绿预览、自动加载项目 <code>AGENTS.md</code>）；补全引擎扩至 250+ 高频命令并接入 <code>.aux</code> 编号、<code>.bib</code> 预览与项目路径补全。</li>
+            <li>完成 1:1 强类型多语言重构、版本号/设置/命令快捷键/语义色板/三端 RPC 协议单一真相源收口，以及 28 项安全与稳定性加固。</li>
+          </ul>
+        </section>
+
         <section class="doc-section" id="v21-highlights-zh">
           <h2>Windows 2.1.0 更新</h2>
           <ul>

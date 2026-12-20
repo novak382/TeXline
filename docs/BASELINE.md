@@ -1,5 +1,13 @@
 # 最近版本与验证基线
 
+## 2026-12-20 · Windows / 跨端 2.2.0 正式发布版（92.9% 安装包瘦身、原生网络伴侣、本地 AI MCP/CLI 与六大单一真相源收口）
+
+- [发布说明](V2.2_RELEASE_NOTES.md) · 在 `f6dd96e`（2.1.0）基础上完成全平台瘦身、本地 AI 代理控制面、SyncTeX / 补全 / AI 抽屉与 1:1 多语言升级、28 项安全与稳定性加固，以及 6 项「单一真相源 + 静态门禁」架构收口。
+- **安装包瘦身与原生网络底座**：以 Win32 C++20 `Winsock2` 与 macOS Swift `Network.framework` 原生替代 `apple/companion/server.mjs`，彻底移除随包 Node.js 运行时；将 6 组中英文入门引导重构为高锐度纯矢量 SVG 动画并移除全部离线 MP4/WebP；启用 `-Os -s -Wl,--gc-sections`、`woff2` 字体裁剪与 NSIS 固实 LZMA 压缩，完整保留离线 PDF.js `cmaps` 与 `standard_fonts`。候选主程序 `release/TeXline-v2.exe` 降至 `2,266,112` 字节（`2.27 MB`，SHA-256 `F8FDACFDBC9E845B0F84E0EBBFC5BC4813C909ED9568B20925046E8DE776C756`），解包安装体积由 `126.16 MB` 降至 `9.30 MB`（286 个文件，含 280 份 `dist/`），Windows 安装程序 `TeXline-2.2.0-Setup-x64.exe` 由 `48.71 MB` 降至 `3.45 MB`（`3,450,142` 字节，SHA-256 `830631E18A25DA14423804BF1E76E5E823BF4DFAD33E2F4B0F1CF945D5DFE652`）。
+- **本地 AI 代理控制面（`TeXline --mcp` 与 `TeXline ctl`）**：默认关闭，仅监听 `127.0.0.1` 随机端口并经高熵 Token（Windows 当前用户 SID DACL / macOS `0600`）与 Host/Origin 校验隔离。提供 `get_workspace_state`、`get_structure`、`compile`、`run_preflight`、`inspect_pdf_region`、`render_pdf_page`、`propose_edit`（强制入审阅队列，不静默覆盖 `.tex`）与 `navigate`；设置「AI 联动」支持 Codex、Claude Code、Claude Desktop、Cursor 一键无损增量接入与连通性自检。
+- **编辑器、SyncTeX、补全与多语言**：新增无冲突 `Alt+Click` 与 `Ctrl+Alt+J` 正向跳转并在云盘目录下始终隔离产出 `.synctex.gz`；按实测墨迹外框修复 PDF「适合内容」缩放居中与零裁切；重做 AI 抽屉（多轮记忆、Markdown/KaTeX、内联红绿预览、项目 `AGENTS.md` 自动加载 ≤ 8 KB）；补全引擎扩至 250+ 命令并接入 `.aux` 编号、`.bib` 预览与项目文件路径补全；完成 1,757 键严格 1:1 强类型多语言词典（`zh-CN` / `en`）。
+- **单一真相源与自动化门禁**：固化版本号（`package.json` → 前端/Win32/Apple/Companion）、62 项 `AppSettings` Schema、107 条命令与 36 项 macOS 菜单注册表、6 套语义色板与原生外框清单（`themes.json`）、113 项 RPC / 39 项事件三端 Schema 与黑盒契约测试向量，以及隐藏桌面几何不变量门禁。全矩阵构建与测试（`lint_redlines_v21.mjs` 20/20 `WARN=0 FAIL=0`、`verify_rpc_parity.py` 110/110 + 36 菜单、`test_native_v21.py` 7/7、`test_arch_consolidation.mjs` 8/8、`test_rpc_contract_vectors.mjs` 7/7、`test_p0_regressions_v23.mjs` 10/10、`test_local_agent_v23.mjs` 6/6、`test_companion_e2e.mjs` 21/21、`test_website_v21.mjs`、`verify_geometry_invariants.py` 3/3 与两轮无上下文视觉盲审 `PASS_ZERO_AI_SLOP`）全通过。未覆盖物理鼠标拖拽、真实中文输入法候选窗、前台 DWM 与多屏热插拔真机场景。
+
 ## 2026-12-20 · Windows / 跨端 2.1.0 正式发布版（含亚秒真 TeX 局部预览与视觉精修，已安装并打包）
 
 - **亚秒真 TeX 局部预览引擎与底座升级**：基于 `d74ea10` 落地预出第 1 页的一次性预热原生 TeX 进程池（Win32 C++20 `PreviewManager` + macOS `TexPreviewCoordinator` + 102/102 RPC 对齐）、独立 `tex.preview.*` 未保存预览通道、PDF.js 逻辑文档 ID 与增删页离屏两阶段无闪白重载、自动紧裁切真 PDF 局部预览纸片，以及 macOS 文献签名去重与自动引擎检测修正。本机 TeX Live 2023 协议实测 `pdflatex` 文章 `80.6 ms`、Beamer `52.7 ms`、中文 `lualatex` `235.7 ms`（Job 零残留）；隔离隐藏桌面 `V22_PREVIEW_MODE` 5/5 通过（WebView2 端到端实测 `finalTailMs = 74.5 ms`，原稿未改动）。
