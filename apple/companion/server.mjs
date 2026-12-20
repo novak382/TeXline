@@ -445,7 +445,8 @@ export function createCompanionServer(options = {}) {
         try { fs.linkSync(tmp, file); }
         catch (err) {
           if (err.code !== 'EEXIST') throw err;
-          return { ok: false, conflict: true };
+          const current = fs.existsSync(file) ? sha256Hex(fs.readFileSync(file)) : '';
+          return { ok: false, conflict: true, currentSha256: current };
         }
       } else {
         fs.renameSync(tmp, file);

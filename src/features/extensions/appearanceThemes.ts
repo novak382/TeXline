@@ -2,6 +2,7 @@ import { bridge, AppSettings, ThemePaletteId } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
 import { type Lang, type MessageKey, tr } from '../../ui/i18n';
 import { applyAppearanceToDocument, selectNativeMode, isDarkPalette, sanitizeCustomCss } from '../../ui/appearanceRuntime';
+import themesManifest from '../../ui/themes.json';
 
 export interface ThemePaletteMeta {
   id: ThemePaletteId;
@@ -13,14 +14,15 @@ export interface ThemePaletteMeta {
   ink: string;
 }
 
-export const THEME_PALETTES: ThemePaletteMeta[] = [
-  { id: 'light-classic', nameKey: 'themes.lightClassic', isDark: false, bg: '#ffffff', chrome: '#f7f8fa', accent: '#2563eb', ink: '#0d0f12' },
-  { id: 'paper-sepia', nameKey: 'themes.paperSepia', isDark: false, bg: '#f7f3ea', chrome: '#f0eadc', accent: '#9a5b25', ink: '#231e18' },
-  { id: 'dark-obsidian', nameKey: 'themes.darkObsidian', isDark: true, bg: '#111317', chrome: '#16191f', accent: '#60a5fa', ink: '#e6ebf2' },
-  { id: 'nord-frost', nameKey: 'themes.nordFrost', isDark: true, bg: '#1b212c', chrome: '#222938', accent: '#88c0d0', ink: '#e5e9f0' },
-  { id: 'slate-ink', nameKey: 'themes.slateInk', isDark: true, bg: '#141923', chrome: '#1a2130', accent: '#818cf8', ink: '#e4e8f4' },
-  { id: 'forest-night', nameKey: 'themes.forestNight', isDark: true, bg: '#121917', chrome: '#17211e', accent: '#34d399', ink: '#e2ede9' },
-];
+export const THEME_PALETTES: ThemePaletteMeta[] = themesManifest.palettes.map((p) => ({
+  id: p.id as ThemePaletteId,
+  nameKey: p.nameKey as MessageKey,
+  isDark: Boolean(p.isDark),
+  bg: p.preview.bg,
+  chrome: p.preview.chrome,
+  accent: p.preview.accent,
+  ink: p.preview.ink,
+}));
 
 export function openAppearanceThemesModal(opts: {
   lang: Lang;

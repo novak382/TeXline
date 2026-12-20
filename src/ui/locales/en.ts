@@ -1632,7 +1632,7 @@ export const en: Record<MessageKey, string> = {
   "obScene.fcAria": "The Ihara–Bass determinant identity in Focus Mode",
   "obScene.wsFile": "paper.tex",
   "obScene.full": "Full",
-  "obScene.compiled": "Compiled · pdfLaTeX · 1.2s",
+  "obScene.compiled": "Typeset · pdfLaTeX · 1.2s",
   "obScene.ai": "AI",
   "obScene.auto": "Auto",
   "obScene.line": "Ln 18 / 41",

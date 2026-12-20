@@ -186,6 +186,22 @@ async function main() {
     assert.deepEqual(calls, ['compile', 'sync', 'sync', 'focus', 'tab:1', 'tab:-1']);
   });
 
+  await test('Stage 3A: tools/sync_themes.py --check passes and themes.json has all 6 palettes', () => {
+    execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/sync_themes.py'), '--check'], { stdio: 'pipe' });
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/ui/themes.json'), 'utf8'));
+    assert.equal(manifest.palettes.length, 6);
+    assert.ok(manifest.focusWarm?.light && manifest.focusWarm?.dark);
+  });
+
+  await test('Stage 3B: tools/check_rpc_schema.py --check passes and protocol/contract_vectors.json is valid', () => {
+    execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/check_rpc_schema.py'), '--check'], { stdio: 'pipe' });
+    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocol/rpc_schema.json'), 'utf8'));
+    const vectors = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocol/contract_vectors.json'), 'utf8'));
+    assert.ok(schema.methods.length >= 110);
+    assert.ok(schema.events.length >= 35);
+    assert.ok(vectors.vectors.length >= 7);
+  });
+
   console.log(`\nSummary: PASS=${passed} FAIL=${failed}`);
   if (failed > 0) process.exit(1);
 }

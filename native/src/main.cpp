@@ -23,6 +23,7 @@
 #include "tex_engine.h"
 #include "extra_ops.h"
 #include "version_gen.h"
+#include "theme_gen.h"
 #include "credential_store.h"
 #include "agent_engine.h"
 #include "lsp_client.h"
@@ -593,7 +594,7 @@ static bool isReduceMotionActive() {
     return false;
 }
 
-static void applyWindowThemeChrome(HWND hwnd, bool dark, COLORREF captionColor = RGB(247, 248, 250)) {
+static void applyWindowThemeChrome(HWND hwnd, bool dark, COLORREF captionColor = TEXLINE_DEFAULT_CAPTION_COLOR) {
     if (!hwnd || !IsWindow(hwnd)) return;
     BOOL useDark = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, DWMWA_IMMERSIVE_DARK_VAL, &useDark, sizeof(useDark));
@@ -602,18 +603,14 @@ static void applyWindowThemeChrome(HWND hwnd, bool dark, COLORREF captionColor =
 
 static void resolveThemeChromeFromSettings(const Json& settings, bool& outDark, COLORREF& outCaption) {
     outDark = false;
-    outCaption = RGB(247, 248, 250);
+    outCaption = TEXLINE_DEFAULT_CAPTION_COLOR;
     const Json* exts = settings.get("enabledExtensions");
     bool themeExtOn = exts && exts->type == Json::Object && exts->get("appearanceThemes") && exts->get("appearanceThemes")->asBool(false);
     if (!themeExtOn) return;
     std::string pal = (settings.get("themePalette") && settings.get("themePalette")->type == Json::String)
         ? settings.get("themePalette")->asString()
         : ((settings.get("darkTheme") && settings.get("darkTheme")->asBool(false)) ? "dark-obsidian" : "light-classic");
-    if (pal == "dark-obsidian") { outDark = true; outCaption = RGB(17, 19, 23); }
-    else if (pal == "nord-frost") { outDark = true; outCaption = RGB(27, 33, 44); }
-    else if (pal == "slate-ink") { outDark = true; outCaption = RGB(20, 25, 35); }
-    else if (pal == "forest-night") { outDark = true; outCaption = RGB(18, 25, 23); }
-    else if (pal == "paper-sepia") { outDark = false; outCaption = RGB(247, 243, 234); }
+    resolveThemePaletteChrome(pal, outDark, outCaption);
 }
 
 static UINT getMonitorDpiSafe(HMONITOR hm, HWND fallbackHwnd) {

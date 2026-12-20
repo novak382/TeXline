@@ -1,4 +1,20 @@
 import { applyPlatformDomClasses, getRemoteCompanionConfig } from './platform';
+import type {
+  RpcEventMap,
+  RpcEventName,
+  RpcMethodName,
+  RpcRequestMap,
+  RpcResponseMap,
+} from './rpcTypes.generated';
+export type {
+  LocalOnlyRpcMethod,
+  RpcEventMap,
+  RpcEventName,
+  RpcMethodName,
+  RpcRequestMap,
+  RpcResponseMap,
+  SharedRpcMethod,
+} from './rpcTypes.generated';
 import {
   DEFAULT_SETTINGS,
   sanitizeSettings,
@@ -235,7 +251,15 @@ export class NativeBridge {
     }
   }
 
-  invoke<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  invoke<M extends RpcMethodName>(
+    method: M,
+    params?: Partial<RpcRequestMap[M]> & Record<string, unknown>,
+  ): Promise<RpcResponseMap[M]>;
+  invoke<T = any>(
+    method: RpcMethodName,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
+  invoke<T = any>(method: RpcMethodName, params: Record<string, unknown> = {}): Promise<T> {
     if (this.transport === 'none') {
       return Promise.reject(new Error(`Native host unavailable (${method})`));
     }
@@ -274,7 +298,9 @@ export class NativeBridge {
     });
   }
 
-  on(event: string, handler: EventHandler): () => void {
+  on<E extends RpcEventName>(event: E, handler: (data: RpcEventMap[E]) => void): () => void;
+  on(event: RpcEventName, handler: EventHandler): () => void;
+  on(event: RpcEventName, handler: EventHandler): () => void {
     let set = this.listeners.get(event);
     if (!set) { set = new Set(); this.listeners.set(event, set); }
     set.add(handler);

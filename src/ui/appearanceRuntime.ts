@@ -1,15 +1,13 @@
 import type { AppSettings, ThemePaletteId } from '../bridge/nativeBridge';
+import themesManifest from './themes.json';
 
-export const THEME_PALETTE_IDS: readonly ThemePaletteId[] = [
-  'light-classic',
-  'dark-obsidian',
-  'nord-frost',
-  'slate-ink',
-  'forest-night',
-  'paper-sepia',
-] as const;
+export const THEME_PALETTE_IDS: readonly ThemePaletteId[] = themesManifest.palettes.map(
+  (p) => p.id as ThemePaletteId,
+);
 
-const DARK_PALETTES = new Set<ThemePaletteId>(['dark-obsidian', 'nord-frost', 'slate-ink', 'forest-night']);
+const DARK_PALETTES = new Set<ThemePaletteId>(
+  themesManifest.palettes.filter((p) => p.isDark).map((p) => p.id as ThemePaletteId),
+);
 const CUSTOM_CSS_STYLE_ID = 'texline-custom-css';
 const MAX_CUSTOM_CSS_CHARS = 65536;
 

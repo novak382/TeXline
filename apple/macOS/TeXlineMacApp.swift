@@ -218,7 +218,7 @@ public final class TeXlineMacController: NSObject {
         if UserDefaults.standard.object(forKey: AppleAppearance.key) == nil,
            settings["enabledExtensions"]?.objectValue?["appearanceThemes"] == .bool(true) {
             let id = settings["themePalette"]?.stringValue
-            let dark = id.map { ["dark-obsidian", "nord-frost", "slate-ink", "forest-night"].contains($0) }
+            let dark = id.map { TeXlineThemeManifest.chrome(for: $0).isDark }
                 ?? settings.bool("darkTheme")
             (dark ? AppleAppearance.dark : .light).select()
         }

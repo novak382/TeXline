@@ -292,7 +292,7 @@ int main() {
 def test_live_cpp_harness() -> str:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tf:
-        for rel in ("tex_engine.h", "tex_engine.cpp", "extra_ops.h", "extra_ops.cpp", "json.h"):
+        for rel in ("tex_engine.h", "tex_engine.cpp", "extra_ops.h", "extra_ops.cpp", "json.h", "version_gen.h", "theme_gen.h"):
             tf.add(os.path.join(NATIVE_SRC, rel), arcname=f"src/{rel}")
         harness_bytes = LIVE_CPP_HARNESS.encode("utf-8")
         ti = tarfile.TarInfo(name="src/test_harness.cpp")

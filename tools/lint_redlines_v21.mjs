@@ -1044,6 +1044,175 @@ function checkCommandRegistryIntegrity() {
 }
 
 // ---------------------------------------------------------------------------
+// 12. Theme Palette Single-Source & Zero Raw #hex Gate
+// ---------------------------------------------------------------------------
+
+function checkThemeTokensSingleSource() {
+  const manifestPath = path.join(ROOT, 'src/ui/themes.json');
+  const cssPath = path.join(ROOT, 'src/styles/theme.css');
+  const winHeaderPath = path.join(ROOT, 'native/src/theme_gen.h');
+  const appleSwiftPath = path.join(ROOT, 'apple/Shared/ThemePaletteGen.swift');
+
+  if (!fs.existsSync(manifestPath)) {
+    record('FAIL', 'theme-single-source', 'src/ui/themes.json', 'Missing canonical theme manifest src/ui/themes.json');
+    return;
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const palettes = Array.isArray(manifest.palettes) ? manifest.palettes : [];
+  let violations = 0;
+
+  if (palettes.length < 6) {
+    violations++;
+    record('FAIL', 'theme-single-source', 'src/ui/themes.json', `Expected >= 6 palettes, found ${palettes.length}`);
+  }
+
+  for (const [rel, abs] of [
+    ['native/src/theme_gen.h', winHeaderPath],
+    ['apple/Shared/ThemePaletteGen.swift', appleSwiftPath],
+  ]) {
+    if (!fs.existsSync(abs)) {
+      violations++;
+      record('FAIL', 'theme-single-source', rel, 'Missing generated theme header; run python -X utf8 tools/sync_themes.py');
+      continue;
+    }
+    const content = fs.readFileSync(abs, 'utf8');
+    for (const pal of palettes) {
+      if (!content.includes(`"${pal.id}"`)) {
+        violations++;
+        record('FAIL', 'theme-single-source', rel, `Missing palette "${pal.id}" in generated file`);
+      }
+    }
+  }
+
+  const cssRaw = fs.readFileSync(cssPath, 'utf8');
+  const startMarker = '/* @generated:themes-start (source: src/ui/themes.json) */';
+  const endMarker = '/* @generated:themes-end */';
+  const sIdx = cssRaw.indexOf(startMarker);
+  const eIdx = cssRaw.indexOf(endMarker);
+  if (sIdx < 0 || eIdx < sIdx) {
+    violations++;
+    record('FAIL', 'theme-single-source', 'src/styles/theme.css', 'Missing @generated:themes block; run python -X utf8 tools/sync_themes.py');
+    return;
+  }
+
+  // Enforce zero raw #hex literals outside @generated:themes (only explicit pdf-paper #ffffff allowlist permitted)
+  const cssLines = cssRaw.split('\n');
+  let inGen = false;
+  let allowlistedCount = 0;
+  let rawHexFails = 0;
+  for (let i = 0; i < cssLines.length; i++) {
+    const rawLine = cssLines[i];
+    if (rawLine.includes(startMarker)) { inGen = true; continue; }
+    if (rawLine.includes(endMarker)) { inGen = false; continue; }
+    if (inGen) continue;
+    const stripped = rawLine.replace(/\/\*[\s\S]*?\*\//g, '');
+    if (!stripped.includes(':')) continue;
+    const hexes = [...stripped.matchAll(/(?<=[:\s,(])#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0].toLowerCase());
+    if (hexes.length === 0) continue;
+    if (rawLine.includes('allow-hex: pdf-paper') && hexes.every((h) => h === '#ffffff')) {
+      allowlistedCount += hexes.length;
+      continue;
+    }
+    rawHexFails += hexes.length;
+    record('FAIL', 'theme-no-raw-hex', `src/styles/theme.css:${i + 1}`, `Raw hex literal ${hexes.join(', ')} outside @generated:themes; use a semantic token from src/ui/themes.json`);
+  }
+
+  // Verify consumers read themes.json / generated headers
+  for (const [rel, needle] of [
+    ['src/features/extensions/appearanceThemes.ts', 'themes.json'],
+    ['src/ui/appearanceRuntime.ts', 'themes.json'],
+    ['native/src/main.cpp', '#include "theme_gen.h"'],
+    ['apple/macOS/TeXlineMacApp.swift', 'TeXlineThemeManifest'],
+  ]) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    if (!content.includes(needle)) {
+      violations++;
+      record('FAIL', 'theme-single-source', rel, `Expected single-source reference "${needle}"`);
+    }
+  }
+
+  if (violations === 0 && rawHexFails === 0) {
+    record('PASS', 'theme-single-source', 'src/ui/themes.json -> CSS/Win32/Apple', `${palettes.length} palettes synced; 0 disallowed raw #hex outside @generated:themes (${allowlistedCount} allowlisted pdf-paper #ffffff)`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 13. Three-Platform RPC Protocol Schema & Local-Only Isolation Gate
+// ---------------------------------------------------------------------------
+
+function checkRpcSchemaSingleSource() {
+  const schemaPath = path.join(ROOT, 'protocol/rpc_schema.json');
+  const genTsPath = path.join(ROOT, 'src/bridge/rpcTypes.generated.ts');
+  const vectorsPath = path.join(ROOT, 'protocol/contract_vectors.json');
+
+  if (!fs.existsSync(schemaPath) || !fs.existsSync(genTsPath) || !fs.existsSync(vectorsPath)) {
+    record('FAIL', 'rpc-schema-single-source', 'protocol/rpc_schema.json', 'Missing protocol/rpc_schema.json, src/bridge/rpcTypes.generated.ts, or protocol/contract_vectors.json');
+    return;
+  }
+
+  const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+  const genTs = fs.readFileSync(genTsPath, 'utf8');
+  const methodSet = new Set(schema.methods.map((m) => m.method));
+  const eventSet = new Set(schema.events.map((e) => e.event));
+  let bad = 0;
+
+  // Verify every schema method & event exists in rpcTypes.generated.ts
+  for (const m of methodSet) {
+    if (!genTs.includes(`'${m}'`)) {
+      bad++;
+      record('FAIL', 'rpc-schema-single-source', 'src/bridge/rpcTypes.generated.ts', `Missing RPC method '${m}'; run python -X utf8 tools/check_rpc_schema.py --write`);
+    }
+  }
+  for (const e of eventSet) {
+    if (!genTs.includes(`'${e}'`)) {
+      bad++;
+      record('FAIL', 'rpc-schema-single-source', 'src/bridge/rpcTypes.generated.ts', `Missing RPC event '${e}'; run python -X utf8 tools/check_rpc_schema.py --write`);
+    }
+  }
+
+  // Verify all frontend bridge.invoke / bridge.on literals exist in schema
+  for (const abs of walkFiles(path.join(ROOT, 'src'), ['.ts'])) {
+    const rel = relPath(abs);
+    const clean = stripJsCommentsPreserveLines(fs.readFileSync(abs, 'utf8'));
+    for (const m of clean.matchAll(/\bbridge\.invoke(?:<[^>]*>)?\s*\(\s*['"]([a-zA-Z0-9._-]+)['"]/g)) {
+      if (!methodSet.has(m[1])) {
+        bad++;
+        record('FAIL', 'rpc-schema-single-source', `${rel}:${offsetToLine(clean, m.index)}`, `Undeclared bridge.invoke('${m[1]}') not in protocol/rpc_schema.json`);
+      }
+    }
+    for (const e of clean.matchAll(/\bbridge\.on\s*\(\s*['"]([a-zA-Z0-9._-]+)['"]/g)) {
+      if (!eventSet.has(e[1])) {
+        bad++;
+        record('FAIL', 'rpc-schema-single-source', `${rel}:${offsetToLine(clean, e.index)}`, `Undeclared bridge.on('${e[1]}') not in protocol/rpc_schema.json`);
+      }
+    }
+  }
+
+  // Verify remote Companion isolation: forbidden local-only methods never exposed & git.run is disabled stub
+  const forbidden = new Set(schema.methods.filter((m) => m.companionPolicy === 'forbidden').map((m) => m.method));
+  for (const rel of ['apple/companion/server.mjs', 'native/src/companion_server.cpp', 'apple/macOS/NativeCompanionServer.swift']) {
+    const raw = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    if (!raw.includes('Remote Git is disabled')) {
+      bad++;
+      record('FAIL', 'rpc-local-only-isolation', rel, 'git.run must return "Remote Git is disabled" on remote Companion');
+    }
+    const literals = rel.endsWith('.mjs')
+      ? new Set([...raw.slice(raw.indexOf('async function handleRpc')).matchAll(/case '([a-zA-Z0-9._-]+)':/g)].map((x) => x[1]))
+      : new Set([...raw.matchAll(/"([a-zA-Z0-9._-]+)"/g)].map((x) => x[1]));
+    for (const f of forbidden) {
+      if (literals.has(f)) {
+        bad++;
+        record('FAIL', 'rpc-local-only-isolation', rel, `Forbidden local-only RPC "${f}" leaked into remote Companion`);
+      }
+    }
+  }
+
+  if (bad === 0) {
+    record('PASS', 'rpc-schema-single-source', 'protocol/rpc_schema.json -> Win32/macOS/Companion/TS', `${methodSet.size} RPCs & ${eventSet.size} events verified; ${forbidden.size} local-only RPCs isolated from remote Companion`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Execute all gates and print report
 // ---------------------------------------------------------------------------
 
@@ -1060,6 +1229,8 @@ checkInnerHtmlSafety();
 checkI18nCatalogParityAndPurity();
 checkVersionSingleSource();
 checkCommandRegistryIntegrity();
+checkThemeTokensSingleSource();
+checkRpcSchemaSingleSource();
 
 for (const f of findings) {
   const tag = f.level.padEnd(4, ' ');

@@ -14,6 +14,7 @@ import { computeLineDiffHunks, buildMergedFromHunks, HunkChoice } from './featur
 import { analyzeManuscriptPreflight } from './features/article/preflightAnalyzer';
 import { resolveLabelInText, pickRefLabelAtColumn } from './editor/hoverPeek';
 import { renderMathToElement, loadKatex } from './editor/mathPreview';
+import { applyAppearanceToDocument } from './ui/appearanceRuntime';
 import type { TeXlineAppInstance } from './main';
 
 const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
@@ -773,21 +774,21 @@ async function verifySaveAndSync(app: TeXlineAppInstance, dir: string): Promise<
   try {
     await invoke('file.watch', { path: '' });
     a.settings.autoCompileMode = 'manual';
-    bridge.invoke = async (method: string, params: Record<string, unknown> = {}) => {
+    bridge.invoke = (async (method: any, params: Record<string, unknown> = {}) => {
       if (method === 'file.watch') return;
       if (method === 'file.saveDialog') return { path };
       if (params.path === path) {
         if (failRead && method === 'file.read') throw new Error('Simulated read failure');
         if (failWrite && method === 'file.write') return { ok: false };
         if (nextDelay?.method === method) {
-          const delay = nextDelay; nextDelay = undefined;
+          const delay = nextDelay!; nextDelay = undefined;
           const reply = await invoke(method, params);
           delay.start(); await delay.wait;
           return reply;
         }
       }
       return invoke(method, params);
-    };
+    }) as typeof bridge.invoke;
     await fresh();
     edit('edit\n'); undo(ed.view);
     results.undoToDisk = !ed.isDirty() && ed.getText() === 'base\n';
@@ -1989,7 +1990,7 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string): Promise<v
       && pixels.some((value, index) => index % 4 === 0 && value < 128 && pixels[index + 3] > 0);
     const after = await read();
     results.checks.unsaved = app.editor.isDirty() && after.sha256 === original.sha256 && after.content === original.content
-      && after.stat.mtimeMs === original.stat.mtimeMs;
+      && (after.stat as { mtimeMs?: number } | undefined)?.mtimeMs === (original.stat as { mtimeMs?: number } | undefined)?.mtimeMs;
     results.shot = await bridge.invoke('debug.capturePng', {
       target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_preview.png'),
     });
@@ -2005,6 +2006,8 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string): Promise<v
 }
 
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const geoMarker = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GEOMETRY_INVARIANTS_MODE.json') }).catch(() => null);
+  if (geoMarker?.content) return verifyGeometryInvariants(app, verifyDir);
   const v22Preview = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V22_PREVIEW_MODE.json') }).catch(() => null);
   if (v22Preview?.content) return verifyV22Preview(app, verifyDir);
   const v21Visual = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V21_VISUAL_MODE.json') }).catch(() => null);
@@ -3586,4 +3589,290 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'verify_report.json'), text: JSON.stringify(report, null, 2) });
   await sleep(120);
   await bridge.invoke('window.close');
+}
+
+async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const results: Record<string, any> = {
+    dpi: window.devicePixelRatio,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    invariants: {},
+    allPassed: false,
+  };
+  const capture = async (name: string, waitMs = 220) => {
+    if (waitMs > 0) await sleep(waitMs);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, name), target: 'editor' });
+  };
+
+  try {
+    // Ensure clean single-window studio mode with real compiled PDF visible
+    await app.setWindowLayoutMode('single', true);
+    await sleep(300);
+
+    // ------------------------------------------------------------------
+    // Invariant 1: Topbar Icon-Button Geometry Uniformity
+    // ------------------------------------------------------------------
+    const btnIds = ['btn-sidebar', 'btn-find', 'btn-compile-main', 'btn-pdf-window', 'btn-main-menu'];
+    const btnMetrics = btnIds.map((id) => {
+      const el = document.getElementById(id);
+      if (!el) return { id, missing: true };
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return {
+        id,
+        missing: false,
+        width: Math.round(r.width * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+        centerY: Math.round((r.top + r.height / 2) * 10) / 10,
+        left: Math.round(r.left * 10) / 10,
+        right: Math.round(r.right * 10) / 10,
+        radius: cs.borderTopLeftRadius,
+        borderTopW: parseFloat(cs.borderTopWidth || '0'),
+      };
+    });
+    const present = btnMetrics.filter((b) => !b.missing) as Array<{
+      id: string; width: number; height: number; centerY: number; left: number; right: number; radius: string; borderTopW: number;
+    }>;
+    const heights = present.map((b) => b.height);
+    const centers = present.map((b) => b.centerY);
+    const heightSpread = heights.length ? Math.round((Math.max(...heights) - Math.min(...heights)) * 10) / 10 : 999;
+    const centerSpread = centers.length ? Math.round((Math.max(...centers) - Math.min(...centers)) * 10) / 10 : 999;
+    const radiiUniform = present.length === btnIds.length && present.every((b) => b.radius === '7px');
+    const zeroPlasticBorders = present.every((b) => b.borderTopW === 0);
+    const sortedByLeft = present.slice().sort((a, b) => a.left - b.left);
+    let anyBtnOverlap = false;
+    for (let i = 0; i + 1 < sortedByLeft.length; i++) {
+      if (sortedByLeft[i].right > sortedByLeft[i + 1].left + 0.5) anyBtnOverlap = true;
+    }
+    const topbarOk = Boolean(
+      present.length === btnIds.length
+      && heightSpread <= 1.5
+      && Math.min(...heights) >= 26
+      && Math.max(...heights) <= 30
+      && centerSpread <= 1.5
+      && radiiUniform
+      && zeroPlasticBorders
+      && !anyBtnOverlap
+    );
+    results.invariants.topbarUniformity = {
+      ok: topbarOk,
+      heightSpreadPx: heightSpread,
+      centerSpreadPx: centerSpread,
+      radiiUniform,
+      zeroPlasticBorders,
+      anyBtnOverlap,
+      buttons: btnMetrics,
+    };
+
+    // ------------------------------------------------------------------
+    // Invariant 2: PDF "Fit Content" Zero-Clipping & Symmetry
+    // ------------------------------------------------------------------
+    const compiled = await app.compileCurrentFile(false);
+    await sleep(600);
+    const embPane = await app.ensureEmbeddedPdfPane();
+    const pdfViewer = (embPane as any)?.viewer;
+    if (pdfViewer) {
+      await pdfViewer.setFitMode('fitContent');
+      await sleep(750);
+    }
+
+    const scrollEl = document.querySelector<HTMLElement>('.embedded-pdf-pane .pdf-scroll');
+    const canvas = document.querySelector<HTMLCanvasElement>('.embedded-pdf-pane .pdf-page-wrap canvas');
+    let leftMarginPx = -999;
+    let rightMarginPx = -999;
+    let symmetryDeltaPx = 999;
+    let horizScrollbarHeightPx = 999;
+    let hasFitContentClass = false;
+    let inkPixelsFound = false;
+
+    if (scrollEl && canvas && canvas.width > 0 && canvas.height > 0) {
+      hasFitContentClass = scrollEl.classList.contains('pdf-fit-content');
+      horizScrollbarHeightPx = Math.max(0, scrollEl.offsetHeight - scrollEl.clientHeight);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let minX = canvas.width;
+        let maxX = -1;
+        const stepY = Math.max(1, Math.floor(canvas.height / 400));
+        for (let y = 0; y < canvas.height; y += stepY) {
+          const rowOff = y * canvas.width * 4;
+          for (let x = 0; x < canvas.width; x++) {
+            const p = rowOff + x * 4;
+            if (img[p + 3] > 20 && (img[p] < 242 || img[p + 1] < 242 || img[p + 2] < 242)) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+            }
+          }
+        }
+        if (maxX >= minX) {
+          inkPixelsFound = true;
+          const cRect = canvas.getBoundingClientRect();
+          const sRect = scrollEl.getBoundingClientRect();
+          const scaleX = cRect.width / canvas.width;
+          const inkLeftViewport = cRect.left + minX * scaleX;
+          const inkRightViewport = cRect.left + (maxX + 1) * scaleX;
+          leftMarginPx = Math.round((inkLeftViewport - sRect.left) * 10) / 10;
+          rightMarginPx = Math.round((sRect.right - inkRightViewport) * 10) / 10;
+          symmetryDeltaPx = Math.round(Math.abs(leftMarginPx - rightMarginPx) * 10) / 10;
+        }
+      }
+    }
+    const maxSymTol = Math.max(24, (scrollEl?.clientWidth || 500) * 0.12);
+    const pdfFitOk = Boolean(
+      compiled?.ok
+      && inkPixelsFound
+      && hasFitContentClass
+      && leftMarginPx >= 8
+      && rightMarginPx >= 8
+      && symmetryDeltaPx <= maxSymTol
+      && horizScrollbarHeightPx <= 1
+    );
+    results.invariants.pdfFitContentZeroClipping = {
+      ok: pdfFitOk,
+      compiledOk: Boolean(compiled?.ok),
+      inkPixelsFound,
+      hasFitContentClass,
+      leftMarginPx,
+      rightMarginPx,
+      symmetryDeltaPx,
+      maxSymTol: Math.round(maxSymTol * 10) / 10,
+      horizScrollbarHeightPx,
+    };
+
+    // Capture Light Classic + Dark Obsidian + Paper Sepia for blind visual review
+    await capture('geo_light_classic.png', 220);
+
+    const prevThemeState = {
+      enabledExtensions: { ...(app.settings.enabledExtensions || {}) },
+      themePalette: app.settings.themePalette,
+      darkTheme: app.settings.darkTheme,
+    };
+    app.settings.enabledExtensions = { ...(app.settings.enabledExtensions || {}), appearanceThemes: true };
+    app.settings.themePalette = 'dark-obsidian';
+    app.settings.darkTheme = true;
+    applyAppearanceToDocument(app.settings, document.getElementById('shell'));
+    await capture('geo_dark_obsidian.png', 260);
+
+    app.settings.themePalette = 'paper-sepia';
+    app.settings.darkTheme = false;
+    applyAppearanceToDocument(app.settings, document.getElementById('shell'));
+    await capture('geo_paper_sepia.png', 260);
+
+    // Restore light classic
+    app.settings.enabledExtensions = prevThemeState.enabledExtensions;
+    app.settings.themePalette = prevThemeState.themePalette;
+    app.settings.darkTheme = prevThemeState.darkTheme;
+    applyAppearanceToDocument(app.settings, document.getElementById('shell'));
+    await sleep(160);
+
+    // Capture Settings (Shortcuts tab driven by commandRegistry)
+    app.openSettings('shortcuts');
+    await capture('geo_settings_shortcuts.png', 240);
+    document.getElementById('settings-cancel')?.click();
+    await sleep(160);
+
+    // ------------------------------------------------------------------
+    // Invariant 3: 6-Scene Bilingual Vector Onboarding Zero Overflow / Overlap
+    // ------------------------------------------------------------------
+    const prevLang = app.settings.language;
+    const obIssues: Array<{ lang: string; step: number; kind: string; detail: string }> = [];
+    const obSummary: Array<{ lang: string; step: number; textCount: number; overflows: number; overlaps: number }> = [];
+
+    for (const lang of ['zh', 'en'] as const) {
+      app.settings.language = lang;
+      app.applyLanguageUi();
+      await sleep(120);
+      const guide = await app.openOnboardingGuide();
+      await sleep(240);
+
+      for (let step = 0; step < 6; step++) {
+        guide.setStep(step);
+        await sleep(200);
+        const svg = document.querySelector<SVGSVGElement>('.ob-media-layer.active svg.ob-svg-scene');
+        if (!svg) {
+          obIssues.push({ lang, step, kind: 'missing-svg', detail: 'Active onboarding SVG not found' });
+          continue;
+        }
+        const stageR = svg.getBoundingClientRect();
+        const nodes = Array.from(svg.querySelectorAll<SVGTextElement>('text'));
+        const boxes: Array<{ text: string; rect: DOMRect; layer: 'backdrop' | 'fg' }> = [];
+        let overflows = 0;
+        let overlaps = 0;
+
+        for (const node of nodes) {
+          const txt = (node.textContent || '').trim();
+          if (!txt) continue;
+          const cs = getComputedStyle(node);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) continue;
+          const r = node.getBoundingClientRect();
+          if (r.width <= 0.5 || r.height <= 0.5) continue;
+          const layer: 'backdrop' | 'fg' = node.closest('.ob-v-backdrop') ? 'backdrop' : 'fg';
+          boxes.push({ text: txt.slice(0, 32), rect: r, layer });
+          if (
+            r.left < stageR.left - 2.5
+            || r.right > stageR.right + 2.5
+            || r.top < stageR.top - 2.5
+            || r.bottom > stageR.bottom + 2.5
+          ) {
+            overflows++;
+            obIssues.push({
+              lang,
+              step,
+              kind: 'overflow',
+              detail: `"${txt.slice(0, 28)}" rect=[${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.right)},${Math.round(r.bottom)}] outside stage=[${Math.round(stageR.left)},${Math.round(stageR.top)},${Math.round(stageR.right)},${Math.round(stageR.bottom)}]`,
+            });
+          }
+        }
+
+        for (let i = 0; i < boxes.length; i++) {
+          for (let j = i + 1; j < boxes.length; j++) {
+            if (boxes[i].layer !== boxes[j].layer) continue;
+            const a = boxes[i].rect;
+            const b = boxes[j].rect;
+            const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (ix > 3 && iy > 3) {
+              overlaps++;
+              obIssues.push({
+                lang,
+                step,
+                kind: 'overlap',
+                detail: `"${boxes[i].text}" overlaps "${boxes[j].text}" by ${Math.round(ix)}x${Math.round(iy)}px`,
+              });
+            }
+          }
+        }
+
+        obSummary.push({ lang, step, textCount: boxes.length, overflows, overlaps });
+        if (step === 0) {
+          await capture(lang === 'zh' ? 'geo_onboarding_zh.png' : 'geo_onboarding_en.png', 160);
+        }
+      }
+
+      guide.close();
+      await sleep(180);
+    }
+
+    app.settings.language = prevLang;
+    app.applyLanguageUi();
+
+    const onboardingOk = obSummary.length === 12 && obIssues.length === 0;
+    results.invariants.onboardingVectorGeometry = {
+      ok: onboardingOk,
+      scenesChecked: obSummary.length,
+      issueCount: obIssues.length,
+      issues: obIssues.slice(0, 20),
+      scenes: obSummary,
+    };
+
+    results.allPassed = Boolean(topbarOk && pdfFitOk && onboardingOk);
+  } catch (err) {
+    results.error = String(err);
+  } finally {
+    await bridge.invoke('debug.writeText', {
+      path: joinWinPath(verifyDir, 'geometry_invariants_report.json'),
+      text: JSON.stringify(results, null, 2),
+    });
+    await sleep(120);
+    await bridge.invoke('window.close');
+  }
 }

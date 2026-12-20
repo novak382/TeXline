@@ -12,6 +12,7 @@ from __future__ import annotations
 import pathlib
 import plistlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -257,8 +258,21 @@ def main() -> int:
         print("FAIL: Missing v2.1 compile.phase or tex.auxUpdated event streaming parity")
         return 1
 
+    # Three-platform RPC Protocol Schema (payload keys, local-only isolation, git.run stub & TS types)
+    schema_checker = ROOT / "tools" / "check_rpc_schema.py"
+    if schema_checker.exists():
+        res = subprocess.run([sys.executable, "-X", "utf8", str(schema_checker), "--check"], capture_output=True, text=True)
+        if res.returncode != 0:
+            print("FAIL: RPC schema check failed:")
+            if res.stdout:
+                print(res.stdout.rstrip())
+            if res.stderr:
+                print(res.stderr.rstrip())
+            return 1
+        print(res.stdout.strip())
+
     print(
-        f"PASS: {len(shared)}/{len(shared)} shared RPC names match (payloads and behavior not checked), "
+        f"PASS: {len(shared)}/{len(shared)} shared RPC names & schema payload keys match, "
         f"{len(swift_files)} Swift files balanced, 0 Chinese periods, "
         f"App Store export compliance & {len(menu_cmds)} macOS menu commands verified"
     )

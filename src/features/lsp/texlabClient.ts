@@ -50,7 +50,7 @@ export class TexlabClient {
         if (fp) this.onDiagnosticsCb(fp, []);
       }
     }
-    if (bridge.isNative) await bridge.invoke('lsp.stop').catch(() => {});
+    if (bridge.isNative) await bridge.invoke('lsp.shutdown').catch(() => {});
   }
 
   public async probeStatus(): Promise<{ available: boolean; running: boolean; path: string }> {
@@ -71,7 +71,7 @@ export class TexlabClient {
       if (!this.unsub) this.unsub = bridge.on('lsp.event', (msg: any) => this.handleServerEvent(msg));
       const r = await bridge.invoke<{ ok?: boolean; available?: boolean; running?: boolean }>('lsp.ensureStarted', { rootDir }).catch(() => null);
       if (gen !== this.startGen) {
-        if (r?.running) bridge.invoke('lsp.stop').catch(() => {});
+        if (r?.running) bridge.invoke('lsp.shutdown').catch(() => {});
         return false;
       }
       this.available = Boolean(r?.available);
