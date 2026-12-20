@@ -9,6 +9,7 @@
 #include <wincrypt.h>
 #include "companion_server.h"
 #include "extra_ops.h"
+#include "version_gen.h"
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -807,7 +808,7 @@ struct NativeCompanionServer::State {
                 }
                 return peer.websocket([&](const string& message){ dispatch(c,message); });
             }
-            if (r.route=="/api/health") return reply(peer,200,R"({"ok":true,"version":"2.0.1","platform":"win32"})");
+            if (r.route=="/api/health") return reply(peer,200,R"({"ok":true,"version":")" TEXLINE_VERSION_STR R"(","platform":"win32"})");
             if (r.route=="/api/review" || r.route=="/api/review/inbox") return review(peer,r,r.route.ends_with("/inbox"));
             if (r.route=="/api/pdf") {
                 if (!r.authorized(token)) return reply(peer,401,R"({"error":"unauthorized"})");
@@ -883,7 +884,7 @@ struct NativeCompanionServer::State {
             }
             bool ready = (c->display || direct) && fs::is_regular_file(valid(candidate));
             settings["windowLayoutMode"] = "single";
-            return obj({{"version","2.0.1"},{"role",c->display?"pdf":"editor"},{"workspaceRoot",pathText(root)},
+            return obj({{"version",TEXLINE_VERSION_STR},{"role",c->display?"pdf":"editor"},{"workspaceRoot",pathText(root)},
                 {"initialFile",direct?"":pathText(initial)},{"rememberPairing",remember},{"maximized",true},{"fullscreen",false},
                 {"activePdfPath",ready?pathText(candidate):""},{"activePdfTitle",ready?pathText(candidate.filename()):"PDF"},
                 {"dpiScale",2},{"allowCapture",false},{"verifyDir",""},{"texTools",environment(false)},{"settings",settings}});

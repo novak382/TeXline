@@ -431,7 +431,7 @@ public final class TeXlineMacController: NSObject {
         let win = slot(for: bridge)?.window
         let elapsedMs = Int(Date().timeIntervalSince(bootStart) * 1000.0)
         var out: [String: JSONValue] = [
-            "version": .string("2.0.1"),
+            "version": .string(TeXlineVersion.current),
             "role": .string(bridge.role),
             "initialFile": .string(initialFile),
             "bootElapsedMs": .number(Double(elapsedMs)),

@@ -1,4 +1,5 @@
 #include "extra_ops.h"
+#include "version_gen.h"
 #include <shobjidl.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -1612,7 +1613,7 @@ Json remoteCompileSsh(const std::wstring& activeFile, const std::wstring& userDa
 Json httpRequestJson(const std::wstring& host, int port, bool useHttps, const std::wstring& method,
                      const std::wstring& path, const std::string& body, const std::wstring& extraHeaders) {
     Json res = Json::object(); res["ok"] = false; res["status"] = 0; res["body"] = "";
-    HINTERNET hSess = WinHttpOpen(L"TeXline/2.0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSess = WinHttpOpen(TEXLINE_VERSION_UA_WSTR, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) { res["error"] = "WinHttpOpen failed"; return res; }
     WinHttpSetTimeouts(hSess, 6000, 6000, 10000, 10000);
     HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), (INTERNET_PORT)port, 0);

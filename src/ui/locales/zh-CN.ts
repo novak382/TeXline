@@ -298,7 +298,7 @@ export const zhCN = {
   setAutoCompPause: "输入停顿后编译",
   setAutoHideLog: "编译成功后自动关闭日志",
   setSecAdvanced: "关于与存储",
-  setAboutDesc: "TeXline 2.1.0",
+  setAboutDesc: "TeXline {version}",
   toastCompileFirst: "请先编译生成 PDF",
   toastNoSyncPage: "未找到 SyncTeX 对应位置",
   toastNoThm: "未找到定理、引理或证明环境",

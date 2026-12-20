@@ -142,6 +142,9 @@ def build_zig(zig: str) -> bytes:
 
 
 def main() -> int:
+    sync_script = os.path.join(ROOT, "tools", "sync_version.py")
+    if os.path.isfile(sync_script):
+        subprocess.run([sys.executable, "-X", "utf8", sync_script], check=True)
     zig = os.getenv("TEXLINE_ZIG")
     binary = build_zig(zig) if zig else build_mxe()
     os.makedirs(RELEASE_DIR, exist_ok=True)

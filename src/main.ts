@@ -2,7 +2,7 @@ import { previewRpc, type PreviewDone } from './bridge/nativeBridge';
 import { estimateCounters, extractPreamble, extractPreviewBlock, FragmentCache } from './features/preview/liveTexPreview';
 import { PdfPreviewLens } from './pdf/pdfPreviewLens';
 import {
-  bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS,
+  bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS, sanitizeSettings,
   CompileDoneEvent, Diagnostic, PreloadedDoc, ProjectEntry, SyncFolderInfo, SyncProjectPolicy, WindowBounds, WindowLayoutMode,
 } from './bridge/nativeBridge';
 import './styles/ipad.css';
@@ -373,13 +373,10 @@ class TeXEditorApp {
     if (bridge.isNative && !this.verifyMode) this.recovery = this.createRecovery();
     let migratedPatch: Partial<AppSettings> | null = null;
     if (init?.settings) {
-      this.settings = {
-        ...DEFAULT_SETTINGS,
-        ...init.settings,
-        enabledExtensions: { ...(init.settings.enabledExtensions || {}) },
-        customCommands: Array.isArray(init.settings.customCommands) ? init.settings.customCommands : [],
-      };
-      const prevSchema = init.settings.settingsSchemaVersion ?? 1;
+      this.settings = sanitizeSettings(init.settings);
+      const prevSchema = typeof init.settings.settingsSchemaVersion === 'number' && Number.isFinite(init.settings.settingsSchemaVersion)
+        ? init.settings.settingsSchemaVersion
+        : 1;
       if (prevSchema < 4) {
         const patch: Partial<AppSettings> = { settingsSchemaVersion: 4 };
         if (prevSchema < 2) {

@@ -9,6 +9,7 @@
 #include <winhttp.h>
 #include "local_agent_control.h"
 #include "extra_ops.h"
+#include "version_gen.h"
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -870,7 +871,7 @@ string mcpReply(const string& input) {
     else if (method == "initialize") {
         out["result"] = object({{"protocolVersion",get(params,"protocolVersion").asString("2025-03-26")},
                                 {"capabilities",object({{"tools",Json::object()}})},
-                                {"serverInfo",object({{"name","texline"},{"version","2.2.0"}})},
+                                {"serverInfo",object({{"name","texline"},{"version",TEXLINE_VERSION_STR}})},
                                 {"instructions","Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs for layout defects. Propose edits to the Track Changes review queue. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output."}});
     } else if (method == "ping") out["result"] = Json::object();
     else if (method == "tools/list") out["result"] = object({{"tools",tools()}});
@@ -1062,7 +1063,7 @@ Json LocalAgentControl::testMcp() {
     auto start = GetTickCount64();
     // runProcessArgs restricts handle inheritance to the three anonymous
     // pipes, uses CREATE_NO_WINDOW and reaps the job on timeout.
-    auto proc = runProcessArgs(executable(),{L"--mcp"},L"",R"probe({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","version":"2.2.0"}}}
+    auto proc = runProcessArgs(executable(),{L"--mcp"},L"",R"probe({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","version":")probe" TEXLINE_VERSION_STR R"probe("}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_workspace_state","arguments":{}}}

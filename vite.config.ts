@@ -1,4 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_VERSION: string = String(
+  JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || '0.0.0-dev',
+).trim();
 
 /** Keep only WOFF2 for KaTeX fonts (Chromium WebView2 and WKWebView natively support WOFF2). */
 function katexWoff2Only(): Plugin {
@@ -27,6 +35,9 @@ function katexWoff2Only(): Plugin {
 
 export default defineConfig({
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+  },
   plugins: [katexWoff2Only()],
   build: {
     outDir: 'dist',

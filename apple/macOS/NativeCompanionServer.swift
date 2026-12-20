@@ -374,7 +374,7 @@ final class NativeCompanionServer: @unchecked Sendable {
             return true
         }
         if r.route == "/api/health" {
-            return reply(peer, 200, rpcOk(["version": .string("2.0.1"), "platform": .string("darwin")]))
+            return reply(peer, 200, rpcOk(["version": .string(TeXlineVersion.current), "platform": .string("darwin")]))
         }
         if r.route == "/api/review" || r.route == "/api/review/inbox" { return review(peer, r) }
         let pdf = r.route == "/api/pdf"
@@ -586,7 +586,7 @@ final class NativeCompanionServer: @unchecked Sendable {
             let candidate = try path(peer.display && !displayed.isEmpty ? displayed : fallback.path)
             let ready = (direct || peer.display) && Self.regular(candidate)
             return .object([
-                "version": .string("2.0.1"), "role": .string(peer.display ? "pdf" : "editor"),
+                "version": .string(TeXlineVersion.current), "role": .string(peer.display ? "pdf" : "editor"),
                 "workspaceRoot": .string(root.path), "initialFile": .string(direct ? "" : initial.path),
                 "activePdfPath": .string(ready ? candidate.path : ""), "activePdfTitle": .string(ready ? candidate.lastPathComponent : "PDF"),
                 "rememberPairing": .bool(remember), "maximized": .bool(true), "fullscreen": .bool(false),

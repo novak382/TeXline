@@ -492,7 +492,7 @@ final class LocalAgentControl {
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice
         let messages = """
-        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","version":"2.2.0"}}}
+        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","version":"\(TeXlineVersion.current)"}}}
         {"jsonrpc":"2.0","method":"notifications/initialized"}
         {"jsonrpc":"2.0","id":2,"method":"tools/list"}
         {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_workspace_state","arguments":{}}}
@@ -658,7 +658,7 @@ private enum ProtocolBridge {
             out["result"] = .object([
                 "protocolVersion": .string(params.string("protocolVersion", default: "2025-03-26")),
                 "capabilities": .object(["tools": .object([:])]),
-                "serverInfo": .object(["name": .string("texline"), "version": .string("2.2.0")]),
+                "serverInfo": .object(["name": .string("texline"), "version": .string(TeXlineVersion.current)]),
                 "instructions": .string("Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs for layout defects. Propose edits to the Track Changes review queue. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output.")])
         case "ping": out["result"] = .object([:])
         case "tools/list": out["result"] = .object(["tools": .array(tools)])

@@ -20,6 +20,13 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_DIST_DIR = path.resolve(__dirname, '..', '..', 'dist');
+const APP_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string' && pkg.version.trim()) return pkg.version.trim();
+  } catch {}
+  return '0.0.0-dev';
+})();
 
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -662,7 +669,7 @@ export function createCompanionServer(options = {}) {
           fs.statSync(assertAllowedPath(candidate), { throwIfNoEntry: false })?.isFile();
         if (direct) initFile = '';
         return {
-          version: '2.0.1',
+          version: APP_VERSION,
           role: client.display ? 'pdf' : 'editor',
           initialFile: initFile,
           rememberPairing: options.remember !== false,
@@ -1398,7 +1405,7 @@ export function createCompanionServer(options = {}) {
 
     if (urlObj.pathname === '/api/health') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, version: '2.0.1', platform: process.platform }));
+      res.end(JSON.stringify({ ok: true, version: APP_VERSION, platform: process.platform }));
       return;
     }
 

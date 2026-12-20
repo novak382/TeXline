@@ -953,6 +953,71 @@ function checkI18nCatalogParityAndPurity() {
 }
 
 // ---------------------------------------------------------------------------
+// 10. Single-Source Version Gate (package.json -> frontend, Win32, Apple)
+// ---------------------------------------------------------------------------
+
+function checkVersionSingleSource() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const ver = String(pkg.version || '').trim();
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(ver);
+  if (!m) {
+    record('FAIL', 'version-single-source', 'package.json', `Invalid semver "${ver}"`);
+    return;
+  }
+
+  let violations = 0;
+  const generatedChecks = [
+    ['native/src/version_gen.h', `#define TEXLINE_VERSION_STR "${ver}"`],
+    ['native/src/app.manifest', `version="${ver}.0"`],
+    ['apple/Config/Version.xcconfig', `MARKETING_VERSION = ${ver}`],
+    ['apple/Shared/AppVersion.swift', `static let fallback = "${ver}"`],
+  ];
+  for (const [rel, needle] of generatedChecks) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs) || !fs.readFileSync(abs, 'utf8').includes(needle)) {
+      violations++;
+      record('FAIL', 'version-single-source', rel, `Out of sync with package.json (${ver}); run python -X utf8 tools/sync_version.py`);
+    }
+  }
+
+  const GENERATED_EXEMPT = new Set([
+    'native/src/version_gen.h',
+    'apple/Shared/AppVersion.swift',
+    'src/verifySuite.ts', // mock external CLI version fixture
+  ]);
+  const hardcodedVerRe = /(?:TeXline[\s/]+|["']version["']\s*[:=,]\s*(?:\.string\()?\s*["']|\bversion\s*:\s*['"]|MARKETING_VERSION\s*:\s*["']|FILEVERSION\s+|PRODUCTVERSION\s+|"FileVersion",\s*"|"ProductVersion",\s*")(\d+\.\d+\.\d+(?:\.\d+)?|\d+,\d+,\d+,\d+)/;
+
+  const files = [
+    ...walkFiles(path.join(ROOT, 'src'), ['.ts']),
+    ...walkFiles(path.join(ROOT, 'native/src'), ['.cpp', '.h', '.rc']),
+    ...walkFiles(path.join(ROOT, 'apple/macOS'), ['.swift']),
+    ...walkFiles(path.join(ROOT, 'apple/iPadOS'), ['.swift']),
+    ...walkFiles(path.join(ROOT, 'apple/Shared'), ['.swift']),
+    path.join(ROOT, 'apple/project.yml'),
+    path.join(ROOT, 'apple/companion/server.mjs'),
+  ].filter((p) => fs.existsSync(p));
+
+  for (const abs of files) {
+    const rel = relPath(abs);
+    if (GENERATED_EXEMPT.has(rel)) continue;
+    const raw = fs.readFileSync(abs, 'utf8');
+    const clean = rel.endsWith('.yml') ? raw : stripJsCommentsPreserveLines(raw);
+    const lines = clean.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const hm = hardcodedVerRe.exec(lines[i]);
+      if (hm) {
+        violations++;
+        record('FAIL', 'version-single-source', `${rel}:${i + 1}`, `Hardcoded version literal "${hm[1]}" found; consume package.json single source instead`);
+      }
+    }
+  }
+
+  if (violations === 0) {
+    record('PASS', 'version-single-source', 'package.json -> src/native/apple', `Single-source version ${ver} verified across frontend, Win32, Apple, and Companion (0 hardcoded version literals)`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Execute all gates and print report
 // ---------------------------------------------------------------------------
 
@@ -967,6 +1032,7 @@ checkUnboundedCaches();
 checkObserverAndIntervalLeaks();
 checkInnerHtmlSafety();
 checkI18nCatalogParityAndPurity();
+checkVersionSingleSource();
 
 for (const f of findings) {
   const tag = f.level.padEnd(4, ' ');

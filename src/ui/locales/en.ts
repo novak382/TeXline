@@ -298,7 +298,7 @@ export const en: Record<MessageKey, string> = {
   setAutoCompPause: "After Pause",
   setAutoHideLog: "Auto-close log on success",
   setSecAdvanced: "About & Storage",
-  setAboutDesc: "TeXline 2.1.0",
+  setAboutDesc: "TeXline {version}",
   toastCompileFirst: "Typeset first to generate a PDF",
   toastNoSyncPage: "No SyncTeX match found",
   toastNoThm: "No theorem, lemma, or proof found",

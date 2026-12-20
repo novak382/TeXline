@@ -22,6 +22,7 @@
 #include "json.h"
 #include "tex_engine.h"
 #include "extra_ops.h"
+#include "version_gen.h"
 #include "credential_store.h"
 #include "agent_engine.h"
 #include "lsp_client.h"
@@ -781,7 +782,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
         Json res = Json::object();
-        res["version"] = "2.0.1"; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
+        res["version"] = TEXLINE_VERSION_STR; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
             res["initialDoc"] = g_app.preloadCached.initialDoc;
             g_app.preloadCached.hasInitialDoc = false;

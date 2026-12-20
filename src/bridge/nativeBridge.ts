@@ -1,4 +1,33 @@
 import { applyPlatformDomClasses, getRemoteCompanionConfig } from './platform';
+import {
+  DEFAULT_SETTINGS,
+  sanitizeSettings,
+  type AppSettings,
+  type AutoCompileMode,
+  type CustomCommandSpec,
+  type EditorFontStyle,
+  type PdfFitMode,
+  type PdfPaperColor,
+  type RemoteCompileConfig,
+  type SyncProjectPolicy,
+  type ThemePaletteId,
+  type WindowLayoutMode,
+} from '../core/settingsSchema';
+
+export {
+  DEFAULT_SETTINGS,
+  sanitizeSettings,
+  type AppSettings,
+  type AutoCompileMode,
+  type CustomCommandSpec,
+  type EditorFontStyle,
+  type PdfFitMode,
+  type PdfPaperColor,
+  type RemoteCompileConfig,
+  type SyncProjectPolicy,
+  type ThemePaletteId,
+  type WindowLayoutMode,
+};
 
 export const previewRpc = {
   prepare: 'tex.preview.prepare', request: 'tex.preview.request',
@@ -26,18 +55,6 @@ export interface SyncFolderInfo {
   isSync: boolean;
   provider: string;
   rootDir: string;
-}
-export interface SyncProjectPolicy {
-  mode: 'local-only' | 'auto-writeback';
-  includeSynctex?: boolean;
-  followSyncPdf?: boolean;
-}
-export interface RemoteCompileConfig {
-  host: string;
-  port: number;
-  remoteRoot: string;
-  engine: 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
-  syncMode: 'shared-cloud' | 'scp-upload';
 }
 export interface ConflictCopyEntry { name: string; path: string; mtimeMs: number; size: number; }
 export interface PdfSyncMetaPayload {
@@ -73,111 +90,6 @@ export interface CliAgentInfo {
 }
 export interface AgentStreamEvent { jobId: string; kind: 'started' | 'delta' | 'done' | 'error' | 'cancelled'; text?: string; error?: string; }
 export interface PreloadedDoc { path: string; content: string; sha256?: string; hasBom?: boolean; stat?: FileStat; existingPdf?: string; }
-
-export type PdfPaperColor = 'white' | 'warm' | 'cool' | 'sage' | 'night';
-export type PdfFitMode = 'fitContent' | 'fitWidth' | 'fitPage' | 'actual';
-export type WindowLayoutMode = 'dual' | 'single';
-export type AutoCompileMode = 'manual' | 'onSave' | 'onPause';
-export type EditorFontStyle = 'editorial-sans' | 'editorial-serif' | 'geist-mono' | 'jetbrains-mono' | 'consolas';
-
-export type ThemePaletteId = 'light-classic' | 'dark-obsidian' | 'nord-frost' | 'slate-ink' | 'forest-night' | 'paper-sepia';
-
-export interface CustomCommandSpec {
-  id: string;
-  name: string;
-  executable: string;
-  args: string[];
-  scope: 'file' | 'selection' | 'document';
-  replaceOutput?: boolean;
-}
-
-export interface AppSettings {
-  settingsSchemaVersion?: number;
-  onboardingCompleted?: boolean;
-  authorName?: string;
-  agentBackend?: 'codex' | 'claude' | 'gemini' | 'openai' | 'anthropic' | 'gemini_api' | 'deepseek' | 'qwen' | 'kimi' | 'glm' | 'openai_compat' | 'ollama';
-  agentModel?: string;
-  agentEffort?: string;
-  agentServiceTier?: 'standard' | 'fast' | 'flex';
-  agentCompatUrl?: string;
-  agentOllamaUrl?: string;
-  language: 'zh' | 'en';
-  reduceMotion: boolean;
-  darkTheme: boolean;
-  themePalette: ThemePaletteId;
-  customCss: string;
-  autoDetectSlides: boolean;
-  startupAction: 'blank' | 'template' | 'open';
-  openPdfOnStart: boolean;
-  showRecentOnBlank: boolean;
-  recentFiles: string[];
-  editorFontFamily: EditorFontStyle;
-  editorFontSize: number;
-  editorLineHeight: number;
-  showLineNumbers: boolean;
-  wordWrap: boolean;
-  autoIndent: boolean;
-  indentWidth: number;
-  highlightCurrentLine: boolean;
-  focusShowLineNumbers: boolean;
-  focusPaperWarm: boolean;
-  focusMaxWidth: number;
-  spotlightEnabled: boolean;
-  typewriterMode: boolean;
-  autoWrapBrackets: boolean;
-  mathPreviewEnabled: boolean;
-  contextChipsEnabled: boolean;
-  editorHoverPeekEnabled: boolean;
-  pdfHoverPreviewEnabled: boolean;
-  texlabEnabled: boolean;
-  showStatusReview: boolean;
-  showStatusAi: boolean;
-  liveMathMode: boolean;
-  autoFoldPreamble: boolean;
-  completionMode: 'off' | 'manual' | 'auto';
-  pdfPaperColor: PdfPaperColor;
-  pdfFitMode: PdfFitMode;
-  windowLayoutMode: WindowLayoutMode;
-  singleWindowSplitRatio: number;
-  singleWindowPdfVisible: boolean;
-  showOutline: boolean;
-  sidebarTab: 'sections' | 'theorems' | 'files' | 'labels';
-  preferredEngine: 'auto' | 'xelatex' | 'pdflatex' | 'lualatex' | 'latexmk';
-  autoCompileMode: AutoCompileMode;
-  liveTexPreview: boolean;
-  rememberWorkspaceLayout: boolean;
-  autoHideOutput: boolean;
-  enabledExtensions: Record<string, boolean>;
-  customCommands: CustomCommandSpec[];
-  syncCustomDirs?: string[];
-  syncProjectPolicies?: Record<string, SyncProjectPolicy>;
-  syncIncludeSynctexDefault?: boolean;
-  remoteCompileConfig?: RemoteCompileConfig;
-  localAgentEnabled?: boolean;
-  localAgentAllowAutoWrite?: boolean;
-}
-
-export const DEFAULT_SETTINGS: AppSettings = {
-  settingsSchemaVersion: 4, onboardingCompleted: false, language: 'zh', reduceMotion: false,
-  darkTheme: false, themePalette: 'light-classic', customCss: '',
-  autoDetectSlides: true, startupAction: 'blank', openPdfOnStart: false, showRecentOnBlank: true, recentFiles: [],
-  editorFontFamily: 'geist-mono', editorFontSize: 14, editorLineHeight: 1.65,
-  showLineNumbers: true, wordWrap: true, autoIndent: true, indentWidth: 2, highlightCurrentLine: true,
-  focusShowLineNumbers: false, focusPaperWarm: true, focusMaxWidth: 760, spotlightEnabled: false,
-  typewriterMode: false, autoWrapBrackets: true, mathPreviewEnabled: false, contextChipsEnabled: false,
-  editorHoverPeekEnabled: true, pdfHoverPreviewEnabled: true, texlabEnabled: false,
-  showStatusReview: false, showStatusAi: true, liveMathMode: false,
-  autoFoldPreamble: false, completionMode: 'off',
-  pdfPaperColor: 'white', pdfFitMode: 'fitWidth',
-  windowLayoutMode: 'dual', singleWindowSplitRatio: 0.50, singleWindowPdfVisible: true,
-  showOutline: true, sidebarTab: 'sections', preferredEngine: 'auto', autoCompileMode: 'manual', liveTexPreview: true,
-  rememberWorkspaceLayout: true, autoHideOutput: true,
-  enabledExtensions: {}, customCommands: [],
-  syncCustomDirs: [], syncProjectPolicies: {}, syncIncludeSynctexDefault: false,
-  remoteCompileConfig: { host: '', port: 22, remoteRoot: '', engine: 'xelatex', syncMode: 'shared-cloud' },
-  localAgentEnabled: false,
-  localAgentAllowAutoWrite: false,
-};
 
 export interface AppInitPayload {
   version: string;

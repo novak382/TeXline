@@ -147,8 +147,9 @@ async function main() {
     try {
       let texTools;
       await check('Authenticated app.init enforces single-window layout and reports TeX tools', async () => {
+        const pkgVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
         const init = await client.call('app.init');
-        assert.equal(init.version, '2.0.1');
+        assert.equal(init.version, pkgVersion);
         await assert.rejects(client.call('ipad.control', { op: 'status' }), /Unsupported companion RPC/);
         assert.equal(init.workspaceRoot, tmpRoot);
         assert.equal(init.settings.windowLayoutMode, 'single');

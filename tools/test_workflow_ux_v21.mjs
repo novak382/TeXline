@@ -822,10 +822,10 @@ await test('Wave 4 legacy modals enforce XSS escaping, theme tokens, zero .kbd-c
     assert.ok(!/\bkbd-cap\b/.test(src), `Forbidden .kbd-cap in ${name}`);
   }
 
-  assert.ok(settingsSrc.includes('TeXline 2.1.0') && !settingsSrc.includes('TeXline 2.0.1'), 'settingsModal.ts must show TeXline 2.1.0');
+  assert.ok(settingsSrc.includes('APP_VERSION') && !settingsSrc.includes('TeXline 2.0.1') && !settingsSrc.includes('TeXline 2.1.0'), 'settingsModal.ts must inject APP_VERSION via single-source template');
   const zhLocaleSrc = fs.readFileSync(path.join(rootDir, 'src/ui/locales/zh-CN.ts'), 'utf8');
   const enLocaleSrc = fs.readFileSync(path.join(rootDir, 'src/ui/locales/en.ts'), 'utf8');
-  assert.ok(zhLocaleSrc.includes('setAboutDesc: "TeXline 2.1.0"') && enLocaleSrc.includes('setAboutDesc: "TeXline 2.1.0"'), 'locales setAboutDesc must match TeXline 2.1.0');
+  assert.ok(zhLocaleSrc.includes('setAboutDesc: "TeXline {version}"') && enLocaleSrc.includes('setAboutDesc: "TeXline {version}"'), 'locales setAboutDesc must use {version} interpolation');
   assert.ok(onboardingSrc.includes('${escHtml(t)}'), 'onboardingModal.ts must escape tool chips with escHtml');
   assert.ok(onboardingSrc.includes('activeOnboardingClose?.()'), 'onboardingModal.ts must cleanly dispose prior open instance');
   assert.ok(onboardingSrc.includes('prefers-reduced-motion: reduce'), 'onboardingModal.ts must honor OS prefers-reduced-motion');

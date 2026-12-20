@@ -1,3 +1,13 @@
+import { APP_VERSION } from '../core/appVersion';
+import {
+  getTabResetPatch,
+  SETTINGS_SCHEMA,
+  type BooleanSettingField,
+  type EnumSettingField,
+  type NumberSettingField,
+  type SettingKey,
+  type SettingsSectionId,
+} from '../core/settingsSchema';
 import { AppSettings, bridge, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
 import { IS_IPADOS } from '../bridge/platform';
 import {
@@ -56,14 +66,7 @@ const TAB_KEYS: Record<SettingsTabId, Parameters<typeof tr>[1]> = {
   general: 'setTabGeneral', writing: 'setTabWriting', extensions: 'setTabExtensions',
   pdf: 'setTabPdf', shortcuts: 'setTabShortcuts', compile: 'setTabCompile', aiLink: 'setTabAiLink', advanced: 'setTabAdvanced',
 };
-const TAB_RESET_KEYS: Partial<Record<SettingsTabId, (keyof AppSettings)[]>> = {
-  general: ['language', 'reduceMotion', 'autoDetectSlides', 'startupAction', 'openPdfOnStart', 'rememberWorkspaceLayout', 'showRecentOnBlank'],
-  writing: ['editorFontFamily', 'editorFontSize', 'editorLineHeight', 'showLineNumbers', 'wordWrap', 'autoIndent', 'indentWidth', 'autoFoldPreamble', 'highlightCurrentLine', 'focusShowLineNumbers', 'focusPaperWarm', 'spotlightEnabled', 'typewriterMode', 'autoWrapBrackets', 'liveMathMode', 'mathPreviewEnabled', 'completionMode'],
-  extensions: ['darkTheme', 'mathPreviewEnabled', 'contextChipsEnabled', 'editorHoverPeekEnabled', 'pdfHoverPreviewEnabled', 'autoDetectSlides', 'texlabEnabled', 'showStatusReview', 'showStatusAi', 'enabledExtensions'],
-  pdf: ['pdfPaperColor', 'pdfFitMode'],
-  compile: ['preferredEngine', 'autoCompileMode', 'liveTexPreview', 'autoHideOutput'],
-  aiLink: ['localAgentEnabled', 'localAgentAllowAutoWrite'],
-};
+const RESETTABLE_TABS = new Set<Exclude<SettingsSectionId, 'internal'>>(['general', 'writing', 'extensions', 'pdf', 'compile', 'aiLink']);
 const FONT_VARS: Record<EditorFontStyle, string> = {
   'editorial-sans': 'var(--font-editorial-sans)', 'editorial-serif': 'var(--font-editorial-serif)',
   'jetbrains-mono': 'var(--font-mono-jb)', consolas: 'var(--font-mono-consolas)', 'geist-mono': 'var(--font-mono-geist)',
@@ -219,7 +222,9 @@ export class SettingsModalController {
   }
 
   private resetActiveTab(): void {
-    for (const k of TAB_RESET_KEYS[this.activeTab] || []) (this.draft as any)[k] = (DEFAULT_SETTINGS as any)[k];
+    if (RESETTABLE_TABS.has(this.activeTab as Exclude<SettingsSectionId, 'internal'>)) {
+      Object.assign(this.draft, getTabResetPatch(this.activeTab as Exclude<SettingsSectionId, 'internal'>));
+    }
     if (this.activeTab === 'aiLink') {
       this.localAgentDirtyKeys.add('localAgentEnabled');
       this.localAgentDirtyKeys.add('localAgentAllowAutoWrite');
@@ -273,6 +278,39 @@ export class SettingsModalController {
       const sel = r.querySelector('select') as HTMLSelectElement; sel.value = val;
       sel.addEventListener('change', () => onChange(sel.value));
     });
+    const schemaToggle = <K extends SettingKey>(card: HTMLElement, key: K, afterChange?: (v: boolean) => void) => {
+      const spec = SETTINGS_SCHEMA[key] as BooleanSettingField;
+      const label = spec.labelKey ? tr(l, spec.labelKey) : String(key);
+      toggle(card, label, Boolean(this.draft[key]), (v) => {
+        (this.draft as Record<string, unknown>)[key] = v;
+        afterChange?.(v);
+      });
+    };
+    const schemaSelect = <K extends SettingKey>(card: HTMLElement, key: K, afterChange?: (v: string) => void) => {
+      const spec = SETTINGS_SCHEMA[key] as EnumSettingField;
+      const label = spec.labelKey ? tr(l, spec.labelKey) : String(key);
+      const opts: [string, string][] = (spec.options || []).map((o) => [o.value, o.labelKey ? tr(l, o.labelKey) : (o.label || o.value)]);
+      const curVal = String(this.draft[key] ?? spec.default);
+      selectRow(card, `${label} ${spec.keywords || ''}`, label, spec.selectWidth || 200, curVal, opts, (v) => {
+        (this.draft as Record<string, unknown>)[key] = v;
+        afterChange?.(v);
+      });
+    };
+    const schemaNumber = <K extends SettingKey>(card: HTMLElement, key: K, afterChange?: (v: number) => void) => {
+      const spec = SETTINGS_SCHEMA[key] as NumberSettingField;
+      const label = spec.labelKey ? tr(l, spec.labelKey) : String(key);
+      row(card, `${label} ${spec.keywords || ''}`, (r) => {
+        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${escHtml(label)}</span><input class="settings-num" type="number" min="${spec.min}" max="${spec.max}" step="${spec.step ?? 1}" value="${Number(this.draft[key] ?? spec.default)}" /></div>`;
+        r.querySelector('input')!.addEventListener('input', (ev) => {
+          const raw = spec.integer ? parseInt((ev.target as HTMLInputElement).value, 10) : parseFloat((ev.target as HTMLInputElement).value);
+          if (!Number.isNaN(raw)) {
+            const clamped = Math.max(spec.min, Math.min(spec.max, raw));
+            (this.draft as Record<string, unknown>)[key] = spec.integer ? Math.round(clamped) : clamped;
+            afterChange?.(clamped);
+          }
+        });
+      });
+    };
 
     if (showTab('general')) {
       const base = section(tr(l, 'setSecUiBehavior'));
@@ -283,8 +321,8 @@ export class SettingsModalController {
           [['system', tr(l, 'settings.system')], ['light', tr(l, 'settings.light')], ['dark', tr(l, 'settings.dark')]],
           (v) => { this.appearanceDraft = v as AppleMode; });
       }
-      selectRow(base.card, '语言 Language 简体中文 English', tr(l, 'setLanguage'), 180, this.draft.language, [['zh', '简体中文'], ['en', 'English']], (v) => {
-        this.draft.language = v as 'zh' | 'en'; this.mountFrame(); this.renderRail(); this.renderPage();
+      schemaSelect(base.card, 'language', () => {
+        this.mountFrame(); this.renderRail(); this.renderPage();
       });
       row(base.card, '窗口布局 双窗 单窗 分栏 window layout dual single split', (r) => {
         const cur = this.draft.windowLayoutMode || 'dual';
@@ -323,21 +361,21 @@ export class SettingsModalController {
           this.renderPage();
         }));
       });
-      toggle(base.card, tr(l, 'setReduceMotion'), this.draft.reduceMotion, (v) => (this.draft.reduceMotion = v));
-      toggle(base.card, tr(l, 'setAutoSlides'), this.draft.autoDetectSlides, (v) => (this.draft.autoDetectSlides = v));
+      schemaToggle(base.card, 'reduceMotion');
+      schemaToggle(base.card, 'autoDetectSlides');
       base.commit();
 
       const start = section(tr(l, 'setSecStartup'));
-      row(start.card, '启动时 startup 空白文稿 选择模板 打开文件 blank template open', (r) => {
-        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'setStartupAction')}</span><div class="seg-control" role="radiogroup">${(['blank', 'template', 'open'] as const).map((v) =>
-          `<button type="button" data-val="${v}" class="${this.draft.startupAction === v ? 'active' : ''}">${tr(l, v === 'blank' ? 'setStartBlank' : v === 'template' ? 'setStartTemplate' : 'setStartOpen')}</button>`).join('')}</div></div>`;
+      row(start.card, SETTINGS_SCHEMA.startupAction.keywords, (r) => {
+        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, SETTINGS_SCHEMA.startupAction.labelKey)}</span><div class="seg-control" role="radiogroup">${SETTINGS_SCHEMA.startupAction.options.map((opt) =>
+          `<button type="button" data-val="${opt.value}" class="${this.draft.startupAction === opt.value ? 'active' : ''}">${tr(l, opt.labelKey)}</button>`).join('')}</div></div>`;
         r.querySelectorAll<HTMLButtonElement>('.seg-control button').forEach((b) => b.addEventListener('click', () => { this.draft.startupAction = b.dataset.val as AppSettings['startupAction']; this.renderPage(); }));
       });
-      toggle(start.card, tr(l, 'setOpenPdfStart'), this.draft.openPdfOnStart, (v) => (this.draft.openPdfOnStart = v));
-      toggle(start.card, tr(l, 'setRememberLayout'), this.draft.rememberWorkspaceLayout, (v) => (this.draft.rememberWorkspaceLayout = v));
-      toggle(start.card, tr(l, 'setShowRecentBlank'), this.draft.showRecentOnBlank, (v) => (this.draft.showRecentOnBlank = v));
-      row(start.card, '作者 署名 协作 author name collaborator', (r) => {
-        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'settings.authorName')}</span><input class="settings-num" style="width:190px;text-align:left" type="text" maxlength="48" placeholder="${tr(l, 'beamer.author')}" value="${escHtml(this.draft.authorName || '')}" /></div>`;
+      schemaToggle(start.card, 'openPdfOnStart');
+      schemaToggle(start.card, 'rememberWorkspaceLayout');
+      schemaToggle(start.card, 'showRecentOnBlank');
+      row(start.card, SETTINGS_SCHEMA.authorName.keywords, (r) => {
+        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, SETTINGS_SCHEMA.authorName.labelKey)}</span><input class="settings-num" style="width:190px;text-align:left" type="text" maxlength="${SETTINGS_SCHEMA.authorName.maxLength}" placeholder="${tr(l, 'beamer.author')}" value="${escHtml(this.draft.authorName || '')}" /></div>`;
         r.querySelector('input')!.addEventListener('input', (ev) => { this.draft.authorName = (ev.target as HTMLInputElement).value; });
       });
       start.commit();
@@ -345,16 +383,20 @@ export class SettingsModalController {
 
     if (showTab('writing')) {
       const typo = section(tr(l, 'setSecTypo'));
-      row(typo.card, '字体 font Geist Mono JetBrains Consolas Editorial 手稿 混排 衬线 无衬线', (r) => {
-        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'setFontAndSize')}</span><div class="settings-field-controls"><select class="settings-select" style="width:214px"><option value="geist-mono">${tr(l, 'setFontGeistMono')}</option><option value="jetbrains-mono">${tr(l, 'setFontJetBrains')}</option><option value="consolas">${tr(l, 'setFontConsolas')}</option><option value="editorial-sans">${tr(l, 'setFontEditorialSans')}</option><option value="editorial-serif">${tr(l, 'setFontEditorialSerif')}</option></select><input class="settings-num" type="number" min="11" max="22" step="0.5" value="${this.draft.editorFontSize}" title="px" /></div></div>`;
+      const fontSpec = SETTINGS_SCHEMA.editorFontFamily;
+      const sizeSpec = SETTINGS_SCHEMA.editorFontSize;
+      const lhSpec = SETTINGS_SCHEMA.editorLineHeight;
+      row(typo.card, fontSpec.keywords, (r) => {
+        const fontOptsHtml = fontSpec.options.map((o) => `<option value="${o.value}">${tr(l, o.labelKey)}</option>`).join('');
+        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, fontSpec.labelKey)}</span><div class="settings-field-controls"><select class="settings-select" style="width:214px">${fontOptsHtml}</select><input class="settings-num" type="number" min="${sizeSpec.min}" max="${sizeSpec.max}" step="${sizeSpec.step}" value="${this.draft.editorFontSize}" title="px" /></div></div>`;
         const sel = r.querySelector('select') as HTMLSelectElement, num = r.querySelector('input') as HTMLInputElement;
         sel.value = this.draft.editorFontFamily;
         sel.addEventListener('change', () => { this.draft.editorFontFamily = sel.value as EditorFontStyle; this.updatePreviewSample(); });
-        num.addEventListener('input', () => { const v = parseFloat(num.value); if (!Number.isNaN(v)) { this.draft.editorFontSize = Math.max(11, Math.min(22, v)); this.updatePreviewSample(); } });
+        num.addEventListener('input', () => { const v = parseFloat(num.value); if (!Number.isNaN(v)) { this.draft.editorFontSize = Math.max(sizeSpec.min, Math.min(sizeSpec.max, v)); this.updatePreviewSample(); } });
       });
-      row(typo.card, '行距 line height', (r) => {
-        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'setLineHeight')}</span><div class="settings-field-controls"><input class="settings-num" type="number" min="120" max="210" step="2" value="${Math.round(this.draft.editorLineHeight * 100)}" /><span style="color:var(--ink-muted);font-size:12px">%</span></div></div>`;
-        r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) { this.draft.editorLineHeight = Math.max(1.2, Math.min(2.1, v / 100)); this.updatePreviewSample(); } });
+      row(typo.card, lhSpec.keywords, (r) => {
+        r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, lhSpec.labelKey)}</span><div class="settings-field-controls"><input class="settings-num" type="number" min="${Math.round(lhSpec.min * 100)}" max="${Math.round(lhSpec.max * 100)}" step="${Math.round(lhSpec.step * 100)}" value="${Math.round(this.draft.editorLineHeight * 100)}" /><span style="color:var(--ink-muted);font-size:12px">%</span></div></div>`;
+        r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) { this.draft.editorLineHeight = Math.max(lhSpec.min, Math.min(lhSpec.max, v / 100)); this.updatePreviewSample(); } });
       });
       typo.commit();
 
@@ -365,42 +407,34 @@ export class SettingsModalController {
       }
 
       const def = section(tr(l, 'setSecDefaults'));
-      toggle(def.card, tr(l, 'setAutoFoldPreamble'), this.draft.autoFoldPreamble, (v) => (this.draft.autoFoldPreamble = v));
-      toggle(def.card, tr(l, 'menuLineNumbers'), this.draft.showLineNumbers, (v) => (this.draft.showLineNumbers = v));
-      toggle(def.card, tr(l, 'menuWordWrap'), this.draft.wordWrap, (v) => (this.draft.wordWrap = v));
+      schemaToggle(def.card, 'autoFoldPreamble');
+      schemaToggle(def.card, 'showLineNumbers');
+      schemaToggle(def.card, 'wordWrap');
       if (!q) {
         const det = document.createElement('details'); det.className = 'settings-details'; det.style.borderTop = '1px solid var(--border)';
         det.innerHTML = `<summary>${tr(l, 'setIndentSection')}</summary><div class="settings-details-inner"></div>`;
         const inner = det.querySelector('.settings-details-inner') as HTMLElement;
-        toggle(inner, tr(l, 'setAutoIndent'), this.draft.autoIndent, (v) => (this.draft.autoIndent = v));
-        row(inner, '缩进宽度 indent', (r) => {
-          r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'setIndentWidth')}</span><input class="settings-num" type="number" min="2" max="8" step="1" value="${this.draft.indentWidth}" /></div>`;
-          r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) this.draft.indentWidth = Math.max(2, Math.min(8, v)); });
-        });
+        schemaToggle(inner, 'autoIndent');
+        schemaNumber(inner, 'indentWidth');
         def.card.appendChild(det);
       } else {
-        toggle(def.card, tr(l, 'setAutoIndent'), this.draft.autoIndent, (v) => (this.draft.autoIndent = v));
-        row(def.card, '缩进宽度 indent', (r) => {
-          r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'setIndentWidth')}</span><input class="settings-num" type="number" min="2" max="8" step="1" value="${this.draft.indentWidth}" /></div>`;
-          r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) this.draft.indentWidth = Math.max(2, Math.min(8, v)); });
-        });
+        schemaToggle(def.card, 'autoIndent');
+        schemaNumber(def.card, 'indentWidth');
       }
       def.commit();
 
       const exp = section(tr(l, 'setSecWritingExp'));
-      toggle(exp.card, tr(l, 'setInflowMath'), this.draft.mathPreviewEnabled, (v) => (this.draft.mathPreviewEnabled = v));
-      toggle(exp.card, tr(l, 'setAutoWrap'), this.draft.autoWrapBrackets, (v) => (this.draft.autoWrapBrackets = v));
-      toggle(exp.card, tr(l, 'setHighlightLine'), this.draft.highlightCurrentLine, (v) => (this.draft.highlightCurrentLine = v));
-      toggle(exp.card, tr(l, 'setFocusLineNum'), this.draft.focusShowLineNumbers, (v) => (this.draft.focusShowLineNumbers = v));
-      toggle(exp.card, tr(l, 'setFocusWarm'), this.draft.focusPaperWarm, (v) => (this.draft.focusPaperWarm = v));
-      toggle(exp.card, tr(l, 'setFocusSpotlight'), this.draft.spotlightEnabled, (v) => (this.draft.spotlightEnabled = v));
-      toggle(exp.card, tr(l, 'menuTypewriter'), this.draft.typewriterMode, (v) => (this.draft.typewriterMode = v));
+      schemaToggle(exp.card, 'mathPreviewEnabled');
+      schemaToggle(exp.card, 'autoWrapBrackets');
+      schemaToggle(exp.card, 'highlightCurrentLine');
+      schemaToggle(exp.card, 'focusShowLineNumbers');
+      schemaToggle(exp.card, 'focusPaperWarm');
+      schemaToggle(exp.card, 'spotlightEnabled');
+      schemaToggle(exp.card, 'typewriterMode');
       exp.commit();
 
       const comp = section(tr(l, 'setSecCompletion'));
-      selectRow(comp.card, '补全 completion off manual auto', tr(l, 'setCompletionMode'), 206, this.draft.completionMode,
-        [['off', tr(l, 'setCompOff')], ['manual', tr(l, 'setCompManual')], ['auto', tr(l, 'setCompAuto')]],
-        (v) => (this.draft.completionMode = v as AppSettings['completionMode']));
+      schemaSelect(comp.card, 'completionMode');
       if (this.onOpenSnippets) row(comp.card, '片段 snippet', (r) => {
         r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, 'setManageSnippets')}</span><button class="btn-subtle" type="button" id="st-open-snips">${tr(l, 'setManageSnippets')}</button></div>`;
         r.querySelector('#st-open-snips')!.addEventListener('click', () => { this.close(); this.onOpenSnippets!(); });
@@ -497,9 +531,7 @@ export class SettingsModalController {
         }
         pdfSec.card.appendChild(grid);
       }
-      selectRow(pdfSec.card, '缩放 fit width page actual', tr(l, 'setPdfFit'), 190, this.draft.pdfFitMode,
-        [['fitWidth', tr(l, 'setFitWidth')], ['fitContent', tr(l, 'setFitContent')], ['fitPage', tr(l, 'setFitPage')], ['actual', tr(l, 'setFitActual')]],
-        (v) => (this.draft.pdfFitMode = v as PdfFitMode));
+      schemaSelect(pdfSec.card, 'pdfFitMode');
       pdfSec.commit();
     }
 
@@ -523,14 +555,10 @@ export class SettingsModalController {
 
     if (showTab('compile')) {
       const compSec = section(tr(l, 'setSecCompile'));
-      selectRow(compSec.card, 'engine XeLaTeX pdfLaTeX LuaLaTeX Latexmk', tr(l, 'setDefaultEngine'), 236, this.draft.preferredEngine,
-        [['auto', tr(l, 'engineAuto')], ['xelatex', 'XeLaTeX'], ['pdflatex', 'pdfLaTeX'], ['lualatex', 'LuaLaTeX'], ['latexmk', 'Latexmk']],
-        (v) => (this.draft.preferredEngine = v as AppSettings['preferredEngine']));
-      selectRow(compSec.card, 'auto compile 自动编译 保存 停顿 manual onSave onPause', tr(l, 'setAutoCompileMode'), 236, this.draft.autoCompileMode || 'manual',
-        [['manual', tr(l, 'setAutoCompManual')], ['onSave', tr(l, 'setAutoCompSave')], ['onPause', tr(l, 'setAutoCompPause')]],
-        (v) => (this.draft.autoCompileMode = v as AppSettings['autoCompileMode']));
-      toggle(compSec.card, tr(l, 'liveTexPreview'), this.draft.liveTexPreview, (v) => (this.draft.liveTexPreview = v));
-      toggle(compSec.card, tr(l, 'setAutoHideLog'), this.draft.autoHideOutput, (v) => (this.draft.autoHideOutput = v));
+      schemaSelect(compSec.card, 'preferredEngine');
+      schemaSelect(compSec.card, 'autoCompileMode');
+      schemaToggle(compSec.card, 'liveTexPreview');
+      schemaToggle(compSec.card, 'autoHideOutput');
       compSec.commit();
     }
 
@@ -763,7 +791,7 @@ export class SettingsModalController {
     if (showTab('advanced')) {
       const adv = section(tr(l, 'setSecAdvanced'));
       const rows: [string, string][] = [
-        [tr(l, 'settings.aboutVersion'), 'TeXline 2.1.0'],
+        [tr(l, 'settings.aboutVersion'), tr(l, 'setAboutDesc', { version: APP_VERSION })],
         [tr(l, 'settings.aboutBuildCache'), '.texline-cache'],
         [tr(l, 'settings.aboutSettingsFile'), '.webview2-data\\settings.json'],
       ];
