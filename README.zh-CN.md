@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 安装程序 · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [下载 macOS DMG 预览版 · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote（Xcode 预览）](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
+[下载 Windows 安装程序 · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [Mac · Apple 芯片 · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
 
 TeXline 是一款原生轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -36,15 +36,15 @@ AI 助手按需开启。Windows 版与 Mac 直发预览版均可接入 Codex CLI
 
 ## 在 iPad 与 iPhone 上联动写作和批注
 
-在可信局域网内配合 [TeXline Remote（构建 9）](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) 使用。在 iPad 上可以编辑源码并触发电脑编译，也可以用 Apple Pencil 手写批注并发回独立的 `*-review-*.pdf` 副本；在 iPhone 上可离线或联动阅读与批注 PDF。
+在可信局域网内配合 [TeXline Remote（构建 10）](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10) 使用。在 iPad 上可以编辑源码并触发电脑编译，也可以用 Apple Pencil 手写批注并发回独立的 `*-review-*.pdf` 副本；在 iPhone 上可离线或联动阅读与批注 PDF。
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="iPad 手写批注" />
 
-Windows 2.2.0 的快捷联动已改由原生 Win32 Winsock2 实现（不再捆绑 Node.js），macOS 构建 10 DMG 内置联动运行时，两端均无需另装 Node.js。打开已保存的文稿，Windows 按 **Ctrl+Alt+I**，Mac 按 **⌘⌥I**，选择「配对并记住」后用 iPad 或 iPhone 扫码。
+Windows 采用原生 Winsock2，Mac 采用 Swift Network.framework，两端均无需另装 Node.js。打开已保存的文稿，Windows 按 **Ctrl+Alt+I**，Mac 按 **⌘⌥I**，选择「配对并记住」后用 iPad 或 iPhone 扫码。
 
 只在可信局域网共享独立项目目录。默认连接为明文，配对凭据允许读写和编译共享目录内的文件，请勿公开二维码或配对链接。
 
-[iOS 源码发布与 SHA-256](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [详细联动指南](docs/IPAD_REMOTE.md)
+[iOS 源码发布与 SHA-256](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10) · [详细联动指南](docs/IPAD_REMOTE.md)
 
 ## 下载与校验
 
@@ -58,11 +58,13 @@ Windows 2.2.0 的快捷联动已改由原生 Win32 Winsock2 实现（不再捆�
 Get-FileHash .\TeXline-2.2.0-Setup-x64.exe -Algorithm SHA256
 ```
 
+[Apple 2.2.0 包体积与 SHA-256 校验值](docs/V2.2_RELEASE_NOTES.md#apple-220--2026-12-20)
+
 ### macOS（14+ · Apple 芯片与 Intel）
 
 1. 本地排版需安装 [MacTeX](https://tug.org/mactex/)。
-2. 下载 [TeXline-2.0.1-macOS-10-Preview.dmg](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg)（`104.00 MB`），并与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/SHA256SUMS) 核对哈希。
-3. 打开镜像将 TeXline 拖入「应用程序」。已内置快捷联动（`Node.js 24.24.0`）、六组中英文实录（按 `⌘K` 观看）、本地命令行 AI 助手、自定义命令与 SSH 编译。
+2. 按芯片型号下载 [Apple silicon](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Intel](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/SHA256SUMS)
+3. 打开镜像将 TeXline 拖入「应用程序」。已内置快捷联动（`Swift Network.framework`）、六组中英文 SVG 动画（按 `⌘K` 观看）、本地命令行 AI 助手、自定义命令与 SSH 编译。
 
 > **首次打开说明**：当前 Windows 与 macOS 预览包尚未购买商业签名与 Apple 公证。在 macOS 上若首次打开被 Gatekeeper 拦截，可前往「系统设置 → 隐私与安全性」点击「仍要打开」。
 

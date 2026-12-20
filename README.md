@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [Download for macOS · 104.00 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) · [iOS Remote (Xcode preview)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
+[Download for Windows · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [Mac · Apple silicon · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
 
 TeXline is a native, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
 
@@ -36,15 +36,15 @@ Double-click text in the PDF to jump back to the matching source line via SyncTe
 
 ## Write and annotate on iPad & iPhone
 
-Pair your computer with [TeXline Remote (build 9)](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) over a trusted local Wi-Fi network. On iPad, edit the `.tex` source and compile on your computer, or mark up the PDF with Apple Pencil and send back a separate `*-review-*.pdf` copy. On iPhone, read and annotate local or paired PDFs.
+Pair your computer with [TeXline Remote (build 10)](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10) over a trusted local Wi-Fi network. On iPad, edit the `.tex` source and compile on your computer, or mark up the PDF with Apple Pencil and send back a separate `*-review-*.pdf` copy. On iPhone, read and annotate local or paired PDFs.
 
 <img src="docs/media/remote/ipad-pencil.png" width="43%" alt="Marking up a formula on iPad" />
 
-Windows 2.2.0 runs Quick Connect natively on Win32 Winsock2 (zero bundled Node.js), and macOS build 10 DMG bundles its Quick Connect runtime — no separate Node.js installation is required on either platform. Open a saved document, press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac, choose **Pair & Remember**, and scan the QR code.
+Quick Connect uses Winsock2 on Windows and Swift Network.framework on Mac. Open a saved document, press **Ctrl+Alt+I** on Windows or **⌘⌥I** on Mac, choose **Pair & Remember**, and scan the QR code.
 
 Use a dedicated project folder on a trusted LAN. The default connection is unencrypted, and pairing credentials allow reading, writing and compiling files in the shared folder. Keep QR codes and pairing links private.
 
-[iOS Remote release & SHA-256](https://github.com/novak382/TeXline/releases/tag/ios-v2.0.1-build.9) · [Pairing guide (Chinese)](docs/IPAD_REMOTE.md)
+[iOS Remote release & SHA-256](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10) · [Pairing guide (Chinese)](docs/IPAD_REMOTE.md)
 
 ## Download & verify
 
@@ -61,10 +61,12 @@ Get-FileHash .\TeXline-2.2.0-Setup-x64.exe -Algorithm SHA256
 ### macOS (14+ · Apple silicon & Intel)
 
 1. Requires [MacTeX](https://tug.org/mactex/) for local typesetting.
-2. Download [TeXline-2.0.1-macOS-10-Preview.dmg](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg) (`104.00 MB`) and verify its hash against [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/SHA256SUMS).
-3. Drag TeXline to **Applications**. Includes Quick Connect (`Node.js 24.24.0`), six bilingual walkthroughs (`⌘K`), local CLI assistants, custom commands and SSH compilation.
+2. Choose a DMG for your Mac. [Apple silicon](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Intel](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/SHA256SUMS)
+3. Drag TeXline to **Applications**. Includes Quick Connect (`Swift Network.framework`), six bilingual SVG guides (`⌘K`), local CLI assistants, custom commands and SSH compilation.
 
 > **First launch note**: Windows and macOS preview binaries are currently unsigned / ad hoc signed (not Apple notarized). On macOS, if Gatekeeper blocks the first launch, open **System Settings → Privacy & Security → Open Anyway**.
+
+[Apple 2.2.0 sizes and SHA-256 checksums](docs/V2.2_RELEASE_NOTES.md#apple-220--2026-12-20)
 
 ## Recovery, support & repository scope
 

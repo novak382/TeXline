@@ -1,5 +1,23 @@
 # 最近版本与验证基线
 
+## Apple 2.2.0 · 2026-12-20
+
+[Mac build 11](https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11) · [TeXline Remote build 10](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10)
+
+| Download | Bytes | SHA-256 |
+|---|---:|---|
+| [TeXline-2.2.0-macOS-11-arm64-Preview.dmg](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) | 3,739,179 | `5f6de836d7e627924ece858a7e8af6f971b625e2931a174ee1bfaa4ff6d022fa` |
+| [TeXline-2.2.0-macOS-11-arm64-Preview.zip](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.zip) | 4,221,966 | `1c9b8ab37cc7e521466ab3214b43a7a5b0104d057d8cc6a9b2826aad6bbf4b8f` |
+| [TeXline-2.2.0-macOS-11-x86_64-Preview.dmg](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) | 3,827,427 | `83c1776a994ccee2ce490a6e0bf2c3fb0ef6b26676b58d3b66f9afe736494fdc` |
+| [TeXline-2.2.0-macOS-11-x86_64-Preview.zip](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.zip) | 4,280,295 | `e71503c28b2d9d622ab6ef3430d93ff3e2ffbf361f8578c4c7bc1e0e50a7d09f` |
+| [TeXline-Remote-2.2.0-iOS-10-Source.zip](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) | 3,592,316 | `76999b7ccda646b21666c444a0868157e01570ac5eb650c41a7b5c36c39d10cf` |
+
+The two Mac installers replace the 104.00 MB Universal DMG. The iOS source package replaces the 33.66 MB archive. Quick Connect now runs on Swift Network.framework. Six bilingual SVG guides replace the video assets. Local Agent Control supports interactive MCP and CLI sessions in the direct build.
+
+Verified 110 desktop RPC names, 36 Mac menu commands, 7 native contract vectors, 21 reference Companion checks and 280 bundled frontend files. Tested the hidden Mac editor and PDF windows, local review suggestions, iPhone and iPad simulators, native pairing and review upload, and a fresh simulator build from the iOS ZIP.
+
+Both Mac downloads are ad hoc signed and unnotarized. Gatekeeper rejected both. Store archives are unsigned. No TestFlight upload. Intel hardware, camera pairing, Apple Pencil, physical multi-display and input method behavior remain unverified.
+
 ## 2026-12-20 · Windows / 跨端 2.2.0 正式发布版（92.9% 安装包瘦身、原生网络伴侣、本地 AI MCP/CLI 与六大单一真相源收口）
 
 - [发布说明](V2.2_RELEASE_NOTES.md) · 在 `f6dd96e`（2.1.0）基础上完成全平台瘦身、本地 AI 代理控制面、SyncTeX / 补全 / AI 抽屉与 1:1 多语言升级、28 项安全与稳定性加固，以及 6 项「单一真相源 + 静态门禁」架构收口。
