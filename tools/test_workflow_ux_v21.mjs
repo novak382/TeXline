@@ -767,8 +767,9 @@ await test('src/main.ts wires all v2.1 workflow-ux contracts cleanly', () => {
   assert.ok(mainSrc.includes('ins.duplicate') && mainSrc.includes('ins.replaceBefore'), 'Missing Point-to-Cite multi-cite merge handling');
   assert.ok(mainSrc.includes('pinPdfLinkDestination') && mainSrc.includes('onPinLinkDest:') && mainSrc.includes('req.dest?.pageNum'), 'Missing PDF Link Preview pin handoff with PdfResolvedDest pageNum');
   assert.ok(mainSrc.includes('applyPerFilePdfPaperColor') && mainSrc.includes('getSavedPdfReadingStateForCurrentDoc'), 'Missing per-file workspace pdfPaperColor/reading restore');
+  const cmdRegSrc = fs.readFileSync(path.join(rootDir, 'src/core/commandRegistry.ts'), 'utf8');
   assert.ok(mainSrc.includes('hasPendingReviewHunks') && mainSrc.includes('navigateReviewHunk') && mainSrc.includes('resolveActiveReviewHunk'), 'Missing keyboard-first AI diff review hooks');
-  assert.ok(mainSrc.includes("ev.code === 'BracketRight'") && mainSrc.includes("ev.code === 'KeyY'") && mainSrc.includes("ev.code === 'KeyN'"), 'Missing Alt+]/[/Y/N review keybindings');
+  assert.ok(mainSrc.includes('dispatchCaptureReviewKeydown') && cmdRegSrc.includes("ev.code === 'BracketRight'") && cmdRegSrc.includes("ev.code === 'KeyY'") && cmdRegSrc.includes("ev.code === 'KeyN'"), 'Missing Alt+]/[/Y/N review keybindings in commandRegistry');
   // Wave 4 observer teardown & Angle 4 multi-file cache contracts
   assert.ok(mainSrc.includes('this.focusNameObserver?.disconnect()'), 'Missing ResizeObserver disconnect cleanup in src/main.ts');
   assert.ok(mainSrc.includes("addEventListener('beforeunload'") && mainSrc.includes("addEventListener('pagehide'"), 'Missing beforeunload/pagehide observer teardown hooks');

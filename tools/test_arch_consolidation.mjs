@@ -55,6 +55,8 @@ async function main() {
 
   const schemaMod = await import(loadTsModuleUrl(path.join(ROOT, 'src/core/settingsSchema.ts')));
   const { SETTINGS_SCHEMA, SETTINGS_KEYS, DEFAULT_SETTINGS, sanitizeSettings, getTabResetPatch, NATIVE_CHROME_SETTING_KEYS } = schemaMod;
+  const cmdMod = await import(loadTsModuleUrl(path.join(ROOT, 'src/core/commandRegistry.ts')));
+  const { COMMAND_REGISTRY, COMMAND_BY_ID, MAC_MENU_ACTIONS, getShortcutSheetEntries, getCommandShortcut, dispatchGlobalKeydown } = cmdMod;
 
   await test('Stage 1.1: tools/sync_version.py --check passes against package.json', () => {
     const out = execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/sync_version.py'), '--check'], { encoding: 'utf8' });
@@ -127,6 +129,61 @@ async function main() {
     const ext = getTabResetPatch('extensions');
     assert.deepEqual(ext.enabledExtensions, {});
     assert.equal(ext.darkTheme, false);
+  });
+
+  await test('Stage 2: COMMAND_REGISTRY has unique IDs, zero modKeySig collisions, and 36 macOS menu actions', () => {
+    assert.equal(COMMAND_BY_ID.size, COMMAND_REGISTRY.length, 'Duplicate command ID in COMMAND_REGISTRY');
+    const seenSigs = new Set();
+    for (const cmd of COMMAND_REGISTRY) {
+      for (const sig of [cmd.modKeySig, ...(cmd.altModKeySigs || [])].filter(Boolean)) {
+        assert.equal(seenSigs.has(sig), false, `Duplicate modKeySig "${sig}" on command "${cmd.id}"`);
+        seenSigs.add(sig);
+      }
+    }
+    assert.equal(MAC_MENU_ACTIONS.length, 36, `Expected 36 macOS menu actions, got ${MAC_MENU_ACTIONS.length}`);
+    assert.equal(new Set(MAC_MENU_ACTIONS).size, 36, 'Duplicate macMenuAction in COMMAND_REGISTRY');
+    const winSheet = getShortcutSheetEntries(false);
+    const macSheet = getShortcutSheetEntries(true);
+    assert.equal(winSheet.length, 23, `Expected 23 shortcuts-sheet rows, got ${winSheet.length}`);
+    assert.equal(macSheet.length, 23);
+    assert.equal(getCommandShortcut('compile', false), 'Ctrl+T');
+    assert.equal(getCommandShortcut('compile', true), '⌘↩');
+  });
+
+  await test('Stage 2: dispatchGlobalKeydown routes shortcuts accurately and honors IME composing guard', () => {
+    const calls = [];
+    const mockHost = {
+      focusMode: false,
+      supportsIpadSharing: true,
+      isModalVisible: () => false,
+      isPaletteVisible: () => false,
+      isEditorComposing: () => false,
+      handleEscape: () => calls.push('escape'),
+      toggleFocusMode: () => calls.push('focus'),
+      cycleBuffer: (d) => calls.push(`tab:${d}`),
+      toggleFocusBarVisible: () => calls.push('focusBar'),
+      compileCurrentFile: () => calls.push('compile'),
+      triggerForwardSync: () => calls.push('sync'),
+      toggleCollabDrawer: () => calls.push('collab'),
+      toggleAgentDrawer: () => calls.push('agent'),
+      openIpadRemote: (q) => calls.push(`ipad:${q}`),
+    };
+    const mkEv = (props) => ({
+      defaultPrevented: false, isComposing: false, keyCode: 0,
+      ctrlKey: false, metaKey: false, shiftKey: false, altKey: false,
+      key: '', code: '', preventDefault() { this.defaultPrevented = true; },
+      ...props,
+    });
+
+    dispatchGlobalKeydown(mkEv({ ctrlKey: true, key: 't' }), mockHost);
+    dispatchGlobalKeydown(mkEv({ ctrlKey: true, altKey: true, key: 'j', code: 'KeyJ' }), mockHost);
+    dispatchGlobalKeydown(mkEv({ ctrlKey: true, key: "'" }), mockHost);
+    dispatchGlobalKeydown(mkEv({ key: 'F11' }), mockHost);
+    dispatchGlobalKeydown(mkEv({ ctrlKey: true, key: 'Tab' }), mockHost);
+    dispatchGlobalKeydown(mkEv({ ctrlKey: true, shiftKey: true, key: 'Tab' }), mockHost);
+    // IME composition must be ignored
+    dispatchGlobalKeydown(mkEv({ ctrlKey: true, key: 't', isComposing: true }), mockHost);
+    assert.deepEqual(calls, ['compile', 'sync', 'sync', 'focus', 'tab:1', 'tab:-1']);
   });
 
   console.log(`\nSummary: PASS=${passed} FAIL=${failed}`);

@@ -1018,6 +1018,32 @@ function checkVersionSingleSource() {
 }
 
 // ---------------------------------------------------------------------------
+// 11. Command Registry Single-Source Gate
+// ---------------------------------------------------------------------------
+
+function checkCommandRegistryIntegrity() {
+  const regPath = path.join(ROOT, 'src/core/commandRegistry.ts');
+  const regSrc = fs.readFileSync(regPath, 'utf8');
+  const ids = [...regSrc.matchAll(/^\s+id:\s*'([^']+)'/gm)].map((m) => m[1]);
+  const dupIds = ids.filter((id, idx) => ids.indexOf(id) !== idx);
+  const sigs = [
+    ...[...regSrc.matchAll(/modKeySig:\s*['"]([^'"]+)['"]/g)].map((m) => m[1]),
+    ...[...regSrc.matchAll(/altModKeySigs:\s*\[([^\]]+)\]/g)].flatMap((m) => [...m[1].matchAll(/['"]([^'"]+)['"]/g)].map((x) => x[1])),
+  ];
+  const dupSigs = sigs.filter((s, idx) => sigs.indexOf(s) !== idx);
+  const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/ui/settingsModal.ts'), 'utf8');
+  const hardcodedShortcutTable = /\['menuCompile',\s*'Ctrl\+T'\]/.test(settingsSrc);
+
+  let bad = 0;
+  if (dupIds.length) { bad++; record('FAIL', 'command-registry', 'src/core/commandRegistry.ts', `Duplicate command IDs: ${dupIds.join(', ')}`); }
+  if (dupSigs.length) { bad++; record('FAIL', 'command-registry', 'src/core/commandRegistry.ts', `Duplicate modKeySig bindings: ${dupSigs.join(', ')}`); }
+  if (hardcodedShortcutTable) { bad++; record('FAIL', 'command-registry', 'src/ui/settingsModal.ts', 'Hardcoded shortcut table found; drive Settings -> Shortcuts from commandRegistry.ts'); }
+  if (bad === 0) {
+    record('PASS', 'command-registry', 'src/core/commandRegistry.ts', `${ids.length} unique commands, ${sigs.length} conflict-free modKey bindings, 0 hardcoded shortcut tables in settingsModal.ts`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Execute all gates and print report
 // ---------------------------------------------------------------------------
 
@@ -1033,6 +1059,7 @@ checkObserverAndIntervalLeaks();
 checkInnerHtmlSafety();
 checkI18nCatalogParityAndPurity();
 checkVersionSingleSource();
+checkCommandRegistryIntegrity();
 
 for (const f of findings) {
   const tag = f.level.padEnd(4, ' ');

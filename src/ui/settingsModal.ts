@@ -1,4 +1,5 @@
 import { APP_VERSION } from '../core/appVersion';
+import { getShortcutSheetEntries } from '../core/commandRegistry';
 import {
   getTabResetPatch,
   SETTINGS_SCHEMA,
@@ -9,7 +10,7 @@ import {
   type SettingsSectionId,
 } from '../core/settingsSchema';
 import { AppSettings, bridge, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
-import { IS_IPADOS } from '../bridge/platform';
+import { IS_IPADOS, IS_MACOS } from '../bridge/platform';
 import {
   buildGenericMcpSnippet,
   inspectClientConfig,
@@ -536,18 +537,11 @@ export class SettingsModalController {
     }
 
     if (showTab('shortcuts')) {
-      const pairs: [Parameters<typeof tr>[1], string][] = [
-        ['menuCompile', 'Ctrl+T'], ['menuOpenPdf', 'Ctrl+Shift+P'], ['menuForwardSync', "Ctrl+'"], ['menuQuickSwitch', 'Ctrl+P'],
-        ['menuNextTab', 'Ctrl+Tab'], ['menuCloseTab', 'Ctrl+W'], ['menuCommandPalette', 'Ctrl+K'], ['menuFormatDoc', 'Shift+Alt+F'],
-        ['menuGotoDef', 'F12'], ['menuFocusMode', 'F11'], ['menuBeamerMode', 'Ctrl+Alt+B'], ['menuSidebar', 'Ctrl+Shift+O'],
-        ['menuFindReplace', 'Ctrl+F'], ['menuToggleMathMode', 'Ctrl+Shift+M'], ['menuDelimGrow', 'Alt+]'], ['menuDelimShrink', 'Alt+['],
-        ['menuPreflight', 'Ctrl+Shift+L'], ['menuToggleComment', 'Ctrl+/'], ['menuMoveUp', 'Alt+↑'], ['menuMoveDown', 'Alt+↓'],
-        ['menuDupDown', 'Shift+Alt+↓'], ['menuDelLine', 'Ctrl+Shift+K'], ['menuSettings', 'Ctrl+,'],
-      ];
+      const entries = getShortcutSheetEntries(IS_MACOS);
       const sc = section(tr(l, 'setTabShortcuts')), tbl = document.createElement('table'); tbl.className = 'shortcut-table';
-      for (const [k, key] of pairs) {
-        const label = tr(l, k); if (!match(`${label} ${key}`)) continue;
-        const trEl = document.createElement('tr'); trEl.innerHTML = `<td>${escHtml(label)}</td><td>${renderShortcutKeycaps(key)}</td>`; tbl.appendChild(trEl);
+      for (const item of entries) {
+        const label = tr(l, item.labelKey); if (!match(`${label} ${item.shortcut}`)) continue;
+        const trEl = document.createElement('tr'); trEl.innerHTML = `<td>${escHtml(label)}</td><td>${renderShortcutKeycaps(item.shortcut)}</td>`; tbl.appendChild(trEl);
       }
       if (tbl.rows.length) sc.card.appendChild(tbl);
       sc.commit();

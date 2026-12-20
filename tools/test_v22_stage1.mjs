@@ -93,9 +93,10 @@ test('SyncTeX: Alt+Click, Ctrl+Alt+J/Cmd+Option+J, and native .texline-cache fal
   const swiftSrc = fs.readFileSync(path.join(ROOT, 'apple/macOS/TexEngineService.swift'), 'utf8');
   const pdfSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pdfViewer.ts'), 'utf8');
 
+  const cmdRegSrc = fs.readFileSync(path.join(ROOT, 'src/core/commandRegistry.ts'), 'utf8');
   assert.ok(edSrc.includes('onForwardSyncClick') && edSrc.includes('ev.altKey && !ev.ctrlKey'), 'latexEditor.ts must support conflict-free Alt+Click forward sync');
-  assert.ok(mainSrc.includes("'alt+j': () => void this.triggerForwardSync()"), 'main.ts must bind Ctrl+Alt+J / Cmd+Option+J');
-  assert.ok(mainSrc.includes("ev.altKey && /^Key[A-Z]$/.test(ev.code)"), 'main.ts must normalize macOS Option+Key via ev.code');
+  assert.ok(mainSrc.includes('dispatchGlobalKeydown') && cmdRegSrc.includes("modKeySig: 'alt+j'") && cmdRegSrc.includes('ctx.triggerForwardSync()'), 'commandRegistry must bind Ctrl+Alt+J / Cmd+Option+J');
+  assert.ok(cmdRegSrc.includes("ev.altKey && /^Key[A-Z]$/.test(ev.code)"), 'commandRegistry must normalize macOS Option+Key via ev.code');
   assert.ok(pdfSrc.includes("wrap.addEventListener('dblclick'") && pdfSrc.includes('ev.ctrlKey || ev.metaKey'), 'pdfViewer.ts must keep double-click & Ctrl+Click inverse jump');
   assert.ok(cppSrc.includes('resolveEffectiveSynctexPdfW') && cppSrc.includes('.texline-cache'), 'tex_engine.cpp must resolve isolated .texline-cache SyncTeX for sync folders');
   assert.ok(swiftSrc.includes('resolveEffectiveSynctexPdf') && swiftSrc.includes('.texline-cache'), 'TexEngineService.swift must mirror .texline-cache SyncTeX fallback');

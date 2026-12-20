@@ -213,10 +213,23 @@ def main() -> int:
             print(" ", e)
         return 1
 
-    # Native macOS menu wiring & shortcut audit
+    # Native macOS menu wiring & shortcut audit (1:1 parity with src/core/commandRegistry.ts)
     mac_app = (APPLE_DIR / "macOS" / "TeXlineMacApp.swift").read_text(encoding="utf-8")
     interactions = (APPLE_DIR / "Shared" / "AppleInteractions.swift").read_text(encoding="utf-8")
+    cmd_reg_path = ROOT / "src" / "core" / "commandRegistry.ts"
+    cmd_reg = cmd_reg_path.read_text(encoding="utf-8")
     menu_cmds = re.findall(r'addCommand\([^,]+,\s*"[^"]+",\s*"([^"]+)"', mac_app)
+    reg_mac_cmds = re.findall(r"macMenuAction:\s*'([^']+)'", cmd_reg)
+    if len(reg_mac_cmds) != len(set(reg_mac_cmds)):
+        print(f"FAIL: Duplicate macMenuAction entries in src/core/commandRegistry.ts: {reg_mac_cmds}")
+        return 1
+    menu_cmd_set = set(menu_cmds)
+    reg_cmd_set = set(reg_mac_cmds)
+    missing_in_reg = sorted(menu_cmd_set - reg_cmd_set)
+    orphan_in_reg = sorted(reg_cmd_set - menu_cmd_set)
+    if missing_in_reg or orphan_in_reg:
+        print(f"FAIL: macOS menu 1:1 parity mismatch with commandRegistry.ts — missing_in_registry={missing_in_reg}, orphan_in_registry={orphan_in_reg}")
+        return 1
     wired_cases = set(re.findall(r"case\s+'([^']+)':", interactions)) | {"close", "switchPane"}
     dead_cmds = [c for c in menu_cmds if len(c) > 1 and c not in wired_cases]
     if dead_cmds:
