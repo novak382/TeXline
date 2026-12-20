@@ -177,6 +177,12 @@ test('website/vercel.json is valid JSON with cleanUrls, headers, and 302 GitHub 
 
 test('Every /downloads/* installer URL in HTML & release.json redirects (302) to exact GitHub Release asset', () => {
   const redirectBySource = new Map(vercelJson.redirects.map((r) => [r.source, r]));
+  const downloads = vercelJson.redirects.filter(r => r.source.startsWith('/downloads/'));
+  assert.equal(downloads.at(-1)?.source, '/downloads/:path*', 'Place the wildcard after every exact download route');
+  for (const rule of downloads) {
+    assert.equal(rule.statusCode, 302);
+    assert.ok(!('permanent' in rule));
+  }
   const referencedDownloads = new Set();
 
   for (const [name, html] of htmlMap) {

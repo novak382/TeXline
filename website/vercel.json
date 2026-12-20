@@ -33,11 +33,6 @@
       "statusCode": 302
     },
     {
-      "source": "/downloads/:path*",
-      "destination": "https://github.com/novak382/TeXline/releases",
-      "statusCode": 302
-    },
-    {
       "source": "/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg",
       "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg",
       "statusCode": 302
@@ -60,6 +55,11 @@
     {
       "source": "/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip",
       "destination": "https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/:path*",
+      "destination": "https://github.com/novak382/TeXline/releases",
       "statusCode": 302
     }
   ],
