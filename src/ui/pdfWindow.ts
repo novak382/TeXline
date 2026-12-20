@@ -462,10 +462,11 @@ export class PdfWindowApp {
     if (!this.currentPdfPath) return;
     const fbDir = this.syncMeta?.docDir || '';
     let res = await bridge.invoke<{ routed?: boolean; ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.currentPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
-    if (res?.routed) return;
+    if (res?.routed) { this.viewer.highlightSyncBox(page, xPt, yPt + 6, 72, 12, false); return; }
     if ((!res?.ok || !res.line) && this.syncMeta?.synctexPdfPath && this.syncMeta.synctexPdfPath.toLowerCase() !== this.currentPdfPath.toLowerCase()) {
       res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.syncMeta.synctexPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
     }
+    if (res?.ok && res.line) this.viewer.highlightSyncBox(page, xPt, yPt + 6, 72, 12, false);
     if (res.ok && res.line) await bridge.invoke('window.editorInverseSync', { file: res.file || '', line: res.line, col: res.col || 0 });
     else this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData');
   }

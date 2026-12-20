@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -59,7 +60,19 @@ async function main() {
   const { COMMAND_REGISTRY, COMMAND_BY_ID, MAC_MENU_ACTIONS, getShortcutSheetEntries, getCommandShortcut, dispatchGlobalKeydown } = cmdMod;
 
   await test('Stage 1.1: tools/sync_version.py --check passes against package.json', () => {
-    const out = execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/sync_version.py'), '--check'], { encoding: 'utf8' });
+    // Some Windows runners prohibit libuv's named pipes. Keep checking the actual stdout.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'texline-version-'));
+    const file = path.join(dir, 'stdout');
+    const fd = fs.openSync(file, 'w');
+    let out;
+    try {
+      execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/sync_version.py'), '--check'], { stdio: ['ignore', fd, 'inherit'] });
+      out = fs.readFileSync(file, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+      fs.unlinkSync(file);
+      fs.rmdirSync(dir);
+    }
     const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
     assert.ok(out.includes(pkgVer), `Expected version ${pkgVer} in output: ${out}`);
   });
@@ -187,14 +200,14 @@ async function main() {
   });
 
   await test('Stage 3A: tools/sync_themes.py --check passes and themes.json has all 6 palettes', () => {
-    execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/sync_themes.py'), '--check'], { stdio: 'pipe' });
+    execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/sync_themes.py'), '--check'], { stdio: 'inherit' });
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/ui/themes.json'), 'utf8'));
     assert.equal(manifest.palettes.length, 6);
     assert.ok(manifest.focusWarm?.light && manifest.focusWarm?.dark);
   });
 
   await test('Stage 3B: tools/check_rpc_schema.py --check passes and protocol/contract_vectors.json is valid', () => {
-    execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/check_rpc_schema.py'), '--check'], { stdio: 'pipe' });
+    execFileSync('python', ['-X', 'utf8', path.join(ROOT, 'tools/check_rpc_schema.py'), '--check'], { stdio: 'inherit' });
     const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocol/rpc_schema.json'), 'utf8'));
     const vectors = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocol/contract_vectors.json'), 'utf8'));
     assert.ok(schema.methods.length >= 110);

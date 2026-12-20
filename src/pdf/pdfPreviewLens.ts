@@ -28,21 +28,17 @@ export function computeInkedCropBounds(
 
 export class PdfPreviewLens {
   private readonly content = document.createElement('div');
-  private readonly lines = document.createElement('span');
   private readonly typeset = document.createElement('button');
-  private first = 0;
-  private last = 0;
   private anchor?: () => { top: number; bottom: number; left: number; right: number } | null;
   private dragged = false;
 
+  private range = '';
   context(first: number, last: number, anchor: NonNullable<PdfPreviewLens['anchor']>): void {
-    this.first = first;
-    this.last = last;
+    this.range = 'L' + first + (first === last ? '' : '–' + last);
     this.anchor = anchor;
   }
 
   private lang: 'zh' | 'en' = 'zh';
-  private readonly mark = document.createElement('span');
   private motion?: Animation;
   private previousX?: number;
   private phaseTimer?: number;
@@ -72,8 +68,7 @@ export class PdfPreviewLens {
     this.typeset.textContent = tr(lang, 'previewTypeset');
     this.typeset.title = tr(lang, 'previewTypeset') + ' · Alt+P';
     this.busy(false);
-    const range = this.first === this.last ? String(this.first) : this.first + '–' + this.last;
-    this.lines.textContent = this.first ? (lang === 'zh' ? '第 ' + range + ' 行' : 'L' + range) : '';
+    this.title.title = this.range;
     this.close.setAttribute('aria-label', tr(lang, 'diagClose'));
     this.close.title = tr(lang, 'diagClose') + ' · Esc';
     content.replaceChildren(node);
@@ -201,9 +196,6 @@ export class PdfPreviewLens {
 
   constructor(private readonly dismiss: () => void, typeset: () => void) {
     this.slip.className = 'tex-preview-lens';
-    this.mark.className = 'preview-mark';
-    this.mark.setAttribute('aria-hidden', 'true');
-    this.mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><path d="M2 15C7 15 7 5 12 5s5 10 10 10"/><path d="M2 10c5 0 5 9 10 9s5-9 10-9"/><path d="M2 13c5 0 6-4 10-4s5 4 10 4"/></svg>';
     this.title.className = 'preview-title';
     this.title.setAttribute('role', 'status');
     window.addEventListener('resize', this.reposition);
@@ -212,13 +204,12 @@ export class PdfPreviewLens {
     this.close.textContent = '×';
     this.close.addEventListener('click', dismiss);
     const header = document.createElement('header');
-    this.lines.className = 'preview-lines';
     this.content.className = 'preview-content';
     this.typeset.type = 'button';
     this.typeset.className = 'preview-typeset';
     this.typeset.addEventListener('click', typeset);
     header.addEventListener('mousedown', e => { if (e.button === 0) e.preventDefault(); });
-    header.append(this.mark, this.title, this.lines, this.typeset, this.close);
+    header.append(this.title, this.typeset, this.close);
     header.addEventListener('pointerdown', e => {
       if (e.button !== 0 || e.target === this.close || e.target === this.typeset) return;
       e.preventDefault();

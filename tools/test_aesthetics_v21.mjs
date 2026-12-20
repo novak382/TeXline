@@ -191,14 +191,14 @@ test('Pruned redundant backdrop-filter layers (<= 17 declarations, zero blur on 
 });
 
 // 3. v2.1 Visual Upgrades & Cross-Author Contracts
-test('1.5px Optical Compile Exposure Hairline covers all phases (pass1/bib/pass2/sync/success/error) with zero layout shift', () => {
-  for (const phase of ['pass1', 'bib', 'pass2', 'sync', 'success', 'error']) {
+test('2px Optical Compile Exposure Hairline covers all phases (pass1/bib/pass2/sync/success/warn/error) with zero layout shift', () => {
+  for (const phase of ['pass1', 'bib', 'pass2', 'sync', 'success', 'warn', 'error']) {
     assert.ok(
       themeCss.includes(`:root[data-compile-phase="${phase}"] .shell:not(.focus-mode) > .chrome-top::after`),
       `Missing compile exposure rule for phase "${phase}"`,
     );
   }
-  assert.match(themeCss, /\.shell:not\(\.focus-mode\)\s*>\s*\.chrome-top::after\s*\{[^}]*position:\s*absolute;[^}]*height:\s*1\.5px;[^}]*pointer-events:\s*none;/s);
+  assert.match(themeCss, /\.shell:not\(\.focus-mode\)\s*>\s*\.chrome-top::after\s*\{[^}]*position:\s*absolute;[^}]*height:\s*2px;[^}]*pointer-events:\s*none;/s);
   assert.match(themeCss, /compileExposureSuccess\s+420ms\s+var\(--ease-out\)\s+forwards/);
 });
 

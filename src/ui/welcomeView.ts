@@ -1,8 +1,20 @@
-import { monoIcon, renderShortcutKeycaps } from './icons';
+import type { WorkspaceProjectState } from '../features/collaboration/workspaceMemory';
 import { Lang, tr } from './i18n';
 import { escHtml } from './dom';
 
+export function formatRelativeTime(lang: Lang, timestamp?: number, now = Date.now()): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return '';
+  if (now - timestamp < 60000) return tr(lang, 'review.justNow');
+  const day = (time: number) => {
+    const date = new Date(time);
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  };
+  const n = (day(now) - day(timestamp)) / 86400000;
+  return n === 0 ? tr(lang, 'welcomeToday') : n === 1 ? tr(lang, 'welcomeYesterday') : tr(lang, 'welcomeDaysAgo', { n });
+}
+
 export interface WelcomeActions {
+  getWorkspace?: (path: string) => WorkspaceProjectState | null | undefined;
   onNewBlank: () => void; onOpenFile: () => void; onFromTemplate: () => void; onOpenRecent: (path: string) => void;
 }
 
@@ -21,19 +33,32 @@ export class WelcomeViewController {
 
   public show(lang: Lang, recentFiles: string[], showRecent: boolean): void {
     this.visible = true;
-    const recentHtml = showRecent && recentFiles.length ? `<div class="welcome-recent"><div class="welcome-section-label">${tr(lang, 'welcomeRecent')}</div><div class="welcome-recent-list">${recentFiles.slice(0, 6).map((p, idx) => {
-      const parts = p.split(/[\\/]/).filter(Boolean), name = parts.pop() || p;
-      const dirTrail = parts.slice(-2).join(' / ');
-      return `<button type="button" class="welcome-recent-row" data-idx="${idx}" title="${escHtml(p)}"><span class="welcome-recent-name">${monoIcon('doc')}<span>${escHtml(name)}</span></span>${dirTrail ? `<span class="welcome-recent-path">${escHtml(dirTrail)}</span>` : ''}</button>`;
-    }).join('')}</div></div>` : '';
-
+    const recent = showRecent ? recentFiles.slice(0, 6) : [];
+    const paper = (path: string, idx: number) => {
+      const parts = path.split(/[\\/]/).filter(Boolean);
+      const name = parts.pop() || path;
+      const state = this.actions.getWorkspace?.(path);
+      const section = state?.lastSectionTitle;
+      const line = state?.cursorLine ? 'L' + state.cursorLine : '';
+      const page = state?.pdfPage ? 'P' + state.pdfPage : '';
+      const resume = [section, line, page].filter(Boolean).slice(0, 2).join(' · ');
+      const context = (idx ? section : resume) || parts.slice(-2).join(' / ');
+      return `<button type="button" class="welcome-recent-row${idx ? '' : ' welcome-continue'}" data-idx="${idx}" title="${escHtml(path)}">
+        <span class="welcome-recent-name">${escHtml(name)}</span>
+        <span class="welcome-recent-path">${escHtml(context)}</span>
+        <time>${escHtml(formatRelativeTime(lang, state?.updatedAt))}</time>
+      </button>`;
+    };
     this.el.innerHTML = `<div class="welcome-card">
       <div class="welcome-brand">${EMBLEM_SVG}<h1 class="welcome-title">TeXline</h1></div>
+      ${recent.length ? `<div><div class="welcome-section-label">${tr(lang, 'welcomeContinue')}</div>${paper(recent[0], 0)}</div>` : ''}
+      ${recent.length > 1 ? `<div class="welcome-recent"><div class="welcome-section-label">${tr(lang, 'welcomeRecent')}</div>
+        ${recent.slice(1).map((path, i) => paper(path, i + 1)).join('')}</div>` : ''}
       <div class="welcome-actions">
-        <button type="button" class="welcome-act-card" id="w-new-blank"><span class="welcome-act-left">${monoIcon('filePlus')}<span>${tr(lang, 'welcomeNewBlank')}</span></span>${renderShortcutKeycaps('Ctrl+N')}</button>
-        <button type="button" class="welcome-act-card" id="w-open-file"><span class="welcome-act-left">${monoIcon('folderOpen')}<span>${tr(lang, 'welcomeOpenFile')}</span></span>${renderShortcutKeycaps('Ctrl+O')}</button>
-        <button type="button" class="welcome-act-card" id="w-from-tpl"><span class="welcome-act-left">${monoIcon('template')}<span>${tr(lang, 'welcomeFromTemplate')}</span></span></button>
-      </div>${recentHtml}</div>`;
+        <button type="button" id="w-new-blank">${tr(lang, 'welcomeNewBlank')}</button>·
+        <button type="button" id="w-open-file">${tr(lang, 'welcomeOpenFile')}</button>·
+        <button type="button" id="w-from-tpl">${tr(lang, 'welcomeFromTemplate')}</button>
+      </div></div>`;
 
     this.el.querySelector('#w-new-blank')!.addEventListener('click', () => this.actions.onNewBlank());
     this.el.querySelector('#w-open-file')!.addEventListener('click', () => this.actions.onOpenFile());

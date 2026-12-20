@@ -9,16 +9,10 @@ import {
   type SettingKey,
   type SettingsSectionId,
 } from '../core/settingsSchema';
-import { AppSettings, bridge, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
+import { AppSettings, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
 import { IS_IPADOS, IS_MACOS } from '../bridge/platform';
-import {
-  buildGenericMcpSnippet,
-  inspectClientConfig,
-  mergeClientConfig,
-  removeClientConfig,
-  type DetectedClientRaw,
-  type LocalAgentClientId,
-} from '../features/agent/localAgentClients';
+import { LocalAgentPanel, confirmAutoWrite, type ConnectionHost, type LocalAgentUiPreview } from '../features/agent/localAgentPanel';
+export type { LocalAgentUiPreview, LocalAgentStatusPayload, LocalAgentTestResult } from '../features/agent/localAgentPanel';
 import { EXTENSION_CATALOG, ExtensionCategory, isExtensionItemEnabled, setExtensionItemEnabled, MINIMAL_RESET_PATCH } from '../features/extensions/extensionCatalog';
 import { monoIcon, renderShortcutKeycaps } from './icons';
 import { Lang, tr } from './i18n';
@@ -27,45 +21,9 @@ import { escHtml } from './dom';
 
 export type SettingsTabId = 'general' | 'writing' | 'extensions' | 'pdf' | 'shortcuts' | 'compile' | 'aiLink' | 'advanced';
 
-export interface LocalAgentStatusPayload {
-  enabled: boolean;
-  allowAutoWrite: boolean;
-  running: boolean;
-  port: number;
-  exePath: string;
-  discoveryPath?: string;
-  cliPathEnabled: boolean;
-  cliShimPath?: string;
-  platform?: string;
-  workspaceDir?: string;
-  error?: string;
-}
-
-export interface LocalAgentTestResult {
-  ok: boolean;
-  latencyMs?: number;
-  connected?: boolean;
-  toolCount?: number;
-  error?: string;
-}
-
-export interface LocalAgentUiPreview {
-  status: LocalAgentStatusPayload;
-  clients: DetectedClientRaw[];
-  testState?: { kind: 'idle' | 'testing' | 'ok' | 'off' | 'fail'; ms?: number; reason?: string };
-}
-
-const CLIENT_ORDER: LocalAgentClientId[] = ['codex', 'claudeCode', 'claudeDesktop', 'cursor'];
-const CLIENT_NAME_KEYS: Record<LocalAgentClientId, Parameters<typeof tr>[1]> = {
-  codex: 'localAgent.clientCodex',
-  claudeCode: 'localAgent.clientClaudeCode',
-  claudeDesktop: 'localAgent.clientClaudeDesktop',
-  cursor: 'localAgent.clientCursor',
-};
-
 const TAB_KEYS: Record<SettingsTabId, Parameters<typeof tr>[1]> = {
   general: 'setTabGeneral', writing: 'setTabWriting', extensions: 'setTabExtensions',
-  pdf: 'setTabPdf', shortcuts: 'setTabShortcuts', compile: 'setTabCompile', aiLink: 'setTabAiLink', advanced: 'setTabAdvanced',
+  pdf: 'setTabPdf', aiLink: 'setTabAiLink', shortcuts: 'setTabShortcuts', compile: 'setTabCompile', advanced: 'setTabAdvanced',
 };
 const RESETTABLE_TABS = new Set<Exclude<SettingsSectionId, 'internal'>>(['general', 'writing', 'extensions', 'pdf', 'compile', 'aiLink']);
 const FONT_VARS: Record<EditorFontStyle, string> = {
@@ -82,16 +40,12 @@ export class SettingsModalController {
   private draft: AppSettings = { ...DEFAULT_SETTINGS };
   private appearanceDraft?: AppleMode;
   private origDraft: AppSettings = { ...DEFAULT_SETTINGS };
-  private localAgentStatus: LocalAgentStatusPayload | null = null;
-  private localAgentRawClients: DetectedClientRaw[] = [];
-  private localAgentExePath = '';
-  private localAgentLoaded = false;
-  private localAgentBusy = false;
-  private localAgentTestState: { kind: 'idle' | 'testing' | 'ok' | 'off' | 'fail'; ms?: number; reason?: string } = { kind: 'idle' };
-  private localAgentCopied = false;
-  private localAgentPreviewOverride: LocalAgentUiPreview | null = null;
-  private modalOpenGen = 0;
-  private localAgentDirtyKeys = new Set<'localAgentEnabled' | 'localAgentAllowAutoWrite'>();
+  private origAppearance?: AppleMode;
+  private applied: AppSettings = { ...DEFAULT_SETTINGS };
+  private numberTimer = 0;
+  private panel: LocalAgentPanel;
+  private sample = '';
+  private agentChanged = false;
 
   constructor(
     private backdrop: HTMLElement,
@@ -99,24 +53,68 @@ export class SettingsModalController {
     private onClose: () => void,
     private onOpenSnippets?: () => void,
     private onConfigureExtension?: (extId: string) => void,
-    private onLocalAgentUpdated?: (patch: { localAgentEnabled?: boolean; localAgentAllowAutoWrite?: boolean }) => void,
-    private onShowToast?: (msg: string) => void,
+    private connections?: ConnectionHost,
+    private getLivePaperSample?: () => string,
   ) {
+    this.panel = new LocalAgentPanel({
+      getLang: () => this.lang,
+      showToast: text => connections?.showToast(text),
+      apply: async options => {
+        this.agentChanged = true;
+        return await connections?.apply(options) ?? null;
+      },
+      onStatus: status => {
+        connections?.onStatus(status);
+        const options = {localAgentEnabled: status.enabled, localAgentAllowAutoWrite: status.allowAutoWrite};
+        if (!this.agentChanged) Object.assign(this.origDraft, options);
+        Object.assign(this.applied, options);
+        Object.assign(this.draft, options);
+        this.updateFooter();
+      },
+    });
     this.mountFrame();
     this.backdrop.addEventListener('mousedown', (ev) => { if (ev.target === this.backdrop) this.close(); });
   }
 
   private get lang(): Lang { return this.draft.language === 'en' ? 'en' : 'zh'; }
 
-  private commitDraft(): void {
+  private updateFooter(): void {
+    const changed = this.appearanceDraft !== this.origAppearance || JSON.stringify(this.draft) !== JSON.stringify(this.origDraft);
+    const revert = this.backdrop.querySelector<HTMLButtonElement>('#settings-revert')!;
+    revert.hidden = revert.disabled = !changed;
+    this.backdrop.querySelector<HTMLButtonElement>('#settings-reset')!.hidden =
+      !RESETTABLE_TABS.has(this.activeTab as Exclude<SettingsSectionId, 'internal'>);
+  }
+
+  private applyLive(debounce = false): void {
+    window.clearTimeout(this.numberTimer);
+    this.updateFooter();
+    if (debounce) {
+      this.numberTimer = window.setTimeout(() => this.applyLive(), 120);
+      return;
+    }
     const patch: Partial<AppSettings> = {};
     for (const k of Object.keys(this.draft) as (keyof AppSettings)[]) {
-      const a = this.origDraft[k], b = this.draft[k];
-      if (JSON.stringify(a) !== JSON.stringify(b)) (patch as any)[k] = b;
+      if (JSON.stringify(this.applied[k]) !== JSON.stringify(this.draft[k])) Object.assign(patch, { [k]: this.draft[k] });
     }
-    if (this.appearanceDraft) selectNativeMode(this.appearanceDraft);
-    this.onSave({ ...this.draft, enabledExtensions: { ...(this.draft.enabledExtensions || {}) } }, patch);
-    this.close();
+    if (this.appearanceDraft && nativeMode() !== this.appearanceDraft) selectNativeMode(this.appearanceDraft);
+    this.applied = structuredClone(this.draft);
+    if ('localAgentEnabled' in patch || 'localAgentAllowAutoWrite' in patch) {
+      void this.panel.change({
+        localAgentEnabled: patch.localAgentEnabled, localAgentAllowAutoWrite: patch.localAgentAllowAutoWrite,
+      });
+      delete patch.localAgentEnabled;
+      delete patch.localAgentAllowAutoWrite;
+    }
+    if (Object.keys(patch).length) this.onSave(structuredClone(this.draft), structuredClone(patch));
+  }
+
+  private revert(): void {
+    if (!confirmAutoWrite(!!this.draft.localAgentAllowAutoWrite, !!this.origDraft.localAgentAllowAutoWrite, this.lang)) return;
+    this.draft = structuredClone(this.origDraft);
+    this.appearanceDraft = this.origAppearance;
+    this.applyLive();
+    this.mountFrame(); this.renderRail(); this.renderPage();
   }
 
   private mountFrame(): void {
@@ -124,114 +122,65 @@ export class SettingsModalController {
     this.backdrop.innerHTML = `<div class="settings-box">
       <div class="settings-search-wrap">${monoIcon('search')}<input class="settings-search" id="settings-search" placeholder="${tr(l, 'setSearchPlaceholder')}" autocomplete="off" spellcheck="false" /></div>
       <div class="settings-main"><nav class="settings-rail" id="settings-rail"></nav><div class="settings-page" id="settings-page"></div></div>
-      <div class="settings-footer"><button class="btn-link-muted" id="settings-reset">${tr(l, 'setReset')}</button><div class="settings-footer-right"><button class="btn-subtle" id="settings-cancel">${tr(l, 'setCancel')}</button><button class="btn-save" id="settings-save">${tr(l, 'setSave')}</button></div></div>
+      <div class="settings-footer"><button class="btn-link-muted" id="settings-reset">${tr(l, 'setReset')}</button><div class="settings-footer-right"><button class="btn-link-muted" id="settings-revert" hidden disabled>${tr(l, 'setRevert')}</button><button class="btn-subtle" id="settings-done">${tr(l, 'setDone')}</button></div></div>
     </div>`;
     this.searchInput = this.backdrop.querySelector('#settings-search') as HTMLInputElement;
     this.railEl = this.backdrop.querySelector('#settings-rail')!;
     this.pageEl = this.backdrop.querySelector('#settings-page')!;
-    this.backdrop.querySelector('#settings-cancel')!.addEventListener('click', () => this.close());
-    this.backdrop.querySelector('#settings-save')!.addEventListener('click', () => this.commitDraft());
+    this.backdrop.querySelector('#settings-done')!.addEventListener('click', () => this.close());
+    this.backdrop.querySelector('#settings-revert')!.addEventListener('click', () => this.revert());
     this.backdrop.querySelector('#settings-reset')!.addEventListener('click', () => this.resetActiveTab());
     this.searchInput.addEventListener('input', () => this.renderPage());
     this.backdrop.querySelector('.settings-box')!.addEventListener('keydown', (ev: Event) => {
       const ke = ev as KeyboardEvent;
-      if ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's') { ke.preventDefault(); ke.stopPropagation(); this.commitDraft(); }
+      if (ke.key === 'Escape' || ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's')) { ke.preventDefault(); ke.stopPropagation(); this.close(); }
     });
   }
 
   open(current: AppSettings, initialTab: SettingsTabId = 'general'): void {
-    this.modalOpenGen++;
-    this.localAgentDirtyKeys.clear();
-    this.draft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
-    this.appearanceDraft = undefined;
-    this.origDraft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
+    if (this.isOpen()) { this.setTab(initialTab); return; }
+    this.panel.reset();
+    this.agentChanged = false;
+    this.draft = structuredClone({ ...current, authorName: current.authorName ?? '' });
+    this.origDraft = structuredClone(this.draft);
+    this.applied = structuredClone(this.draft);
+    this.appearanceDraft = this.origAppearance = nativeMode();
+    this.sample = this.getLivePaperSample?.() ?? '';
     this.activeTab = IS_IPADOS && initialTab === 'aiLink' ? 'general' : initialTab;
-    if (!this.localAgentPreviewOverride) {
-      this.localAgentLoaded = false;
-      this.localAgentTestState = { kind: 'idle' };
-      this.localAgentCopied = false;
-    }
     this.mountFrame(); this.renderRail(); this.renderPage();
     this.backdrop.classList.add('visible');
-    if (this.activeTab === 'aiLink') void this.refreshLocalAgentState();
+    this.searchInput.focus();
   }
-  close(): void { this.modalOpenGen++; this.backdrop.classList.remove('visible'); this.onClose(); }
+  close(): void {
+    if (!this.isOpen()) return;
+    this.applyLive();
+    this.panel.reset();
+    this.backdrop.classList.remove('visible');
+    this.onClose();
+  }
   isOpen(): boolean { return this.backdrop.classList.contains('visible'); }
   setTab(tab: SettingsTabId): void {
     this.activeTab = IS_IPADOS && tab === 'aiLink' ? 'general' : tab;
     this.renderRail(); this.renderPage();
-    if (this.activeTab === 'aiLink' && !this.localAgentLoaded) void this.refreshLocalAgentState();
   }
 
   public setLocalAgentPreviewOverride(preview: LocalAgentUiPreview | null): void {
-    this.localAgentPreviewOverride = preview;
-    this.localAgentDirtyKeys.clear();
-    if (preview) {
-      this.localAgentStatus = { ...preview.status };
-      this.localAgentRawClients = preview.clients.map((c) => ({ ...c }));
-      this.localAgentExePath = preview.status.exePath || '';
-      this.localAgentTestState = preview.testState ? { ...preview.testState } : { kind: 'idle' };
-      this.draft.localAgentEnabled = preview.status.enabled;
-      this.origDraft.localAgentEnabled = preview.status.enabled;
-      this.draft.localAgentAllowAutoWrite = preview.status.allowAutoWrite;
-      this.origDraft.localAgentAllowAutoWrite = preview.status.allowAutoWrite;
-      this.localAgentLoaded = true;
-    } else {
-      this.localAgentLoaded = false;
-      this.localAgentTestState = { kind: 'idle' };
-    }
-    if (this.isOpen()) this.renderPage();
-  }
-
-  private async refreshLocalAgentState(): Promise<void> {
-    if (this.localAgentPreviewOverride) {
-      this.setLocalAgentPreviewOverride(this.localAgentPreviewOverride);
-      return;
-    }
-    if (!bridge.isNative || IS_IPADOS || (window as any).__TEXLINE_STORE__) {
-      this.localAgentLoaded = true;
-      return;
-    }
-    const snapGen = this.modalOpenGen;
-    try {
-      const [statusRes, detectRes] = await Promise.all([
-        bridge.invoke<LocalAgentStatusPayload>('localAgent.status').catch(() => null),
-        bridge.invoke<{ exePath?: string; clients?: DetectedClientRaw[] }>('localAgent.detectClients').catch(() => null),
-      ]);
-      if (snapGen !== this.modalOpenGen || this.localAgentPreviewOverride) return;
-      if (statusRes && typeof statusRes === 'object') {
-        this.localAgentStatus = statusRes;
-        this.origDraft.localAgentEnabled = Boolean(statusRes.enabled);
-        this.origDraft.localAgentAllowAutoWrite = Boolean(statusRes.allowAutoWrite);
-        if (!this.localAgentDirtyKeys.has('localAgentEnabled')) {
-          this.draft.localAgentEnabled = Boolean(statusRes.enabled);
-        }
-        if (!this.localAgentDirtyKeys.has('localAgentAllowAutoWrite')) {
-          this.draft.localAgentAllowAutoWrite = Boolean(statusRes.allowAutoWrite);
-        }
-      }
-      const rawClients = Array.isArray(detectRes?.clients) ? detectRes!.clients : [];
-      this.localAgentRawClients = rawClients;
-      this.localAgentExePath = detectRes?.exePath || statusRes?.exePath || '';
-      this.localAgentLoaded = true;
-      if (this.isOpen() && (this.activeTab === 'aiLink' || this.searchInput.value.trim())) {
-        this.renderPage();
-      }
-    } catch {
-      if (snapGen === this.modalOpenGen) this.localAgentLoaded = true;
-    }
+    this.panel.setPreview(preview);
   }
 
   private resetActiveTab(): void {
     if (RESETTABLE_TABS.has(this.activeTab as Exclude<SettingsSectionId, 'internal'>)) {
       Object.assign(this.draft, getTabResetPatch(this.activeTab as Exclude<SettingsSectionId, 'internal'>));
     }
-    if (this.activeTab === 'aiLink') {
-      this.localAgentDirtyKeys.add('localAgentEnabled');
-      this.localAgentDirtyKeys.add('localAgentAllowAutoWrite');
+    if (this.activeTab === 'general') {
+      if (nativeMode()) this.appearanceDraft = 'system';
+      else {
+        this.draft.themePalette = DEFAULT_SETTINGS.themePalette;
+        this.draft.darkTheme = DEFAULT_SETTINGS.darkTheme;
+      }
+      this.mountFrame(); this.renderRail();
     }
-    if (this.activeTab === 'general') { if (nativeMode()) this.appearanceDraft = 'system'; this.mountFrame(); this.renderRail(); }
-    this.renderPage();
+    this.applyLive(); this.renderPage();
   }
 
   private renderRail(): void {
@@ -247,13 +196,13 @@ export class SettingsModalController {
         this.searchInput.value = '';
         this.renderRail();
         this.renderPage();
-        if (id === 'aiLink' && !this.localAgentLoaded) void this.refreshLocalAgentState();
       });
       this.railEl.appendChild(btn);
     }
   }
 
   private renderPage(): void {
+    this.updateFooter();
     const l = this.lang, q = this.searchInput.value.trim().toLowerCase();
     this.pageEl.innerHTML = '';
     this.pageEl.classList.toggle('is-ailink', !q && this.activeTab === 'aiLink');
@@ -272,12 +221,12 @@ export class SettingsModalController {
     };
     const toggle = (card: HTMLElement, label: string, checked: boolean, onChange: (v: boolean) => void) => row(card, label, (r) => {
       r.innerHTML = `<label class="toggle-row"><span>${escHtml(label)}</span><input type="checkbox" ${checked ? 'checked' : ''} /></label>`;
-      r.querySelector('input')!.addEventListener('change', (ev) => onChange((ev.target as HTMLInputElement).checked));
+      r.querySelector('input')!.addEventListener('change', (ev) => { onChange((ev.target as HTMLInputElement).checked); this.applyLive(); });
     });
     const selectRow = (card: HTMLElement, kw: string, label: string, width: number, val: string, opts: [string, string][], onChange: (v: string) => void) => row(card, kw, (r) => {
       r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${escHtml(label)}</span><select class="settings-select" style="width:${width}px">${opts.map(([v, t]) => `<option value="${escHtml(v)}">${escHtml(t)}</option>`).join('')}</select></div>`;
       const sel = r.querySelector('select') as HTMLSelectElement; sel.value = val;
-      sel.addEventListener('change', () => onChange(sel.value));
+      sel.addEventListener('change', () => { onChange(sel.value); this.applyLive(); });
     });
     const schemaToggle = <K extends SettingKey>(card: HTMLElement, key: K, afterChange?: (v: boolean) => void) => {
       const spec = SETTINGS_SCHEMA[key] as BooleanSettingField;
@@ -308,6 +257,7 @@ export class SettingsModalController {
             const clamped = Math.max(spec.min, Math.min(spec.max, raw));
             (this.draft as Record<string, unknown>)[key] = spec.integer ? Math.round(clamped) : clamped;
             afterChange?.(clamped);
+            this.applyLive(true);
           }
         });
       });
@@ -359,9 +309,21 @@ export class SettingsModalController {
         </div>`;
         r.querySelectorAll<HTMLButtonElement>('.layout-card').forEach((btn) => btn.addEventListener('click', () => {
           this.draft.windowLayoutMode = (btn.dataset.layout === 'single' ? 'single' : 'dual');
-          this.renderPage();
+          if (this.draft.windowLayoutMode === 'single') this.draft.singleWindowPdfVisible = true;
+          this.applyLive(); this.renderPage();
         }));
       });
+      if (!appearance) {
+        const palettes = SETTINGS_SCHEMA.themePalette.enum;
+        const labels = ['themes.lightClassic', 'themes.darkObsidian', 'themes.nordFrost', 'themes.slateInk', 'themes.forestNight', 'themes.paperSepia'] as const;
+        selectRow(base.card, 'theme appearance 主题 外观', tr(l, 'settings.appearance'), 180,
+          this.draft.enabledExtensions?.appearanceThemes ? this.draft.themePalette : 'light-classic',
+          palettes.map((id, i) => [id, tr(l, labels[i])]), v => {
+            this.draft.themePalette = v as AppSettings['themePalette'];
+            this.draft.darkTheme = !['light-classic', 'paper-sepia'].includes(v);
+            this.draft.enabledExtensions = { ...this.draft.enabledExtensions, appearanceThemes: true };
+          });
+      }
       schemaToggle(base.card, 'reduceMotion');
       schemaToggle(base.card, 'autoDetectSlides');
       base.commit();
@@ -370,14 +332,14 @@ export class SettingsModalController {
       row(start.card, SETTINGS_SCHEMA.startupAction.keywords, (r) => {
         r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, SETTINGS_SCHEMA.startupAction.labelKey)}</span><div class="seg-control" role="radiogroup">${SETTINGS_SCHEMA.startupAction.options.map((opt) =>
           `<button type="button" data-val="${opt.value}" class="${this.draft.startupAction === opt.value ? 'active' : ''}">${tr(l, opt.labelKey)}</button>`).join('')}</div></div>`;
-        r.querySelectorAll<HTMLButtonElement>('.seg-control button').forEach((b) => b.addEventListener('click', () => { this.draft.startupAction = b.dataset.val as AppSettings['startupAction']; this.renderPage(); }));
+        r.querySelectorAll<HTMLButtonElement>('.seg-control button').forEach((b) => b.addEventListener('click', () => { this.draft.startupAction = b.dataset.val as AppSettings['startupAction']; this.applyLive(); this.renderPage(); }));
       });
       schemaToggle(start.card, 'openPdfOnStart');
       schemaToggle(start.card, 'rememberWorkspaceLayout');
       schemaToggle(start.card, 'showRecentOnBlank');
       row(start.card, SETTINGS_SCHEMA.authorName.keywords, (r) => {
         r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, SETTINGS_SCHEMA.authorName.labelKey)}</span><input class="settings-num" style="width:190px;text-align:left" type="text" maxlength="${SETTINGS_SCHEMA.authorName.maxLength}" placeholder="${tr(l, 'beamer.author')}" value="${escHtml(this.draft.authorName || '')}" /></div>`;
-        r.querySelector('input')!.addEventListener('input', (ev) => { this.draft.authorName = (ev.target as HTMLInputElement).value; });
+        r.querySelector('input')!.addEventListener('input', (ev) => { this.draft.authorName = (ev.target as HTMLInputElement).value; this.applyLive(); });
       });
       start.commit();
     }
@@ -392,18 +354,32 @@ export class SettingsModalController {
         r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, fontSpec.labelKey)}</span><div class="settings-field-controls"><select class="settings-select" style="width:214px">${fontOptsHtml}</select><input class="settings-num" type="number" min="${sizeSpec.min}" max="${sizeSpec.max}" step="${sizeSpec.step}" value="${this.draft.editorFontSize}" title="px" /></div></div>`;
         const sel = r.querySelector('select') as HTMLSelectElement, num = r.querySelector('input') as HTMLInputElement;
         sel.value = this.draft.editorFontFamily;
-        sel.addEventListener('change', () => { this.draft.editorFontFamily = sel.value as EditorFontStyle; this.updatePreviewSample(); });
-        num.addEventListener('input', () => { const v = parseFloat(num.value); if (!Number.isNaN(v)) { this.draft.editorFontSize = Math.max(sizeSpec.min, Math.min(sizeSpec.max, v)); this.updatePreviewSample(); } });
+        sel.addEventListener('change', () => { this.draft.editorFontFamily = sel.value as EditorFontStyle; this.updatePreviewSample(); this.applyLive(); });
+        num.addEventListener('input', () => { const v = parseFloat(num.value); if (!Number.isNaN(v)) { this.draft.editorFontSize = Math.max(sizeSpec.min, Math.min(sizeSpec.max, v)); this.updatePreviewSample(); this.applyLive(true); } });
       });
       row(typo.card, lhSpec.keywords, (r) => {
         r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, lhSpec.labelKey)}</span><div class="settings-field-controls"><input class="settings-num" type="number" min="${Math.round(lhSpec.min * 100)}" max="${Math.round(lhSpec.max * 100)}" step="${Math.round(lhSpec.step * 100)}" value="${Math.round(this.draft.editorLineHeight * 100)}" /><span style="color:var(--ink-muted);font-size:12px">%</span></div></div>`;
-        r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) { this.draft.editorLineHeight = Math.max(lhSpec.min, Math.min(lhSpec.max, v / 100)); this.updatePreviewSample(); } });
+        r.querySelector('input')!.addEventListener('input', (ev) => { const v = parseInt((ev.target as HTMLInputElement).value, 10); if (!Number.isNaN(v)) { this.draft.editorLineHeight = Math.max(lhSpec.min, Math.min(lhSpec.max, v / 100)); this.updatePreviewSample(); this.applyLive(true); } });
       });
       typo.commit();
 
       if (!q) {
         const prev = document.createElement('div'); prev.className = 'settings-preview'; prev.id = 'settings-live-preview';
         prev.innerHTML = `<div><span class="tl-tok-heading">\\section</span><span class="tl-tok-scaffold">{</span>${tr(l, 'settings.spectralConvergence')}<span class="tl-tok-scaffold">}</span></div><div style="margin-top:4px">${tr(l, 'settings.let')}<span class="tl-tok-delim">$</span>F(<span class="tl-tok-macro">\\theta</span>) <span class="tl-tok-macro">\\le</span> F<span class="tl-tok-scaffold">^</span>*<span class="tl-tok-delim">$</span>${tr(l, 'settings.see')}<span class="tl-tok-ref">\\ref</span><span class="tl-tok-scaffold">{</span>thm:main<span class="tl-tok-scaffold">}</span>${tr(l, 'settings.text')}</div>`;
+        if (this.sample.trim()) {
+          prev.replaceChildren();
+          for (const line of this.sample.split('\n').slice(0, 3)) {
+            const row = document.createElement('div');
+            for (const part of line.slice(0, 140).split(/(\\[a-zA-Z]+|[{}$^_])/)) {
+              if (!part) continue;
+              const span = document.createElement('span');
+              span.className = part.startsWith('\\') ? 'tl-tok-macro' : part === '$' ? 'tl-tok-delim' : '';
+              span.textContent = part;
+              row.append(span);
+            }
+            prev.append(row);
+          }
+        }
         this.pageEl.appendChild(prev); this.updatePreviewSample();
       }
 
@@ -411,6 +387,7 @@ export class SettingsModalController {
       schemaToggle(def.card, 'autoFoldPreamble');
       schemaToggle(def.card, 'showLineNumbers');
       schemaToggle(def.card, 'wordWrap');
+      schemaToggle(def.card, 'autoHideStatusBar');
       if (!q) {
         const det = document.createElement('details'); det.className = 'settings-details'; det.style.borderTop = '1px solid var(--border)';
         det.innerHTML = `<summary>${tr(l, 'setIndentSection')}</summary><div class="settings-details-inner"></div>`;
@@ -469,6 +446,7 @@ export class SettingsModalController {
 
       const extSec = section(q ? tr(l, 'setTabExtensions') : null);
       const visibleItems = EXTENSION_CATALOG.filter((item) => {
+        if (item.id === 'statusAi') return false;
         if (q) return match(`${tr('zh', item.nameKey)} ${tr('en', item.nameKey)} ${item.keywords}`);
         if (this.extFilter === 'enabled') return isExtensionItemEnabled(this.draft, item);
         if (this.extFilter === 'all') return true;
@@ -490,11 +468,12 @@ export class SettingsModalController {
             const chk = r.querySelector<HTMLInputElement>('.ext-toggle-inp')!;
             chk.addEventListener('change', () => {
               setExtensionItemEnabled(this.draft, item, chk.checked);
+              this.applyLive();
               if (this.extFilter === 'enabled') this.renderPage();
             });
             r.querySelector<HTMLButtonElement>('[data-cfg]')?.addEventListener('click', () => {
               if (!isExtensionItemEnabled(this.draft, item)) setExtensionItemEnabled(this.draft, item, true);
-              this.commitDraft();
+              this.close();
               this.onConfigureExtension?.(item.id);
             });
           });
@@ -508,7 +487,7 @@ export class SettingsModalController {
           r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(en ? 'en' : 'zh', 'settings.minimalistDefaults')}</span><button type="button" class="btn-subtle" id="ext-reset-minimal">${tr(en ? 'en' : 'zh', 'settings.applyMinimalDefaults')}</button></div>`;
           r.querySelector('#ext-reset-minimal')!.addEventListener('click', () => {
             Object.assign(this.draft, MINIMAL_RESET_PATCH, { enabledExtensions: {} });
-            this.renderPage();
+            this.applyLive(); this.renderPage();
           });
         });
         minSec.commit();
@@ -527,7 +506,7 @@ export class SettingsModalController {
           const card = document.createElement('label');
           card.className = `paper-swatch-card${this.draft.pdfPaperColor === id ? ' selected' : ''}${dark ? ' is-dark-chip' : ''}`;
           card.innerHTML = `<input type="radio" name="pdfPaperColor" value="${id}" ${this.draft.pdfPaperColor === id ? 'checked' : ''} /><span class="paper-swatch-chip" style="background:${bg}"></span><span class="paper-swatch-name">${tr(l, k)}</span>`;
-          card.querySelector('input')!.addEventListener('change', () => { this.draft.pdfPaperColor = id; this.renderPage(); });
+          card.querySelector('input')!.addEventListener('change', () => { this.draft.pdfPaperColor = id; this.applyLive(); this.renderPage(); });
           grid.appendChild(card);
         }
         pdfSec.card.appendChild(grid);
@@ -557,229 +536,10 @@ export class SettingsModalController {
     }
 
     if (showTab('aiLink') && !IS_IPADOS) {
-      if (!this.localAgentLoaded && !this.localAgentPreviewOverride && bridge.isNative && !(window as any).__TEXLINE_STORE__) {
-        void this.refreshLocalAgentState();
-      }
-      if ((window as any).__TEXLINE_STORE__) {
-        const storeSec = section(tr(l, 'setTabAiLink'));
-        row(storeSec.card, 'ai agent mcp local linkage 联动', (r) => {
-          r.innerHTML = `<span class="la-status-text">${escHtml(tr(l, 'localAgent.unsupportedStore'))}</span>`;
-        });
-        storeSec.commit();
-      } else {
-        const status = this.localAgentStatus;
-        const enabled = Boolean(this.draft.localAgentEnabled);
-        const allowAutoWrite = Boolean(this.draft.localAgentAllowAutoWrite);
-        const liveEnabled = Boolean(status?.enabled);
-        const running = Boolean(status?.running && (status?.port || 0) > 0);
-        const hasPendingControlChange = this.localAgentLoaded && !this.localAgentPreviewOverride && enabled !== liveEnabled;
-        const exePath = this.localAgentExePath || status?.exePath || '';
-
-        const ctrlSec = section(tr(l, 'localAgent.secControl'));
-        const laRow = (card: HTMLElement, kw: string, build: (r: HTMLElement) => void) => {
-          row(card, kw, (r) => { r.classList.add('la-row'); build(r); });
-        };
-        laRow(ctrlSec.card, `ai agent mcp local 联动 ${tr(l, 'localAgent.enable')}`, (r) => {
-          r.innerHTML = `<label class="toggle-row"><span>${escHtml(tr(l, 'localAgent.enable'))}</span><input type="checkbox" ${enabled ? 'checked' : ''} /></label>`;
-          r.querySelector('input')!.addEventListener('change', (ev) => {
-            const nextVal = (ev.target as HTMLInputElement).checked;
-            this.draft.localAgentEnabled = nextVal;
-            this.localAgentDirtyKeys.add('localAgentEnabled');
-            this.localAgentTestState = { kind: 'idle' };
-            this.renderPage();
-          });
-        });
-
-        laRow(ctrlSec.card, `ai agent write 自动写盘 覆盖 ${tr(l, 'localAgent.allowAutoWrite')}`, (r) => {
-          r.innerHTML = `<label class="toggle-row${!enabled ? ' is-disabled' : ''}"><span>${escHtml(tr(l, 'localAgent.allowAutoWrite'))}</span><input type="checkbox" ${allowAutoWrite ? 'checked' : ''} ${!enabled ? 'disabled' : ''} /></label>`;
-          r.querySelector('input')!.addEventListener('change', (ev) => {
-            const nextVal = (ev.target as HTMLInputElement).checked;
-            this.draft.localAgentAllowAutoWrite = nextVal;
-            this.localAgentDirtyKeys.add('localAgentAllowAutoWrite');
-            this.renderPage();
-          });
-        });
-
-        laRow(ctrlSec.card, `mcp test connection check 自检 测试连接 ${tr(l, 'localAgent.connCheck')}`, (r) => {
-          let stText = hasPendingControlChange
-            ? tr(l, 'localAgent.pendingSave')
-            : running
-              ? tr(l, 'localAgent.statusRunning', { port: String(status!.port) })
-              : tr(l, 'localAgent.statusStopped');
-          let stClass = !hasPendingControlChange && running ? 'la-status-text is-mono' : 'la-status-text';
-          const ts = this.localAgentTestState;
-          if (!hasPendingControlChange) {
-            if (ts.kind === 'testing') {
-              stText = tr(l, 'localAgent.testing');
-              stClass = 'la-status-text';
-            } else if (ts.kind === 'ok') {
-              stText = tr(l, 'localAgent.testOk', { ms: String(ts.ms ?? 0) });
-              stClass = 'la-status-text is-ok';
-            } else if (ts.kind === 'off') {
-              stText = tr(l, 'localAgent.testOff');
-              stClass = 'la-status-text';
-            } else if (ts.kind === 'fail') {
-              stText = tr(l, 'localAgent.testFail', { reason: ts.reason || '' });
-              stClass = 'la-status-text is-warn';
-            }
-          }
-          const testDisabled = !enabled || hasPendingControlChange || (!running && !this.localAgentPreviewOverride) || ts.kind === 'testing';
-          r.innerHTML = `<div class="la-client-row"><span class="settings-field-label">${escHtml(tr(l, 'localAgent.connCheck'))}</span><div class="la-row-right"><span class="${stClass}">${escHtml(stText)}</span><button type="button" class="la-action-btn" id="la-test-btn"${testDisabled ? ' disabled' : ''}>${escHtml(tr(l, 'localAgent.testBtn'))}</button></div></div>`;
-          r.querySelector<HTMLButtonElement>('#la-test-btn')!.addEventListener('click', async () => {
-            if (testDisabled) return;
-            if (this.localAgentPreviewOverride) {
-              this.localAgentTestState = { kind: 'ok', ms: 38 };
-              this.renderPage();
-              return;
-            }
-            const snapGen = this.modalOpenGen;
-            this.localAgentTestState = { kind: 'testing' };
-            this.renderPage();
-            const res = await bridge.invoke<LocalAgentTestResult>('localAgent.testMcp').catch((e: any): LocalAgentTestResult => ({
-              ok: false,
-              connected: false,
-              error: String(e?.message || e || 'RPC error'),
-            }));
-            if (snapGen !== this.modalOpenGen) return;
-            if (res?.ok && res?.connected) {
-              this.localAgentTestState = { kind: 'ok', ms: Math.max(1, Math.round(res.latencyMs ?? 0)) };
-            } else if (!this.localAgentStatus?.enabled) {
-              this.localAgentTestState = { kind: 'off' };
-            } else {
-              this.localAgentTestState = { kind: 'fail', reason: (res?.error || 'MCP error').slice(0, 64) };
-            }
-            if (this.isOpen()) this.renderPage();
-          });
-        });
-        ctrlSec.commit();
-
-        const clientSec = section(tr(l, 'localAgent.secClients'));
-        const byId = new Map<LocalAgentClientId, DetectedClientRaw>();
-        for (const c of this.localAgentRawClients) byId.set(c.id, c);
-        const canMutateClients = this.localAgentLoaded && Boolean(exePath) && !this.localAgentBusy;
-
-        for (const cid of CLIENT_ORDER) {
-          const rawFromNative = byId.get(cid);
-          const raw: DetectedClientRaw = rawFromNative || {
-            id: cid,
-            format: cid === 'codex' ? 'toml' : 'json',
-            configPath: '',
-            installed: false,
-            configExists: false,
-            status: 'absent',
-            sha256: '',
-            content: '',
-          };
-          const info = inspectClientConfig(raw, exePath);
-          const name = tr(l, CLIENT_NAME_KEYS[cid]);
-          let statusLabel = info.installed ? tr(l, 'localAgent.stateDisconnected') : tr(l, 'localAgent.stateNotInstalled');
-          let statusCls = 'la-status-text';
-          let btnLabel = tr(l, 'localAgent.btnConnect');
-          let btnCls = info.installed ? 'la-action-btn is-accent' : 'la-action-btn';
-          let action: 'connect' | 'remove' | 'none' = 'connect';
-
-          if (info.state === 'connected') {
-            statusLabel = tr(l, 'localAgent.stateConnected');
-            statusCls = 'la-status-text is-ok';
-            btnLabel = tr(l, 'localAgent.btnRemove');
-            btnCls = 'la-action-btn is-remove';
-            action = 'remove';
-          } else if (info.state === 'stale') {
-            statusLabel = tr(l, 'localAgent.stateStale');
-            statusCls = 'la-status-text is-warn';
-            btnLabel = tr(l, 'localAgent.btnUpdatePath');
-            btnCls = 'la-action-btn is-accent';
-            action = 'connect';
-          } else if (info.state === 'invalid') {
-            statusLabel = tr(l, 'localAgent.stateInvalid');
-            statusCls = 'la-status-text is-warn';
-            btnLabel = tr(l, 'localAgent.btnConnect');
-            btnCls = 'la-action-btn';
-            action = 'none';
-          }
-          const clientReady = canMutateClients && Boolean(rawFromNative) && (info.status === 'absent' || info.status === 'loaded');
-
-          laRow(clientSec.card, `mcp client ${cid} ${name} 接入 配置`, (r) => {
-            r.innerHTML = `<div class="la-client-row"><span class="settings-field-label">${escHtml(name)}</span><div class="la-row-right"><span class="${statusCls}">${escHtml(statusLabel)}</span><button type="button" class="${btnCls}" data-la-client="${cid}"${action === 'none' || !clientReady ? ' disabled' : ''}>${escHtml(btnLabel)}</button></div></div>`;
-            const btn = r.querySelector<HTMLButtonElement>('[data-la-client]')!;
-            if (action === 'none' || !clientReady) return;
-            btn.addEventListener('click', async () => {
-              if (this.localAgentBusy) return;
-              if (this.localAgentPreviewOverride || !bridge.isNative) return;
-              this.localAgentBusy = true;
-              this.renderPage();
-              try {
-                const mutation = action === 'connect'
-                  ? mergeClientConfig(raw.format, raw.content || '', exePath)
-                  : removeClientConfig(raw.format, raw.content || '');
-                if (!mutation.ok) {
-                  this.onShowToast?.(tr(l, 'localAgent.writeFailed', { reason: mutation.error || '' }));
-                  return;
-                }
-                const casGuard = info.status === 'absent'
-                  ? { expectAbsent: true }
-                  : { expectedSha256: info.sha256 };
-                const wr = await bridge.invoke<{ ok: boolean; error?: string }>('localAgent.writeClientConfig', {
-                  clientId: cid,
-                  content: mutation.content,
-                  ...casGuard,
-                }).catch((e: any) => ({ ok: false, error: String(e?.message || e || 'RPC error') }));
-                if (wr?.ok) {
-                  this.onShowToast?.(tr(l, action === 'connect' ? 'localAgent.connectedToast' : 'localAgent.removedToast', { name }));
-                  await this.refreshLocalAgentState();
-                } else {
-                  this.onShowToast?.(tr(l, 'localAgent.writeFailed', { reason: wr?.error || '' }));
-                  await this.refreshLocalAgentState();
-                }
-              } finally {
-                this.localAgentBusy = false;
-                if (this.isOpen()) this.renderPage();
-              }
-            });
-          });
-        }
-
-        laRow(clientSec.card, `mcp generic antigravity json snippet 复制配置 ${tr(l, 'localAgent.clientGeneric')}`, (r) => {
-          const btnText = this.localAgentCopied ? tr(l, 'localAgent.copied') : tr(l, 'localAgent.btnCopy');
-          r.innerHTML = `<div class="la-client-row"><span class="settings-field-label">${escHtml(tr(l, 'localAgent.clientGeneric'))}</span><div class="la-row-right"><button type="button" class="la-action-btn" id="la-copy-mcp">${escHtml(btnText)}</button></div></div>`;
-          r.querySelector<HTMLButtonElement>('#la-copy-mcp')!.addEventListener('click', async () => {
-            const snippet = buildGenericMcpSnippet(exePath);
-            try { await navigator.clipboard.writeText(snippet); } catch {}
-            this.localAgentCopied = true;
-            this.renderPage();
-            window.setTimeout(() => {
-              this.localAgentCopied = false;
-              if (this.isOpen() && this.activeTab === 'aiLink') this.renderPage();
-            }, 1500);
-          });
-        });
-        clientSec.commit();
-
-        const cliSec = section(tr(l, 'localAgent.secCli'));
-        laRow(cliSec.card, `cli path command line texline 命令行 ${tr(l, 'localAgent.enableCli')}`, (r) => {
-          const cliOn = Boolean(status?.cliPathEnabled);
-          r.innerHTML = `<label class="toggle-row"><span>${escHtml(tr(l, 'localAgent.enableCli'))}</span><input type="checkbox" ${cliOn ? 'checked' : ''} /></label>`;
-          const inp = r.querySelector('input')!;
-          inp.addEventListener('change', async () => {
-            const nextVal = inp.checked;
-            if (this.localAgentPreviewOverride) {
-              if (this.localAgentStatus) this.localAgentStatus.cliPathEnabled = nextVal;
-              return;
-            }
-            if (!bridge.isNative) return;
-            const res = await bridge.invoke<{ ok: boolean; cliPathEnabled?: boolean; error?: string }>('localAgent.setCliPath', { enabled: nextVal })
-              .catch((e: any) => ({ ok: false, cliPathEnabled: !nextVal, error: String(e?.message || e || 'RPC error') }));
-            if (res?.ok) {
-              if (this.localAgentStatus) this.localAgentStatus.cliPathEnabled = Boolean(res.cliPathEnabled ?? nextVal);
-              this.onShowToast?.(tr(l, 'localAgent.cliUpdated'));
-            } else {
-              inp.checked = !nextVal;
-              this.onShowToast?.(tr(l, 'localAgent.cliFailed', { reason: res?.error || '' }));
-            }
-          });
-        });
-        cliSec.commit();
-      }
+      const root = document.createElement('div');
+      root.className = 'la-panel';
+      this.panel.mount(root, q);
+      if (root.childElementCount || !q) this.pageEl.append(root);
     }
 
     if (showTab('advanced')) {

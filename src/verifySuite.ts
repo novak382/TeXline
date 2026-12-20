@@ -463,7 +463,7 @@ async function runOnboardingRecorder(app: TeXlineAppInstance, verifyDir: string,
       app.editor.view.dispatch({ selection: EditorSelection.range(tFrom, tTo), effects: EditorView.scrollIntoView(tFrom, { y: 'center' }) });
     }
     await sleep(220);
-    const aiBtnPt = normRect(document.getElementById('btn-status-agent'));
+    const aiBtnPt = normRect(document.getElementById('btn-agent-top'));
     await capture(`${lg}_ai_1_base.png`, 'editor', 160);
 
     // Open real AI Drawer with concise prompt
@@ -2113,11 +2113,14 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string, chinese = 
     toggle();
     results.checks.closed = await until(hidden, 600);
     if (motion) {
-      const tab = (key: string) => document.querySelector<HTMLButtonElement>('.sidebar-tab-btn[data-tab="' + key + '"]');
-      tab('labels')?.click();
+      const switchTab = (key: string) => {
+        document.getElementById('btn-sidebar-mode')?.click();
+        document.querySelector<HTMLButtonElement>('#popover-scope [data-tab="' + key + '"]')?.click();
+      };
+      switchTab('labels');
       await sleep(240);
-      results.checks.sidebar = tab('labels')?.getAttribute('aria-selected') === 'true';
-      tab('sections')?.click();
+      results.checks.sidebar = app.settings.sidebarTab === 'labels';
+      switchTab('sections');
       document.getElementById('btn-main-menu')?.click();
       await sleep(280);
       results.checks.menu = !!document.querySelector('#popover-menu.visible .menu-item');
@@ -2314,7 +2317,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   report.tests.i18nSwitch = {
     compileTitleEn: document.getElementById('btn-compile-main')?.title || '',
     menuTitleEn: document.getElementById('btn-main-menu')?.title || '',
-    outlineTabEn: document.querySelector('.sidebar-tab-btn[data-tab="sections"]')?.textContent || '',
+    outlineTabEn: document.getElementById('btn-sidebar-mode')?.textContent || '',
   };
   app.settings.language = 'zh'; app.applyLanguageUi();
 
@@ -2869,7 +2872,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   }
   report.tests.startupPerf = { ...app.startupMetrics, firstPaintMeasuredOk: app.startupMetrics.firstEditorPaintMs > 0, rapidWarmOpenSerializedOk: bothWarmOpened };
   report.tests.v25TabsLspModels = {
-    singleFileTabHidden, twoTabsVisible, tabBarHeight, tabBarTop, tabBarVisibleBelowHeader: tabBarTop >= 40 && tabBarHeight >= 30,
+    singleFileTabHidden, twoTabsVisible, tabBarHeight, tabBarTop, tabBarInline: tabsEl?.parentElement?.id === 'chrome-top' && tabBarHeight === 30 && tabBarTop < 30,
     focusHidesMultiTabs, switchedBackToBuf1, buf1UndoPreserved, closedBackToSingleHidden, gotoDefOk, gotoMacroDefOk,
     latexindentUsedExternal: fmtRes.usedExternal, extFmtIndentedOk, fmtOneStepUndoOk,
     builtinFmtOk: builtinFormatted.includes('  $a+b=c$') && builtinFormatted.includes('\nraw  keep\n'),
@@ -3141,7 +3144,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     const chipsDefaultOff = app.settings.contextChipsEnabled === false;
     const autoSlidesDefaultOn = app.settings.autoDetectSlides === true;
     const texlabDefaultOff = app.settings.texlabEnabled === false;
-    const aiBtnEl = document.getElementById('status-agent-btn');
+    const aiBtnEl = document.querySelector('#chrome-top #btn-agent-top');
     const statusAiDefaultOn = app.settings.showStatusAi === true && Boolean(aiBtnEl) && getComputedStyle(aiBtnEl!).display !== 'none';
     const newExtsDefaultOff = !app.isExtEnabled('customCommands') && !app.isExtEnabled('snippetPacks') && !app.isExtEnabled('appearanceThemes');
 
@@ -3679,7 +3682,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     await sleep(160);
 
     const statusBarText = document.querySelector('.statusbar')?.textContent || '';
-    const sidebarTabsText = document.querySelector('.sidebar-tabs')?.textContent || '';
+    const sidebarTabsText = document.getElementById('btn-sidebar-mode')?.textContent || '';
     const chromeNoCjk = !cjkRe.test(statusBarText) && !cjkRe.test(sidebarTabsText)
       && !cjkRe.test(document.getElementById('scope-label')?.textContent || '');
 
@@ -3711,7 +3714,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     const settingsText = document.getElementById('settings-backdrop')?.textContent || '';
     const settingsEnNoCjk = !cjkRe.test(settingsText);
     await capture('v2_en_settings_ext.png', 'editor', 160);
-    document.getElementById('settings-cancel')?.click();
+    document.getElementById('settings-done')?.click();
     await sleep(100);
 
     // Check lazy modals in EN mode (ignoring user document text / language selector)
@@ -3794,7 +3797,7 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     // ------------------------------------------------------------------
     // Invariant 1: Topbar Icon-Button Geometry Uniformity
     // ------------------------------------------------------------------
-    const btnIds = ['btn-sidebar', 'btn-find', 'btn-compile-main', 'btn-pdf-window', 'btn-main-menu'];
+    const btnIds = ['btn-sidebar', 'btn-find', 'btn-agent-top', 'btn-compile-main', 'btn-pdf-window', 'btn-main-menu'];
     const btnMetrics = btnIds.map((id) => {
       const el = document.getElementById(id);
       if (!el) return { id, missing: true };
@@ -3828,10 +3831,8 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     }
     const topbarOk = Boolean(
       present.length === btnIds.length
-      && heightSpread <= 1.5
-      && Math.min(...heights) >= 26
-      && Math.max(...heights) <= 30
-      && centerSpread <= 1.5
+      && present.every(b => b.width === 28 && b.height === 28)
+      && centerSpread === 0
       && radiiUniform
       && zeroPlasticBorders
       && !anyBtnOverlap
@@ -3947,10 +3948,81 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     applyAppearanceToDocument(app.settings, document.getElementById('shell'));
     await sleep(160);
 
+    const ux: Record<string, boolean | number> = {};
+    const tabs = document.getElementById('buffer-tabs')!;
+    ux.tabs = tabs.parentElement?.id === 'chrome-top' && getComputedStyle(tabs).display === 'none';
+    ux.footer = document.querySelector('.statusbar')!.getBoundingClientRect().height === 24 && !document.getElementById('status-agent-btn');
+    const didSync = await app.triggerForwardSync({ line: 8, col: 1 });
+    await sleep(280);
+    const line = document.querySelector('.cm-synctex-pulse');
+    const mark = document.querySelector('.pdf-synctex-highlight');
+    ux.sync = didSync && !!line && !!mark && getComputedStyle(line, '::before').width === '2px' && getComputedStyle(mark).width === '2px';
+    await capture('geo_sync.png', 0);
+    const oldSize = app.settings.editorFontSize;
+    await app.openSettings('writing');
+    const input = document.querySelector<HTMLInputElement>('#settings-page input[type=number]')!;
+    input.value = String(oldSize + 1);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(220);
+    ux.live = app.settings.editorFontSize === oldSize + 1 && !document.getElementById('settings-revert')!.hidden;
+    await capture('geo_writing.png', 0);
+    document.getElementById('settings-revert')?.click();
+    ux.revert = app.settings.editorFontSize === oldSize && document.getElementById('settings-revert')!.hidden;
+    document.getElementById('settings-done')?.click();
+
+    const oldStruct = app.articleStruct;
+    const oldMode = app.settings.sidebarTab, oldOutline = app.settings.showOutline;
+    const { analyzeArticleStructure } = await import('./features/article/articleManager');
+    const book = Array.from({ length: 1000 }, (_, i) => [
+      '\\section{Bound ' + i + '}', '\\begin{lemma}\\label{lem:' + i + '}', 'x', '\\end{lemma}',
+      '\\begin{proof}', 'y', '\\end{proof}', '\\ref{lem:' + i + '}', ...Array(42).fill('text'),
+    ].join('\n')).join('\n');
+    app.articleStruct = await analyzeArticleStructure(app.currentFilePath, book);
+    app.settings.showOutline = true;
+    app.settings.sidebarTab = 'sections';
+    (app as any).sidebarAutoHiddenBySingle = false;
+    (app as any).updateSidebarVisibility();
+    app.renderSidebar();
+    const stats = app.getSidebarDomStats();
+    ux.virtual = stats.virtualized && stats.totalItems === 2000 && stats.renderedButtons < 160;
+    document.querySelector<HTMLElement>('.ol-expand')?.click();
+    ux.expand = app.getSidebarDomStats().totalItems === 2002;
+    await capture('geo_outline_map.png', 160);
+    const timings: number[] = [];
+    for (let run = 0; run < 15; ++run) {
+      const start = performance.now();
+      app.renderSidebar();
+      timings.push(performance.now() - start);
+    }
+    ux.renderMedianMs = timings.sort((a, b) => a - b)[7];
+    app.articleStruct = oldStruct;
+    app.settings.sidebarTab = oldMode;
+    app.settings.showOutline = oldOutline;
+    (app as any).sidebarAutoHiddenBySingle = true;
+    (app as any).updateSidebarVisibility();
+    app.renderSidebar();
+    const uxOk = Object.values(ux).every(value => typeof value === 'number' ? value < 2 : value);
+    results.invariants.uxCraft = { ok: uxOk, ...ux };
+
+    // Capture AI Drawer (Connect tab) & Continue-Writing Welcome Space
+    await app.openAgentDrawer('connect');
+    await capture('geo_ai_connect.png', 240);
+    app.agentDrawer?.close();
+    await sleep(120);
+
+    const prevRecent = [...(app.settings.recentFiles || [])];
+    app.settings.recentFiles = [app.currentFilePath, 'D:\\Papers\\RandomMatrix\\main.tex', 'D:\\Papers\\Notes\\revision.tex'];
+    (app as any).workspaceMemory?.patch(app.currentFilePath, { lastSectionTitle: 'Spectral Radius Bound', cursorLine: 10, pdfPage: 1 });
+    await app.showWelcome();
+    await capture('geo_welcome.png', 240);
+    app.welcomeView?.hide();
+    app.settings.recentFiles = prevRecent;
+    await sleep(120);
+
     // Capture Settings (Shortcuts tab driven by commandRegistry)
-    app.openSettings('shortcuts');
+    await app.openSettings('shortcuts');
     await capture('geo_settings_shortcuts.png', 240);
-    document.getElementById('settings-cancel')?.click();
+    document.getElementById('settings-done')?.click();
     await sleep(160);
 
     // ------------------------------------------------------------------
@@ -4047,7 +4119,7 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
       scenes: obSummary,
     };
 
-    results.allPassed = Boolean(topbarOk && pdfFitOk && onboardingOk);
+    results.allPassed = Boolean(topbarOk && pdfFitOk && onboardingOk && uxOk);
   } catch (err) {
     results.error = String(err);
   } finally {

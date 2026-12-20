@@ -99,7 +99,7 @@ function selectedLineSpan(state: EditorState) {
 const pulseLineField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(decos, tr) {
-    let next = decos.map(tr.changes);
+    let next = tr.docChanged ? Decoration.none : decos;
     for (const e of tr.effects) {
       if (e.is(setPulseLineEffect)) {
         next = e.value == null || e.value < 1 || e.value > tr.state.doc.lines
@@ -695,9 +695,6 @@ export class LatexEditorController {
             ev.stopPropagation();
             const lineObj = view.state.doc.lineAt(pos);
             const col = Math.max(0, pos - lineObj.from);
-            this.view.dispatch({ effects: setPulseLineEffect.of(lineObj.number) });
-            if (this.pulseTimer) window.clearTimeout(this.pulseTimer);
-            this.pulseTimer = window.setTimeout(() => this.view.dispatch({ effects: setPulseLineEffect.of(null) }), 1250);
             this.callbacks.onForwardSyncClick(lineObj.number, col);
             return true;
           }
@@ -867,6 +864,7 @@ export class LatexEditorController {
   }
 
   captureBufferState(): EditorBufferSnapshot {
+    if (this.pulseTimer) this.highlightSyncLine(null);
     return {
       state: this.view.state, currentVersion: this.currentVersion, savedDoc: this.savedDoc,
       scrollTop: this.view.scrollDOM.scrollTop, scopeRange: this.currentScopeRange ? { ...this.currentScopeRange } : null,
@@ -1056,17 +1054,22 @@ export class LatexEditorController {
     return { line: lineObj.number, col: pos - lineObj.from };
   }
 
-  jumpToLine(lineNo: number, pulse = true): void {
+  jumpToLine(lineNo: number, _legacyPulse = false): void {
     const clamped = Math.max(1, Math.min(lineNo, this.view.state.doc.lines)), line = this.view.state.doc.line(clamped);
-    const effects: any[] = [EditorView.scrollIntoView(line.from, { y: 'center' }), ...(pulse ? [setPulseLineEffect.of(clamped)] : [])];
+    const effects: StateEffect<unknown>[] = [EditorView.scrollIntoView(line.from, { y: 'center' })];
     const pf = this.view.state.field(preambleFoldField, false);
     if (pf?.folded && pf.range && clamped <= pf.range.endLine) effects.push(setPreambleFoldedEffect.of(false));
     this.view.dispatch({ selection: EditorSelection.cursor(line.from), effects });
     this.view.focus();
-    if (pulse) {
-      if (this.pulseTimer) window.clearTimeout(this.pulseTimer);
-      this.pulseTimer = window.setTimeout(() => this.view.dispatch({ effects: setPulseLineEffect.of(null) }), 1300);
+  }
+
+  highlightSyncLine(line: number | null): void {
+    if (this.pulseTimer) {
+      window.clearTimeout(this.pulseTimer);
+      if (line !== null) this.view.dispatch({ effects: setPulseLineEffect.of(null) });
     }
+    this.view.dispatch({ effects: setPulseLineEffect.of(line) });
+    this.pulseTimer = line === null ? null : window.setTimeout(() => this.highlightSyncLine(null), 1500);
   }
 
   openFind(): void { this.callbacks.onOpenFind(); }

@@ -375,6 +375,7 @@ export class PdfViewerController {
   }
 
   destroy(): void {
+    this.clearSyncBox();
     this.destroyed = true; this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.cancelLoupe();
     this.cancelPendingZoomGesture(true, true);
     this.hideZoomHudNow(true);
@@ -699,7 +700,7 @@ export class PdfViewerController {
       this.scrollEl.scrollTo({ top: targetTop, behavior: this.scrollBehavior() });
       this.scheduleHydrateWindow();
       const box = document.createElement('div');
-      box.className = 'pdf-synctex-highlight';
+      box.className = 'pdf-link-destination';
       Object.assign(box.style, {
         left: '14px',
         top: `${Math.max(4, yCss - 4)}px`,
@@ -934,6 +935,7 @@ export class PdfViewerController {
   }
 
   clear(emptyMessage = ''): void {
+    this.clearSyncBox();
     this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.findGen++; this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
     this.cancelPendingZoomGesture(true, true);
     this.hideZoomHudNow(false);
@@ -972,6 +974,7 @@ export class PdfViewerController {
   }
 
   async loadPdf(filePath: string, opts?: { opticalReveal?: boolean; logicalDocId?: string }): Promise<boolean> {
+    this.clearSyncBox();
     if (!filePath) { this.clear(); return false; }
     this.cancelPendingZoomGesture(true, true);
     const loadId = ++this.loadToken;
@@ -1618,26 +1621,44 @@ export class PdfViewerController {
     if (this.pendingOpticalToken === token) this.pendingOpticalToken = -1;
   }
 
-  highlightSyncBox(pageNum: number, xPt: number, yPt: number, wPt: number, hPt: number): void {
+  private syncBox?: HTMLElement;
+  private syncTimer = 0;
+  private syncJump = 0;
+
+  private clearSyncBox(): void {
+    ++this.syncJump;
+    if (this.syncTimer) window.clearTimeout(this.syncTimer);
+    this.syncTimer = 0;
+    this.syncBox?.remove();
+    this.syncBox = undefined;
+  }
+
+  highlightSyncBox(pageNum: number, xPt: number, yPt: number, wPt: number, hPt: number, scroll = true): void {
+    this.clearSyncBox();
+    const jump = this.syncJump;
     const doc = this.doc;
     const meta = this.pages.find((p) => p.pageNum === pageNum);
     if (!doc || !meta) return;
     this.cancelPendingZoomGesture(true, true);
     const token = this.renderToken;
-    this.pushHistory();
+    if (scroll) this.pushHistory();
     void (async () => {
       if (!meta.geometryVerified) await this.ensurePageGeometry(doc, meta, token);
-      if (token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected) return;
-      const s = meta.scale, left = Math.max(4, xPt * s - 4), height = Math.max(16, hPt * s + 6), top = Math.max(4, (yPt - hPt) * s - 3);
-      this.scrollEl.scrollTo({ top: Math.max(0, this.getPageOffsetTop(meta.wrap) + top - this.scrollEl.clientHeight * 0.35), behavior: this.scrollBehavior() });
+      const stale = () => jump !== this.syncJump || token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected;
+      if (stale()) return;
+      if (scroll) {
+        const top = (yPt - hPt) * meta.scale;
+        this.scrollEl.scrollTo({ top: Math.max(0, this.getPageOffsetTop(meta.wrap) + top - this.scrollEl.clientHeight * 0.35), behavior: this.scrollBehavior() });
+      }
       if (!meta.hydrated || meta.stale) await this.hydratePage(doc, meta, token);
-      if (token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected) return;
-      const sf = meta.scale, lf = Math.max(4, xPt * sf - 6), hf = Math.max(18, hPt * sf + 8), tf = Math.max(4, (yPt - hPt) * sf - 4);
-      meta.wrap.querySelectorAll('.pdf-synctex-highlight').forEach((old) => old.remove());
-      const box = document.createElement('div'); box.className = 'pdf-synctex-highlight';
-      const maxW = Math.max(64, meta.wrap.clientWidth - lf - 8);
-      Object.assign(box.style, { left: `${lf}px`, top: `${tf}px`, width: `${Math.min(maxW, Math.max(112, wPt * sf + 16))}px`, height: `${hf}px` });
-      meta.wrap.appendChild(box); window.setTimeout(() => box.remove(), 1450);
+      if (stale()) return;
+      const s = meta.scale, left = Math.max(4, Math.round(xPt * s) - 8);
+      const box = this.syncBox = document.createElement('div');
+      box.className = 'pdf-synctex-highlight';
+      Object.assign(box.style, { left: `${left}px`, top: `${Math.max(0, (yPt - hPt) * s)}px`, height: `${Math.max(8, hPt * s)}px` });
+      box.style.setProperty('--sync-width', `${Math.max(0, Math.min(meta.wrap.clientWidth - left, wPt * s + 6))}px`);
+      meta.wrap.appendChild(box);
+      this.syncTimer = window.setTimeout(() => this.clearSyncBox(), 1500);
     })();
   }
 

@@ -1,3 +1,5 @@
+import { ReviewMicroBar, isCurrentReviewRange, type ReviewTarget } from './editor/reviewMicroBar';
+import type { ConnectionHost, LocalAgentStatusPayload } from './features/agent/localAgentPanel';
 import { previewRpc, type PreviewDone } from './bridge/nativeBridge';
 import { draftFormula, estimateCounters, extractPreamble, extractPreviewBlock, FragmentCache } from './features/preview/liveTexPreview';
 import { PdfPreviewLens } from './pdf/pdfPreviewLens';
@@ -23,7 +25,7 @@ import { applyAppearanceToDocument } from './ui/appearanceRuntime';
 import { monoIcon, playCloudIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
 import { Lang, tr, explainTexDiagnostic, setCurrentLang, applyI18nToDom } from './ui/i18n';
 import {
-  DiagQuickFixController, buildDiagQuickFixPrompt, computeErrorContextRange,
+  DiagQuickFixController, computeDeterministicTexFix, buildDiagQuickFixPrompt, computeErrorContextRange,
   type TranslatedDiagnostic,
 } from './ui/diagQuickFix';
 
@@ -88,7 +90,7 @@ const ICONS = {
 
 interface ExternalSyncSnapshot { filePath: string; syncVersion: number; prevText: string; nextText: string; added: number; removed: number; }
 type EnvSpan = { from: number; to: number; env: string; raw: string };
-type CompilePhaseAttr = '' | 'pass1' | 'bib' | 'pass2' | 'sync' | 'success' | 'error';
+type CompilePhaseAttr = '' | 'pass1' | 'bib' | 'pass2' | 'sync' | 'warn' | 'success' | 'error';
 type HoverPeekProviderV21 = EditorCallbacks['hoverPeek'] & {
   getAuxLabel?: (label: string) => AuxLabelRecord | null | undefined;
 };
@@ -148,6 +150,7 @@ class TeXEditorApp {
   public findBar: CustomFindBarController | null = null;
   public welcomeView: WelcomeViewController | null = null;
   public contextChips!: AmbientContextChipController;
+  private reviewBar?: ReviewMicroBar;
   public diagQuickFix: DiagQuickFixController | null = null;
   public pinnedRef: PinnedReferencePanel | null = null;
   public beamerCtrl: BeamerModeController | null = null;
@@ -180,6 +183,7 @@ class TeXEditorApp {
   private activeCompileGen = -1;
   private activeCompileBufId = '';
   private activeCompilePath = '';
+  private fixVersion = -1;
   private activeCompileVersion = -1;
   private compilePhaseTimer: number | null = null;
   private pendingAgentSelectionOverride: { from: number; to: number } | null = null;
@@ -236,6 +240,8 @@ class TeXEditorApp {
     botSpacer: HTMLElement | null;
     sliceHost: HTMLElement | null;
   } | null = null;
+  private sbViewH = 0;
+  private sbScrollTop = 0;
   private externalSyncLock = false;
   private pendingExternalRecheck = false;
   private saveInFlight: Promise<boolean> | null = null;
@@ -256,13 +262,26 @@ class TeXEditorApp {
   private pdfBtn!: HTMLButtonElement; private problemBtn!: HTMLButtonElement; private compileMainBtn!: HTMLButtonElement;
   private menuTriggerBtn!: HTMLButtonElement; private maxBtn!: HTMLButtonElement; private focusMaxBtn!: HTMLButtonElement;
   private externalBannerEl!: HTMLElement; private statusDiffBtn!: HTMLButtonElement;
-  private statusReviewBtn!: HTMLButtonElement; private statusAgentBtn!: HTMLButtonElement;
-  private statusWordCountBtn!: HTMLButtonElement; private statusPublishBtn!: HTMLButtonElement; private statusSepLeft!: HTMLElement;
+  private statusReviewBtn!: HTMLButtonElement; private agentTopBtn!: HTMLButtonElement;
+  private statusWordCountBtn!: HTMLButtonElement; private statusPublishBtn!: HTMLButtonElement;
   private statusMsgEl!: HTMLElement; private statusEngineBtn!: HTMLButtonElement; private statusPosEl!: HTMLElement;
   private lastStatusRender: ((l: Lang) => string) | null = null;
-  private setStatus(render: (l: Lang) => string): void {
-    this.lastStatusRender = render;
-    if (this.statusMsgEl) this.statusMsgEl.textContent = render(this.lang);
+  private statusTimer = 0;
+  private statusError = false;
+  private setStatus(render: (l: Lang) => string, error = false): void {
+    window.clearTimeout(this.statusTimer);
+    this.statusError = error;
+    const idle = render(this.lang) === tr(this.lang, 'ready');
+    this.lastStatusRender = idle ? null : render;
+    this.statusMsgEl.textContent = idle ? '' : render(this.lang);
+    this.syncStatusChromeVisibility();
+    if (!idle && !error && !this.isCompiling) {
+      this.statusTimer = window.setTimeout(() => {
+        this.lastStatusRender = null;
+        this.statusMsgEl.textContent = '';
+        this.syncStatusChromeVisibility();
+      }, 3500);
+    }
   }
   private wordCountTimer: number | null = null;
   private snippetPackSyncSeq = 0;
@@ -340,7 +359,15 @@ class TeXEditorApp {
       canUseAiFix: () => !IS_IPADOS,
       onJumpToDiagnostic: (d) => void this.jumpToDiagnostic(d),
       onFixWithAi: (d, translated) => void this.triggerAiQuickFix(d, translated),
+      getFix: d => this.getDiagnosticFix(d),
+      applyFix: (d, shown) => {
+        const fix = this.getDiagnosticFix(d);
+        if (!fix || shown.from !== fix.from || shown.to !== fix.to || shown.replacement !== fix.replacement) return false;
+        this.editor.replaceRangeAtomic(fix.from, fix.to, fix.replacement);
+        return true;
+      },
       onOpenLog: () => {
+        document.getElementById('diag-tab-log')?.click();
         this.diagDrawerEl.classList.add('visible');
         this.renderDiagBody();
       },
@@ -351,6 +378,7 @@ class TeXEditorApp {
         this.stageDraft(dirty);
       },
       onDocChange: (dirty, edit) => {
+        this.reviewBar?.hide();
         if (edit) this.scheduleLivePreview(edit);
         this.stageDraft(dirty);
         if (this.welcomeView?.isVisible() && this.editor.getDocLength() > 0) this.hideWelcome();
@@ -379,7 +407,8 @@ class TeXEditorApp {
       },
       onCursorStats: (st) => {
         const sel = st.selectedChars > 0 ? ' · ' + (st.selectedLines > 1 ? tr(this.lang, 'selCharsLines', { chars: st.selectedChars, lines: st.selectedLines }) : tr(this.lang, 'selChars', { chars: st.selectedChars })) : '';
-        this.statusPosEl.textContent = tr(this.lang, 'linePos', { line: st.line, total: st.totalLines }) + sel;
+        this.statusPosEl.textContent = tr(this.lang, 'linePos', { line: st.line, total: st.totalLines });
+        this.statusPosEl.title = sel.slice(3);
       },
       onOutlineChange: (h, l, act) => { this.cachedHeadings = h; this.cachedLabels = l; this.activeHeading = act; this.updateScopeChromeVisibility(); this.renderSidebar(); this.syncFocusSectionPill(act); },
       onActiveHeadingChange: (act) => {
@@ -413,7 +442,7 @@ class TeXEditorApp {
       onRenameLabel: () => { if (!this.isExtEnabled('labelRefactor')) return false; void this.openLabelRefactor(); return true; },
       onDelimiterCycled: (lbl) => { this.setStatus((l) => `${tr(l, 'app.delimiters')} · ${lbl}`); },
       onMagicCommentClick: (act, el) => act === 'program' ? this.openMagicEnginePopover(el) : void this.openProjectFiles(),
-      onReviewInspect: (id) => void this.openCollabDrawerInspect(id),
+      onReviewInspect: (id) => void this.inspectReviewTarget(id),
       onReviewUserSuggest: (edits) => {
         const gen = this.docGeneration;
         void this.ensureCollabDrawer().then((c) => {
@@ -432,6 +461,10 @@ class TeXEditorApp {
         requestLspHover: (line0, col0) => this.texlab?.isRunning() && this.currentFilePath ? this.texlab.requestHover(this.currentFilePath, line0, col0) : Promise.resolve(null),
       },
     };
+    editorPaneEl.addEventListener('click', ev => {
+      const id = (ev.target as Element).closest<HTMLElement>('[data-tc-id]')?.dataset.tcId;
+      if (id) void this.inspectReviewTarget(id);
+    });
     this.editor = new LatexEditorController(document.getElementById('editor-host')!, preloaded?.content ?? '', editorCallbacks);
 
     this.editor.view.contentDOM.addEventListener('keydown', e => {
@@ -535,6 +568,7 @@ class TeXEditorApp {
       const { WorkspaceMemoryManager } = await import('./features/collaboration/workspaceMemory');
       this.workspaceMemory = new WorkspaceMemoryManager(bridge);
       await this.workspaceMemory.load();
+      if (this.welcomeView?.isVisible()) this.welcomeView.show(this.lang, this.settings.recentFiles || [], this.settings.showRecentOnBlank);
       if (migratedPatch && !this.verifyMode) this.saveSettings(migratedPatch);
       if (!IS_IPADOS && !(window as any).__TEXLINE_STORE__) {
         void this.initLocalAgentBridge();
@@ -659,7 +693,7 @@ class TeXEditorApp {
           if (!opened) return;
         }
       }
-      if (ev?.line) this.editor.jumpToLine(ev.line, true);
+      if (ev?.line) this.inverseJump(ev.line);
     });
     bridge.on('editor.pointToCite', async (payload: PointToCitePayload) => {
       if (!payload) return;
@@ -701,6 +735,7 @@ class TeXEditorApp {
       const langChanged = next.language && next.language !== this.settings.language;
       const prevLayout = this.settings.windowLayoutMode || 'dual';
       this.settings = { ...this.settings, ...next };
+      if (next.localAgentEnabled === false) { this.agentRunning = false; this.paintAgentState(); }
       if ('liveTexPreview' in next || 'preferredEngine' in next || 'pdfPaperColor' in next) {
         this.dismissPreview(true);
         this.scheduleLivePreview();
@@ -727,6 +762,7 @@ class TeXEditorApp {
     if (!this.welcomeView) {
       const { WelcomeViewController } = await import('./ui/welcomeView');
       this.welcomeView = new WelcomeViewController(document.getElementById('editor-pane')!, {
+        getWorkspace: path => this.settings.rememberWorkspaceLayout ? this.workspaceMemory?.get(path) : null,
         onNewBlank: () => { this.hideWelcome(); void this.newDocument(false); },
         onOpenFile: () => void this.openFileDialog(), onFromTemplate: () => void this.openTemplates(), onOpenRecent: (p) => void this.openFileByPath(p),
       });
@@ -816,6 +852,8 @@ class TeXEditorApp {
     if (!this.agentDrawer) {
       const { AgentDrawerController } = await import('./features/agent/agentDrawer');
       this.agentDrawer = new AgentDrawerController(this.shellEl, {
+        connections: this.connectionHost,
+        onStreaming: busy => { this.aiBusy = busy; this.paintAgentState(); },
         getLang: () => this.lang, getFileName: () => this.getDocRelPath(), getDocPath: () => this.currentFilePath,
         getDocGen: () => this.docGeneration, getDocVersion: () => this.editor.getDocVersion(), getText: () => this.editor.getText(),
         getSelection: () => {
@@ -874,9 +912,9 @@ class TeXEditorApp {
         <header class="chrome-top" id="chrome-top">
           <button class="tb-btn" id="btn-sidebar" aria-controls="sidebar" aria-pressed="true">${ICONS.sidebar}</button>
           <button class="title-file-btn" id="btn-file-tree">${ICONS.doc}<span class="title-file-name" id="file-name">未命名.tex</span><span class="title-dirty dirty-dot" id="file-dirty" style="display:none" aria-label="未保存"></span>${ICONS.chevron}</button>
+          <div class="buffer-tabs" id="buffer-tabs" role="tablist" aria-label="${tr(this.lang, 'openEditors')}"></div>
           <span class="chrome-rule" id="scope-rule" aria-hidden="true"></span>
           <button class="tb-btn primary-text" id="btn-scope"><span id="scope-label">全文</span>${ICONS.chevron}</button>
-          <button class="tb-btn" id="btn-find">${ICONS.search}</button>
           <div class="titlebar-drag" id="titlebar-drag"></div>
           ${IS_IPADOS ? `<div id="pad-modes" role="group" aria-label="工作区">
             <button data-pad="source" title="⌘⌥1">源码</button>
@@ -887,6 +925,8 @@ class TeXEditorApp {
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 20 12 6l4.5 14M10 12h4M9 16h6"/></svg>
           </button>` : ''}
           <button class="tb-btn error-pill" id="btn-problems" style="display:none"></button>
+          <button class="tb-btn icon-only" id="btn-find">${ICONS.search}</button>
+          <button class="tb-btn icon-only" id="btn-agent-top" data-ai-state="idle">${monoIcon('agent')}</button>
           <button class="tb-btn icon-only compile-pill-btn" id="btn-compile-main">${ICONS.play}</button>
           <button class="tb-btn icon-only pdf-icon-btn muted-text" id="btn-pdf-window">${ICONS.dualPane}</button>
           <button class="tb-btn icon-only" id="btn-main-menu">${ICONS.more}</button>
@@ -903,7 +943,6 @@ class TeXEditorApp {
           <aside class="sidebar" id="sidebar">${this.buildNormalSidebarHtml()}</aside>
           <div class="split-stage" id="split-stage">
             <section class="editor-pane" id="editor-pane">
-              <div class="buffer-tabs" id="buffer-tabs" role="tablist" aria-label="Open editors"></div>
               <div class="editor-host" id="editor-host"></div>
               <div class="focus-edge-fade-top" aria-hidden="true"></div>
               <div class="focus-edge-fade-bottom" aria-hidden="true"></div>
@@ -922,14 +961,13 @@ class TeXEditorApp {
           <div class="diag-body" id="diag-body"></div>
         </section>
         <footer class="statusbar">
-          <div class="status-group"><span id="status-msg">就绪</span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
+          <div class="status-group"><span id="status-msg"></span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
           <div class="status-group">
-            <button class="status-btn" id="status-ipad-btn" style="display:none">iOS</button>
+            <button class="status-btn" id="status-ipad-btn" style="display:none">iPad</button>
             <button class="status-btn" id="status-wordcount-btn" style="display:none"></button>
             <button class="status-btn" id="status-publish-btn" style="display:none">待发布</button>
-            <button class="status-btn" id="status-review-btn">审阅</button><button class="status-btn" id="status-agent-btn">AI</button>
-            <span class="status-sep" id="status-sep-left" aria-hidden="true"></span><button class="status-btn" id="status-engine-btn">自动</button>
-            <span class="status-sep" aria-hidden="true"></span><span id="status-pos">行 1 / 1</span>
+            <button class="status-btn" id="status-review-btn" style="display:none"></button>
+            <span id="status-pos"></span><button class="status-btn" id="status-engine-btn"></button>
           </div>
         </footer>
         <div class="focus-dwell-zone" id="focus-dwell-zone"></div>
@@ -963,8 +1001,9 @@ class TeXEditorApp {
     this.menuTriggerBtn = $('btn-main-menu'); this.maxBtn = $('win-max'); this.focusMaxBtn = $('focus-win-max');
     this.externalBannerEl = $('external-banner'); this.sidebarEl = $('sidebar'); this.bindNormalSidebarRefs();
     this.statusMsgEl = $('status-msg'); this.statusDiffBtn = $('status-diff-btn');
-    this.statusWordCountBtn = $('status-wordcount-btn'); this.statusPublishBtn = $('status-publish-btn'); this.statusSepLeft = $('status-sep-left');
-    this.statusReviewBtn = $('status-review-btn'); this.statusAgentBtn = $('status-agent-btn');
+    this.statusWordCountBtn = $('status-wordcount-btn'); this.statusPublishBtn = $('status-publish-btn');
+    this.statusReviewBtn = $('status-review-btn'); this.agentTopBtn = $('btn-agent-top');
+    if (IS_IPADOS) this.agentTopBtn.style.display = 'none';
     this.statusEngineBtn = $('status-engine-btn'); this.statusPosEl = $('status-pos');
     this.statusWordCountBtn.addEventListener('click', () => void this.openWordCountModal());
     this.statusPublishBtn.addEventListener('click', () => void this.publishCurrentPdf());
@@ -986,12 +1025,18 @@ class TeXEditorApp {
     this.paletteList.addEventListener('scroll', () => this.syncPaletteScrollFade());
   }
 
+  private sidebarModes(): [AppSettings['sidebarTab'], string][] {
+    const l = this.lang;
+    return [['sections', tr(l, 'tabSections')], ['theorems', tr(l, 'tabTheorems')], ['files', tr(l, 'tabFiles')], ['labels', tr(l, 'tabLabels')]];
+  }
+
+  private expandedTheorems = new Set<string>();
   private buildNormalSidebarHtml(): string {
     const l = this.lang;
-    const tabs: [AppSettings['sidebarTab'], string][] = [['sections', tr(l, 'tabSections')], ['theorems', tr(l, 'tabTheorems')], ['files', tr(l, 'tabFiles')], ['labels', tr(l, 'tabLabels')]];
-    return `<div class="sidebar-head sidebar-tabs-head"><div class="sidebar-tabs" role="tablist">${tabs.map(([id, lbl]) =>
-      `<button type="button" role="tab" aria-selected="${this.settings.sidebarTab === id}" class="sidebar-tab-btn${this.settings.sidebarTab === id ? ' active' : ''}" data-tab="${id}">${lbl}</button>`).join('')
-    }</div><button class="tb-btn" id="btn-sidebar-filter" title="${tr(l, 'filterTitle')}" style="width:24px;height:24px;flex:none">${ICONS.search}</button></div>
+    const title = this.sidebarModes().find(([id]) => id === this.settings.sidebarTab)![1];
+    return `<div class="sidebar-head sidebar-tabs-head">
+      <button class="tb-btn" id="btn-sidebar-mode" aria-haspopup="menu">${escHtml(title)}${ICONS.chevron}</button>
+      <button class="tb-btn" id="btn-sidebar-filter" title="${tr(l, 'filterTitle')}" style="width:24px;height:24px;flex:none">${ICONS.search}</button></div>
     <div class="sidebar-filter-wrap" id="sidebar-filter-wrap"><input class="sidebar-filter-input" id="sidebar-filter-input" placeholder="${tr(l, 'filterPlaceholder')}" /></div>
     <div class="sidebar-list" id="sidebar-list"></div>`;
   }
@@ -1000,35 +1045,37 @@ class TeXEditorApp {
     this.sidebarFilterWrap = document.getElementById('sidebar-filter-wrap')!;
     this.sidebarFilterInput = document.getElementById('sidebar-filter-input') as HTMLInputElement;
     this.sidebarListEl = document.getElementById('sidebar-list')!;
-    this.sidebarEl.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach((btn) => btn.addEventListener('click', () => {
-      const next = btn.dataset.tab as AppSettings['sidebarTab'];
-      if (!next || next === this.settings.sidebarTab) return;
-      const previous = this.sidebarEl.querySelector<HTMLElement>('.sidebar-tab-btn.active');
-      const offset = (previous?.offsetLeft ?? btn.offsetLeft) - btn.offsetLeft;
-      this.settings.sidebarTab = next; this.saveSettings({ sidebarTab: next });
-      this.sidebarEl.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach(b => {
-        b.classList.toggle('active', b === btn);
-        b.setAttribute('aria-selected', String(b === btn));
-      });
-      this.renderSidebar();
-      btn.style.setProperty('--tab-travel', offset + 'px');
-      if (!document.documentElement.classList.contains('reduce-motion') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        this.sidebarListEl.getAnimations().filter(a => a.id === 'sidebar-switch').forEach(a => a.cancel());
-        this.sidebarListEl.animate([{opacity: .52, transform: 'translateX(' + (offset < 0 ? 7 : -7) + 'px)'},
-          {opacity: 1, transform: 'none'}], {id: 'sidebar-switch', duration: 180, easing: 'cubic-bezier(.18,.8,.25,1)'});
+    const mode = document.getElementById('btn-sidebar-mode')!;
+    mode.onclick = ev => {
+      ev.stopPropagation();
+      this.scopePopover.replaceChildren();
+      for (const [id, title] of this.sidebarModes()) {
+        const choice = this.mkMenuBtn(title, '', () => {
+          this.settings.sidebarTab = id;
+          this.saveSettings({ sidebarTab: id });
+          mode.innerHTML = escHtml(title) + ICONS.chevron;
+          this.sidebarListEl.scrollTop = 0;
+          this.sbScrollTop = 0;
+          this.renderSidebar();
+        }, id === this.settings.sidebarTab);
+        choice.dataset.tab = id;
+        this.scopePopover.append(choice);
       }
-    }));
+      this.placePopover(this.scopePopover, mode);
+    };
     document.getElementById('btn-sidebar-filter')?.addEventListener('click', () => {
       const vis = this.sidebarFilterWrap.classList.toggle('visible');
       if (vis) this.sidebarFilterInput.focus(); else { this.sidebarFilterInput.value = ''; this.renderSidebar(); }
     });
     this.sidebarFilterInput?.addEventListener('input', () => this.renderSidebar());
     this.sidebarListEl.addEventListener('scroll', () => {
+      this.sbScrollTop = this.sidebarListEl.scrollTop;
       if (!this.sbVirtual || this.sbVirtual.rafId !== null) return;
       this.sbVirtual.rafId = window.requestAnimationFrame(() => {
         if (!this.sbVirtual) return;
         this.sbVirtual.rafId = null;
-        this.paintVirtualSidebarWindow();
+        this.sbViewH = this.sidebarListEl.clientHeight || this.sbViewH || 600;
+        this.paintVirtualSidebarWindow(false, { height: this.sbViewH, top: this.sbScrollTop });
       });
     }, { passive: true });
     this.sidebarListEl.addEventListener('click', (ev) => {
@@ -1036,6 +1083,21 @@ class TeXEditorApp {
       if (!btn || !this.sbVirtual) return;
       const item = this.sbVirtual.items[parseInt(btn.dataset.sbIdx || '-1', 10)];
       if (!item) return;
+      if (item.target) {
+        if ((ev.target as Element).closest('.ol-expand')) {
+          const id = item.target.id;
+          if (!this.expandedTheorems.delete(id)) this.expandedTheorems.add(id);
+          this.renderSidebar();
+          return;
+        }
+        void (async () => {
+          if (this.scopedHeading) this.setSectionScope(null);
+          const {filePath, startLine} = item.target;
+          if (filePath && filePath.toLowerCase() !== this.currentFilePath.toLowerCase() && !await this.openFileByPath(filePath)) return;
+          this.editor.jumpToLine(startLine);
+        })();
+        return;
+      }
       if (this.sbVirtual.kind === 'theorems') {
         void (async () => {
           if (item.filePath && item.filePath.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(item.filePath);
@@ -1099,8 +1161,8 @@ class TeXEditorApp {
     this.statusEngineBtn.textContent = formatEngineLabel(this.settings.preferredEngine, l);
     this.statusReviewBtn.title = tr(l, 'app.reviewCollaborationCtrlShift');
     this.updateReviewStatusBadge(this.lastReviewCounts.comments, this.lastReviewCounts.changes);
-    this.statusAgentBtn.textContent = 'AI';
-    this.statusAgentBtn.title = tr(l, 'app.aiAssistantCtrlShift');
+    setTip(this.agentTopBtn, tr(l, 'app.aiAssistantCtrlShift'));
+    this.bufferTabsEl.setAttribute('aria-label', tr(l, 'openEditors'));
     this.syncStatusChromeVisibility();
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
     if (this.editor?.view) {
@@ -1110,15 +1172,14 @@ class TeXEditorApp {
       const selChars = sel.empty ? 0 : sel.to - sel.from;
       const selLines = sel.empty ? 0 : st.doc.lineAt(sel.to).number - st.doc.lineAt(sel.from).number + 1;
       const selTxt = selChars > 0 ? ' · ' + (selLines > 1 ? tr(l, 'selCharsLines', { chars: selChars, lines: selLines }) : tr(l, 'selChars', { chars: selChars })) : '';
-      this.statusPosEl.textContent = tr(l, 'linePos', { line: ln, total: st.doc.lines }) + selTxt;
+      this.statusPosEl.textContent = tr(l, 'linePos', { line: ln, total: st.doc.lines });
+      this.statusPosEl.title = selTxt.slice(3);
     } else {
       this.statusPosEl.textContent = tr(l, 'linePos', { line: 1, total: 1 });
     }
     if (this.collabDrawer?.isVisible()) this.collabDrawer.render();
     if (this.agentDrawer?.isVisible()) this.agentDrawer.render();
     if (this.lastStatusRender) this.statusMsgEl.textContent = this.lastStatusRender(l);
-    else if (this.statusMsgEl.textContent === '就绪' || this.statusMsgEl.textContent === 'Ready') this.statusMsgEl.textContent = tr(l, 'ready');
-    else if (this.statusMsgEl.textContent === '已保存' || this.statusMsgEl.textContent === 'Saved') this.statusMsgEl.textContent = tr(l, 'saved');
     if (!this.currentFilePath) { this.fileNameEl.textContent = tr(l, 'untitled'); this.focusFileSlotEl.dataset.name = tr(l, 'untitled'); fitFocusName(this.focusFileSlotEl); }
     if (!this.beamerCtrl?.isActive()) { this.sidebarEl.innerHTML = this.buildNormalSidebarHtml(); this.bindNormalSidebarRefs(); this.renderSidebar(); }
     else this.beamerCtrl.refreshFrames();
@@ -1152,7 +1213,7 @@ class TeXEditorApp {
       connected.onclick = () => void this.openIpadRemote();
       connected.title = tr(this.lang, 'app.manageIosSharing');
       bridge.on('ipad.state', ({ clients, phase, error }) => {
-        connected.style.display = clients || (IS_MACOS && phase) ? '' : 'none';
+        connected.style.display = clients ? '' : 'none';
         if (error && !document.getElementById('ipad-remote')) this.showToast(tr(this.lang, 'app.iosRemoteStopped'));
       });
     }
@@ -1165,7 +1226,8 @@ class TeXEditorApp {
     this.compileMainBtn.addEventListener('click', () => this.isCompiling ? this.stopCompile() : void this.compileCurrentFile());
     this.compileMainBtn.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.openEnginePopover(ev.currentTarget as HTMLElement); });
     this.statusReviewBtn.addEventListener('click', () => void this.toggleCollabDrawer());
-    this.statusAgentBtn.addEventListener('click', () => void this.toggleAgentDrawer());
+    this.agentTopBtn.onclick = () => void this.toggleAgentDrawer();
+    this.agentTopBtn.oncontextmenu = ev => { ev.preventDefault(); ev.stopPropagation(); void this.openAgentDrawer('connect'); };
     this.statusEngineBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openEnginePopover(ev.currentTarget as HTMLElement); });
     this.statusDiffBtn.addEventListener('click', () => void this.openLastExternalSyncReview());
     this.menuTriggerBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openMainMenu(ev.currentTarget as HTMLElement, true); });
@@ -1372,7 +1434,9 @@ class TeXEditorApp {
     const showPub = Boolean(this.isDropboxDoc && this.pendingPublish && this.localBuiltPdfPath);
     const hasPendingRev = (this.lastReviewCounts.comments + this.lastReviewCounts.changes) > 0;
     const showRev = Boolean(this.settings.showStatusReview) || hasPendingRev;
-    const showAi = !IS_IPADOS && Boolean(this.settings.showStatusAi);
+    const footer = this.statusMsgEl?.closest('footer');
+    footer?.classList.toggle('auto-hide', this.settings.autoHideStatusBar);
+    footer?.classList.toggle('relevant', this.statusError || hasPendingRev || showPub || !!this.lastStatusRender || this.diagnostics.some(d => d.severity === 'error'));
     if (this.statusWordCountBtn) {
       this.statusWordCountBtn.style.display = showWc ? '' : 'none';
       if (!showWc) this.statusWordCountBtn.textContent = '';
@@ -1382,8 +1446,6 @@ class TeXEditorApp {
       this.statusPublishBtn.style.display = showPub ? '' : 'none';
     }
     if (this.statusReviewBtn) this.statusReviewBtn.style.display = showRev ? '' : 'none';
-    if (this.statusAgentBtn) this.statusAgentBtn.style.display = showAi ? '' : 'none';
-    if (this.statusSepLeft) this.statusSepLeft.style.display = (showWc || showPub || showRev || showAi) ? '' : 'none';
   }
 
   private scheduleWordCountUpdate(immediate = false): void {
@@ -1481,6 +1543,7 @@ class TeXEditorApp {
 
   public setFocusMode(enable: boolean): void {
     this.focusMode = enable; this.closePopovers();
+    if (enable) { this.reviewBar?.hide(); if (this.findBar?.isOpen()) this.findBar.close(); this.editor.highlightSyncLine(null); }
     if (enable) this.dismissPreview(true);
     else this.scheduleLivePreview();
     if (enable) { this.collabDrawer?.close(); this.agentDrawer?.close(); }
@@ -1569,6 +1632,24 @@ class TeXEditorApp {
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.sbIdx = String(idx);
+    if (kind === 'sections' && item.target) {
+      const obj: ArticleTheoremObj = item.target;
+      b.className = 'sidebar-item ' + (item.caption ? 'ol-detail' : 'ol-theorem');
+      b.title = obj.filePath + ' · L' + obj.startLine;
+      if (obj.linkedProofLine || obj.refSites?.length) {
+        const arrow = document.createElement('span');
+        arrow.className = 'ol-expand';
+        const open = this.expandedTheorems.has(obj.id);
+        b.setAttribute('aria-expanded', String(open));
+        arrow.textContent = open ? '▾' : '▸';
+        b.append(arrow);
+        b.onkeydown = ev => {
+          if (ev.key === (open ? 'ArrowLeft' : 'ArrowRight')) { ev.preventDefault(); arrow.click(); }
+        };
+      }
+      b.append(item.caption || [obj.displayKind, obj.title || obj.label].filter(Boolean).join(' · '));
+      return b;
+    }
     if (kind === 'theorems') {
       b.className = 'sidebar-item';
       b.textContent = `${item.displayKind}${item.title ? ` · ${item.title}` : item.label ? ` (${item.label})` : ''}`;
@@ -1591,14 +1672,29 @@ class TeXEditorApp {
     if (isAct) b.setAttribute('aria-current', 'location');
     const rawTitle = h.isPreamble ? tr(l, 'preambleLabel') : h.title;
     b.title = `${rawTitle} (L${h.line})`;
-    b.innerHTML = `<span class="ol-title">${escHtml(h.isExternal ? `${rawTitle} ↗` : rawTitle)}</span><span class="ol-folio" aria-hidden="true"><span class="ol-index">${numIdx}</span><span class="ol-line">L${h.line}</span></span>`;
+    const titleEl = document.createElement('span');
+    titleEl.className = 'ol-title';
+    titleEl.textContent = h.isExternal ? `${rawTitle} ↗` : rawTitle;
+    const folioEl = document.createElement('span');
+    folioEl.className = 'ol-folio';
+    folioEl.setAttribute('aria-hidden', 'true');
+    const idxEl = document.createElement('span');
+    idxEl.className = 'ol-index';
+    idxEl.textContent = numIdx;
+    const lnEl = document.createElement('span');
+    lnEl.className = 'ol-line';
+    lnEl.textContent = `L${h.line}`;
+    folioEl.append(idxEl, lnEl);
+    b.append(titleEl, folioEl);
     return b;
   }
 
-  private paintVirtualSidebarWindow(force = false): void {
+  private paintVirtualSidebarWindow(force = false, viewport?: { height: number; top: number }): void {
     const v = this.sbVirtual;
     if (!v || !v.sliceHost || !v.topSpacer || !v.botSpacer) return;
-    const total = v.items.length, viewH = this.sidebarListEl.clientHeight || 600, top = this.sidebarListEl.scrollTop;
+    const total = v.items.length;
+    const viewH = viewport?.height ?? (this.sbViewH || (this.sbViewH = this.sidebarListEl.clientHeight || 600));
+    const top = Math.min(viewport?.top ?? this.sbScrollTop, Math.max(0, total * v.rowH - viewH));
     const overscan = 12;
     const start = Math.max(0, Math.floor(top / v.rowH) - overscan);
     const end = Math.min(total, Math.ceil((top + viewH) / v.rowH) + overscan);
@@ -1608,20 +1704,25 @@ class TeXEditorApp {
     v.botSpacer.style.height = `${Math.max(0, total - end) * v.rowH}px`;
     const frag = document.createDocumentFragment(), l = this.lang;
     for (let i = start; i < end; i++) frag.appendChild(this.buildSidebarRow(v.kind, v.items[i], i, l));
-    v.sliceHost.innerHTML = '';
-    v.sliceHost.appendChild(frag);
+    v.sliceHost.replaceChildren(frag);
   }
 
   public renderSidebar(): void {
     if (this.beamerCtrl?.isActive()) return;
     if (!this.settings.showOutline || this.focusMode) { this.sidebarDirty = true; return; }
     this.sidebarDirty = false;
-    if (this.sbVirtual?.rafId != null) { window.cancelAnimationFrame(this.sbVirtual.rafId); }
-    this.sbVirtual = null;
+    const prevVirt = this.sbVirtual;
+    if (prevVirt?.rafId != null) { window.cancelAnimationFrame(prevVirt.rafId); }
     const l = this.lang, q = (this.sidebarFilterInput?.value || '').trim().toLowerCase();
-    this.sidebarListEl.classList.remove('is-virtualized');
-    this.sidebarListEl.innerHTML = '';
-    const empty = (key: Parameters<typeof tr>[1]) => { this.sidebarListEl.innerHTML = `<div class="sidebar-empty"><span>${tr(l, key)}</span></div>`; };
+    const resetDom = () => {
+      this.sbVirtual = null;
+      this.sidebarListEl.classList.remove('is-virtualized');
+      this.sidebarListEl.replaceChildren();
+    };
+    const empty = (key: Parameters<typeof tr>[1]) => {
+      resetDom();
+      this.sidebarListEl.innerHTML = `<div class="sidebar-empty"><span>${tr(l, key)}</span></div>`;
+    };
 
     let kind: 'sections' | 'theorems' | 'files' | 'labels' = this.settings.sidebarTab;
     let items: any[] = [];
@@ -1640,14 +1741,39 @@ class TeXEditorApp {
       items = allSecs.map((h) => {
         let idx = '';
         if (!h.isPreamble && !h.isAbstract && !h.starred) {
-          if (h.level === 1) { n1++; n2 = 0; n3 = 0; idx = `${n1}`; }
+          if (h.level === 1) { n1++; n2 = 0; n3 = 0; idx = String(n1).padStart(2, '0'); }
           else if (h.level === 2) { n1 ||= 1; n2++; n3 = 0; idx = `${n1}.${n2}`; }
           else { n1 ||= 1; n2 ||= 1; n3++; idx = `${n1}.${n2}.${n3}`; }
         }
         return { h, idx };
-      }).filter(({ h }) => !q || h.title.toLowerCase().includes(q));
+      });
+      const sections = items;
+      items = [];
+      const objects = this.articleStruct?.theorems ?? [];
+      const linked = new Set<string>(), expanded = new Set<string>();
+      for (const obj of objects) {
+        if (obj.linkedProofLine) linked.add(obj.linkedProofFile + ':' + obj.linkedProofLine);
+        if (this.expandedTheorems.has(obj.id)) expanded.add(obj.id);
+      }
+      this.expandedTheorems = expanded;
+      let pos = 0;
+      for (let i = -1; i < sections.length; ++i) {
+        const section = sections[i];
+        const matches = section && (!q || section.h.title.toLowerCase().includes(q));
+        if (matches) items.push(section);
+        while (pos < objects.length && (objects[pos].sectionIndex ?? -1) <= i) {
+          const obj = objects[pos++];
+          if (obj.env === 'proof' && linked.has(obj.filePath + ':' + obj.startLine)) continue;
+          if (!matches && q && ![obj.displayKind, obj.title, obj.label].some(x => x.toLowerCase().includes(q))) continue;
+          items.push({ target: obj });
+          if (!expanded.has(obj.id)) continue;
+          if (obj.linkedProofLine) items.push({ target: { filePath: obj.linkedProofFile, startLine: obj.linkedProofLine }, caption: tr(l, 'outlineProof') });
+          for (const site of obj.refSites ?? []) items.push({ target: { filePath: site.filePath, startLine: site.line }, caption: tr(l, 'outlineRef') + ' · L' + site.line });
+        }
+      }
       if (!items.length) {
         if (!q) return empty('emptySections');
+        resetDom();
         const div = document.createElement('div'); div.className = 'sidebar-empty';
         div.innerHTML = `<span>${tr(l, 'emptySectionsFilter')}</span><button type="button" class="btn-link-muted" id="sb-clear-filter" style="padding:2px 0">${tr(l, 'clearFilter')}</button>`;
         qs(div, '#sb-clear-filter').addEventListener('click', () => { this.sidebarFilterInput.value = ''; this.renderSidebar(); });
@@ -1656,23 +1782,38 @@ class TeXEditorApp {
     }
 
     if (items.length > 160) {
-      const topSpacer = document.createElement('div');
-      const sliceHost = document.createElement('div');
-      const botSpacer = document.createElement('div');
-      topSpacer.className = 'sb-virt-spacer';
-      sliceHost.className = 'sb-virt-slice';
-      botSpacer.className = 'sb-virt-spacer';
-      this.sidebarListEl.classList.add('is-virtualized');
-      this.sidebarListEl.append(topSpacer, sliceHost, botSpacer);
+      const reuse = Boolean(prevVirt?.sliceHost && prevVirt.topSpacer && prevVirt.botSpacer && prevVirt.sliceHost.isConnected);
+      let topSpacer: HTMLElement, sliceHost: HTMLElement, botSpacer: HTMLElement;
+      if (reuse) {
+        topSpacer = prevVirt!.topSpacer!;
+        sliceHost = prevVirt!.sliceHost!;
+        botSpacer = prevVirt!.botSpacer!;
+      } else {
+        this.sbViewH = this.sidebarListEl.clientHeight || 600;
+        this.sbScrollTop = this.sidebarListEl.scrollTop;
+        resetDom();
+        topSpacer = document.createElement('div');
+        sliceHost = document.createElement('div');
+        botSpacer = document.createElement('div');
+        topSpacer.className = 'sb-virt-spacer';
+        sliceHost.className = 'sb-virt-slice';
+        botSpacer.className = 'sb-virt-spacer';
+        this.sidebarListEl.classList.add('is-virtualized');
+        this.sidebarListEl.append(topSpacer, sliceHost, botSpacer);
+      }
+      const viewport = { height: this.sbViewH || 600, top: this.sbScrollTop };
       this.sbVirtual = { kind, items, rowH: 29, lastStart: -1, lastEnd: -1, rafId: null, topSpacer, botSpacer, sliceHost };
-      this.paintVirtualSidebarWindow(true);
+      this.paintVirtualSidebarWindow(true, viewport);
       return;
     }
 
+    const prevTop = this.sbScrollTop;
+    resetDom();
     this.sbVirtual = { kind, items, rowH: 29, lastStart: 0, lastEnd: items.length, rafId: null, topSpacer: null, botSpacer: null, sliceHost: null };
     const frag = document.createDocumentFragment();
     for (let i = 0; i < items.length; i++) frag.appendChild(this.buildSidebarRow(kind, items[i], i, l));
     this.sidebarListEl.appendChild(frag);
+    if (prevTop) this.sidebarListEl.scrollTop = prevTop;
   }
 
   public showToast(msg: string): void {
@@ -1807,6 +1948,7 @@ class TeXEditorApp {
 
   private async activateBufferWithoutStash(target: OpenBuffer): Promise<void> {
     this.closePopovers();
+    this.reviewBar?.hide();
     this.diagQuickFix?.hide();
     this.applyAuxLabelsToEditor(null);
     this.dismissPreview(true);
@@ -2019,6 +2161,7 @@ class TeXEditorApp {
     this.setSectionScope(null); this.editor.resetDocument('', false); this.editor.completion.resetForDocumentSwitch(true); this.syncActiveBufferMeta(false);
     this.localAgentBridge?.syncWorkspaceToNative(true);
     if (this.agentDrawer?.isVisible()) { void this.agentDrawer.refreshProjectAgentsMd(true); this.agentDrawer.render(); }
+    this.reviewBar?.hide();
     this.diagQuickFix?.hide();
     this.applyAuxLabelsToEditor(null);
     this.snippetPackSyncSeq++;
@@ -2149,7 +2292,7 @@ class TeXEditorApp {
       if (saved.editorBounds && !boundsAlreadyApplied && layoutSnap === this.layoutActionSeq) {
         bridge.invoke('window.setBounds', { target: 'editor', ...saved.editorBounds, animate: !this.settings.reduceMotion }).catch(() => {});
       }
-      if (saved.cursorLine && saved.cursorLine > 1) this.editor.setCursorPosition(saved.cursorLine, saved.cursorCol || 0);
+      if (saved.cursorLine) this.editor.setCursorPosition(saved.cursorLine, saved.cursorCol || 0);
       if (typeof saved.editorScrollTop === 'number' && saved.editorScrollTop > 0) window.requestAnimationFrame(() => { if (gen === this.docGeneration) this.editor.setScrollTop(saved.editorScrollTop!); });
     }
     if (this.settings.windowLayoutMode === 'single') {
@@ -2221,6 +2364,7 @@ class TeXEditorApp {
       this.snippetPackSyncSeq++;
       this.editor.completion.setPackSnippets([]);
       this.diagnostics = []; this.lspDiagnostics = []; this.lastCompileResult = null; this.lastExternalSyncSnapshot = null;
+      this.reviewBar?.hide();
       this.diagQuickFix?.hide();
       this.applyAuxLabelsToEditor(null);
       this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.statusDiffBtn.style.display = 'none';
@@ -2255,6 +2399,7 @@ class TeXEditorApp {
       if (buffer.filePath !== path) return false;
       return this.writeCurrentFile(doc, buffer);
     };
+    if (!silent) this.setStatus(l => tr(l, 'saving'));
     const job = write().catch((e) => {
       this.showToast(tr(this.lang, 'toastSaveErr', { err: e.message || e }));
       return false;
@@ -2262,6 +2407,8 @@ class TeXEditorApp {
     this.saveInFlight = job;
     try {
       const ok = await job && docGen === this.docGeneration;
+      if (!silent && this.saveInFlight === job && this.statusMsgEl.textContent === tr(this.lang, 'saving'))
+        this.setStatus(l => tr(l, 'ready'));
       if (ok && !silent && this.saveInFlight === job && !this.editor.isDirty()) {
         this.setStatus((l) => tr(l, 'saved'));
         if (this.settings.autoCompileMode === 'onSave') this.requestAutoBuild(false);
@@ -2668,6 +2815,8 @@ class TeXEditorApp {
     // Commit editor-local state synchronously before awaiting bounds so rapid tab switches never drop cursor/scroll
     this.workspaceMemory.patch(snapPath, {
       editorScrollTop: scrollTop, cursorLine: pos.line, cursorCol: pos.col, preambleFolded,
+      lastSectionTitle: this.activeHeading?.isPreamble ? '' : this.activeHeading?.title ?? '',
+      lastTotalLines: this.editor.getLineCount(),
       pdfPaperColor: this.settings.pdfPaperColor,
     });
     const [edB, pdfB] = await Promise.all([
@@ -2965,7 +3114,7 @@ class TeXEditorApp {
               const opened = await this.openFileByPath(file);
               if (!opened) return;
             }
-            if (line) this.editor.jumpToLine(line, true);
+            if (line) this.inverseJump(line);
           },
           onPointToCite: (payload: PointToCitePayload) => this.handlePointToCite(payload),
           onPinLinkDest: (req: PdfLinkPinRequestLike) => void this.pinPdfLinkDestination(req),
@@ -3173,7 +3322,7 @@ class TeXEditorApp {
     const lSeq = ++this.layoutSwitchSeq;
     const prev = prevOverride ?? this.settings.windowLayoutMode;
     this.settings.windowLayoutMode = mode;
-    if (!IS_IPADOS && mode === 'single') this.settings.singleWindowPdfVisible = true;
+    if (!IS_IPADOS && mode === 'single' && persist) this.settings.singleWindowPdfVisible = true;
     if (persist) {
       this.saveSettings({
         windowLayoutMode: mode,
@@ -3586,7 +3735,7 @@ class TeXEditorApp {
       : await this.saveCurrentFileDetailed(true);
     if (!saveRes.ok || !saveRes.filePath || saveRes.docGen !== this.docGeneration || saveRes.filePath !== this.currentFilePath) { this.isCompiling = false; this.setCompileUi(false); return null; }
     this.activeCompileGen = saveRes.docGen; this.activeCompileBufId = this.activeBufferId; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
-    this.setCompileUi(true); this.setCompilePhase('pass1'); this.diagQuickFix?.hide(); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
+    this.beginCompileIndicator(); this.diagQuickFix?.hide(); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none';
     this.setStatus((l) => tr(l, 'app.remoteSsh', { host: cfg.host }));
     try {
@@ -3607,7 +3756,7 @@ class TeXEditorApp {
     } catch (e: any) {
       this.isCompiling = false; this.setCompileUi(false); this.setCompilePhase('error', 1400);
       const errMsg = e?.message || e;
-      this.setStatus((l) => tr(l, 'compileStartErr', { err: errMsg }));
+      this.setStatus((l) => tr(l, 'compileStartErr', { err: errMsg }), true);
       return null;
     }
   }
@@ -3634,10 +3783,25 @@ class TeXEditorApp {
     }
   }
 
+  private compileStarted = 0;
+  private beginCompileIndicator(): void {
+    this.setCompileUi(true);
+    this.compileStarted = performance.now();
+    this.setCompilePhase('pass1');
+  }
+
   private setCompilePhase(phase: CompilePhaseAttr, clearAfterMs?: number): void {
     if (this.compilePhaseTimer !== null) {
       window.clearTimeout(this.compilePhaseTimer);
       this.compilePhaseTimer = null;
+    }
+    // A reduced-motion hairline is static, so CSS animation-delay cannot suppress a short build.
+    const active = phase === 'pass1' || phase === 'bib' || phase === 'pass2' || phase === 'sync';
+    const remaining = 180 - (performance.now() - this.compileStarted);
+    if (active && remaining > 0 && (this.settings.reduceMotion || matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+      document.documentElement.dataset.compilePhase = '';
+      this.compilePhaseTimer = window.setTimeout(() => this.setCompilePhase(phase), remaining);
+      return;
     }
     document.documentElement.dataset.compilePhase = phase;
     if (clearAfterMs && clearAfterMs > 0) {
@@ -3673,6 +3837,16 @@ class TeXEditorApp {
     if (expectedGen !== this.docGeneration) return;
     const auxMap = parseAuxLabels(Array.isArray(auxRes?.auxTexts) ? auxRes.auxTexts : []);
     this.applyAuxLabelsToEditor(auxMap.size > 0 ? auxMap : null);
+  }
+
+  private getDiagnosticFix(d: Diagnostic) {
+    if (this.fixVersion !== this.editor.getDocVersion() || !d.message.includes('ended by')) return null;
+    if (d.file) {
+      const path = /^(?:[a-zA-Z]:|[\\/])/.test(d.file) ? d.file : joinPlatformPath(this.getDocDir(), d.file.replace(/^\.[\\/]/, ''));
+      const norm = (p: string) => p.replace(/\//g, '\\').toLowerCase();
+      if (norm(path) !== norm(this.currentFilePath)) return null;
+    }
+    return computeDeterministicTexFix(this.editor.view.state.doc.toString(), d);
   }
 
   private async jumpToDiagnostic(d: Diagnostic): Promise<boolean> {
@@ -3746,7 +3920,7 @@ class TeXEditorApp {
       : await this.saveCurrentFileDetailed(true);
     if (!saveRes.ok || !saveRes.filePath || saveRes.docGen !== this.docGeneration || saveRes.filePath !== this.currentFilePath) { this.isCompiling = false; this.setCompileUi(false); return null; }
     this.activeCompileGen = saveRes.docGen; this.activeCompileBufId = this.activeBufferId; this.activeCompilePath = saveRes.filePath; this.activeCompileVersion = saveRes.savedVersion;
-    this.setCompileUi(true); this.setCompilePhase('pass1'); this.diagQuickFix?.hide(); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
+    this.beginCompileIndicator(); this.diagQuickFix?.hide(); this.fullCompileLog = ''; this.diagnostics = []; this.editor.setDiagnostics([]);
     this.problemBtn.style.display = 'none'; this.focusErrBtn.style.display = 'none'; this.setStatus((l) => tr(l, 'compiling'));
     let resolverRef: ((ev: CompileDoneEvent) => void) | null = null;
     const donePromise = new Promise<CompileDoneEvent>((r) => { resolverRef = r; this.compileDoneResolvers.push(r); });
@@ -3774,7 +3948,7 @@ class TeXEditorApp {
       if (resolverRef) this.compileDoneResolvers.splice(this.compileDoneResolvers.indexOf(resolverRef), 1);
       this.isCompiling = false; this.setCompileUi(false); this.setCompilePhase('error', 1400);
       const errMsg = e.message || e;
-      this.setStatus((l) => tr(l, 'compileStartErr', { err: errMsg }));
+      this.setStatus((l) => tr(l, 'compileStartErr', { err: errMsg }), true);
       return null;
     }
     const res = await donePromise;
@@ -3804,7 +3978,10 @@ class TeXEditorApp {
     this.dismissPreview(true);
     this.scheduleLivePreview();
     if (ev.cancelled) this.setCompilePhase('');
-    else if (ev.ok && ev.pdfPath) this.setCompilePhase('success', 650);
+    else if (ev.ok && ev.pdfPath) {
+      const phase = ev.diagnostics?.some(d => d.severity === 'warning') ? 'warn' : 'success';
+      this.setCompilePhase(performance.now() - this.compileStarted < 180 ? '' : phase, 650);
+    }
     else this.setCompilePhase('error', 1400);
     const sameDoc = (!cPath || this.currentFilePath === cPath) && (cGen < 0 || this.docGeneration === cGen || (Boolean(cBufId) && this.activeBufferId === cBufId));
     if (!sameDoc) {
@@ -3875,16 +4052,16 @@ class TeXEditorApp {
     } else {
       const n = Math.max(1, errors.length);
       const errCount = errors.length;
-      this.setStatus((l) => errCount ? tr(l, 'compileFailedN', { n: errCount }) : tr(l, 'compileFailed'));
+      this.setStatus((l) => errCount ? tr(l, 'compileFailedN', { n: errCount }) : tr(l, 'compileFailed'), true);
       this.problemBtn.textContent = tr(this.lang, 'errorPill', { n: n > 99 ? '99+' : n });
       this.problemBtn.title = tr(this.lang, 'errorPillTitle', { n });
       this.problemBtn.style.display = ''; this.focusErrBtn.style.display = '';
       if (!this.focusMode) {
         if (errors.length > 0 && this.diagQuickFix) {
+          this.fixVersion = unchanged ? cVer : -1;
           this.diagQuickFix.showErrors(errors);
           if (this.diagDrawerEl.classList.contains('visible')) this.renderDiagBody();
-        } else {
-          this.diagDrawerEl.classList.add('visible');
+        } else if (this.diagDrawerEl.classList.contains('visible')) {
           this.renderDiagBody();
         }
       }
@@ -3908,22 +4085,28 @@ class TeXEditorApp {
     }
   }
 
+  private inverseJump(line: number): void {
+    this.editor.jumpToLine(line);
+    if (!this.focusMode) this.editor.highlightSyncLine(line);
+  }
+
+  private forwardJump = 0;
   async triggerForwardSync(opts?: { line?: number; col?: number; silent?: boolean }): Promise<boolean> {
     if (!bridge.isNative || !this.currentFilePath || !this.currentPdfPath) {
       if (!opts?.silent) this.showToast(tr(this.lang, 'toastCompileFirst'));
       return false;
     }
-    const snapGen = this.docGeneration, snapFile = this.currentFilePath, snapPdf = this.currentPdfPath;
+    const jump = ++this.forwardJump, snapGen = this.docGeneration, snapFile = this.currentFilePath, snapPdf = this.currentPdfPath;
     const cur = this.editor.getCurrentLineCol();
     const line = opts?.line ?? cur.line, col = opts?.col ?? cur.col;
     const viewingSync = Boolean(this.syncedPdfPath && snapPdf.toLowerCase() === this.syncedPdfPath.toLowerCase());
     const primary = viewingSync ? snapPdf : (this.localBuiltPdfPath || snapPdf);
     const fallback = viewingSync ? this.localBuiltPdfPath : snapPdf;
     let res = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', { texPath: snapFile, pdfPath: primary, line, col });
-    if (snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
+    if (jump !== this.forwardJump || snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
     if ((!res?.ok || !res.page) && fallback && fallback.toLowerCase() !== primary.toLowerCase()) {
       res = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', { texPath: snapFile, pdfPath: fallback, line, col });
-      if (snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
+      if (jump !== this.forwardJump || snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
     }
     if (res.ok && res.page) {
       if (IS_IPADOS && this.padChoice === 'source') {
@@ -3934,16 +4117,17 @@ class TeXEditorApp {
         return false;
       }
       await this.openSeparatePdfWindow(true);
-      if (snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
+      if (jump !== this.forwardJump || snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
       const fx = res.x ?? 72, fy = res.y ?? 72, fw = res.w ?? 180, fh = res.h ?? 14;
       if (this.settings.windowLayoutMode === 'single') {
         if (!this.isSingleWindowSplitVisible()) return false;
         const emb = await this.ensureEmbeddedPdfPane();
-        if (snapGen !== this.docGeneration || !this.isSingleWindowSplitVisible()) return false;
+        if (jump !== this.forwardJump || snapGen !== this.docGeneration || !this.isSingleWindowSplitVisible()) return false;
         emb.highlightSyncBox(res.page, fx, fy, fw, fh);
       } else {
         await bridge.invoke('window.pdfForwardSync', { page: res.page, x: fx, y: fy, w: fw, h: fh });
       }
+      if (!this.focusMode && jump === this.forwardJump && snapGen === this.docGeneration) this.editor.highlightSyncLine(line);
       return true;
     }
     if (!opts?.silent) this.showToast(tr(this.lang, 'toastNoSyncPage'));
@@ -4077,6 +4261,7 @@ class TeXEditorApp {
         if (document.querySelector('body > .modal-backdrop.visible')) return;
         if (this.paletteBackdrop.classList.contains('visible')) return this.closeCommandPalette();
         if (this.settingsModal?.isOpen()) return this.settingsModal.close();
+        if (this.reviewBar?.hide()) return;
         if (this.findBar?.isOpen()) return this.findBar.close();
         if (this.collabDrawer?.isVisible()) return this.collabDrawer.close();
         if (this.agentDrawer?.isVisible()) return this.agentDrawer.close();
@@ -4345,6 +4530,55 @@ class TeXEditorApp {
     window.requestAnimationFrame(() => this.syncPaletteScrollFade());
   }
 
+  private agentRunning = false;
+  private aiBusy = false;
+  private paintAgentState(): void {
+    this.agentTopBtn.dataset.aiState = this.aiBusy ? 'busy' : this.agentRunning ? 'connected' : 'idle';
+  }
+
+  private readonly connectionHost: ConnectionHost = {
+    getLang: () => this.lang,
+    showToast: msg => this.showToast(msg),
+    onStatus: status => {
+      this.agentRunning = !!(status.enabled && status.running);
+      this.paintAgentState();
+      this.settings.localAgentEnabled = !!status.enabled;
+      this.settings.localAgentAllowAutoWrite = !!status.allowAutoWrite;
+    },
+    apply: async options => {
+      if (!bridge.isNative || IS_IPADOS || window.__TEXLINE_STORE__) return null;
+      try {
+        const status = await bridge.invoke<LocalAgentStatusPayload>('localAgent.setEnabled', {
+          enabled: options.localAgentEnabled, allowAutoWrite: options.localAgentAllowAutoWrite,
+        });
+        if (!status || typeof status.enabled !== 'boolean') return null;
+        this.connectionHost.onStatus(status);
+        this.saveSettings({ localAgentEnabled: status.enabled, localAgentAllowAutoWrite: !!status.allowAutoWrite });
+        this.localAgentBridge?.syncWorkspaceToNative(true);
+        if (status.error) this.showToast(status.error);
+        return status;
+      } catch (error) {
+        this.showToast(String(error));
+        return null;
+      }
+    },
+  };
+
+  private getLivePaperSample(): string {
+    const doc = this.editor.view.state.doc;
+    const start = doc.line(Math.min(doc.lines, this.activeHeading?.line || 1)).from;
+    let excerpt = doc.sliceString(start, Math.min(doc.length, start + 16384));
+    const bodyIdx = excerpt.indexOf('\\begin{document}');
+    if (bodyIdx >= 0) excerpt = excerpt.slice(bodyIdx + '\\begin{document}'.length);
+    const lines = excerpt.split('\n').map(line => line.trim()).filter(line =>
+      line && !line.startsWith('%') && !/^\\(?:documentclass|usepackage|begin\{document\}|end\{document\})\b/.test(line)
+    );
+    const heading = lines.find(line => /^\\(?:chapter|(?:sub)*section|title)\b/.test(line));
+    const math = lines.find(line => line !== heading && /\$|\\(?:\[|\(|frac|sum|int|begin\{(?:align|equation))/.test(line));
+    const prose = lines.find(line => line !== heading && line !== math && !/^\\(?:begin|end)\{/.test(line));
+    return [heading, math, prose].filter(Boolean).slice(0, 3).join('\n') || lines.slice(0, 3).join('\n');
+  }
+
   public async openSettings(tab: SettingsTabId = 'general'): Promise<void> {
     this.closePopovers();
     if (!this.settingsModal) {
@@ -4357,45 +4591,17 @@ class TeXEditorApp {
           const prevLang = this.settings.language;
           const prevAutoSlides = this.settings.autoDetectSlides;
           const prevLayout = this.settings.windowLayoutMode || 'dual';
-          if (patch.enabledExtensions) {
-            this.settings.enabledExtensions = { ...patch.enabledExtensions };
-          }
-          const { enabledExtensions: _ext, localAgentEnabled: laEn, localAgentAllowAutoWrite: laAw, ...restPatch } = patch;
-          Object.assign(this.settings, restPatch);
-          if ('localAgentEnabled' in patch || 'localAgentAllowAutoWrite' in patch) {
-            const wantEnabled = laEn !== undefined ? Boolean(laEn) : Boolean(this.settings.localAgentEnabled);
-            const wantAutoWrite = laAw !== undefined ? Boolean(laAw) : Boolean(this.settings.localAgentAllowAutoWrite);
-            delete patch.localAgentEnabled;
-            delete patch.localAgentAllowAutoWrite;
-            if (bridge.isNative && !IS_IPADOS && !(window as any).__TEXLINE_STORE__) {
-              void bridge.invoke<{ enabled?: boolean; allowAutoWrite?: boolean; error?: string }>('localAgent.setEnabled', {
-                enabled: wantEnabled,
-                allowAutoWrite: wantAutoWrite,
-              }).then((st) => {
-                if (st && typeof st === 'object') {
-                  const confirmed = {
-                    localAgentEnabled: Boolean(st.enabled),
-                    localAgentAllowAutoWrite: Boolean(st.allowAutoWrite),
-                  };
-                  Object.assign(this.settings, confirmed);
-                  this.saveSettings(confirmed);
-                  this.localAgentBridge?.syncWorkspaceToNative(true);
-                  if (st.error) this.showToast(st.error);
-                }
-              }).catch((err: any) => {
-                this.showToast(String(err?.message || err || 'Local Agent RPC error'));
-              });
-            }
-          }
+          Object.assign(this.settings, patch);
           if ('liveTexPreview' in patch || 'preferredEngine' in patch || 'pdfPaperColor' in patch) {
             this.dismissPreview(true);
             this.scheduleLivePreview();
           }
           this.applySettingsToDom();
           this.syncEditorSettings();
+          if ('autoFoldPreamble' in patch && !this.beamerCtrl?.isActive()) this.editor.setPreambleFolded(this.settings.autoFoldPreamble);
           if (this.settings.language !== prevLang) this.applyLanguageUi();
           if (patch.windowLayoutMode && patch.windowLayoutMode !== prevLayout) {
-            if (patch.windowLayoutMode === 'single') patch.singleWindowPdfVisible = true;
+            if (patch.windowLayoutMode === 'single') patch.singleWindowPdfVisible = this.settings.singleWindowPdfVisible;
             void this.setWindowLayoutMode(patch.windowLayoutMode, false, prevLayout);
           }
           if (this.settings.autoDetectSlides !== prevAutoSlides && this.editor) {
@@ -4413,12 +4619,8 @@ class TeXEditorApp {
         () => this.editor.focus(),
         () => void this.openSnippetManager(),
         (extId) => void this.openExtensionConfig(extId),
-        (laPatch) => {
-          Object.assign(this.settings, laPatch);
-          this.saveSettings(laPatch);
-          this.localAgentBridge?.syncWorkspaceToNative();
-        },
-        (msg) => this.showToast(msg),
+        this.connectionHost,
+        () => this.getLivePaperSample(),
       );
     }
     this.settingsModal.open(this.settings, tab);
@@ -4699,6 +4901,8 @@ class TeXEditorApp {
   private disposeAppObservers(): void {
     this.dismissPreview(true);
     this.previewOff?.();
+    window.clearTimeout(this.statusTimer);
+    this.reviewBar?.hide();
     this.previewLens?.destroy();
     this.previewLens = undefined;
     this.focusNameObserver?.disconnect();
@@ -5254,16 +5458,49 @@ class TeXEditorApp {
     return this.lastReviewCounts.changes > 0 || Boolean(this.collabDrawer?.hasPendingHunks());
   }
 
+  private async inspectReviewTarget(id: string): Promise<void> {
+    const generation = this.docGeneration;
+    const drawer = await this.ensureCollabDrawer();
+    if (generation !== this.docGeneration || this.focusMode) return;
+    const pending = drawer.getPendingHunksForCurrentDoc();
+    const index = pending.findIndex(h => h.id === id);
+    const hit = pending[index];
+    if (!hit?.anchored) return this.openCollabDrawerInspect(id);
+    drawer.selectHunk(id);
+    const shown = { ...hit, item: { ...hit.item } };
+    this.reviewBar ??= new ReviewMicroBar(document.getElementById('editor-pane')!, this.editor.view);
+    this.reviewBar.show(this.lang, shown, index + 1, pending.length, {
+      navigate: dir => void this.navigateReviewHunk(dir),
+      details: () => { this.reviewBar?.hide(); void this.openCollabDrawerInspect(id); },
+      resolve: decision => void this.resolveActiveReviewHunk(decision, shown),
+    });
+  }
+
   public async navigateReviewHunk(dir: 1 | -1): Promise<boolean> {
     if (!this.hasPendingReviewHunks()) return false;
     const drawer = await this.ensureCollabDrawer();
-    return drawer.navigateHunk(dir).ok;
+    const result = drawer.navigateHunk(dir);
+    if (result.id) await this.inspectReviewTarget(result.id);
+    return result.ok;
   }
 
-  public async resolveActiveReviewHunk(decision: 'accept' | 'reject'): Promise<boolean> {
+  public async resolveActiveReviewHunk(decision: 'accept' | 'reject', shown?: ReviewTarget): Promise<boolean> {
     if (!this.hasPendingReviewHunks()) return false;
     const drawer = await this.ensureCollabDrawer();
-    return (await drawer.resolveActiveHunk(decision)).ok;
+    if (shown) {
+      const live = drawer.getPendingHunksForCurrentDoc().find(h => h.id === drawer.getActiveHunkId());
+      if (this.focusMode || !isCurrentReviewRange(this.editor.getText(), shown, live)) {
+        this.reviewBar?.hide();
+        this.showToast(tr(this.lang, 'review.sourceTextChanged'));
+        return false;
+      }
+    }
+    this.reviewBar?.hide();
+    const generation = this.docGeneration;
+    const result = await drawer.resolveActiveHunk(decision);
+    const next = drawer.getActiveHunkId();
+    if (result.ok && next && result.remaining && generation === this.docGeneration) await this.inspectReviewTarget(next);
+    return result.ok;
   }
   public async pinAtCursor(): Promise<void> {
     if (!this.articleStruct) await this.refreshArticleAndSymbols();
@@ -5366,18 +5603,16 @@ class TeXEditorApp {
 
   private updateReviewStatusBadge(comments: number, changes: number): void {
     this.lastReviewCounts = { comments, changes }; if (!this.statusReviewBtn) return;
-    const en = this.lang === 'en', parts: string[] = [];
-    if (changes > 0) parts.push(tr(en ? 'en' : 'zh', 'app.edit', { changes }));
-    if (comments > 0) parts.push(tr(en ? 'en' : 'zh', 'app.note', { comments }));
-    this.statusReviewBtn.textContent = parts.length ? parts.join(' · ') : (tr(en ? 'en' : 'zh', 'agent.review'));
-    this.statusReviewBtn.classList.toggle('has-pending', parts.length > 0);
+    const count = comments + changes;
+    this.statusReviewBtn.textContent = tr(this.lang, 'agent.review') + (count ? ' (' + count + ')' : '');
+    this.statusReviewBtn.classList.toggle('has-pending', count > 0);
     this.syncStatusChromeVisibility();
   }
   public async openCollabDrawer(tab?: CollabTab, focusComment = false): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.agentDrawer?.close(); (await this.ensureCollabDrawer()).open(tab, focusComment); }
   public async toggleCollabDrawer(tab?: CollabTab): Promise<void> { if (this.collabDrawer?.isVisible() && !tab) this.collabDrawer.close(); else await this.openCollabDrawer(tab); }
   public async openCollabDrawerInspect(id: string): Promise<void> { if (this.focusMode) this.setFocusMode(false); this.agentDrawer?.close(); (await this.ensureCollabDrawer()).inspectItem(id); }
-  public async openAgentDrawer(view?: 'assist' | 'accounts'): Promise<void> { if (IS_IPADOS) return; if (this.focusMode) this.setFocusMode(false); this.collabDrawer?.close(); (await this.ensureAgentDrawer()).open(view); }
-  public async toggleAgentDrawer(view?: 'assist' | 'accounts'): Promise<void> { if (this.agentDrawer?.isVisible() && !view) this.agentDrawer.close(); else await this.openAgentDrawer(view); }
+  public async openAgentDrawer(view?: 'assist' | 'connect' | 'accounts'): Promise<void> { if (IS_IPADOS) return; if (this.focusMode) this.setFocusMode(false); this.collabDrawer?.close(); (await this.ensureAgentDrawer()).open(view); }
+  public async toggleAgentDrawer(view?: 'assist' | 'connect' | 'accounts'): Promise<void> { if (this.agentDrawer?.isVisible() && !view) this.agentDrawer.close(); else await this.openAgentDrawer(view); }
 
   public async formatCurrentDocument(): Promise<{ ok: boolean; usedExternal: boolean; changed: boolean }> {
     const startGen = this.docGeneration, startVer = this.editor.getDocVersion(), orig = this.editor.getText();
@@ -5469,6 +5704,9 @@ class TeXEditorApp {
   private async initLocalAgentBridge(): Promise<void> {
     if (this.localAgentBridge || !bridge.isNative || IS_IPADOS || (window as any).__TEXLINE_STORE__) return;
     const self = this;
+    void bridge.invoke<LocalAgentStatusPayload>('localAgent.status').then(st => {
+      if (st?.enabled !== undefined) this.connectionHost.onStatus(st);
+    }).catch(() => {});
     this.localAgentBridge = await mountLocalAgentBridge({
       get settings() { return self.settings; },
       get lang() { return self.lang; },

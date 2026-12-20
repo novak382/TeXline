@@ -244,6 +244,50 @@ export function buildDiagQuickFixPrompt(
   return tr(lang, 'diagFix.prompt', { lineTag, spanTag, message: diag.message, title: translated.title });
 }
 
+export type DeterministicTexFix = {
+  labelKey: 'diagFix.fixEnvTo'; labelParams: { env: string };
+  from: number; to: number; replacement: string;
+};
+
+export function computeDeterministicTexFix(
+  docText: string, diag: Pick<Diagnostic, 'line' | 'message'>,
+): DeterministicTexFix | null {
+  if (!Number.isInteger(diag.line) || diag.line < 1) return null;
+  const matches = [...diag.message.matchAll(/\\begin\{([\w*@-]+)\}(?:\s+on input line (\d+))?\s+ended by\s+\\end\{([\w*@-]+)\}/g)];
+  if (matches.length !== 1) return null;
+  const [, env, inputLine, wrong] = matches[0];
+  if (env === wrong || wrong === 'document' || env === 'document') return null;
+  const stack: { name: string; line: number }[] = [];
+  let candidate: DeterministicTexFix | null = null;
+  let line = 0, literal = '';
+  for (const row of docText.matchAll(/[^\n]*(?:\n|$)/g)) {
+    if (++line > diag.line + 2) break;
+    const text = row[0];
+    if (literal) {
+      if (text.trim() === '\\end{' + literal + '}') literal = '';
+      continue;
+    }
+    // Consume escaped backslashes and percent signs before interpreting commands.
+    for (const token of text.matchAll(/\\[\\%]|%|\\verb\*?([^a-zA-Z\s]).*?\1|\\(begin|end)\{([\w*@-]+)\}/g)) {
+      if (token[0] === '%') break;
+      const name = token[3];
+      if (!name) continue;
+      if (token[2] === 'begin') {
+        if (/^(?:verbatim|lstlisting|minted|comment)\*?$/.test(name)) { literal = name; break; }
+        stack.push({ name, line });
+      } else {
+        const top = stack.pop();
+        if (name === wrong && Math.abs(diag.line - line) <= 2) {
+          if (candidate || top?.name !== env || (inputLine && Number(inputLine) !== top.line)) return null;
+          const from = row.index! + token.index!;
+          candidate = { labelKey: 'diagFix.fixEnvTo', labelParams: { env }, from, to: from + token[0].length, replacement: '\\end{' + env + '}' };
+        } else if (!candidate && top?.name !== name) return null;
+      }
+    }
+  }
+  return candidate;
+}
+
 export interface DiagQuickFixHost {
   getLang: () => Lang;
   isFocusMode: () => boolean;
@@ -251,6 +295,8 @@ export interface DiagQuickFixHost {
   onJumpToDiagnostic: (diag: Diagnostic) => void;
   onFixWithAi: (diag: Diagnostic, translated: TranslatedDiagnostic) => void;
   onOpenLog?: () => void;
+  getFix?: (diag: Diagnostic) => DeterministicTexFix | null;
+  applyFix?: (diag: Diagnostic, fix: DeterministicTexFix) => boolean;
 }
 
 export class DiagQuickFixController {
@@ -258,6 +304,7 @@ export class DiagQuickFixController {
   private errors: Diagnostic[] = [];
   private activeIdx = 0;
   private visible = false;
+  private fix: DeterministicTexFix | null = null;
 
   constructor(container: HTMLElement, private host: DiagQuickFixHost) {
     this.el = document.createElement('div');
@@ -290,7 +337,10 @@ export class DiagQuickFixController {
       }
       const cur = this.errors[this.activeIdx];
       if (!cur) return;
-      if (action === 'jump') {
+      if (action === 'fix' && this.fix) {
+        if (this.host.applyFix?.(cur, this.fix)) this.hide();
+        else this.render();
+      } else if (action === 'jump') {
         this.host.onJumpToDiagnostic(cur);
       } else if (action === 'ai-fix') {
         const translated = translateTexDiagnostic(cur, this.host.getLang());
@@ -363,6 +413,7 @@ export class DiagQuickFixController {
         </div>`
       : '';
     const showAi = this.host.canUseAiFix();
+    const fix = this.fix = this.host.getFix?.(cur) ?? null;
 
     this.el.innerHTML = `
       <span class="tl-diag-quickfix-badge">${escHtml(badge)}</span>
@@ -371,6 +422,7 @@ export class DiagQuickFixController {
       <span class="tl-diag-quickfix-sep" aria-hidden="true"></span>
       <div class="tl-diag-quickfix-actions">
         ${hasLine ? `<button type="button" class="tl-diag-quickfix-btn" data-action="jump">${escHtml(jumpLabel)}</button>` : ''}
+        ${fix ? `<button type="button" class="tl-diag-quickfix-btn is-primary" data-action="fix">${escHtml(tr(lang, fix.labelKey, fix.labelParams))}</button>` : ''}
         ${showAi ? `<button type="button" class="tl-diag-quickfix-btn is-primary" data-action="ai-fix">${tr(en ? 'en' : 'zh', 'diagFix.fixWithAi')}</button>` : ''}
         <button type="button" class="tl-diag-quickfix-btn" data-action="log">${escHtml(logLabel)}</button>
         <button type="button" class="tl-diag-quickfix-close" data-action="dismiss" aria-label="${tr(en ? 'en' : 'zh', 'diagClose')}">×</button>

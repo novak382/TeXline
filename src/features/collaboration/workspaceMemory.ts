@@ -7,6 +7,8 @@ export interface WorkspaceProjectState {
   pdfBounds?: WindowBounds;
   pdfOpen?: boolean;
   editorScrollTop?: number;
+  lastSectionTitle?: string;
+  lastTotalLines?: number;
   cursorLine?: number;
   cursorCol?: number;
   preambleFolded?: boolean;
@@ -45,6 +47,12 @@ function sanitizeProjectEntry(raw: unknown): WorkspaceProjectState | null {
   if (r.pdfBounds && typeof r.pdfBounds === 'object') out.pdfBounds = r.pdfBounds as WindowBounds;
   if (typeof r.pdfOpen === 'boolean') out.pdfOpen = r.pdfOpen;
   if (typeof r.editorScrollTop === 'number' && Number.isFinite(r.editorScrollTop) && r.editorScrollTop >= 0) out.editorScrollTop = r.editorScrollTop;
+  if (typeof r.lastSectionTitle === 'string') {
+    const title = r.lastSectionTitle.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120);
+    if (title) out.lastSectionTitle = title;
+  }
+  if (typeof r.lastTotalLines === 'number' && Number.isFinite(r.lastTotalLines) && r.lastTotalLines >= 1)
+    out.lastTotalLines = Math.floor(r.lastTotalLines);
   if (typeof r.cursorLine === 'number' && Number.isFinite(r.cursorLine) && r.cursorLine >= 1) out.cursorLine = Math.floor(r.cursorLine);
   if (typeof r.cursorCol === 'number' && Number.isFinite(r.cursorCol) && r.cursorCol >= 0) out.cursorCol = Math.floor(r.cursorCol);
   if (typeof r.preambleFolded === 'boolean') out.preambleFolded = r.preambleFolded;
@@ -130,7 +138,7 @@ export class WorkspaceMemoryManager {
       updatedAt: now,
     };
     this.projects.delete(key);
-    this.projects.set(key, next);
+    this.projects.set(key, sanitizeProjectEntry(next)!);
     while (this.projects.size > this.maxEntries) {
       const oldestKey = this.projects.keys().next().value;
       if (oldestKey === undefined) break;

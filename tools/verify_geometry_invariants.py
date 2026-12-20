@@ -2,10 +2,11 @@
 """Hidden-Desktop Geometric & Visual Invariant Gate for TeXline.
 
 Runs a disposable copy of `release/TeXline-v2.exe` inside an isolated hidden Win32
-desktop with a private `--user-data-dir`, asserting three mechanical visual invariants:
+desktop with a private `--user-data-dir`, asserting four mechanical visual invariants:
   1. Topbar icon-button uniformity (size, radius, alignment, zero plastic borders)
   2. PDF `fitContent` zero-clipping & symmetric centering (`>= 8px` margins, no horiz scrollbar)
   3. 6-scene bilingual (zh + en) vector onboarding zero `<text>` overflow & zero overlap
+  4. Inline tabs, footer, virtualized outline and Focus Mode
 
 Also captures PNG screenshots (Light Classic, Dark Obsidian, Paper Sepia, Settings,
 Onboarding zh/en) for visual inspection without touching any user files or foreground windows.
@@ -111,7 +112,7 @@ def main() -> int:
         shutil.copy2(report_path, dst_shots / report_path.name)
 
     invs = report.get("invariants", {})
-    for key in ("topbarUniformity", "pdfFitContentZeroClipping", "onboardingVectorGeometry"):
+    for key in ("topbarUniformity", "pdfFitContentZeroClipping", "onboardingVectorGeometry", "uxCraft"):
         item = invs.get(key, {})
         status = "PASS" if item.get("ok") else "FAIL"
         print(f"  [{status}] {key}: {json.dumps(item, ensure_ascii=False)[:220]}")
@@ -124,7 +125,7 @@ def main() -> int:
         print(json.dumps(report, indent=2, ensure_ascii=False), file=sys.stderr)
         return 1
 
-    print("\nGEOMETRY INVARIANTS PASSED (3/3)")
+    print("\nGEOMETRY INVARIANTS PASSED (4/4)")
     return 0
 
 

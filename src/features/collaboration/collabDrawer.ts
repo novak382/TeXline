@@ -147,6 +147,11 @@ export class CollabDrawerController {
     return this.store.suggestions.some((s) => s.status === 'pending' && (!rel || s.anchor.docRelPath === rel));
   }
 
+  public selectHunk(id: string): void {
+    this.activeId = id;
+    this.syncDecorations();
+  }
+
   public getActiveHunkId(): string | null {
     return this.activeId;
   }
@@ -174,9 +179,6 @@ export class CollabDrawerController {
       if (this.tab !== 'changes') this.tab = 'changes';
       this.render();
       this.scrollActiveCardIntoView();
-    } else {
-      const en = this.host.getLang() === 'en';
-      this.host.showToast(tr(en ? 'en' : 'zh', 'review.editLn', { v0: idx + 1, count: ordered.length, line: hit.line }));
     }
     return { ok: true, id: hit.id, index: idx + 1, total: ordered.length, line: hit.line };
   }

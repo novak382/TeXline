@@ -8,6 +8,7 @@ export function renderMonoSvg(body: string, extraClass = ''): string {
 export const CORE_ICON_BODY = {
   doc: '<path d="M3.5 2h5.8L13 5.7V14H3.5zM9 2.3V6h3.7"/>',
   sidebar: '<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6"/><path d="M6.1 2.8v10.4"/>',
+  agent: '<path d="M7 2c.7 4.3 1.7 5.3 6 6-4.3.7-5.3 1.7-6 6-.7-4.3-1.7-5.3-6-6 4.3-.7 5.3-1.7 6-6ZM13 1v4m-2-2h4"/>',
   search: '<circle cx="6.8" cy="6.8" r="4.5"/><path d="m10.2 10.2 3.6 3.6"/>',
   back: '<path d="M9.8 3.5L5.2 8l4.6 4.5"/>',
   chevron: '<path d="M4.2 6.2 8 10l3.8-3.8"/>',

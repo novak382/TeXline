@@ -300,6 +300,9 @@ export const SETTINGS_SCHEMA = {
   texlabEnabled: {
     type: 'boolean', default: false, section: 'extensions', resetTabs: ['extensions'],
   },
+  autoHideStatusBar: {
+    type: 'boolean', default: false, section: 'writing', resetTabs: ['writing'], labelKey: 'setAutoHideStatusBar',
+  },
   showStatusReview: {
     type: 'boolean', default: false, section: 'extensions', resetTabs: ['extensions'],
   },

@@ -1,3 +1,4 @@
+import { LocalAgentPanel, type ConnectionHost } from './localAgentPanel';
 import { bridge, AgentStreamEvent, CliAgentInfo, CliModelOption, Diagnostic } from '../../bridge/nativeBridge';
 import { type Lang, type MessageKey, tr } from '../../ui/i18n';
 import { monoIcon } from '../../ui/icons';
@@ -42,6 +43,8 @@ export interface ProjectAgentsMdState {
 }
 
 export interface AgentDrawerHost {
+  connections: ConnectionHost;
+  onStreaming: (busy: boolean) => void;
   getLang: () => Lang;
   getFileName: () => string;
   getDocPath: () => string;
@@ -113,7 +116,7 @@ const canonicalOrigin = (p: AgentBackendId, compat: string) =>
 export class AgentDrawerController {
   private drawerEl: HTMLElement;
   private visible = false;
-  private view: 'assist' | 'accounts' = 'assist';
+  private view: 'assist' | 'connect' | 'accounts' = 'assist';
   private clis: CliAgentInfo[] = [];
   private ollamaModels: string[] = [];
   private credStatuses: Record<string, boolean> = {};
@@ -122,6 +125,7 @@ export class AgentDrawerController {
   private historyByProject = new Map<string, AgentChatEntry[]>();
   private draftPrompt = '';
   private quickPromptsOpen = false;
+  private panel: LocalAgentPanel;
   private activeJobId: string | null = null;
   private activeEntryId: string | null = null;
   private activeJobProjectKey = '';
@@ -171,6 +175,7 @@ export class AgentDrawerController {
   }
 
   constructor(container: HTMLElement, private host: AgentDrawerHost) {
+    this.panel = new LocalAgentPanel(host.connections);
     this.drawerEl = document.createElement('aside');
     this.drawerEl.id = 'agent-drawer';
     this.drawerEl.className = 'side-drawer agent-drawer';
@@ -191,8 +196,9 @@ export class AgentDrawerController {
 
   public isVisible(): boolean { return this.visible; }
 
-  public open(view?: 'assist' | 'accounts'): void {
+  public open(view?: 'assist' | 'connect' | 'accounts'): void {
     if (view) this.view = view;
+    if (this.view === 'connect') this.panel.reset();
     this.visible = true;
     this.syncActiveProjectEntries();
     this.drawerEl.classList.add('visible');
@@ -205,7 +211,7 @@ export class AgentDrawerController {
   }
 
   public close(): void { this.visible = false; this.drawerEl.classList.remove('visible'); }
-  public toggle(view?: 'assist' | 'accounts'): void { if (this.visible && (!view || this.view === view)) this.close(); else this.open(view); }
+  public toggle(view?: 'assist' | 'connect' | 'accounts'): void { if (this.visible && (!view || this.view === view)) this.close(); else this.open(view); }
 
   public async refreshProjectAgentsMd(force = false): Promise<ProjectAgentsMdState> {
     const docPath = this.host.getDocPath();
@@ -281,7 +287,7 @@ export class AgentDrawerController {
   public resetSession(): void {
     this.cancelPendingStreamRaf();
     if (this.activeJobId) void bridge.invoke('agent.cancel', { jobId: this.activeJobId });
-    this.activeJobId = null;
+    this.activeJobId = null; this.host.onStreaming(false);
     this.activeEntryId = null;
     this.activeJobProjectKey = '';
     const key = this.syncActiveProjectEntries();
@@ -387,7 +393,7 @@ export class AgentDrawerController {
     } else {
       return;
     }
-    this.activeJobId = null;
+    this.activeJobId = null; this.host.onStreaming(false);
     this.activeEntryId = null;
     this.activeJobProjectKey = '';
     this.render();
@@ -447,7 +453,7 @@ export class AgentDrawerController {
     const freshAgentsMd = await this.refreshProjectAgentsMd(true);
     if (this.activeJobId !== jobId) return false;
     if (this.projectKeyFor(this.host.getDocPath()) !== startKey || this.host.getDocGen() !== startDocGen) {
-      this.activeJobId = null;
+      this.activeJobId = null; this.host.onStreaming(false);
       this.render();
       return false;
     }
@@ -493,6 +499,7 @@ export class AgentDrawerController {
     this.entries.push({ id: makeReviewId('u'), role: 'user', text: clean }, bot);
     this.historyByProject.set(startKey, this.entries);
     this.activeEntryId = bot.id;
+    this.host.onStreaming(true);
     this.activeJobProjectKey = startKey;
     this.draftPrompt = '';
     this.render();
@@ -515,7 +522,7 @@ export class AgentDrawerController {
       bot.role = 'error';
       bot.text = res?.error || tr(lang, 'agent.failedToStartAgent');
       if (this.activeJobId === jobId) {
-        this.activeJobId = null;
+        this.activeJobId = null; this.host.onStreaming(false);
         this.activeEntryId = null;
         this.activeJobProjectKey = '';
       }
@@ -579,6 +586,7 @@ export class AgentDrawerController {
         ${newChatBtn}
         <div class="ag-seg" role="tablist">
           <button type="button" class="ag-seg-btn${this.view === 'assist' ? ' active' : ''}" id="ag-view-assist" role="tab" aria-selected="${this.view === 'assist'}">${escHtml(tr(lang, 'agent.chat'))}</button>
+          <button type="button" class="ag-seg-btn${this.view === 'connect' ? ' active' : ''}" id="ag-view-connect" role="tab" aria-selected="${this.view === 'connect'}">${escHtml(tr(lang, 'agent.connectTab'))}</button>
           <button type="button" class="ag-seg-btn${this.view === 'accounts' ? ' active' : ''}" id="ag-view-acct" role="tab" aria-selected="${this.view === 'accounts'}">${escHtml(tr(lang, 'agent.models'))}</button>
         </div>
         <button type="button" class="tb-btn icon-only" id="ag-close" aria-label="${escHtml(tr(lang, 'diagClose'))}">${monoIcon('close')}</button>
@@ -587,11 +595,15 @@ export class AgentDrawerController {
 
     this.drawerEl.querySelector<HTMLElement>('#ag-close')!.onclick = () => this.close();
     this.drawerEl.querySelector<HTMLElement>('#ag-view-assist')!.onclick = () => { this.view = 'assist'; this.render(); };
+    this.drawerEl.querySelector<HTMLElement>('#ag-view-connect')!.onclick = () => { this.panel.reset(); this.view = 'connect'; this.render(); };
     this.drawerEl.querySelector<HTMLElement>('#ag-view-acct')!.onclick = () => { this.view = 'accounts'; this.render(); void this.refreshConnections(true); };
     this.drawerEl.querySelector<HTMLElement>('#ag-new-chat')?.addEventListener('click', () => this.resetSession());
 
     const body = this.drawerEl.querySelector<HTMLElement>('#ag-body')!;
-    if (this.view === 'accounts') this.renderAccountsView(body, lang, cfg);
+    if (this.view === 'connect') {
+      body.classList.add('la-panel');
+      this.panel.mount(body);
+    } else if (this.view === 'accounts') this.renderAccountsView(body, lang, cfg);
     else this.renderAssistView(body, lang, cfg, this.isBackendReady(cfg.backend), restoreFocus, selStart, selEnd);
   }
 

@@ -9,6 +9,10 @@ export interface ArticleSection {
 export interface ArticleTheoremObj {
   id: string; env: string; displayKind: string; title: string; label: string;
   filePath: string; startLine: number; endLine: number; sectionTitle: string; sourceExcerpt: string;
+  sectionIndex?: number;
+  linkedProofLine?: number;
+  linkedProofFile?: string;
+  refSites?: { filePath: string; line: number; label: string }[];
 }
 export interface ArticleStructure {
   isMultiUnitArticle: boolean; isMultiFile: boolean; rootPath: string; files: string[];
@@ -28,7 +32,7 @@ const DEFAULT_ENV_LABELS_EN: Record<string, string> = {
 
 const SEC_RE = /^\s*\\(part|chapter|section|subsection|subsubsection)(\*)?(?:\[[^\]]*\])?\{([^}]*)\}/;
 const INPUT_RE = /^\s*\\(input|include|subfile)\{([^}]+)\}/;
-const BEGIN_ENV_RE = /^\s*\\begin\{([a-zA-Z0-9_*]+)\}(?:\[([^\]]*)\])?/;
+const BEGIN_ENV_RE = /^\s*\\begin\{([a-zA-Z0-9_*]+)\}\s*(?:\[([^\]]*)\])?/;
 const LITERAL_BEGIN_RE = /\\begin\{((?:verbatim|lstlisting|minted)\*?)\}/;
 
 type ParsedFileEvent =
@@ -43,6 +47,8 @@ interface CachedParsedFile {
   isRoot: boolean;
   rootHasDocClass: boolean;
   hasIncludes: boolean;
+  refs: Map<string, number[]>;
+  nearby: Map<number, number>;
   events: ParsedFileEvent[];
 }
 
@@ -198,6 +204,8 @@ function parseSingleArticleFile(
 
   const lines = linesOverride || content.split('\n');
   const events: ParsedFileEvent[] = [];
+  const refs = new Map<string, number[]>(), nearby = new Map<number, number>();
+  let candidate: ArticleTheoremObj | undefined, gap = 0;
   const fileSections: ArticleSection[] = [];
   let literalEnv: string | null = null;
   let localSection: string | null = isRoot ? t('preambleLabel') : null;
@@ -217,9 +225,33 @@ function parseSingleArticleFile(
     events.push({ kind: 'section', section: preSec });
   }
 
+  const open: ArticleTheoremObj[] = [];
+  let abstract: ArticleSection | undefined;
+  const finishTheoremLine = (code: string, line: number) => {
+    const obj = open.at(-1);
+    if (!obj) return;
+    const end = code.indexOf('\\end{' + obj.env + '}');
+    if (!obj.label && code.includes('\\label{')) {
+      const label = /\\label\{([^}]+)\}/.exec(end < 0 ? code : code.slice(0, end));
+      if (label) {
+        obj.label = label[1].trim();
+        obj.id += obj.label;
+      }
+    }
+    if (end < 0) return;
+    open.pop();
+    obj.endLine = line;
+    obj.sourceExcerpt = lines.slice(obj.startLine - 1, Math.min(line, obj.startLine + 39)).join('\n');
+    if (/^(?:theorem|thm|lemma|lem|proposition|prop|corollary|cor)\*?$/.test(obj.env)) {
+      candidate = obj;
+      gap = 0;
+    }
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const bsIdx = raw.indexOf('\\');
+    if (candidate && i >= candidate.endLine && raw.trim() && !raw.trimStart().startsWith('%') && ++gap > 6) candidate = undefined;
     if (bsIdx === -1) continue;
 
     if (literalEnv) {
@@ -237,71 +269,59 @@ function parseSingleArticleFile(
     if (codeBsIdx === -1) continue;
 
     const hasBegin = code.includes('\\begin{');
-    if (hasBegin) {
-      const litM = LITERAL_BEGIN_RE.exec(code);
-      if (litM) {
-        if (!code.includes(`\\end{${litM[1]}}`)) literalEnv = litM[1];
-        continue;
-      }
-      if (code.includes('\\begin{abstract}')) {
-        let endLn = i + 1;
-        for (let j = i + 1; j < lines.length; j++) {
-          if (lines[j].includes('\\end{abstract}')) { endLn = j + 1; break; }
+    const literal = hasBegin && LITERAL_BEGIN_RE.exec(code);
+    if (literal) {
+      candidate = undefined;
+      if (!code.includes(`\\end{${literal[1]}}`)) literalEnv = literal[1];
+      continue;
+    }
+    if (code.includes('ref')) {
+      for (const hit of code.matchAll(/\\\\|\\verb\*?([^\w\s]).*?\1|\\(?:ref|eqref|[cC]ref)\*?\s*\{([^{}]+)\}/g)) {
+        if (!hit[2]) continue;
+        for (const key of hit[2].split(',')) {
+          const label = key.trim();
+          if (!label) continue;
+          const sites = refs.get(label) ?? [];
+          if (sites.length < 24 && sites.at(-1) !== i + 1) sites.push(i + 1);
+          refs.set(label, sites);
         }
-        events.push({
-          kind: 'section',
-          section: {
-            title: t('article.abstract'),
-            level: 1,
-            filePath,
-            line: i + 1,
-            endLine: endLn,
-            isAbstract: true,
-            isExternal: !isRoot,
-          },
-        });
+      }
+    }
+    if (abstract && code.includes('\\end{abstract}')) {
+      abstract.endLine = i + 1;
+      abstract = undefined;
+    }
+    if (hasBegin) {
+      if (code.includes('\\begin{abstract}')) {
+        candidate = undefined;
+        abstract = { title: t('article.abstract'), level: 1, filePath, line: i + 1, endLine: i + 1, isAbstract: true, isExternal: !isRoot };
+        events.push({ kind: 'section', section: abstract });
         continue;
       }
       const bm = BEGIN_ENV_RE.exec(code);
       if (bm && bm[1] in customEnvLabels) {
         const env = bm[1];
-        const endTok = `\\end{${env}}`;
-        let endLn = i + 1;
-        let label = '';
-        const limit = Math.min(lines.length, i + 260);
-        for (let j = i; j < limit; j++) {
-          const lineJ = lines[j];
-          if (!label && lineJ.includes('\\label{')) {
-            const lm = /\\label\{([^}]+)\}/.exec(lineJ.includes('%') ? stripLineComment(lineJ) : lineJ);
-            if (lm) label = lm[1];
-          }
-          if (j > i && lineJ.includes(endTok)) { endLn = j + 1; break; }
-        }
-        events.push({
-          kind: 'theorem',
-          inheritSection: localSection === null,
-          theorem: {
-            id: `${filePath}:${i + 1}:${env}:${label}`,
-            env,
-            displayKind: customEnvLabels[env],
-            title: (bm[2] || '').trim(),
-            label,
-            filePath,
-            startLine: i + 1,
-            endLine: endLn,
-            sectionTitle: localSection ?? t('preambleLabel'),
-            sourceExcerpt: lines.slice(i, Math.min(endLn, i + 40)).join('\n'),
-          },
-        });
+        const theorem: ArticleTheoremObj = {
+          id: `${filePath}:${i + 1}:${env}:`, env, displayKind: customEnvLabels[env],
+          title: (bm[2] || '').trim(), label: '', filePath, startLine: i + 1, endLine: i + 1,
+          sectionTitle: localSection ?? t('preambleLabel'), sourceExcerpt: raw,
+        };
+        if (env === 'proof' && candidate) nearby.set(i + 1, candidate.startLine);
+        candidate = undefined;
+        open.push(theorem);
+        finishTheoremLine(code, i + 1);
+        events.push({ kind: 'theorem', inheritSection: localSection === null, theorem });
         continue;
       }
     }
+    finishTheoremLine(code, i + 1);
 
     // Fast pre-filter for sectioning and include commands
     const chAfterBs = code.charCodeAt(codeBsIdx + 1);
     if (chAfterBs === 115 || chAfterBs === 99 || chAfterBs === 112) { // 's', 'c', 'p'
       const sm = SEC_RE.exec(code);
       if (sm) {
+        candidate = undefined;
         const level: 1 | 2 | 3 = sm[1] === 'part' || sm[1] === 'chapter' || sm[1] === 'section' ? 1 : sm[1] === 'subsection' ? 2 : 3;
         const title = sm[3].replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}]/g, '').trim() || t('editor.untitled');
         localSection = title;
@@ -324,6 +344,7 @@ function parseSingleArticleFile(
     if (chAfterBs === 105 || chAfterBs === 115) { // 'i' (\input/\include) or 's' (\subfile)
       const im = INPUT_RE.exec(code);
       if (im && !im[2].includes('\\')) {
+        candidate = undefined;
         hasIncludes = true;
         events.push({ kind: 'include', rawTarget: im[2] });
       }
@@ -343,7 +364,7 @@ function parseSingleArticleFile(
     isRoot,
     rootHasDocClass,
     hasIncludes,
-    events,
+    events, refs, nearby,
   };
 
   if (filePath && content.length <= 2_000_000) {
@@ -436,6 +457,17 @@ async function runAnalyzeArticleStructure(
 
   const sections: ArticleSection[] = [];
   const theorems: ArticleTheoremObj[] = [];
+  const sources = new Map<string, CachedParsedFile>();
+  const byLabel = new Map<string, ArticleTheoremObj>();
+  const byLine = new Map<string, ArticleTheoremObj>();
+  const emitTheorem = (ev: Extract<ParsedFileEvent, {kind: 'theorem'}>, sectionTitle: string) => {
+    // Always decorate a copy. The same cached chapter may belong to different roots.
+    const obj = { ...ev.theorem, sectionTitle, sectionIndex: sections.length - 1 };
+    theorems.push(obj);
+    if (obj.env === 'proof') return;
+    if (obj.label) byLabel.set(obj.label, obj);
+    byLine.set(obj.filePath + ':' + obj.startLine, obj);
+  };
   const visited = new Set<string>();
   const files: string[] = [];
   const baseDir = activeFilePath ? dirOf(activeFilePath) : '';
@@ -482,13 +514,14 @@ async function runAnalyzeArticleStructure(
     parsed: CachedParsedFile,
     inheritedSection: string,
   ): string => {
+    sources.set(filePath, parsed);
     let currentSection = inheritedSection;
     for (const ev of parsed.events) {
       if (ev.kind === 'section') {
         sections.push({ ...ev.section });
         if (!ev.section.isAbstract) currentSection = ev.section.title;
       } else if (ev.kind === 'theorem') {
-        theorems.push(ev.inheritSection ? { ...ev.theorem, sectionTitle: currentSection } : { ...ev.theorem });
+        emitTheorem(ev, currentSection);
       }
     }
     return currentSection;
@@ -540,6 +573,7 @@ async function runAnalyzeArticleStructure(
       await fetchBatch(toPrefetch);
     }
 
+    sources.set(filePath, parsed);
     let currentSection = inheritedSection;
     for (let i = 0; i < parsed.events.length; i++) {
       const ev = parsed.events[i];
@@ -547,7 +581,7 @@ async function runAnalyzeArticleStructure(
         sections.push({ ...ev.section });
         if (!ev.section.isAbstract) currentSection = ev.section.title;
       } else if (ev.kind === 'theorem') {
-        theorems.push(ev.inheritSection ? { ...ev.theorem, sectionTitle: currentSection } : { ...ev.theorem });
+        emitTheorem(ev, currentSection);
       } else if (ev.kind === 'include') {
         const child = resolvedByEvent.get(i);
         if (!child) continue;
@@ -582,6 +616,31 @@ async function runAnalyzeArticleStructure(
   };
 
   await scanFile(activeFilePath, activeContent, true, 0, t('preambleLabel'));
+  for (const [filePath, parsed] of sources) {
+    for (const [label, lines] of parsed.refs) {
+      const target = byLabel.get(label);
+      if (!target) continue;
+      const sites = target.refSites ??= [];
+      for (const line of lines) {
+        if (sites.length === 24) break;
+        sites.push({ filePath, line, label });
+      }
+    }
+  }
+  // Explicit references take precedence over adjacent proofs.
+  for (const explicit of [true, false]) {
+    for (const proof of theorems) {
+      if (proof.env !== 'proof') continue;
+      const ref = /\\(?:ref|eqref|[cC]ref)\*?\s*\{([^{}]+)\}/.exec(proof.title);
+      if (!!ref !== explicit) continue;
+      const target = ref ? byLabel.get(ref[1].trim())
+        : byLine.get(proof.filePath + ':' + sources.get(proof.filePath)?.nearby.get(proof.startLine));
+      if (target && !target.linkedProofLine) {
+        target.linkedProofFile = proof.filePath;
+        target.linkedProofLine = proof.startLine;
+      }
+    }
+  }
   return {
     isMultiUnitArticle: !isBeamer && sections.filter((s) => !s.isPreamble && !s.isAbstract && s.level === 1).length >= 2,
     isMultiFile: files.length > 1,

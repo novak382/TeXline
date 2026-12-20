@@ -1074,6 +1074,7 @@ export class EmbeddedPdfPaneController {
       }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number; col?: number }));
       if (seq !== this.loadSeq) return;
     }
+    if (res?.ok && res.line) this.viewer.highlightSyncBox(page, xPt, yPt + 6, 72, 12, false);
     if (res?.ok && res.line) this.cb.onInverseSync(res.file || '', res.line, res.col ?? 0);
     else this.showTransientChip(tr(this.lang, 'pdfNoSyncData'));
   }
