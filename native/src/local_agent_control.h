@@ -1,0 +1,26 @@
+#pragma once
+#include "json.h"
+#include <memory>
+
+namespace texline {
+class LocalAgentControl {
+public:
+    using Emit = void (*)(const Json&);
+    explicit LocalAgentControl(Emit);
+    ~LocalAgentControl();
+    void stop();
+    Json status();
+    Json setEnabled(const Json&);
+    Json setWorkspace(const Json&);
+    Json reply(const Json&);
+
+    static Json detectClients();
+    static Json writeClientConfig(const Json&);
+    static Json setCliPath(bool);
+    static Json testMcp();
+    static int headless(int argc, wchar_t** argv);
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+} // namespace texline

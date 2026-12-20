@@ -37,6 +37,7 @@ import type { BeamerModeController } from './features/beamer/beamerMode';
 import type { WorkspaceMemoryManager } from './features/collaboration/workspaceMemory';
 import type { CollabDrawerController, CollabTab } from './features/collaboration/collabDrawer';
 import type { AgentDrawerController, AgentBackendId } from './features/agent/agentDrawer';
+import type { LocalAgentBridgeController } from './features/agent/localAgentBridge';
 import type { TexlabClient } from './features/lsp/texlabClient';
 
 const supportsIpadSharing = bridge.transport === 'webview2' || (IS_MACOS && bridge.transport === 'webkit');
@@ -228,6 +229,7 @@ class TeXEditorApp {
   public beamerCtrl: BeamerModeController | null = null;
   public collabDrawer: CollabDrawerController | null = null;
   public agentDrawer: AgentDrawerController | null = null;
+  public localAgentBridge: LocalAgentBridgeController | null = null;
   public texlab: TexlabClient | null = null;
   public embeddedPdf: EmbeddedPdfPaneController | null = null;
 
@@ -578,6 +580,9 @@ class TeXEditorApp {
       this.workspaceMemory = new WorkspaceMemoryManager(bridge);
       await this.workspaceMemory.load();
       if (migratedPatch && !this.verifyMode) this.saveSettings(migratedPatch);
+      if (!IS_IPADOS && !(window as any).__TEXLINE_STORE__) {
+        void this.initLocalAgentBridge();
+      }
     }
     const drafts = await priorDrafts;
     if (init?.initialDoc?.path) {
@@ -1967,6 +1972,7 @@ class TeXEditorApp {
     if (gen !== this.docGeneration) return;
     if (this.currentFilePath) void this.refreshAuxGhostLabels(gen);
     this.renderSidebar(); this.editor.focus();
+    this.localAgentBridge?.syncWorkspaceToNative();
     if (this.currentFilePath) void this.handleExternalChange();
   }
 
@@ -2217,6 +2223,7 @@ class TeXEditorApp {
     else if (this.beamerCtrl?.isActive() && !isBeamerText(content)) { this.beamerAutoEntered = false; await this.setBeamerMode(false); }
     if (gen !== this.docGeneration) return;
     this.updateTitleUi(); bridge.invoke('window.notifyPdfStale', { stale: false }).catch(() => {});
+    this.localAgentBridge?.syncWorkspaceToNative();
     if (this.isExtEnabled('wordCount')) this.scheduleWordCountUpdate(true);
     if (this.isExtEnabled('snippetPacks')) void this.syncSnippetPacksForActiveDoc();
     if (this.isExtEnabled('projectProfiles')) void this.ensureProjectProfileLoaded(filePath.replace(/[\\/][^\\/]+$/, ''));
@@ -3709,7 +3716,7 @@ class TeXEditorApp {
     if (fc) { fc.innerHTML = this.compileMainBtn.innerHTML; fc.title = this.compileMainBtn.title; }
   }
 
-  async compileCurrentFile(openPdfAfter = true): Promise<CompileDoneEvent | null> {
+  async compileCurrentFile(openPdfAfter = true, engineOverride?: string): Promise<CompileDoneEvent | null> {
     if (this.isCompiling) return null;
     if (this.externalBannerEl.classList.contains('visible')) { this.showToast(tr(this.lang, 'app.resolveExternalFileChanges')); return null; }
     this.isCompiling = true;
@@ -3726,7 +3733,9 @@ class TeXEditorApp {
       const docDir = saveRes.filePath.replace(/[\\/][^\\/]+$/, '');
       const prof = this.isExtEnabled('projectProfiles') ? await this.ensureProjectProfileLoaded(docDir) : null;
       const compilePath = prof ? prof.rootPath : this.activeCompilePath;
-      const compileEng = prof ? prof.engine : this.settings.preferredEngine;
+      const compileEng = (engineOverride && ['auto', 'pdflatex', 'xelatex', 'lualatex', 'latexmk'].includes(engineOverride.toLowerCase()))
+        ? engineOverride.toLowerCase()
+        : (prof ? prof.engine : this.settings.preferredEngine);
       const startRes = await bridge.invoke<{ started?: boolean }>('tex.compile', {
         filePath: compilePath,
         projectDir: prof ? docDir : '',
@@ -4252,6 +4261,7 @@ class TeXEditorApp {
       ] : []),
       ...(!IS_IPADOS ? [c('agent', tr(l, 'agent.aiAssistant'), 'ai agent codex claude gemini openai 助手', () => void this.openAgentDrawer('assist'), 'Ctrl+Shift+A'),
       c('agent-login', tr(l, 'app.aiModelsSignIn'), 'login auth api key 登录 模型', () => void this.openAgentDrawer('accounts')),
+      c('ai-link', tr(l, 'localAgent.cmdOpen'), 'ai agent mcp local linkage codex claude cursor cli 联动 接入', () => void this.openSettings('aiLink')),
       c('git', tr(l, 'menuGit'), 'git commit branch merge 版本', () => void this.openGitModal())] : []),
       c('snips', tr(l, 'menuSnippets'), 'snippets 片段', () => void this.openSnippetManager()),
       c('env', tr(l, 'menuEnvDiag'), 'environment diagnose 环境 诊断', () => void this.openEnvDiagnostics()),
@@ -4365,6 +4375,12 @@ class TeXEditorApp {
         () => this.editor.focus(),
         () => void this.openSnippetManager(),
         (extId) => void this.openExtensionConfig(extId),
+        (laPatch) => {
+          Object.assign(this.settings, laPatch);
+          this.saveSettings(laPatch);
+          this.localAgentBridge?.syncWorkspaceToNative();
+        },
+        (msg) => this.showToast(msg),
       );
     }
     this.settingsModal.open(this.settings, tab);
@@ -5357,6 +5373,90 @@ class TeXEditorApp {
     if (target.filePath && target.filePath.toLowerCase() !== this.currentFilePath.toLowerCase()) await this.openFileByPath(target.filePath);
     this.editor.jumpToLine(target.line, true);
     return true;
+  }
+
+  private async initLocalAgentBridge(): Promise<void> {
+    if (this.localAgentBridge || !bridge.isNative || IS_IPADOS || (window as any).__TEXLINE_STORE__) return;
+    const { LocalAgentBridgeController } = await import('./features/agent/localAgentBridge');
+    this.localAgentBridge = new LocalAgentBridgeController({
+      getWorkspaceDir: () => this.getDocDir(),
+      getActiveFilePath: () => this.currentFilePath,
+      getRootTexPath: () => this.lastCompileRootPath || this.articleStruct?.rootPath || this.currentFilePath,
+      getActivePdfPath: () => this.localBuiltPdfPath || this.currentPdfPath,
+      getOpenTabs: () => this.openBuffers.map((b) => ({
+        path: b.filePath,
+        name: this.getBufferDisplayName(b).base,
+        dirty: this.isBufferDirty(b),
+        active: b.id === this.activeBufferId,
+      })),
+      getCursorPosition: () => this.editor.getCurrentLineCol(),
+      getPreferredEngine: () => this.settings.preferredEngine,
+      isDirty: () => this.editor.isDirty(),
+      isAutoWriteAllowed: () => Boolean(this.settings.localAgentAllowAutoWrite),
+      getEditorText: () => this.editor.getText(),
+      getCompileLog: () => this.fullCompileLog,
+      getDiagnostics: () => this.diagnostics,
+      getOutlineHeadings: () => this.cachedHeadings,
+      getLabels: () => this.cachedLabels,
+      getAuxLabels: () => {
+        const out = new Map<string, { num: string; kind?: string }>();
+        if (this.currentAuxLabels) {
+          for (const [k, rec] of this.currentAuxLabels) {
+            out.set(k, { num: rec.numberText, kind: rec.kind });
+          }
+        }
+        return out;
+      },
+      getBibEntries: async () => this.cachedBibEntries,
+      getProjectFigures: async () => {
+        if (!this.currentFilePath || !bridge.isNative) return [];
+        const r = await bridge.invoke<{ ok: boolean; files?: string[] }>('project.listFigures', { docDir: this.getDocDir() }).catch(() => null);
+        return r?.ok && Array.isArray(r.files) ? r.files : [];
+      },
+      compileCurrent: (engineOverride) => this.compileCurrentFile(false, engineOverride),
+      openFileInWorkspace: (p) => this.openFileByPath(p),
+      jumpToLine: async (line, syncPdf) => {
+        this.editor.jumpToLine(line, true);
+        if (syncPdf) {
+          return this.triggerForwardSync({ line, col: 0, silent: true });
+        }
+        return true;
+      },
+      routePatchesToReview: async (patches, _agentName) => {
+        const drawer = await this.ensureCollabDrawer();
+        const res = await drawer.addBatchSuggestions(patches, 'agent', { id: 'agent', display: tr(this.lang, 'localAgent.agentName') });
+        if (res.ok && res.count > 0) {
+          drawer.open('changes');
+          this.showToast(tr(this.lang, 'agent.sentToReview'));
+        }
+        return res;
+      },
+      applyPatchesAndDiff: async (patches) => {
+        if (!this.settings.localAgentAllowAutoWrite) {
+          return { ok: false, error: 'Auto-write is disabled' };
+        }
+        const sortedDesc = [...patches].sort((a, b) => b.from - a.from);
+        for (const p of sortedDesc) {
+          this.editor.replaceRangeAtomic(p.from, p.to, p.replacement);
+        }
+        const saved = await this.saveCurrentFileDetailed(true);
+        if (!saved.ok) return { ok: false, error: 'Failed to save file atomically' };
+        const compiled = await this.compileCurrentFile(true);
+        return {
+          ok: true,
+          compiled: Boolean(compiled?.ok),
+          sha256: this.lastKnownSha256,
+        };
+      },
+      showToast: (msg) => this.showToast(msg),
+    });
+    this.localAgentBridge.syncWorkspaceToNative();
+    if (this.settings.localAgentEnabled === true) {
+      void bridge.invoke('localAgent.setEnabled', {
+        enabled: true,
+        allowAutoWrite: Boolean(this.settings.localAgentAllowAutoWrite),
+      }).catch(() => {});
+    }
   }
 }
 

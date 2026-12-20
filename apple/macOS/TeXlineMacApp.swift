@@ -10,6 +10,7 @@ import WebKit
 @MainActor
 public struct TeXlineMacMain {
     public static func main() {
+        if let code = LocalAgentControl.headless(CommandLine.arguments) { exit(code) }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let delegate = TeXlineMacDelegate()
@@ -37,6 +38,7 @@ public final class TeXlineMacDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        controller.localAgent.stop()
         controller.ipadSharing.stop()
     }
 
@@ -178,6 +180,7 @@ public final class TeXlineMacController: NSObject {
     public lazy var texService = TexEngineService(fileService: fileService)
     public lazy var agentService = KeychainAndAgentService(texService: texService, fileService: fileService)
     lazy var ipadSharing = IPadSharing(self)
+    lazy var localAgent = LocalAgentControl(self)
     var presentedPDF: String { activePdfPath }
     private lazy var dispatcher = RpcDispatcher(controller: self)
 
@@ -277,6 +280,7 @@ public final class TeXlineMacController: NSObject {
         )
         slot.onClosed = { [weak self] closedGen in
             guard let self, self.editorSlot?.generation == closedGen else { return }
+            self.localAgent.stop()
             self.ipadSharing.stop()
             self.editorSlot = nil
             self.pdfSlot?.window.close()

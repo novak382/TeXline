@@ -44,6 +44,7 @@ export const CORE_ICON_BODY = {
   shortcuts: '<rect x="1.6" y="3.5" width="12.8" height="9" rx="1.8"/><path d="M4 6.5h.8m2.6 0h.8m2.6 0h.8M5.4 9.6h5.2"/>',
   compile: '<path d="m2.1 5.1 5.9-3 5.9 3L8 8.1zM2.1 8.1l5.9 3 5.9-3M2.1 11.1l5.9 3 5.9-3"/>',
   extensions: '<rect x="2" y="2" width="5" height="5" rx="1.1"/><rect x="9" y="2" width="5" height="5" rx="1.1"/><rect x="2" y="9" width="5" height="5" rx="1.1"/><path d="M11.5 9.2v4.6M9.2 11.5h4.6"/>',
+  aiLink: '<path d="M6.4 9.6 9.6 6.4"/><path d="M8.8 4.4 10.2 3a2.6 2.6 0 0 1 3.7 3.7L12.5 8"/><path d="M7.2 11.6 5.8 13a2.6 2.6 0 0 1-3.7-3.7L3.5 8"/>',
   advanced: '<path d="m5.2 4.5-3.4 3.5 3.4 3.5m5.6-7 3.4 3.5-3.4 3.5m-2-9-1.6 11"/>',
 } as const;
 

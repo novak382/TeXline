@@ -153,6 +153,8 @@ export interface AppSettings {
   syncProjectPolicies?: Record<string, SyncProjectPolicy>;
   syncIncludeSynctexDefault?: boolean;
   remoteCompileConfig?: RemoteCompileConfig;
+  localAgentEnabled?: boolean;
+  localAgentAllowAutoWrite?: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -173,6 +175,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enabledExtensions: {}, customCommands: [],
   syncCustomDirs: [], syncProjectPolicies: {}, syncIncludeSynctexDefault: false,
   remoteCompileConfig: { host: '', port: 22, remoteRoot: '', engine: 'xelatex', syncMode: 'shared-cloud' },
+  localAgentEnabled: false,
+  localAgentAllowAutoWrite: false,
 };
 
 export interface AppInitPayload {

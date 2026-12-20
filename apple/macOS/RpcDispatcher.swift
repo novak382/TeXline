@@ -24,6 +24,27 @@ public final class RpcDispatcher {
             Task { @MainActor in controller?.emitToPdf(event: ev, data: data) }
         }
 
+        if req.method.hasPrefix("localAgent.") {
+            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+            #if TEXLINE_STORE
+            throw RpcError.unsupported("Local Agent Control is unavailable in the App Store edition")
+            #else
+            let local = controller.localAgent
+            switch req.method {
+            case "localAgent.status": return local.status()
+            case "localAgent.setEnabled": return await local.setEnabled(p)
+            case "localAgent.reply": return local.reply(p)
+            case "localAgent.setWorkspace": return local.setWorkspace(p)
+            case "localAgent.detectClients": return LocalAgentControl.detectClients()
+            case "localAgent.writeClientConfig": return LocalAgentControl.writeClientConfig(p)
+            case "localAgent.testMcp": return await Task.detached { LocalAgentControl.testMcp() }.value
+            case "localAgent.setCliPath":
+                guard let on = p["enabled"]?.boolValue else { throw RpcError.invalidParams("Expected enabled") }
+                return LocalAgentControl.setCliPath(on)
+            default: throw RpcError.unsupported("Unknown local agent method")
+            }
+            #endif
+        }
         #if TEXLINE_STORE
         if req.method == "file.write" || req.method == "tex.compile" || req.method == TexPreviewRPC.prepare.rawValue {
             let path = p.string(req.method == "file.write" ? "path" : "filePath")

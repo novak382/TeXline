@@ -1,15 +1,60 @@
-import { AppSettings, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
+import { AppSettings, bridge, DEFAULT_SETTINGS, EditorFontStyle, PdfFitMode, PdfPaperColor } from '../bridge/nativeBridge';
+import { IS_IPADOS } from '../bridge/platform';
+import {
+  buildGenericMcpSnippet,
+  inspectClientConfig,
+  mergeClientConfig,
+  removeClientConfig,
+  type DetectedClientRaw,
+  type LocalAgentClientId,
+} from '../features/agent/localAgentClients';
 import { EXTENSION_CATALOG, ExtensionCategory, isExtensionItemEnabled, setExtensionItemEnabled, MINIMAL_RESET_PATCH } from '../features/extensions/extensionCatalog';
 import { monoIcon, renderShortcutKeycaps } from './icons';
 import { Lang, tr } from './i18n';
 import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
 import { escHtml } from './dom';
 
-export type SettingsTabId = 'general' | 'writing' | 'extensions' | 'pdf' | 'shortcuts' | 'compile' | 'advanced';
+export type SettingsTabId = 'general' | 'writing' | 'extensions' | 'pdf' | 'shortcuts' | 'compile' | 'aiLink' | 'advanced';
+
+export interface LocalAgentStatusPayload {
+  enabled: boolean;
+  allowAutoWrite: boolean;
+  running: boolean;
+  port: number;
+  exePath: string;
+  discoveryPath?: string;
+  cliPathEnabled: boolean;
+  cliShimPath?: string;
+  platform?: string;
+  workspaceDir?: string;
+  error?: string;
+}
+
+export interface LocalAgentTestResult {
+  ok: boolean;
+  latencyMs?: number;
+  connected?: boolean;
+  toolCount?: number;
+  error?: string;
+}
+
+export interface LocalAgentUiPreview {
+  status: LocalAgentStatusPayload;
+  clients: DetectedClientRaw[];
+  testState?: { kind: 'idle' | 'testing' | 'ok' | 'off' | 'fail'; ms?: number; reason?: string };
+}
+
+const CLIENT_ORDER: LocalAgentClientId[] = ['codex', 'claudeCode', 'claudeDesktop', 'cursor'];
+const CLIENT_NAME_KEYS: Record<LocalAgentClientId, Parameters<typeof tr>[1]> = {
+  codex: 'localAgent.clientCodex',
+  claudeCode: 'localAgent.clientClaudeCode',
+  claudeDesktop: 'localAgent.clientClaudeDesktop',
+  cursor: 'localAgent.clientCursor',
+};
 
 const TAB_KEYS: Record<SettingsTabId, Parameters<typeof tr>[1]> = {
   general: 'setTabGeneral', writing: 'setTabWriting', extensions: 'setTabExtensions',
-  pdf: 'setTabPdf', shortcuts: 'setTabShortcuts', compile: 'setTabCompile', advanced: 'setTabAdvanced',
+  pdf: 'setTabPdf', shortcuts: 'setTabShortcuts', compile: 'setTabCompile', aiLink: 'setTabAiLink', advanced: 'setTabAdvanced',
 };
 const TAB_RESET_KEYS: Partial<Record<SettingsTabId, (keyof AppSettings)[]>> = {
   general: ['language', 'reduceMotion', 'autoDetectSlides', 'startupAction', 'openPdfOnStart', 'rememberWorkspaceLayout', 'showRecentOnBlank'],
@@ -32,6 +77,14 @@ export class SettingsModalController {
   private draft: AppSettings = { ...DEFAULT_SETTINGS };
   private appearanceDraft?: AppleMode;
   private origDraft: AppSettings = { ...DEFAULT_SETTINGS };
+  private localAgentStatus: LocalAgentStatusPayload | null = null;
+  private localAgentRawClients: DetectedClientRaw[] = [];
+  private localAgentExePath = '';
+  private localAgentLoaded = false;
+  private localAgentBusy = false;
+  private localAgentTestState: { kind: 'idle' | 'testing' | 'ok' | 'off' | 'fail'; ms?: number; reason?: string } = { kind: 'idle' };
+  private localAgentCopied = false;
+  private localAgentPreviewOverride: LocalAgentUiPreview | null = null;
 
   constructor(
     private backdrop: HTMLElement,
@@ -39,6 +92,8 @@ export class SettingsModalController {
     private onClose: () => void,
     private onOpenSnippets?: () => void,
     private onConfigureExtension?: (extId: string) => void,
+    private onLocalAgentUpdated?: (patch: { localAgentEnabled?: boolean; localAgentAllowAutoWrite?: boolean }) => void,
+    private onShowToast?: (msg: string) => void,
   ) {
     this.mountFrame();
     this.backdrop.addEventListener('mousedown', (ev) => { if (ev.target === this.backdrop) this.close(); });
@@ -81,13 +136,74 @@ export class SettingsModalController {
     this.draft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
     this.appearanceDraft = undefined;
     this.origDraft = { ...current, enabledExtensions: { ...(current.enabledExtensions || {}) } };
-    this.activeTab = initialTab;
+    this.activeTab = IS_IPADOS && initialTab === 'aiLink' ? 'general' : initialTab;
+    if (!this.localAgentPreviewOverride) {
+      this.localAgentLoaded = false;
+      this.localAgentTestState = { kind: 'idle' };
+      this.localAgentCopied = false;
+    }
     this.mountFrame(); this.renderRail(); this.renderPage();
     this.backdrop.classList.add('visible');
+    if (this.activeTab === 'aiLink') void this.refreshLocalAgentState();
   }
   close(): void { this.backdrop.classList.remove('visible'); this.onClose(); }
   isOpen(): boolean { return this.backdrop.classList.contains('visible'); }
-  setTab(tab: SettingsTabId): void { this.activeTab = tab; this.renderRail(); this.renderPage(); }
+  setTab(tab: SettingsTabId): void {
+    this.activeTab = IS_IPADOS && tab === 'aiLink' ? 'general' : tab;
+    this.renderRail(); this.renderPage();
+    if (this.activeTab === 'aiLink' && !this.localAgentLoaded) void this.refreshLocalAgentState();
+  }
+
+  public setLocalAgentPreviewOverride(preview: LocalAgentUiPreview | null): void {
+    this.localAgentPreviewOverride = preview;
+    if (preview) {
+      this.localAgentStatus = { ...preview.status };
+      this.localAgentRawClients = preview.clients.map((c) => ({ ...c }));
+      this.localAgentExePath = preview.status.exePath || '';
+      this.localAgentTestState = preview.testState ? { ...preview.testState } : { kind: 'idle' };
+      this.draft.localAgentEnabled = preview.status.enabled;
+      this.draft.localAgentAllowAutoWrite = preview.status.allowAutoWrite;
+      this.localAgentLoaded = true;
+    } else {
+      this.localAgentLoaded = false;
+      this.localAgentTestState = { kind: 'idle' };
+    }
+    if (this.isOpen()) this.renderPage();
+  }
+
+  private async refreshLocalAgentState(): Promise<void> {
+    if (this.localAgentPreviewOverride) {
+      this.setLocalAgentPreviewOverride(this.localAgentPreviewOverride);
+      return;
+    }
+    if (!bridge.isNative || IS_IPADOS || (window as any).__TEXLINE_STORE__) {
+      this.localAgentLoaded = true;
+      return;
+    }
+    try {
+      const [statusRes, detectRes] = await Promise.all([
+        bridge.invoke<LocalAgentStatusPayload>('localAgent.status').catch(() => null),
+        bridge.invoke<{ exePath?: string; clients?: DetectedClientRaw[] }>('localAgent.detectClients').catch(() => null),
+      ]);
+      if (this.localAgentPreviewOverride) return;
+      if (statusRes && typeof statusRes === 'object') {
+        this.localAgentStatus = statusRes;
+        this.draft.localAgentEnabled = Boolean(statusRes.enabled);
+        this.origDraft.localAgentEnabled = Boolean(statusRes.enabled);
+        this.draft.localAgentAllowAutoWrite = Boolean(statusRes.allowAutoWrite);
+        this.origDraft.localAgentAllowAutoWrite = Boolean(statusRes.allowAutoWrite);
+      }
+      const rawClients = Array.isArray(detectRes?.clients) ? detectRes!.clients : [];
+      this.localAgentRawClients = rawClients;
+      this.localAgentExePath = detectRes?.exePath || statusRes?.exePath || '';
+      this.localAgentLoaded = true;
+      if (this.isOpen() && (this.activeTab === 'aiLink' || this.searchInput.value.trim())) {
+        this.renderPage();
+      }
+    } catch {
+      this.localAgentLoaded = true;
+    }
+  }
 
   private resetActiveTab(): void {
     for (const k of TAB_RESET_KEYS[this.activeTab] || []) (this.draft as any)[k] = (DEFAULT_SETTINGS as any)[k];
@@ -99,10 +215,17 @@ export class SettingsModalController {
     const l = this.lang;
     this.railEl.innerHTML = '';
     for (const id of Object.keys(TAB_KEYS) as SettingsTabId[]) {
+      if (IS_IPADOS && id === 'aiLink') continue;
       const btn = document.createElement('button');
       btn.className = `settings-rail-btn${this.activeTab === id ? ' active' : ''}`;
       btn.innerHTML = `${monoIcon(id)}<span>${tr(l, TAB_KEYS[id])}</span>`;
-      btn.addEventListener('click', () => { this.activeTab = id; this.searchInput.value = ''; this.renderRail(); this.renderPage(); });
+      btn.addEventListener('click', () => {
+        this.activeTab = id;
+        this.searchInput.value = '';
+        this.renderRail();
+        this.renderPage();
+        if (id === 'aiLink' && !this.localAgentLoaded) void this.refreshLocalAgentState();
+      });
       this.railEl.appendChild(btn);
     }
   }
@@ -110,6 +233,7 @@ export class SettingsModalController {
   private renderPage(): void {
     const l = this.lang, q = this.searchInput.value.trim().toLowerCase();
     this.pageEl.innerHTML = '';
+    this.pageEl.classList.toggle('is-ailink', !q && this.activeTab === 'aiLink');
     const match = (kw: string) => !q || kw.toLowerCase().includes(q);
     const showTab = (tab: SettingsTabId) => q.length > 0 || this.activeTab === tab;
 
@@ -391,6 +515,239 @@ export class SettingsModalController {
       toggle(compSec.card, tr(l, 'liveTexPreview'), this.draft.liveTexPreview, (v) => (this.draft.liveTexPreview = v));
       toggle(compSec.card, tr(l, 'setAutoHideLog'), this.draft.autoHideOutput, (v) => (this.draft.autoHideOutput = v));
       compSec.commit();
+    }
+
+    if (showTab('aiLink') && !IS_IPADOS) {
+      if (!this.localAgentLoaded && !this.localAgentPreviewOverride && bridge.isNative && !(window as any).__TEXLINE_STORE__) {
+        void this.refreshLocalAgentState();
+      }
+      if ((window as any).__TEXLINE_STORE__) {
+        const storeSec = section(tr(l, 'setTabAiLink'));
+        row(storeSec.card, 'ai agent mcp local linkage 联动', (r) => {
+          r.innerHTML = `<span class="la-status-text">${escHtml(tr(l, 'localAgent.unsupportedStore'))}</span>`;
+        });
+        storeSec.commit();
+      } else {
+        const status = this.localAgentStatus;
+        const enabled = status ? Boolean(status.enabled) : Boolean(this.draft.localAgentEnabled);
+        const allowAutoWrite = status ? Boolean(status.allowAutoWrite) : Boolean(this.draft.localAgentAllowAutoWrite);
+        const running = Boolean(status?.running && (status?.port || 0) > 0);
+        const exePath = this.localAgentExePath || status?.exePath || '';
+
+        const ctrlSec = section(tr(l, 'localAgent.secControl'));
+        const laRow = (card: HTMLElement, kw: string, build: (r: HTMLElement) => void) => {
+          row(card, kw, (r) => { r.classList.add('la-row'); build(r); });
+        };
+        laRow(ctrlSec.card, `ai agent mcp local 联动 ${tr(l, 'localAgent.enable')}`, (r) => {
+          r.innerHTML = `<label class="toggle-row"><span>${escHtml(tr(l, 'localAgent.enable'))}</span><input type="checkbox" ${enabled ? 'checked' : ''} /></label>`;
+          r.querySelector('input')!.addEventListener('change', async (ev) => {
+            const nextVal = (ev.target as HTMLInputElement).checked;
+            this.draft.localAgentEnabled = nextVal;
+            this.origDraft.localAgentEnabled = nextVal;
+            this.localAgentTestState = { kind: 'idle' };
+            if (!this.localAgentPreviewOverride && bridge.isNative) {
+              const res = await bridge.invoke<LocalAgentStatusPayload>('localAgent.setEnabled', {
+                enabled: nextVal,
+                allowAutoWrite,
+              }).catch(() => null);
+              if (res && typeof res === 'object') this.localAgentStatus = res;
+            } else if (this.localAgentStatus) {
+              this.localAgentStatus.enabled = nextVal;
+              this.localAgentStatus.running = nextVal;
+            }
+            this.onLocalAgentUpdated?.({ localAgentEnabled: nextVal });
+            this.renderPage();
+          });
+        });
+
+        laRow(ctrlSec.card, `ai agent write 自动写盘 覆盖 ${tr(l, 'localAgent.allowAutoWrite')}`, (r) => {
+          r.innerHTML = `<label class="toggle-row${!enabled ? ' is-disabled' : ''}"><span>${escHtml(tr(l, 'localAgent.allowAutoWrite'))}</span><input type="checkbox" ${allowAutoWrite ? 'checked' : ''} ${!enabled ? 'disabled' : ''} /></label>`;
+          r.querySelector('input')!.addEventListener('change', async (ev) => {
+            const nextVal = (ev.target as HTMLInputElement).checked;
+            this.draft.localAgentAllowAutoWrite = nextVal;
+            this.origDraft.localAgentAllowAutoWrite = nextVal;
+            if (!this.localAgentPreviewOverride && bridge.isNative) {
+              const res = await bridge.invoke<LocalAgentStatusPayload>('localAgent.setEnabled', {
+                enabled,
+                allowAutoWrite: nextVal,
+              }).catch(() => null);
+              if (res && typeof res === 'object') this.localAgentStatus = res;
+            } else if (this.localAgentStatus) {
+              this.localAgentStatus.allowAutoWrite = nextVal;
+            }
+            this.onLocalAgentUpdated?.({ localAgentAllowAutoWrite: nextVal });
+            this.renderPage();
+          });
+        });
+
+        laRow(ctrlSec.card, `mcp test connection check 自检 测试连接 ${tr(l, 'localAgent.connCheck')}`, (r) => {
+          let stText = running
+            ? tr(l, 'localAgent.statusRunning', { port: String(status!.port) })
+            : tr(l, 'localAgent.statusStopped');
+          let stClass = running ? 'la-status-text is-mono' : 'la-status-text';
+          const ts = this.localAgentTestState;
+          if (ts.kind === 'testing') {
+            stText = tr(l, 'localAgent.testing');
+            stClass = 'la-status-text';
+          } else if (ts.kind === 'ok') {
+            stText = tr(l, 'localAgent.testOk', { ms: String(ts.ms ?? 0) });
+            stClass = 'la-status-text is-ok';
+          } else if (ts.kind === 'off') {
+            stText = tr(l, 'localAgent.testOff');
+            stClass = 'la-status-text';
+          } else if (ts.kind === 'fail') {
+            stText = tr(l, 'localAgent.testFail', { reason: ts.reason || '' });
+            stClass = 'la-status-text is-warn';
+          }
+          const testDisabled = !enabled || ts.kind === 'testing';
+          r.innerHTML = `<div class="la-client-row"><span class="settings-field-label">${escHtml(tr(l, 'localAgent.connCheck'))}</span><div class="la-row-right"><span class="${stClass}">${escHtml(stText)}</span><button type="button" class="la-action-btn" id="la-test-btn"${testDisabled ? ' disabled' : ''}>${escHtml(tr(l, 'localAgent.testBtn'))}</button></div></div>`;
+          r.querySelector<HTMLButtonElement>('#la-test-btn')!.addEventListener('click', async () => {
+            if (!enabled) {
+              this.localAgentTestState = { kind: 'off' };
+              this.renderPage();
+              return;
+            }
+            if (this.localAgentPreviewOverride) {
+              this.localAgentTestState = { kind: 'ok', ms: 38 };
+              this.renderPage();
+              return;
+            }
+            this.localAgentTestState = { kind: 'testing' };
+            this.renderPage();
+            const res = await bridge.invoke<LocalAgentTestResult>('localAgent.testMcp').catch((e: any): LocalAgentTestResult => ({
+              ok: false,
+              connected: false,
+              error: String(e?.message || e || 'RPC error'),
+            }));
+            if (res?.ok && res?.connected) {
+              this.localAgentTestState = { kind: 'ok', ms: Math.max(1, Math.round(res.latencyMs ?? 0)) };
+            } else if (!this.draft.localAgentEnabled) {
+              this.localAgentTestState = { kind: 'off' };
+            } else {
+              this.localAgentTestState = { kind: 'fail', reason: (res?.error || 'MCP error').slice(0, 64) };
+            }
+            if (this.isOpen()) this.renderPage();
+          });
+        });
+        ctrlSec.commit();
+
+        const clientSec = section(tr(l, 'localAgent.secClients'));
+        const byId = new Map<LocalAgentClientId, DetectedClientRaw>();
+        for (const c of this.localAgentRawClients) byId.set(c.id, c);
+
+        for (const cid of CLIENT_ORDER) {
+          const raw: DetectedClientRaw = byId.get(cid) || {
+            id: cid,
+            format: cid === 'codex' ? 'toml' : 'json',
+            configPath: '',
+            installed: false,
+            configExists: false,
+            content: '',
+          };
+          const info = inspectClientConfig(raw, exePath);
+          const name = tr(l, CLIENT_NAME_KEYS[cid]);
+          let statusLabel = info.installed ? tr(l, 'localAgent.stateDisconnected') : tr(l, 'localAgent.stateNotInstalled');
+          let statusCls = 'la-status-text';
+          let btnLabel = tr(l, 'localAgent.btnConnect');
+          let btnCls = info.installed ? 'la-action-btn is-accent' : 'la-action-btn';
+          let action: 'connect' | 'remove' | 'none' = 'connect';
+
+          if (info.state === 'connected') {
+            statusLabel = tr(l, 'localAgent.stateConnected');
+            statusCls = 'la-status-text is-ok';
+            btnLabel = tr(l, 'localAgent.btnRemove');
+            btnCls = 'la-action-btn is-remove';
+            action = 'remove';
+          } else if (info.state === 'stale') {
+            statusLabel = tr(l, 'localAgent.stateStale');
+            statusCls = 'la-status-text is-warn';
+            btnLabel = tr(l, 'localAgent.btnUpdatePath');
+            btnCls = 'la-action-btn is-accent';
+            action = 'connect';
+          } else if (info.state === 'invalid') {
+            statusLabel = tr(l, 'localAgent.stateInvalid');
+            statusCls = 'la-status-text is-warn';
+            btnLabel = tr(l, 'localAgent.btnConnect');
+            btnCls = 'la-action-btn';
+            action = 'none';
+          }
+
+          laRow(clientSec.card, `mcp client ${cid} ${name} 接入 配置`, (r) => {
+            r.innerHTML = `<div class="la-client-row"><span class="settings-field-label">${escHtml(name)}</span><div class="la-row-right"><span class="${statusCls}">${escHtml(statusLabel)}</span><button type="button" class="${btnCls}" data-la-client="${cid}"${action === 'none' || this.localAgentBusy ? ' disabled' : ''}>${escHtml(btnLabel)}</button></div></div>`;
+            const btn = r.querySelector<HTMLButtonElement>('[data-la-client]')!;
+            if (action === 'none') return;
+            btn.addEventListener('click', async () => {
+              if (this.localAgentBusy) return;
+              if (this.localAgentPreviewOverride || !bridge.isNative) return;
+              this.localAgentBusy = true;
+              this.renderPage();
+              try {
+                const mutation = action === 'connect'
+                  ? mergeClientConfig(raw.format, raw.content || '', exePath)
+                  : removeClientConfig(raw.format, raw.content || '');
+                if (!mutation.ok) {
+                  this.onShowToast?.(tr(l, 'localAgent.writeFailed', { reason: mutation.error || '' }));
+                  return;
+                }
+                const wr = await bridge.invoke<{ ok: boolean; error?: string }>('localAgent.writeClientConfig', {
+                  clientId: cid,
+                  content: mutation.content,
+                }).catch((e: any) => ({ ok: false, error: String(e?.message || e || 'RPC error') }));
+                if (wr?.ok) {
+                  this.onShowToast?.(tr(l, action === 'connect' ? 'localAgent.connectedToast' : 'localAgent.removedToast', { name }));
+                  await this.refreshLocalAgentState();
+                } else {
+                  this.onShowToast?.(tr(l, 'localAgent.writeFailed', { reason: wr?.error || '' }));
+                }
+              } finally {
+                this.localAgentBusy = false;
+                if (this.isOpen()) this.renderPage();
+              }
+            });
+          });
+        }
+
+        laRow(clientSec.card, `mcp generic antigravity json snippet 复制配置 ${tr(l, 'localAgent.clientGeneric')}`, (r) => {
+          const btnText = this.localAgentCopied ? tr(l, 'localAgent.copied') : tr(l, 'localAgent.btnCopy');
+          r.innerHTML = `<div class="la-client-row"><span class="settings-field-label">${escHtml(tr(l, 'localAgent.clientGeneric'))}</span><div class="la-row-right"><button type="button" class="la-action-btn" id="la-copy-mcp">${escHtml(btnText)}</button></div></div>`;
+          r.querySelector<HTMLButtonElement>('#la-copy-mcp')!.addEventListener('click', async () => {
+            const snippet = buildGenericMcpSnippet(exePath);
+            try { await navigator.clipboard.writeText(snippet); } catch {}
+            this.localAgentCopied = true;
+            this.renderPage();
+            window.setTimeout(() => {
+              this.localAgentCopied = false;
+              if (this.isOpen() && this.activeTab === 'aiLink') this.renderPage();
+            }, 1500);
+          });
+        });
+        clientSec.commit();
+
+        const cliSec = section(tr(l, 'localAgent.secCli'));
+        laRow(cliSec.card, `cli path command line texline 命令行 ${tr(l, 'localAgent.enableCli')}`, (r) => {
+          const cliOn = Boolean(status?.cliPathEnabled);
+          r.innerHTML = `<label class="toggle-row"><span>${escHtml(tr(l, 'localAgent.enableCli'))}</span><input type="checkbox" ${cliOn ? 'checked' : ''} /></label>`;
+          const inp = r.querySelector('input')!;
+          inp.addEventListener('change', async () => {
+            const nextVal = inp.checked;
+            if (this.localAgentPreviewOverride) {
+              if (this.localAgentStatus) this.localAgentStatus.cliPathEnabled = nextVal;
+              return;
+            }
+            if (!bridge.isNative) return;
+            const res = await bridge.invoke<{ ok: boolean; cliPathEnabled?: boolean; error?: string }>('localAgent.setCliPath', { enabled: nextVal })
+              .catch((e: any) => ({ ok: false, cliPathEnabled: !nextVal, error: String(e?.message || e || 'RPC error') }));
+            if (res?.ok) {
+              if (this.localAgentStatus) this.localAgentStatus.cliPathEnabled = Boolean(res.cliPathEnabled ?? nextVal);
+              this.onShowToast?.(tr(l, 'localAgent.cliUpdated'));
+            } else {
+              inp.checked = !nextVal;
+              this.onShowToast?.(tr(l, 'localAgent.cliFailed', { reason: res?.error || '' }));
+            }
+          });
+        });
+        cliSec.commit();
+      }
     }
 
     if (showTab('advanced')) {

@@ -25,6 +25,7 @@
 #include "credential_store.h"
 #include "agent_engine.h"
 #include "lsp_client.h"
+#include "local_agent_control.h"
 
 #include <algorithm>
 #include <atomic>
@@ -849,6 +850,10 @@ static void tileSideBySide() {
 
 #include "ipad_companion.h"
 
+static LocalAgentControl g_localAgent([](const Json& data) {
+    emitEvent(g_app.editorWin, "localAgent.request", data);
+});
+
 static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     Json req; if (!Json::parse(rawJson, req) || req.type != Json::Object) return;
     Json id = req.get("id") ? *req.get("id") : Json(0);
@@ -858,6 +863,22 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     auto ok = [&]() { sendResponse(slot, id, Json(true)); };
 
     if (m == "ipad.control" && slot.role == "editor") return reply(g_ipad.control(p));
+    if (m.starts_with("localAgent.")) {
+        if (slot.role != "editor") return sendError(slot, id, "Editor only");
+        const Json empty;
+        const auto& args = p ? *p : empty;
+        if (m == "localAgent.status") return reply(g_localAgent.status());
+        if (m == "localAgent.setEnabled") return reply(g_localAgent.setEnabled(args));
+        if (m == "localAgent.reply") return reply(g_localAgent.reply(args));
+        if (m == "localAgent.setWorkspace") return reply(g_localAgent.setWorkspace(args));
+        if (m == "localAgent.detectClients") return runAsyncRpc(slot, id, &LocalAgentControl::detectClients);
+        if (m == "localAgent.writeClientConfig") return runAsyncRpc(slot, id, [args] { return LocalAgentControl::writeClientConfig(args); });
+        if (m == "localAgent.testMcp") return runAsyncRpc(slot, id, &LocalAgentControl::testMcp);
+        if (m == "localAgent.setCliPath") {
+            if (!args.get("enabled") || args.get("enabled")->type != Json::Bool) return sendError(slot, id, "Expected enabled");
+            return runAsyncRpc(slot, id, [enable = bArg(p, "enabled")] { return LocalAgentControl::setCliPath(enable); });
+        }
+    }
     if (m == "app.init") {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
@@ -1741,6 +1762,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (slot->role == "editor") {
                 g_app.shuttingDown.store(true);
+                g_localAgent.stop();
                 g_ipad.stop();
                 if (g_app.ipcHwnd) { DestroyWindow(g_app.ipcHwnd); g_app.ipcHwnd = nullptr; }
                 g_app.fileWatcher.stop(); g_app.pdfWatcher.stop(); g_app.previews.cancel(true); g_app.compiler.stopCompile(); stopRemoteCompileSsh();
@@ -1767,6 +1789,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc >= 2 && (wcscmp(argv[1], L"--mcp") == 0 || wcscmp(argv[1], L"ctl") == 0)) {
+        int rc = LocalAgentControl::headless(argc, argv);
+        LocalFree(argv);
+        return rc;
+    }
     g_app.startTickMs = GetTickCount64();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     g_app.hInstance = hInstance;
@@ -1782,8 +1811,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         g_app.userDataDir = (fs::path(localAppData) / L"TeXline" / L"User Data").wstring();
     }
 
-    int argc = 0;
-    if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+    if (argv) {
         for (int i = 1; i < argc; ++i) {
             std::wstring a = argv[i];
             if (a == L"--allow-capture") g_app.allowCapture = true;
@@ -1835,6 +1863,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     struct AppTeardown {
         ~AppTeardown() {
             g_app.shuttingDown.store(true);
+            g_localAgent.stop();
             if (g_app.toolsThread.joinable()) g_app.toolsThread.join();
             {
                 std::unique_lock<std::mutex> lk(g_app.rpcDrainMu);

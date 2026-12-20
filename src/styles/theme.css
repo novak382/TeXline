@@ -1294,6 +1294,27 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 .settings-num:focus { border-color: rgba(37, 99, 235, 0.50); box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.10); }
 .settings-empty { padding: 36px 16px; text-align: center; font-size: 12.6px; color: var(--ink-muted); }
+.settings-page.is-ailink { gap: 9px; padding-bottom: 4px; }
+.settings-page.is-ailink .settings-section { gap: 5px; }
+.settings-card-row.la-row { min-height: 35px; padding: 6.5px 13px; }
+.la-client-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
+.la-row-right { display: inline-flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.la-status-text { font-size: 11.8px; color: #64748b; white-space: nowrap; }
+.la-status-text.is-mono { font-family: var(--font-mono-geist); font-size: 11.4px; font-variant-numeric: tabular-nums; }
+.la-status-text.is-ok { color: #64748b; font-variant-numeric: tabular-nums; }
+.la-status-text.is-warn { color: #b45309; }
+.la-action-btn {
+  border: none; background: transparent; padding: 3px 6px; margin-right: -6px; border-radius: 5px;
+  font-size: 12.2px; font-weight: 500; color: #262b33; cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.la-action-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink-primary); }
+.la-action-btn.is-accent { color: var(--accent-cool); }
+.la-action-btn.is-accent:hover:not(:disabled) { background: rgba(37, 99, 235, 0.08); color: var(--accent-cool); }
+.la-action-btn.is-remove:hover:not(:disabled) { color: #b91c1c; background: rgba(185, 28, 28, 0.06); }
+.la-action-btn:disabled { opacity: 0.38; cursor: default; }
+.toggle-row.is-disabled { opacity: 0.48; cursor: default; }
+.toggle-row.is-disabled input[type='checkbox'] { cursor: default; }
 .toggle-row {
   display: flex; align-items: center; justify-content: space-between; width: 100%; cursor: pointer;
   font-size: 12.6px; color: var(--ink-primary);
@@ -2684,15 +2705,15 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .sd-change-note { font-size: 11.8px; color: var(--ink-secondary); }
 .sd-diff-mini {
   font-family: var(--editor-font); font-size: 11.4px; line-height: 1.48; border-radius: 6px; overflow: hidden;
-  border: 1px solid rgba(13, 15, 18, 0.075); background: rgba(255, 255, 255, 0.72);
+  background: transparent;
 }
 .sd-diff-del {
-  background: rgba(166, 52, 46, 0.068); color: #7f2924; padding: 4px 8px 4px 9px;
-  border-left: 2px solid rgba(166, 52, 46, 0.56); word-break: break-all;
+  background: rgba(166, 52, 46, 0.068); color: #7f2924; padding: 4px 8px 4px 20px; text-indent: -11px;
+  border-left: 2px solid rgba(166, 52, 46, 0.56); overflow-wrap: break-word; word-break: normal;
 }
 .sd-diff-ins {
-  background: rgba(30, 107, 82, 0.072); color: #195541; padding: 4px 8px 4px 9px;
-  border-left: 2px solid rgba(30, 107, 82, 0.66); word-break: break-all;
+  background: rgba(30, 107, 82, 0.072); color: #195541; padding: 4px 8px 4px 20px; text-indent: -11px;
+  border-left: 2px solid rgba(30, 107, 82, 0.66); overflow-wrap: break-word; word-break: normal;
 }
 .sd-section { display: flex; flex-direction: column; gap: 8px; }
 .sd-section-title { font-size: 11.6px; font-weight: 600; color: var(--ink-secondary); letter-spacing: 0.01em; }
@@ -3374,6 +3395,21 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 :root.theme-dark .btn-subtle:hover { background: rgba(255, 255, 255, 0.12); }
 :root.theme-dark .btn-save { background: #e6ebf2; color: #0f1318; border-color: transparent; }
 :root.theme-dark .btn-save:hover { background: #ffffff; }
+:root.theme-dark .toggle-row input[type='checkbox'] {
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+:root.theme-dark .toggle-row input[type='checkbox']:checked {
+  background: var(--accent-cool);
+  box-shadow: none;
+}
+:root.theme-dark .la-status-text, :root.theme-dark .la-status-text.is-ok { color: #8c9bb0; }
+:root.theme-dark .settings-group-title { color: #94a3b8; }
+:root.theme-dark .la-status-text.is-warn { color: #fbbf24; }
+:root.theme-dark .la-action-btn { color: #dce3ee; }
+:root.theme-dark .la-action-btn.is-accent { color: #60a5fa; }
+:root.theme-dark .la-action-btn.is-accent:hover:not(:disabled) { background: rgba(96, 165, 250, 0.14); color: #93c5fd; }
+:root.theme-dark .la-action-btn.is-remove:hover:not(:disabled) { color: #f87171; background: rgba(248, 113, 113, 0.12); }
 :root.theme-dark .modal-backdrop { background: rgba(4, 6, 10, 0.45); }
 .welcome-overlay:not(.visible) { pointer-events: none; }
 :root.theme-dark .welcome-overlay {
