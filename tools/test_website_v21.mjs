@@ -185,7 +185,7 @@ test('Every /downloads/* installer URL in HTML & release.json redirects (302) to
     }
     assert.ok(name.endsWith('.html'));
   }
-  for (const key of ['windows', 'mac', 'remote']) {
+  for (const key of ['windows', 'mac', 'macIntel', 'remote']) {
     const entry = releaseJson.downloads[key];
     assert.ok(entry, `Missing release.json downloads.${key}`);
     assert.ok(entry.url.startsWith('/downloads/'), `downloads.${key}.url must start with /downloads/`);
@@ -433,6 +433,7 @@ test('Multi-device ecosystem (Windows + macOS + iPad + iPhone reader) & v2.1 hig
   // release.html keeps verified 2.0.1 checksums matching data/release.json
   assert.ok(releaseHtml.includes(releaseJson.downloads.windows.sha256), 'Windows SHA-256 mismatch in release.html');
   assert.ok(releaseHtml.includes(releaseJson.downloads.mac.sha256), 'macOS SHA-256 mismatch in release.html');
+  assert.ok(releaseHtml.includes(releaseJson.downloads.macIntel.sha256), 'Intel SHA-256 mismatch');
   assert.ok(releaseHtml.includes(releaseJson.downloads.remote.sha256), 'iOS SHA-256 mismatch in release.html');
   assert.ok(releaseHtml.includes('iOS or iPadOS 17'), 'release.html should specify iOS or iPadOS 17');
   assert.ok(releaseHtml.includes('id="v21-highlights"'), 'release.html should include v2.1 highlights section');

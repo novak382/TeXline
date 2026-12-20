@@ -1,0 +1,104 @@
+# Changelog
+
+## Apple 2.2.0 · 2026-12-20
+
+[Mac build 11](https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11) · [TeXline Remote build 10](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10)
+
+| Download | Bytes | SHA-256 |
+|---|---:|---|
+| [TeXline-2.2.0-macOS-11-arm64-Preview.dmg](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) | 3,739,179 | `5f6de836d7e627924ece858a7e8af6f971b625e2931a174ee1bfaa4ff6d022fa` |
+| [TeXline-2.2.0-macOS-11-arm64-Preview.zip](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.zip) | 4,221,966 | `1c9b8ab37cc7e521466ab3214b43a7a5b0104d057d8cc6a9b2826aad6bbf4b8f` |
+| [TeXline-2.2.0-macOS-11-x86_64-Preview.dmg](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) | 3,827,427 | `83c1776a994ccee2ce490a6e0bf2c3fb0ef6b26676b58d3b66f9afe736494fdc` |
+| [TeXline-2.2.0-macOS-11-x86_64-Preview.zip](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.zip) | 4,280,295 | `e71503c28b2d9d622ab6ef3430d93ff3e2ffbf361f8578c4c7bc1e0e50a7d09f` |
+| [TeXline-Remote-2.2.0-iOS-10-Source.zip](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) | 3,592,316 | `76999b7ccda646b21666c444a0868157e01570ac5eb650c41a7b5c36c39d10cf` |
+
+The two Mac installers replace the 104.00 MB Universal DMG. The iOS source package replaces the 33.66 MB archive. Quick Connect now runs on Swift Network.framework. Six bilingual SVG guides replace the video assets. Local Agent Control supports interactive MCP and CLI sessions in the direct build.
+
+Verified 110 desktop RPC names, 36 Mac menu commands, 7 native contract vectors, 21 reference Companion checks and 280 bundled frontend files. Tested the hidden Mac editor and PDF windows, local review suggestions, iPhone and iPad simulators, native pairing and review upload, and a fresh simulator build from the iOS ZIP.
+
+Both Mac downloads are ad hoc signed and unnotarized. Gatekeeper rejected both. Store archives are unsigned. No TestFlight upload. Intel hardware, camera pairing, Apple Pencil, physical multi-display and input method behavior remain unverified.
+
+All notable public releases and architecture milestones for TeXline are documented here in reverse chronological order.
+
+Current release artifacts and SHA-256 checksums are published on [GitHub Releases](https://github.com/novak382/TeXline/releases) and [texline.dev/release.html](https://texline.dev/release.html).
+
+---
+
+## 2.2.0 · 3.45 MB Native Slimming, Local AI MCP/CLI & Architecture Consolidation (2026-12-20)
+
+### Windows (`windows-v2.2.0-setup`)
+- **92.9% smaller installer & zero bundled Node.js**: Replaced the bundled Node.js Companion runtime with a native Win32 C++20 `Winsock2` server (and Swift `Network.framework` on macOS), rebuilt all 6 bilingual walkthroughs as crisp pure vector SVG animations (removing 24 offline MP4/WebP files), converted Geist fonts to `woff2`, pruned legacy KaTeX `.ttf`/`.woff` fonts, and enabled `-Os -s -Wl,--gc-sections` stripping while keeping full offline PDF.js `cmaps` and `standard_fonts`.
+- **Local AI Agent control plane**: Added headless `TeXline --mcp` (standard JSON-RPC 2.0 `stdio` MCP server) and `TeXline ctl` CLI backed by an opt-in `127.0.0.1` authenticated loopback channel (`get_workspace_state`, `get_structure`, `compile`, `run_preflight`, `inspect_pdf_region`, `render_pdf_page`, `propose_edit` via Track Changes, and `navigate`), plus one-click lossless setup in **Settings → AI Linkage** for Codex, Claude Code, Claude Desktop, and Cursor.
+- **Editor, SyncTeX, AI drawer & completion upgrades**: Added conflict-free `Alt+Click` and `Ctrl+Alt+J` forward SyncTeX jump with `.synctex.gz` always isolated inside `.texline-cache`; fixed Fit Content PDF centering using measured ink bounds; redesigned the AI drawer with multi-turn history, safe Markdown/KaTeX rendering, inline mini-diffs, smart language detection, and automatic project `AGENTS.md` loading (`<= 8 KB`); expanded LaTeX completion to 250+ commands with `.aux` numbers, `.bib` previews, and project file paths.
+- **Hardening & single-source architecture**: Closed 28 P0 security and reliability issues and consolidated strict 1:1 `zh-CN`/`en` i18n catalogs, single-source versioning, 62-field settings schema, unified command/shortcut/menu registry, semantic theme tokens, three-platform RPC schema, and hidden-desktop geometric invariants.
+- Installer: `TeXline-2.2.0-Setup-x64.exe` (`3.45 MB`, `3,450,142` bytes, SHA-256 `830631E18A25DA14423804BF1E76E5E823BF4DFAD33E2F4B0F1CF945D5DFE652`; installed footprint `9.30 MB`).
+
+---
+
+## 2.1.0 · Sub-Second Real-TeX Preview, Craft & Performance (2026-12-20)
+
+### Windows (`windows-v2.1.0-setup`)
+- Added **sub-second real-TeX local preview** powered by prewarmed disposable native TeX workers (`PreviewManager`) and an auto-cropped authentic PDF preview lens for equations, theorems, TikZ figures, and Beamer frames without saving your `.tex` file.
+- Upgraded the PDF viewer with cursor-anchored two-stage GPU zoom (inline dock readout feedback), off-main-thread Web Worker optical onion diff, two-phase non-flashing reload when page counts change, and smart multi-key citation merging in Point to cite.
+- Added live `.aux` ghost equation/theorem numbers (auto-hidden in Focus mode), paired `\begin`/`\end` sync rename, `$` math surround, smart `\label{}` context prefixes, single-row error quick-fix routing AI fixes strictly through inline Track Changes, arXiv/DOI BibTeX lookup, TSV/CSV/Excel table paste (`booktabs`/`siunitx`), Beamer keyboard reorder, and manuscript preflight checks.
+- Refined the top bar and concentric tab strip hierarchy, eliminated full-line warning squiggles and phantom PDF scrollbars, and optimized 15-chapter book warm cache refreshes to `6.8 ms`.
+- Installer: `TeXline-2.1.0-Setup-x64.exe` (`48.71 MB`, SHA-256 `EEF367B00A3B9479A77AB7CCA7EE69B9C9DD28772B336F12B4EA01D461B42896`).
+
+---
+
+## 2.0.1 · Multi-Platform & Quick Connect (2026-12-14 – 2026-12-15)
+
+### Windows (`windows-v2.0.1-setup`)
+- Shipped a single per-user NSIS installer (`TeXline-2.0.1-Setup-x64.exe`, `48.62 MB`, no administrator privileges required) with isolated per-user profiles under `%LOCALAPPDATA%\TeXline\User Data`.
+- Bundled the Quick Connect runtime (`Node.js 24.24.0`) and 12 offline bilingual walkthrough demos directly into the installer so desktop-to-iOS pairing works out of the box without installing Node.js separately.
+- Restored double-click on PDF text for inverse SyncTeX jump while preserving click-drag text selection and hyperlink clicks.
+
+### macOS Preview (`macos-v2.0.1-build.10`)
+- Introduced a native Swift 6 + AppKit + WKWebView dual-window Universal (`arm64` / `x86_64`) preview for macOS 14+, progressing across preview builds 3, 4, 6, 9, and 10:
+  - **Build 3–4**: Initial Universal preview, native dual windows, MacTeX / SyncTeX integration, Keychain credentials, and LAN Quick Connect.
+  - **Build 6**: Native system appearance tracking (Light / Dark / System) independent of PDF paper tint.
+  - **Build 9**: Six bilingual AppKit walkthrough recordings (`⌘K` → **Get Started**) and review persistence fixes.
+  - **Build 10 (DirectRelease DMG)**: Drag-to-Applications disk image (`104.00 MB`) bundling the universal Quick Connect runtime (`Node.js 24.24.0`) with full support for local CLI assistants, custom commands, and SSH remote compilation.
+
+### iPad & iPhone Companion (`ios-v2.0.1-build.9`)
+- Built `TeXline Remote` (SwiftUI, iPadOS / iOS 17+) across preview builds 3, 8, and 9:
+  - **iPad**: Local Wi-Fi QR pairing, source editing with a dedicated LaTeX symbol bar and remote desktop compilation (`⌘Return`), live PDF refresh, and Apple Pencil markup returned as a separate non-destructive `*-review-*.pdf` copy.
+  - **iPhone**: Dedicated offline and paired PDF reader with full-text search, text highlights, page notes, bookmarks, and annotated PDF export.
+
+### Licensing & Portal
+- Adopted the [TeXline Personal Research License v1.0](LICENSE) (free for personal, non-commercial research, study, and evaluation) and reorganized `novak382/TeXline` into the official release, documentation, and community portal.
+
+---
+
+## 2.0.1 · Post-Compile Optical Comparison, Point to Cite & Draft Recovery (2026-12-12 – 2026-12-13)
+
+- **Post-compile optical diff (`Shift+B`)**: Added 0ms Light-Table comparison between consecutive builds, supporting both tracing-paper red/blue overlay and an interactive split curtain to inspect layout and pagination shifts immediately.
+- **Point to Cite (`Ctrl+Shift-click` / `Ctrl+Alt+R`)**: Click any labeled equation or theorem in the PDF to insert `\eqref{...}` or `\ref{...}` at the editor cursor without stealing focus from the PDF window, backed by recursive `.aux` label resolution.
+- **Save & draft reliability**: Protected queued saves across IME composition, external reloads, and tab switches; added automatic local crash-draft checkpoints (**Open copies**); accelerated multi-file project rescans.
+
+---
+
+## 2.0.0 · Standalone Native Rewrite & Inline AI Diff Review (2026-12-09 – 2026-12-12)
+
+- **Architecture rewrite**: Rebuilt TeXline from its 1.x Qt/TeXworks lineage into a standalone native Win32 C++20 + WebView2 + TypeScript + CodeMirror 6 + KaTeX + PDF.js editor, reducing the native Windows core binary from ~65 MB to `5.97 MB`.
+- **Inline AI & external-edit diff review**: Added hunk-by-hunk accept/reject review directly in local `.tex` source files for AI suggestions (Codex CLI, Claude Code, Gemini CLI, Ollama, or OpenAI-compatible endpoints) and external disk edits detected via zero-polling `ReadDirectoryChangesW` with SHA-256 atomic saves.
+- **Smart compilation & cloud-folder isolation**: Automatic multi-pass compilation with BibTeX/Biber and cross-reference convergence, isolated `.texline-cache` build artifacts, 1-click PDF publish for cloud-synced folders, conflict-copy detection, and optional SSH remote compilation.
+- **Reading & layout polish**: Transparent PDF TextLayer selection, cropped hyperlink hover previews, in-editor `\eqref` KaTeX peek, 6 color palettes (with `#fcfaf6` warm paper in Focus mode), optional single-window split view alongside the dual-window default, and book-scale performance tuning (~50,000-line manuscripts and 150-page PDFs).
+- Published `v2.0.0` portable Windows packages (`7.76 MB` standard ZIP / `26.38 MB` full ZIP with 12 offline videos) and launched the redesigned bilingual `texline.dev` site.
+
+---
+
+## 1.0.0 Maintenance Update (`v1.0.0-20261028`, 2026-10-24 – 2026-10-28)
+
+- Added on-demand TikZ visual construction tools (constrained tangents, path intersections, draggable labels, and dashed-line fidelity) and multi-file switching.
+- Stabilized Beamer slide workflows: preserved fitted slide previews across recompilation, mapped cover/included/grouped frames cleanly, and kept active frame views consistent across slide reordering, cut/paste, and undo/redo.
+- Invalidated stale PDF mappings when included files changed, with safe fallback for unrecognized template structures.
+
+---
+
+## 1.0.0 · First Public Release & 1.x Iteration Series (2026-10-10 – 2026-10-24)
+
+- **First public Windows release (`v1.0.0`, published 2026-10-23)**: Free local Windows LaTeX editor for notes, papers, and Beamer talks with English, Simplified Chinese, and Traditional Chinese interfaces (`TeXline-1.0.0-Setup-x64.exe` and Portable ZIP).
+- **1.x polish series (`v1.0.1` – `v1.1.11`)**:
+  - Local LaTeX command & snippet completion (4,755 commands and 208 snippets), long-document input optimization, and 298-page PDF responsiveness.
+  - Dual-window side-by-side layout, pure-source Focus mode, Beamer slide mode with live frame previews, article structure sidebar, inline vector formula previews, LaTeX annotations, visual object editing, intent search, and guided onboarding.
