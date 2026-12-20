@@ -292,8 +292,12 @@ export class LocalAgentPanel {
               ...casGuard,
             }).catch((e: any) => ({ ok: false, error: String(e?.message || e || 'RPC error') }));
             if (wr?.ok) {
+              if (action === 'connect' && !this.localAgentStatus?.enabled) {
+                await this.change({ localAgentEnabled: true });
+              } else {
+                await this.refreshLocalAgentState();
+              }
               this.host.showToast(tr(l, action === 'connect' ? 'localAgent.connectedToast' : 'localAgent.removedToast', { name }));
-              await this.refreshLocalAgentState();
             } else {
               this.host.showToast(tr(l, 'localAgent.writeFailed', { reason: wr?.error || '' }));
               await this.refreshLocalAgentState();

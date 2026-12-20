@@ -33,7 +33,7 @@ SAMPLE_TEX = r"""% !TEX program = pdflatex
 \begin{document}
 \section*{Spectral Radius Bound and Table Geometry Check}
 Consider the non-backtracking matrix $B$ of a sparse random graph with adjacency matrix $A$ and degree matrix $D$.
-By the Ihara--Bass determinant identity,
+\par\noindent By the Ihara--Bass determinant identity,
 \begin{equation}\label{eq:ihara}
   \det(I - u B) = (1 - u^2)^{m - n} \det\!\bigl(I - u A + u^2 (D - I)\bigr), \qquad |\lambda_2(B)| \le \sqrt{\rho(B)} + O_{\mathbb{P}}(n^{-1/3}).
 \end{equation}
@@ -90,7 +90,10 @@ def main() -> int:
     shutil.copytree(src_dist, app_copy / "dist")
 
     tex_path = work_dir / "geometry_sample.tex"
-    tex_path.write_text(SAMPLE_TEX, encoding="utf-8")
+    # Keep the real SyncTeX target on line 137 without adding any ink to the PDF.
+    sample = SAMPLE_TEX.replace(r"\documentclass", "\n" * 129 + r"\documentclass", 1)
+    assert "By the Ihara--Bass" in sample.splitlines()[136]
+    tex_path.write_text(sample, encoding="utf-8")
     (out_dir / "GEOMETRY_INVARIANTS_MODE.json").write_text(json.dumps({"enabled": True}), encoding="utf-8")
 
     t0 = time.perf_counter()

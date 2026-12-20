@@ -228,6 +228,7 @@ export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: 
 
 export interface PdfViewerCallbacks {
   onInverseSync: (page: number, xPt: number, yPt: number) => void;
+  onSyncCancel?: () => void;
   onPointToCite?: (req: CiteClickRequest) => void;
   onOpticalDeltaChange?: (delta: OpticalBuildDelta, hasReflow: boolean) => void;
   onStatusChange: (currentPage: number, numPages: number, zoomPercent: number) => void;
@@ -1625,41 +1626,52 @@ export class PdfViewerController {
   private syncTimer = 0;
   private syncJump = 0;
 
-  private clearSyncBox(): void {
+  clearSyncBox(): void {
     ++this.syncJump;
     if (this.syncTimer) window.clearTimeout(this.syncTimer);
     this.syncTimer = 0;
-    this.syncBox?.remove();
-    this.syncBox = undefined;
+    if (this.syncBox) {
+      this.syncBox.remove();
+      this.syncBox = undefined;
+      this.callbacks.onSyncCancel?.();
+    }
   }
 
-  highlightSyncBox(pageNum: number, xPt: number, yPt: number, wPt: number, hPt: number, scroll = true): void {
+  beginInverseSync(): () => boolean {
+    this.clearSyncBox();
+    const jump = this.syncJump;
+    return () => jump === this.syncJump && !this.destroyed;
+  }
+
+  async highlightSyncBox(pageNum: number, xPt: number, yPt: number, _wPt: number, hPt: number,
+    scroll = true, dir: 'forward' | 'inverse' = 'forward'): Promise<boolean> {
     this.clearSyncBox();
     const jump = this.syncJump;
     const doc = this.doc;
     const meta = this.pages.find((p) => p.pageNum === pageNum);
-    if (!doc || !meta) return;
+    if (!doc || !meta || !Number.isFinite(xPt) || !Number.isFinite(yPt)) return false;
     this.cancelPendingZoomGesture(true, true);
     const token = this.renderToken;
-    if (scroll) this.pushHistory();
-    void (async () => {
-      if (!meta.geometryVerified) await this.ensurePageGeometry(doc, meta, token);
-      const stale = () => jump !== this.syncJump || token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected;
-      if (stale()) return;
-      if (scroll) {
-        const top = (yPt - hPt) * meta.scale;
-        this.scrollEl.scrollTo({ top: Math.max(0, this.getPageOffsetTop(meta.wrap) + top - this.scrollEl.clientHeight * 0.35), behavior: this.scrollBehavior() });
-      }
-      if (!meta.hydrated || meta.stale) await this.hydratePage(doc, meta, token);
-      if (stale()) return;
-      const s = meta.scale, left = Math.max(4, Math.round(xPt * s) - 8);
-      const box = this.syncBox = document.createElement('div');
-      box.className = 'pdf-synctex-highlight';
-      Object.assign(box.style, { left: `${left}px`, top: `${Math.max(0, (yPt - hPt) * s)}px`, height: `${Math.max(8, hPt * s)}px` });
-      box.style.setProperty('--sync-width', `${Math.max(0, Math.min(meta.wrap.clientWidth - left, wPt * s + 6))}px`);
-      meta.wrap.appendChild(box);
-      this.syncTimer = window.setTimeout(() => this.clearSyncBox(), 1500);
-    })();
+    const stale = () => jump !== this.syncJump || token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected;
+    if (!meta.geometryVerified) await this.ensurePageGeometry(doc, meta, token);
+    if (stale() || !meta.geometryVerified) return false;
+    if (scroll) {
+      this.pushHistory();
+      const top = (yPt - hPt) * meta.scale;
+      this.scrollEl.scrollTo({ top: Math.max(0, this.getPageOffsetTop(meta.wrap) + top - this.scrollEl.clientHeight * 0.35), behavior: this.scrollBehavior() });
+    }
+    if (!meta.hydrated || meta.stale) await this.hydratePage(doc, meta, token);
+    if (stale()) return false;
+    // Win32 supplies SyncTeX v (box bottom, falling back to y). Only scrolling subtracts hPt.
+    const s = meta.scale, right = Math.max(16, Math.round(xPt * s) - 6);
+    const box = this.syncBox = document.createElement('div');
+    box.className = 'pdf-synctex-highlight';
+    box.dataset.syncDir = dir;
+    box.style.right = `calc(100% - ${right}px)`;
+    box.style.top = `${Math.max(0, Math.round(yPt * s) - 2)}px`;
+    meta.wrap.appendChild(box);
+    this.syncTimer = window.setTimeout(() => this.clearSyncBox(), dir === 'forward' ? 1200 : 580);
+    return true;
   }
 
   private reportCurrentPage(): void {

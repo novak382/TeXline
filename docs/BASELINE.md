@@ -1,24 +1,30 @@
 # 最近版本与验证基线
 
-## Windows 2.2.0 · 2026-12-20 纯减法极简交互版（待安装，分支 `v2.3-ux-craft`）
+## Windows 2.2.0 · 2026-12-20 纯减法极简与 `137_` 守恒蓝线版（已安装，分支 `v2.3-ux-craft`）
 
-基于下方界面动效版与内存优先版，在不新增后台轮询、不改动原生 TeX 字体保真与双窗独立架构的前提下，完成面向科研高频写作与 AI 联动的纯减法前端交互重构：
+基于下方界面动效版与内存优先版，在不新增后台轮询、不改动原生 TeX 字体保真与双窗独立架构的前提下，完成面向科研高频写作与 AI 联动的纯减法前端重构，并确立「活徽标 `137_` + 16 px 守恒 SyncTeX 蓝线」品牌视觉签名：
 
-- **标志性双窗 2px 同步蓝线与编译流光（[latexEditor.ts](../src/editor/latexEditor.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[theme.css](../src/styles/theme.css)）：**
-  - 仅在显式 SyncTeX 正/反向跳转时，在源码目标行与 PDF 对应位置左侧各呈现一条 2px 钴蓝细线及微弱渐隐光晕（PDF 端向左留出 6px 印刷呼吸距，不写入 PDF、不改变字体），1.5 s 后自然淡出；普通写作、大纲跳转与输入保持零装饰；
-  - 顶栏编译细线增加 180 ms 延迟避免短编译闪烁，并补齐存在警告时的短暂琥珀态。
-- **单层顶栏、顶栏 AI 入口与共用 AI 连接面板（[main.ts](../src/main.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[localAgentPanel.ts](../src/features/agent/localAgentPanel.ts)）：**
+- **活徽标 `137_` 与 16 px 守恒 SyncTeX 蓝线（[latexEditor.ts](../src/editor/latexEditor.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[theme.css](../src/styles/theme.css)）：**
+  - 移除传统 `2×8 px` 竖向当前行刻度与整行灰底高亮，改为紧贴当前行号基线右侧的 `16×2 px` 直角钴蓝短横线（`1 px` 贴号 + `16 px` 蓝线 + `6 px` 正文留白，总宽严格等于原 23 px 槽宽、代码区零位移）；鼠标移入折叠槽时自动退让为折叠箭头，专注模式、关闭当前行高亮或关闭行号时自动隐去；
+  - 显式 SyncTeX 正向跳转时，源码 `137_` 在 `160 ms` 内收短为 `4 px`，PDF 目标行基线左侧（保留 6 px 印刷呼吸距、右锚向左生长、无渐变背景块）同步长出 `12 px`（始终守恒 `4 + 12 = 16 px`），停留 `880 ms` 后回到 `16 px / 0 px`（总计 `1200 ms`）；反向 SyncTeX 呈逆向收放（`580 ms`）；减少动态效果下直接切换不播放过渡动画；
+  - 收敛常规界面中的钴蓝干扰：激活标签页底线与大纲选中标线改为沉稳主墨色，让 `137_` 独占写作视图中的唯一钴蓝视觉焦点；顶栏编译细线增加 `180 ms` 延迟并补齐存在警告时的短暂琥珀态。
+- **单层顶栏、顶栏 AI 入口与真一键 MCP 连接（[main.ts](../src/main.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[localAgentPanel.ts](../src/features/agent/localAgentPanel.ts)）：**
   - 多文件标签栏并入单层顶栏（单文件隐藏、多文件内联平铺并保留拖拽区），彻底移除第二层标签横栏；
-  - 将纯单色 AI 入口图标提至顶栏右侧（与其余 5 枚按钮 28×28 px 像素级齐平、0 px 垂直偏差），左键切对话抽屉、右键直达「连接」页；抽屉与设置共用 `LocalAgentPanel`，首屏直出「本地 AI 连接」与 `Codex / Claude Code / Claude Desktop / Cursor` 一键状态，端口自检、自动写盘（保留开启与撤销恢复的显式二次确认）、通用 JSON 配置与 CLI PATH 收进「高级选项」。
+  - 纯单色 AI 入口图标提至顶栏右侧（与其余 5 枚按钮 `28×28 px` 齐平、`0 px` 偏差），左键切对话抽屉、右键直达「连接」页；抽屉与设置共用 `LocalAgentPanel`，首屏直出「本地 AI 连接」与 `Codex / Claude Code / Claude Desktop / Cursor` 状态；点击任一客户端「连接」在无损写入配置成功后自动开启本地 MCP 服务总开关（绝不自动开启「允许自动写入」，该项仍保留显式二次确认），端口自检、通用 JSON 配置与 CLI PATH 收进「高级选项」。
 - **论文结构地图、纸面轻底栏与即时偏好设置（[articleManager.ts](../src/features/article/articleManager.ts)、[settingsModal.ts](../src/ui/settingsModal.ts)、[settingsSchema.ts](../src/core/settingsSchema.ts)）：**
-  - 侧栏四标签收束为单一 `大纲 ▾` 下拉切换；默认大纲升级为论文结构地图，章节下分层嵌套定理/引理，支持按需展开关联「证明」与 `\ref` / `\eqref` / `\cref` 引用点（单文件缓存隔离、每标签上限 24 条）；优化虚拟滚动容器复用后，5 万行（2000 项）大书稿热扫描中位数 3.17 ms、侧栏重绘中位数 **1.5 ms**；
-  - 底部状态栏融于画布底色并去掉常驻「就绪」与冗余底栏 AI 按钮，新增可选「自动隐藏状态栏」设置（`autoHideStatusBar`）；设置中心改为即时生效（数值 120 ms 防抖）+ 一键「撤销本次更改」+ 当前论文正文实时抽样预览。
+  - 侧栏四标签收束为单一 `大纲 ▾` 下拉切换；默认大纲升级为论文结构地图，章节下分层嵌套定理/引理，按需展开关联「证明」与 `\ref` / `\eqref` / `\cref` 引用点（单文件缓存隔离、每标签上限 24 条）；5 万行大书稿热扫描中位数 `2.45 ms`，虚拟滚动容器复用后 2000 项重绘中位数约 `1.5 ms`；
+  - 底部状态栏融于画布底色并去掉常驻「就绪」与冗余底栏 AI 按钮，新增可选「自动隐藏状态栏」设置（`autoHideStatusBar`）；设置中心改为即时生效（数值 `120 ms` 防抖）+ 一键「撤销本次更改」+ 当前论文正文实时抽样预览。
 - **继续写作欢迎页、压薄预览窗、一行审阅微栏与就地错误轻修（[welcomeView.ts](../src/ui/welcomeView.ts)、[workspaceMemory.ts](../src/features/collaboration/workspaceMemory.ts)、[pdfPreviewLens.ts](../src/pdf/pdfPreviewLens.ts)、[reviewMicroBar.ts](../src/editor/reviewMicroBar.ts)、[diagQuickFix.ts](../src/ui/diagQuickFix.ts)）：**
-  - 欢迎页持久化最近章节与行数并呈现「继续写作」主卡、最近打开列表与底部轻文字入口；局部预览压薄阴影与冗余装饰；行内修订点击浮现 30 px 单行审阅微栏（严格校验文本与范围防漂移，一步撤销）；明确的环境不匹配报错支持一键就地改为对应 `\end{...}`。
-- **门禁、隐藏桌面实拍与交付：**
-  - `tools/sync_themes.py --check`（同时清理旧版 10 处裸 `#hex`，全仓 0 裸色值）、`tools/check_rpc_schema.py --check`（113 RPC / 39 事件）、`npm run build`、`python build_native.py`、`lint_redlines_v21`（20/20，0 警告，1776 键双语 1:1 零中文句号）、`test_arch_consolidation`（8/8）、`test_aesthetics_v21`（16/16）、`test_v22_preview`（含真实 pdfLaTeX/Beamer/LuaLaTeX/XeLaTeX）、`test_p0_regressions_v23`（10/10）、`test_local_agent_v23`（6/6）与新增 `test_v23_ux_craft`（8/8）全部通过；
-  - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（顶栏均一性 0 px 偏差、PDF 适合内容零裁切、中英 12 组引导页 0 溢出 0 重叠、`uxCraft` 全项通过且 2000 项结构图重绘中位数 `1.5 ms`），并逐帧目检浅/暗/暖纸、双端 2px 蓝线、结构图展开、AI 连接抽屉、即时设置、快捷键底栏与继续写作欢迎页全部实拍截图。未替代物理键鼠手感、真实中文输入法候选窗、前台 DWM 合成与双屏体验；
-  - 因 `D:\TeXworks-Research\TeXline.exe` 运行中未覆盖，已将成品暂存至 `D:\TeXworks-Research\validation\v230-ux-minimal-20261220\`（`ready\TeXline.exe` 2,363,392 字节，SHA-256 `50843828780AA3DCBFA0F4248B24416CC9972D3F76EA7C6FD28A5FFD63278797`；`ready\dist` 282 项，清单 SHA-256 `BE4B72DE1C3C6A9C0F17E0D61C43772175FAC66B389DE77D9CF2EE19E2E3F0CA`；`update.ps1 -Check` 已校验通过；工作树体积 0.102 GB、主项目目录 1.763 GB，均远低于 5 GB 上限）。退出 TeXline 与 Codex 后运行该目录 `Install-TeXline.cmd` 即可保留回退并原子替换。
+  - 欢迎页持久化最近章节与行数并呈现「继续写作」主卡、最近打开列表与底部轻文字入口；局部预览压薄阴影与冗余装饰；行内修订点击浮现 `30 px` 单行审阅微栏（严格校验文本与范围防漂移，一步撤销）；明确的环境不匹配报错支持一键就地改为对应 `\end{...}`。
+- **门禁、隐藏桌面实拍与原子安装：**
+  - `tools/sync_themes.py --check`（清理旧版 10 处裸 `#hex`，全仓 0 裸色值）、`tools/check_rpc_schema.py --check`（113 RPC / 39 事件）、`npm run build`、`python build_native.py`、`lint_redlines_v21`（20/20，0 警告，1776 键双语 1:1 零中文句号）、`test_arch_consolidation`（8/8）、`test_aesthetics_v21`（16/16）、`test_p0_regressions_v23`（10/10）、`test_local_agent_v23`（6/6）与 `test_v23_ux_craft`（11/11，覆盖 `137_` 几何/折叠让位/正反向 16 px 守恒与 4 客户端一键 MCP 自动启总开关）全部通过；
+  - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（`24.1 s`；顶栏均一性 `0 px` 偏差、PDF 适合内容零裁切、中英 12 组引导页 0 溢出 0 重叠、`uxCraft` 全项通过），并逐张目检冷白 / 暗墨 / 手稿纸静止态 `137_`、SyncTeX 守恒 `4 px / 12 px` 瞬态、结构图展开、AI 连接页、即时设置与欢迎页实拍截图。未替代物理鼠标与触控板手感、真实中文输入法候选窗、前台 DWM 合成与双屏体验；
+  - 经用户授权结束 3 个后台 `--mcp` 助手进程后，已原子安装至 `D:\TeXworks-Research\`（未新增快捷方式，未动 `.webview2-data` 与个人设置，并清理早先暂存目录 `validation\v230-ux-minimal-20261220`）：
+    - `D:\TeXworks-Research\TeXline.exe`：`2,363,392` 字节，SHA-256 `57361C0CDE77C8D7D5DF4992475F88612FDD91AECF276CA2F9BB4CB8A0FB2B0A`；
+    - `D:\TeXworks-Research\WebView2Loader.dll`：`195,424` 字节，SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`；
+    - `D:\TeXworks-Research\dist\`：`282` 个文件，清单 SHA-256 `60F385F806FF96E38EE69FAD5C06392F830B3F57ADEECEEF46214B6A5B9E0A66`；
+    - 回退快照：`D:\TeXworks-Research\validation\latest-rollback\`（原 `TeXline.exe` SHA-256 `24B22CF5B5E764C6936B648479BC3FA265F8991062101BD009FBA0390489B43A` + `WebView2Loader.dll` + `dist/`）；
+    - 目录体积实测：主项目 `2.021 GB` + 工作树 `0.102 GB` = `2.123 GB`（远低于 `5 GB` 上限）。
 
 ## Windows 2.2.0 · 2026-12-20 界面动效版（待安装）
 

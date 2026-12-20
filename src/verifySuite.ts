@@ -3923,6 +3923,8 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     };
 
     // Capture Light Classic + Dark Obsidian + Paper Sepia for blind visual review
+    const syncLine = 137; // tools/verify_geometry_invariants.py
+    app.editor.jumpToLine(syncLine);
     await capture('geo_light_classic.png', 220);
 
     const prevThemeState = {
@@ -3952,12 +3954,58 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     const tabs = document.getElementById('buffer-tabs')!;
     ux.tabs = tabs.parentElement?.id === 'chrome-top' && getComputedStyle(tabs).display === 'none';
     ux.footer = document.querySelector('.statusbar')!.getBoundingClientRect().height === 24 && !document.getElementById('status-agent-btn');
-    const didSync = await app.triggerForwardSync({ line: 8, col: 1 });
-    await sleep(280);
-    const line = document.querySelector('.cm-synctex-pulse');
-    const mark = document.querySelector('.pdf-synctex-highlight');
-    ux.sync = didSync && !!line && !!mark && getComputedStyle(line, '::before').width === '2px' && getComputedStyle(mark).width === '2px';
+    const shell = document.getElementById('shell')!;
+    const active = () => document.querySelector<HTMLElement>('#editor-host .cm-lineNumbers .cm-activeLineGutter')!;
+    const pulse = () => document.querySelector<HTMLElement>('#editor-host .cm-lineNumbers .cm-synctex-pulse');
+    const overlay = () => document.querySelector<HTMLElement>('#emb-pdf-scroll .pdf-synctex-highlight');
+    const square = (s: CSSStyleDeclaration, width: number) =>
+      s.width === width + 'px' && s.height === '2px' && s.borderRadius === '0px' && s.pointerEvents === 'none'
+      && s.backgroundImage === 'none' && s.display !== 'none' && s.opacity === '1';
+    const registered = (dir: string) => {
+      const line = pulse(), box = overlay();
+      if (!line || !box || !line.classList.contains('cm-synctex-' + dir) || box.dataset.syncDir !== dir) return false;
+      const src = getComputedStyle(line, '::before'), pdf = getComputedStyle(box);
+      return square(src, 4) && square(pdf, 12) && src.backgroundColor === pdf.backgroundColor
+        && getComputedStyle(line, '::after').content === 'none' && getComputedStyle(box, '::after').content === 'none';
+    };
+    const numeral = active(), rule = getComputedStyle(numeral, '::before');
+    const row = document.querySelector<HTMLElement>('#editor-host .cm-activeLine')!;
+    const textStart = row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft);
+    const ruleStart = numeral.getBoundingClientRect().left + parseFloat(rule.left);
+    ux.underscore = square(rule, 16) && rule.animationName === 'none' && getComputedStyle(numeral).fontWeight === '600'
+      && numeral.textContent === String(syncLine) && Math.abs(textStart - ruleStart - 22) < 0.1
+      && Math.abs(parseFloat(rule.top) - parseFloat(getComputedStyle(numeral).lineHeight) / 2 - 4) < 0.1
+      && getComputedStyle(row).backgroundColor === 'rgba(0, 0, 0, 0)';
+    shell.classList.add('no-hl-line');
+    ux.highlightOff = getComputedStyle(numeral, '::before').display === 'none';
+    shell.classList.remove('no-hl-line');
+    app.editor.setLineNumbersVisible(false);
+    ux.numbersOff = !active();
+    app.editor.setLineNumbersVisible(true);
+    await sleep(80);
+    const didSync = await app.triggerForwardSync({ line: syncLine, col: 1 });
+    await sleep(320);
+    ux.sync = didSync && registered('forward') && pulse()?.textContent === String(syncLine);
     await capture('geo_sync.png', 0);
+    const mark = overlay();
+    if (mark) {
+      const page = Number(mark.parentElement!.dataset.page);
+      const scale = pdfViewer.getPageMeta(page).scale;
+      const rect = mark.getBoundingClientRect(), paper = mark.parentElement!.getBoundingClientRect();
+      const x = (rect.right - paper.left + 6) / scale, y = (rect.bottom - paper.top) / scale;
+      shell.classList.add('focus-mode');
+      ux.focus = !!pulse() && getComputedStyle(pulse()!, '::before').display === 'none' && getComputedStyle(mark).display === 'none';
+      shell.classList.remove('focus-mode');
+      shell.classList.add('reduce-motion');
+      ux.reduced = registered('forward') && getComputedStyle(pulse()!, '::before').animationName === 'none'
+        && getComputedStyle(mark).animationName === 'none';
+      shell.classList.toggle('reduce-motion', app.settings.reduceMotion);
+      await (embPane as any).handleInverseSync(page, x, y);
+      await sleep(100);
+      ux.inverse = !mark.isConnected && registered('inverse');
+      await sleep(540);
+      ux.cleanup = !pulse() && !overlay() && square(getComputedStyle(active(), '::before'), 16);
+    } else ux.inverse = false;
     const oldSize = app.settings.editorFontSize;
     await app.openSettings('writing');
     const input = document.querySelector<HTMLInputElement>('#settings-page input[type=number]')!;

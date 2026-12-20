@@ -1,8 +1,8 @@
 import {
-  EditorSelection, EditorState, Compartment, StateEffect, StateField, RangeSetBuilder, Text, Transaction,
+  EditorSelection, EditorState, Compartment, StateEffect, StateField, RangeSet, RangeSetBuilder, Text, Transaction,
 } from '@codemirror/state';
 import {
-  EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
+  EditorView, keymap, lineNumbers, lineNumberMarkers, GutterMarker, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, dropCursor, Decoration, DecorationSet, ViewPlugin, ViewUpdate,
 } from '@codemirror/view';
 import {
@@ -85,7 +85,8 @@ const HEADING_BOUNDARY_RE = /^\s*\\(?:part|chapter|section|subsection|subsubsect
 const DOC_BOUNDARY_RE = /^\s*\\(?:begin|end)\{document\}/;
 const SPOTLIGHT_SCAN_WINDOW = 160;
 const MAX_COHESIVE_STRUCT_LINES = 60;
-const setPulseLineEffect = StateEffect.define<number | null>();
+type SyncDirection = 'forward' | 'inverse';
+const setPulseLineEffect = StateEffect.define<{ line: number; dir: SyncDirection } | null>();
 const setCiteFlashEffect = StateEffect.define<{ from: number; to: number } | null>();
 const setScopeRangeEffect = StateEffect.define<{ fromLine: number; toLine: number } | null>();
 
@@ -96,20 +97,29 @@ function selectedLineSpan(state: EditorState) {
   return { sel, startLine, endLine: state.doc.lineAt(Math.max(sel.from, endPos)) };
 }
 
-const pulseLineField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(decos, tr) {
-    let next = tr.docChanged ? Decoration.none : decos;
+// A class-only marker keeps CodeMirror's own numeral and fold hit target intact.
+class SyncLineMarker extends GutterMarker {
+  readonly elementClass: string;
+  constructor(dir: SyncDirection) {
+    super();
+    this.elementClass = 'cm-synctex-pulse cm-synctex-' + dir;
+  }
+}
+
+const pulseLineField = StateField.define<RangeSet<GutterMarker>>({
+  create: () => RangeSet.empty,
+  update(markers, tr) {
+    if (tr.docChanged) return RangeSet.empty;
     for (const e of tr.effects) {
       if (e.is(setPulseLineEffect)) {
-        next = e.value == null || e.value < 1 || e.value > tr.state.doc.lines
-          ? Decoration.none
-          : Decoration.set([Decoration.line({ class: 'cm-synctex-pulse' }).range(tr.state.doc.line(e.value).from)]);
+        if (!e.value) return RangeSet.empty;
+        const { line, dir } = e.value;
+        return RangeSet.of(new SyncLineMarker(dir).range(tr.newDoc.line(line).from));
       }
     }
-    return next;
+    return markers;
   },
-  provide: (f) => EditorView.decorations.from(f),
+  provide: (f) => lineNumberMarkers.from(f),
 });
 
 const citeFlashField = StateField.define<DecorationSet>({
@@ -721,6 +731,7 @@ export class LatexEditorController {
 
     const updateListener = EditorView.updateListener.of((u) => {
       if (u.docChanged) {
+        this.clearPulseTimer();
         this.currentVersion++;
         let from = u.state.doc.length, to = 0;
         u.changes.iterChangedRanges((_a, _b, start, end) => { from = Math.min(from, start); to = Math.max(to, end); });
@@ -864,7 +875,7 @@ export class LatexEditorController {
   }
 
   captureBufferState(): EditorBufferSnapshot {
-    if (this.pulseTimer) this.highlightSyncLine(null);
+    if (this.pulseTimer !== null) this.highlightSyncLine(null);
     return {
       state: this.view.state, currentVersion: this.currentVersion, savedDoc: this.savedDoc,
       scrollTop: this.view.scrollDOM.scrollTop, scopeRange: this.currentScopeRange ? { ...this.currentScopeRange } : null,
@@ -872,6 +883,7 @@ export class LatexEditorController {
   }
 
   restoreBufferState(snap: EditorBufferSnapshot): void {
+    this.clearPulseTimer();
     this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
@@ -885,6 +897,7 @@ export class LatexEditorController {
   }
 
   resetDocument(text: string, foldPreamble = false, recovered = false): void {
+    this.clearPulseTimer();
     this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
     if (this.outlineTimer) { window.clearTimeout(this.outlineTimer); this.outlineTimer = null; }
@@ -1063,13 +1076,19 @@ export class LatexEditorController {
     this.view.focus();
   }
 
-  highlightSyncLine(line: number | null): void {
-    if (this.pulseTimer) {
-      window.clearTimeout(this.pulseTimer);
-      if (line !== null) this.view.dispatch({ effects: setPulseLineEffect.of(null) });
+  private clearPulseTimer(): void {
+    if (this.pulseTimer !== null) window.clearTimeout(this.pulseTimer);
+    this.pulseTimer = null;
+  }
+
+  highlightSyncLine(line: number | null, dir: SyncDirection = 'forward'): void {
+    this.clearPulseTimer();
+    if (this.view.state.field(pulseLineField).size) {
+      this.view.dispatch({ effects: setPulseLineEffect.of(null) });
     }
-    this.view.dispatch({ effects: setPulseLineEffect.of(line) });
-    this.pulseTimer = line === null ? null : window.setTimeout(() => this.highlightSyncLine(null), 1500);
+    if (line === null || !Number.isInteger(line) || line < 1 || line > this.getLineCount()) return;
+    this.view.dispatch({ effects: setPulseLineEffect.of({ line, dir }) });
+    this.pulseTimer = window.setTimeout(() => this.highlightSyncLine(null), dir === 'forward' ? 1200 : 580);
   }
 
   openFind(): void { this.callbacks.onOpenFind(); }

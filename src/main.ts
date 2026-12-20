@@ -378,6 +378,7 @@ class TeXEditorApp {
         this.stageDraft(dirty);
       },
       onDocChange: (dirty, edit) => {
+        this.cancelSync();
         this.reviewBar?.hide();
         if (edit) this.scheduleLivePreview(edit);
         this.stageDraft(dirty);
@@ -466,6 +467,24 @@ class TeXEditorApp {
       if (id) void this.inspectReviewTarget(id);
     });
     this.editor = new LatexEditorController(document.getElementById('editor-host')!, preloaded?.content ?? '', editorCallbacks);
+    // The two local WebViews share only visual lifecycle events. All navigation uses the native bridge.
+    if (bridge.transport === 'webview2' && typeof BroadcastChannel !== 'undefined') {
+      this.syncVisuals = new BroadcastChannel('texline.sync-visuals');
+      this.syncVisuals.onmessage = ({ data }) => {
+        if (data === 'ready') {
+          this.syncVisuals?.postMessage(this.focusMode ? 'hide' : 'show');
+        } else if (data === 'registered') {
+          if (!this.remoteSyncActive) this.syncVisuals?.postMessage('cancel');
+          else if (!this.focusMode && this.pendingForwardLine !== null) this.editor.highlightSyncLine(this.pendingForwardLine, 'forward');
+          this.pendingForwardLine = null;
+        } else if (data === 'inverse' || (data === 'cleared' && this.pendingForwardLine === null)) {
+          if (data === 'inverse') ++this.forwardJump;
+          this.pendingForwardLine = null;
+          this.editor.highlightSyncLine(null);
+          this.remoteSyncActive = data === 'inverse';
+        }
+      };
+    }
 
     this.editor.view.contentDOM.addEventListener('keydown', e => {
       if (e.altKey && e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
@@ -1543,7 +1562,8 @@ class TeXEditorApp {
 
   public setFocusMode(enable: boolean): void {
     this.focusMode = enable; this.closePopovers();
-    if (enable) { this.reviewBar?.hide(); if (this.findBar?.isOpen()) this.findBar.close(); this.editor.highlightSyncLine(null); }
+    if (enable) { this.reviewBar?.hide(); if (this.findBar?.isOpen()) this.findBar.close(); this.cancelSync(); }
+    this.syncVisuals?.postMessage(enable ? 'hide' : 'show');
     if (enable) this.dismissPreview(true);
     else this.scheduleLivePreview();
     if (enable) { this.collabDrawer?.close(); this.agentDrawer?.close(); }
@@ -1947,6 +1967,7 @@ class TeXEditorApp {
   }
 
   private async activateBufferWithoutStash(target: OpenBuffer): Promise<void> {
+    this.cancelSync();
     this.closePopovers();
     this.reviewBar?.hide();
     this.diagQuickFix?.hide();
@@ -3108,6 +3129,10 @@ class TeXEditorApp {
             }
             this.saveSettings(patch);
           },
+          onSyncCancel: () => {
+            ++this.forwardJump;
+            this.editor.highlightSyncLine(null);
+          },
           onInverseSync: async (file: string, line: number) => {
             if (this.padReading()) await this.setPadMode('source');
             if (file && file.toLowerCase() !== this.currentFilePath.toLowerCase()) {
@@ -4086,17 +4111,32 @@ class TeXEditorApp {
   }
 
   private inverseJump(line: number): void {
+    ++this.forwardJump;
     this.editor.jumpToLine(line);
-    if (!this.focusMode) this.editor.highlightSyncLine(line);
+    if (!this.focusMode) this.editor.highlightSyncLine(line, 'inverse');
   }
 
   private forwardJump = 0;
+  private syncVisuals?: BroadcastChannel;
+  private pendingForwardLine: number | null = null;
+  private remoteSyncActive = false;
+
+  private cancelSync(): void {
+    ++this.forwardJump;
+    this.editor.highlightSyncLine(null);
+    this.embeddedPdf?.clearSyncBox();
+    this.pendingForwardLine = null;
+    if (this.remoteSyncActive) this.syncVisuals?.postMessage('cancel');
+    this.remoteSyncActive = false;
+  }
+
   async triggerForwardSync(opts?: { line?: number; col?: number; silent?: boolean }): Promise<boolean> {
+    this.cancelSync();
     if (!bridge.isNative || !this.currentFilePath || !this.currentPdfPath) {
       if (!opts?.silent) this.showToast(tr(this.lang, 'toastCompileFirst'));
       return false;
     }
-    const jump = ++this.forwardJump, snapGen = this.docGeneration, snapFile = this.currentFilePath, snapPdf = this.currentPdfPath;
+    const jump = this.forwardJump, snapGen = this.docGeneration, snapFile = this.currentFilePath, snapPdf = this.currentPdfPath;
     const cur = this.editor.getCurrentLineCol();
     const line = opts?.line ?? cur.line, col = opts?.col ?? cur.col;
     const viewingSync = Boolean(this.syncedPdfPath && snapPdf.toLowerCase() === this.syncedPdfPath.toLowerCase());
@@ -4108,26 +4148,32 @@ class TeXEditorApp {
       res = await bridge.invoke<{ ok: boolean; page?: number; x?: number; y?: number; w?: number; h?: number }>('synctex.forward', { texPath: snapFile, pdfPath: fallback, line, col });
       if (jump !== this.forwardJump || snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
     }
-    if (res.ok && res.page) {
+    if (res.ok && res.page && res.page > 0 && Number.isFinite(res.x) && Number.isFinite(res.y)) {
+      const fx = res.x!, fy = res.y!, fw = res.w ?? 180, fh = res.h ?? 14;
       if (IS_IPADOS && this.padChoice === 'source') {
         const reply = await bridge.invoke<{delivered:number}>('display.forward', {path:snapPdf, page:res.page,
-          x:res.x ?? 72, y:res.y ?? 72, w:res.w ?? 180, h:res.h ?? 14}).catch(() => null);
-        if (reply?.delivered) return true;
+          x:fx, y:fy, w:fw, h:fh}).catch(() => null);
+        if (reply?.delivered) {
+          if (!this.focusMode && jump === this.forwardJump) this.editor.highlightSyncLine(line, 'forward');
+          return true;
+        }
         if (!opts?.silent) this.showToast(tr(this.lang, 'app.openPdfScreenOn'));
         return false;
       }
       await this.openSeparatePdfWindow(true);
       if (jump !== this.forwardJump || snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
-      const fx = res.x ?? 72, fy = res.y ?? 72, fw = res.w ?? 180, fh = res.h ?? 14;
       if (this.settings.windowLayoutMode === 'single') {
         if (!this.isSingleWindowSplitVisible()) return false;
         const emb = await this.ensureEmbeddedPdfPane();
         if (jump !== this.forwardJump || snapGen !== this.docGeneration || !this.isSingleWindowSplitVisible()) return false;
-        emb.highlightSyncBox(res.page, fx, fy, fw, fh);
+        if (!await emb.highlightSyncBox(res.page, fx, fy, fw, fh)) return false;
       } else {
+        this.remoteSyncActive = true;
+        if (this.syncVisuals) this.pendingForwardLine = line;
         await bridge.invoke('window.pdfForwardSync', { page: res.page, x: fx, y: fy, w: fw, h: fh });
+        if (this.syncVisuals) return jump === this.forwardJump;
       }
-      if (!this.focusMode && jump === this.forwardJump && snapGen === this.docGeneration) this.editor.highlightSyncLine(line);
+      if (!this.focusMode && jump === this.forwardJump && snapGen === this.docGeneration) this.editor.highlightSyncLine(line, 'forward');
       return true;
     }
     if (!opts?.silent) this.showToast(tr(this.lang, 'toastNoSyncPage'));
@@ -4549,7 +4595,8 @@ class TeXEditorApp {
       if (!bridge.isNative || IS_IPADOS || window.__TEXLINE_STORE__) return null;
       try {
         const status = await bridge.invoke<LocalAgentStatusPayload>('localAgent.setEnabled', {
-          enabled: options.localAgentEnabled, allowAutoWrite: options.localAgentAllowAutoWrite,
+          enabled: options.localAgentEnabled,
+          ...(options.localAgentAllowAutoWrite === undefined ? {} : { allowAutoWrite: options.localAgentAllowAutoWrite }),
         });
         if (!status || typeof status.enabled !== 'boolean') return null;
         this.connectionHost.onStatus(status);

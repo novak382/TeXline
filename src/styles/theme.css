@@ -690,7 +690,7 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
 .buffer-tab:hover { background: rgba(15, 23, 42, 0.04); color: var(--ink-primary); }
 .buffer-tab.active {
   color: var(--ink-primary); font-weight: 550;
-  box-shadow: inset 0 -2px var(--accent-cool);
+  box-shadow: inset 0 -2px color-mix(in srgb, var(--ink-primary) 78%, transparent);
 }
 .buffer-tab-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .buffer-tab-dir { color: var(--ink-muted); font-weight: 400; margin-right: 1px; }
@@ -944,7 +944,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .sidebar-item.ol-sec.ol-preamble { font-style: italic; font-weight: 400; color: var(--ink-muted); }
 .sidebar-item.ol-sec.active::before {
   content: ''; position: absolute; left: 4px; top: 50%; width: 2px; height: 13px; transform: translateY(-50%);
-  border-radius: 2px; background: var(--accent-cool);
+  border-radius: 2px; background: var(--ink-primary); opacity: 0.78;
 }
 .ol-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ol-folio {
@@ -993,6 +993,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   background: transparent !important; border-right: none !important; color: var(--tex-comment);
   padding-inline: 2px 0; font-variant-numeric: tabular-nums;
 }
+#editor-host .cm-gutters, #editor-host .cm-lineNumbers,
+#editor-host .cm-lineNumbers .cm-gutterElement { overflow: visible; }
 #editor-host .cm-lineNumbers .cm-gutterElement {
   min-width: 24px; padding: 0 4px 0 6px; font-size: 11.8px; line-height: var(--ms-row);
   color: var(--tex-comment); position: relative; display: flex; align-items: flex-start;
@@ -1000,10 +1002,16 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 #editor-host .cm-gutters .cm-activeLineGutter { background: transparent !important; }
 #editor-host .cm-lineNumbers .cm-activeLineGutter { background: transparent !important; color: var(--ink-primary); font-weight: 600; }
-#editor-host .cm-lineNumbers .cm-activeLineGutter::before {
-  content: ''; position: absolute; left: 0; top: calc((var(--ms-row, var(--editor-size)) - 8px) / 2);
-  bottom: auto; width: 2px; height: 8px; border-radius: 1px; background: var(--ink-primary); opacity: 0.78;
+/* The last digit leaves 4px of padding, an 11px fold gutter and an 8px text inset. */
+#editor-host .cm-lineNumbers .cm-activeLineGutter::before,
+#editor-host .cm-lineNumbers .cm-synctex-pulse::before {
+  content: ''; position: absolute; left: calc(100% - 3px); top: calc(var(--ms-row) * 0.5 + 4px);
+  width: 16px; height: 2px; border-radius: 0; background: var(--accent-cool); pointer-events: none;
 }
+#editor-host .cm-gutters:hover .cm-lineNumbers :is(.cm-activeLineGutter, .cm-synctex-pulse)::before { opacity: 0; }
+#editor-host .cm-lineNumbers:has(.cm-synctex-pulse) .cm-activeLineGutter:not(.cm-synctex-pulse)::before,
+.shell:is(.focus-mode, .no-hl-line) #editor-host .cm-lineNumbers :is(.cm-activeLineGutter, .cm-synctex-pulse)::before,
+.shell.focus-mode .pdf-synctex-highlight, .pdf-shell.sync-hidden .pdf-synctex-highlight { display: none; }
 .tl-tok-comment { color: var(--tex-comment); font-style: italic; }
 .tl-tok-delim { color: var(--tex-delimiter); font-weight: 500; }
 .tl-tok-heading { color: var(--tex-section); font-weight: 500; }
@@ -1222,10 +1230,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   background: rgba(255, 255, 255, 0.90); border: 1px solid var(--border); font-family: var(--font-mono-geist);
   font-size: 11px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; pointer-events: none;
 }
-.shell:not(.focus-mode):not(.no-hl-line) #editor-host .cm-activeLine:not(.ms-math) {
-  background: var(--line-tint); --tex-comment: var(--tex-comment-on-sand);
-}
-.shell.no-hl-line #editor-host .cm-activeLine:not(.ms-math) { background: transparent; }
+#editor-host .cm-activeLine:not(.ms-math) { background: transparent; }
 .cm-selectionBackground, .cm-focused .cm-selectionBackground { background: var(--selection-tint) !important; }
 #editor-host .cm-line.cm-has-sel { background: transparent !important; }
 #editor-host .cm-line.cm-has-sel .ms-ref-pill { background: transparent !important; }
@@ -1240,22 +1245,31 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   color: var(--ink-muted) !important; background: transparent !important;
 }
 .cm-line.cm-scope-hidden { display: none; }
-#editor-host .cm-line.cm-synctex-pulse { position: relative; }
-.cm-synctex-pulse::before, .pdf-synctex-highlight {
-  content: ""; position: absolute; left: 0; top: 0; height: 100%;
-  width: 2px; border-radius: 1px; background: var(--accent-cool);
-  pointer-events: none; animation: proofFade 1500ms ease-out both;
+/* Both ends use the same easing and timeline. Without animation the registered widths hold. */
+#editor-host .cm-lineNumbers .cm-synctex-pulse::before {
+  --sync-rest: 16px; --sync-hold: 4px; width: var(--sync-hold);
 }
-.cm-synctex-pulse::after, .pdf-synctex-highlight::after {
-  content: ""; position: absolute; inset: 0 auto 0 2px; width: var(--sync-width, min(80%, 38em));
-  pointer-events: none; background: linear-gradient(90deg, color-mix(in srgb, var(--accent-cool) 6%, transparent), transparent);
+.pdf-synctex-highlight {
+  --sync-rest: 0px; --sync-hold: 12px; width: var(--sync-hold);
+  position: absolute; height: 2px; border-radius: 0; background: var(--accent-cool); pointer-events: none;
 }
-.cm-synctex-pulse::after { animation: proofFade 1500ms ease-out both; }
-.shell.focus-mode .cm-synctex-pulse::before, .shell.focus-mode .cm-synctex-pulse::after,
-.shell.focus-mode .pdf-synctex-highlight { display: none; }
-.reduce-motion .cm-synctex-pulse::before, .reduce-motion .cm-synctex-pulse::after { animation: none; }
+.cm-synctex-forward::before, .pdf-synctex-highlight[data-sync-dir="forward"] {
+  animation: syncForward 1200ms cubic-bezier(0.45, 0, 0.55, 1) both;
+}
+.cm-synctex-inverse::before, .pdf-synctex-highlight[data-sync-dir="inverse"] {
+  animation: syncInverse 580ms cubic-bezier(0.45, 0, 0.55, 1) both;
+}
+@keyframes syncForward {
+  0%, 100% { width: var(--sync-rest); }
+  13.333333%, 86.666667% { width: var(--sync-hold); } /* 160–1040 ms */
+}
+@keyframes syncInverse {
+  0%, 72.413793% { width: var(--sync-hold); } /* 0–420 ms */
+  100% { width: var(--sync-rest); }
+}
+.reduce-motion .cm-synctex-pulse::before, .reduce-motion .pdf-synctex-highlight { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
-  .cm-synctex-pulse::before, .cm-synctex-pulse::after { animation: none; }
+  .cm-synctex-pulse::before, .pdf-synctex-highlight { animation: none !important; }
 }
 .cm-panels {
   background: var(--bg-chrome) !important; border-bottom: 1px solid var(--border) !important;
@@ -1504,15 +1518,6 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   position: absolute; pointer-events: none;
   background: color-mix(in srgb, var(--accent-cool) 6%, transparent);
 }
-@keyframes proofFade {
-  0% { opacity: 0.96; }
-  60% { opacity: 0.82; }
-  100% { opacity: 0; }
-}
-:root.reduce-motion .pdf-synctex-highlight { animation: none !important; }
-@media (prefers-reduced-motion: reduce) {
-  .pdf-synctex-highlight { animation: none !important; }
-}
 .pdf-page-input {
   width: 30px; height: 22px; border: 1px solid transparent; border-radius: 6px; background: transparent;
   text-align: right; font-size: 12px; font-weight: 500; color: var(--ink-primary);
@@ -1584,7 +1589,6 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 .shell.focus-mode.focus-warm .editor-pane {
   background: var(--bg-focus);
 }
-.shell.focus-mode #editor-host .cm-activeLine:not(.ms-math) { background: transparent; }
 .shell.focus-mode #editor-host .cm-content { padding-block: 52px 180px; }
 .shell.focus-mode #editor-host .cm-content.cm-lineWrapping { max-inline-size: var(--focus-max-width); }
 .focus-edge-fade-top, .focus-edge-fade-bottom {

@@ -30,6 +30,7 @@ export interface EmbeddedPdfCallbacks {
   getSettings: () => AppSettings;
   onPatchSettings: (patch: Partial<AppSettings>) => void;
   onInverseSync: (file: string, line: number, col: number) => void;
+  onSyncCancel: () => void;
   onPointToCite?: (payload: PointToCitePayload) => Promise<PointToCiteResult>;
   onPinLinkDest?: (req: EmbeddedPdfPinLinkRequest) => void;
   onRequestCompile: () => void;
@@ -146,6 +147,7 @@ export class EmbeddedPdfPaneController {
     this.mountDom();
     const viewerCallbacks: ConstructorParameters<typeof PdfViewerController>[2] & { onPinLinkDest?: (req: EmbeddedPdfPinLinkRequest) => void } = {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
+      onSyncCancel: cb.onSyncCancel,
       onPointToCite: (req) => void this.triggerPointToCite(req),
       onOpticalDeltaChange: (delta, hasReflow) => {
         if (delta.hasPrevBuild && hasReflow && !this.viewer.isBlinkActive() && !this.viewer.isOnionDiffActive() && !this.viewer.isSplitCompareActive()) {
@@ -942,8 +944,10 @@ export class EmbeddedPdfPaneController {
     if (this.viewer.getFitMode() !== 'actual') await this.viewer.setFitMode(this.viewer.getFitMode());
   }
 
-  public highlightSyncBox(page: number, x: number, y: number, w: number, h: number): void {
-    this.viewer.highlightSyncBox(page, x, y, w, h);
+  public clearSyncBox(): void { this.viewer.clearSyncBox(); }
+
+  public highlightSyncBox(page: number, x: number, y: number, w: number, h: number): Promise<boolean> {
+    return this.viewer.highlightSyncBox(page, x, y, w, h, true, 'forward');
   }
 
   public async applySavedReadingState(st: EmbeddedPdfReadingState): Promise<void> {
@@ -1059,6 +1063,8 @@ export class EmbeddedPdfPaneController {
   }
 
   private async handleInverseSync(page: number, xPt: number, yPt: number): Promise<void> {
+    this.cb.onSyncCancel();
+    const current = this.viewer.beginInverseSync();
     const snapPath = this.loadedPdfPath || this.currentPdfPath;
     if (!snapPath || !bridge.isNative) return;
     const seq = this.loadSeq;
@@ -1067,16 +1073,17 @@ export class EmbeddedPdfPaneController {
     let res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', {
       pdfPath: snapPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir,
     }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number; col?: number }));
-    if (seq !== this.loadSeq) return;
+    if (seq !== this.loadSeq || !current()) return;
     if ((!res?.ok || !res.line) && snapSync?.synctexPdfPath && snapSync.synctexPdfPath.toLowerCase() !== snapPath.toLowerCase()) {
       res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', {
         pdfPath: snapSync.synctexPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir,
       }).catch(() => ({ ok: false } as { ok: boolean; file?: string; line?: number; col?: number }));
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.loadSeq || !current()) return;
     }
-    if (res?.ok && res.line) this.viewer.highlightSyncBox(page, xPt, yPt + 6, 72, 12, false);
-    if (res?.ok && res.line) this.cb.onInverseSync(res.file || '', res.line, res.col ?? 0);
-    else this.showTransientChip(tr(this.lang, 'pdfNoSyncData'));
+    if (res?.ok && res.line) {
+      void this.viewer.highlightSyncBox(page, xPt, yPt, 0, 0, false, 'inverse');
+      this.cb.onInverseSync(res.file || '', res.line, res.col ?? 0);
+    } else this.showTransientChip(tr(this.lang, 'pdfNoSyncData'));
   }
 
   private setLoupePinned(p: boolean): void {

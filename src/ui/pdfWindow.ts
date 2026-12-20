@@ -46,6 +46,8 @@ export class PdfWindowApp {
   private stateReportTimer: number | null = null;
   private pendingRestoreState: PdfSavedReadingState | null = null;
   private pendingForwardSync: { page: number; x: number; y: number; w: number; h: number } | null = null;
+  private loadingPdf = false;
+  private syncVisuals?: BroadcastChannel;
   private syncMeta: PdfSyncMetaPayload | null = null;
   private lastLoadAt = 0;
   private pendingExternalReload = false;
@@ -108,6 +110,7 @@ export class PdfWindowApp {
 
     this.viewer = new PdfViewerController(this.bodyEl, document.getElementById('pdf-scroll')!, {
       onInverseSync: (p, x, y) => void this.handleInverseSync(p, x, y),
+      onSyncCancel: () => this.syncVisuals?.postMessage('cleared'),
       onPointToCite: (req) => this.triggerPointToCite(req),
       onOpticalDeltaChange: (delta, hasReflow) => {
         if (delta.hasPrevBuild && hasReflow && !this.viewer.isBlinkActive() && !this.viewer.isOnionDiffActive() && !this.viewer.isSplitCompareActive()) {
@@ -139,6 +142,17 @@ export class PdfWindowApp {
     this.annManager = new PdfAnnotationManager(() => this.syncAnnotationUi());
     this.applyPaperColor(this.settings.pdfPaperColor || 'white');
     this.viewer.setFitMode(this.settings.pdfFitMode || 'fitWidth');
+    if (bridge.transport === 'webview2' && typeof BroadcastChannel !== 'undefined') {
+      this.syncVisuals = new BroadcastChannel('texline.sync-visuals');
+      this.syncVisuals.onmessage = ({ data }) => {
+        if (data === 'hide' || data === 'show') this.shellEl.classList.toggle('sync-hidden', data === 'hide');
+        if (data === 'cancel' || data === 'hide') {
+          this.pendingForwardSync = null;
+          this.viewer.clearSyncBox();
+        }
+      };
+      this.syncVisuals.postMessage('ready');
+    }
 
     bridge.on('window.state', (st: { maximized?: boolean; fullscreen?: boolean }) => {
       if (typeof st.maximized === 'boolean') {
@@ -380,7 +394,10 @@ export class PdfWindowApp {
         }).catch(() => {});
         return;
       }
-      if (ev?.page) this.viewer.highlightSyncBox(ev.page, ev.x, ev.y, ev.w, ev.h);
+      if (ev?.page) {
+        if (this.loadingPdf) this.pendingForwardSync = ev;
+        else void this.showForwardSync(ev);
+      }
       if (ev?.demoLoupe === true) {
         window.setTimeout(() => {
           const wrap = document.querySelector<HTMLElement>(`.pdf-page-wrap[data-page="${ev.page || 1}"]`);
@@ -431,9 +448,8 @@ export class PdfWindowApp {
     });
 
     if (init.pendingPdfRestore) this.pendingRestoreState = init.pendingPdfRestore as PdfSavedReadingState;
-    if (init.pendingForwardSync?.page) this.pendingForwardSync = init.pendingForwardSync;
     if (init.pendingPdfSyncMeta) this.syncMeta = init.pendingPdfSyncMeta;
-    if (init.activePdfPath) await this.loadPdf(init.activePdfPath, init.activePdfTitle);
+    if (init.activePdfPath) await this.loadPdf(init.activePdfPath, init.activePdfTitle, init.pendingForwardSync);
     else this.viewer.clear();
   }
 
@@ -458,17 +474,28 @@ export class PdfWindowApp {
     bridge.invoke('pdf.watch', { path: this.currentPdfPath, isSync }).catch(() => {});
   }
 
+  private async showForwardSync({ page, x, y, w, h }: NonNullable<AppInitPayload['pendingForwardSync']>): Promise<void> {
+    if (await this.viewer.highlightSyncBox(page, x, y, w, h, true, 'forward')) {
+      this.syncVisuals?.postMessage('registered');
+    }
+  }
+
   private async handleInverseSync(page: number, xPt: number, yPt: number): Promise<void> {
     if (!this.currentPdfPath) return;
+    this.pendingForwardSync = null;
+    const current = this.viewer.beginInverseSync();
+    this.syncVisuals?.postMessage('inverse');
     const fbDir = this.syncMeta?.docDir || '';
     let res = await bridge.invoke<{ routed?: boolean; ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.currentPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
-    if (res?.routed) { this.viewer.highlightSyncBox(page, xPt, yPt + 6, 72, 12, false); return; }
-    if ((!res?.ok || !res.line) && this.syncMeta?.synctexPdfPath && this.syncMeta.synctexPdfPath.toLowerCase() !== this.currentPdfPath.toLowerCase()) {
+    if (!current()) return;
+    if (!res?.routed && (!res?.ok || !res.line) && this.syncMeta?.synctexPdfPath && this.syncMeta.synctexPdfPath.toLowerCase() !== this.currentPdfPath.toLowerCase()) {
       res = await bridge.invoke<{ ok: boolean; file?: string; line?: number; col?: number }>('synctex.inverse', { pdfPath: this.syncMeta.synctexPdfPath, page, x: xPt, y: yPt, fallbackDocDir: fbDir });
+      if (!current()) return;
     }
-    if (res?.ok && res.line) this.viewer.highlightSyncBox(page, xPt, yPt + 6, 72, 12, false);
-    if (res.ok && res.line) await bridge.invoke('window.editorInverseSync', { file: res.file || '', line: res.line, col: res.col || 0 });
-    else this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData');
+    if (res?.routed || (res?.ok && res.line)) {
+      void this.viewer.highlightSyncBox(page, xPt, yPt, 0, 0, false, 'inverse');
+      if (!res.routed) await bridge.invoke('window.editorInverseSync', { file: res.file || '', line: res.line, col: res.col || 0 });
+    } else this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData');
   }
 
   private applyPaperColor(color: PdfPaperColor): void {
@@ -1042,8 +1069,21 @@ export class PdfWindowApp {
     window.addEventListener('blur', () => { endAlt(); endBlink(); });
   }
 
-  private async loadPdf(path: string, title?: string): Promise<void> {
+  private async loadPdf(path: string, title?: string, initialSync?: AppInitPayload['pendingForwardSync']): Promise<void> {
     const seq = ++this.loadSeq;
+    this.loadingPdf = true;
+    this.pendingForwardSync = initialSync ?? null;
+    try {
+      await this.loadPdfContent(path, seq, title);
+    } finally {
+      if (seq === this.loadSeq) {
+        this.loadingPdf = false;
+        this.pendingForwardSync = null;
+      }
+    }
+  }
+
+  private async loadPdfContent(path: string, seq: number, title?: string): Promise<void> {
     const logicalDocId = this.syncMeta?.logicalDocId;
     const isPathChange = !this.loadedPdfPath || !path || !this.viewer.isSameDocument(path, logicalDocId);
     if (isPathChange) {
@@ -1093,10 +1133,8 @@ export class PdfWindowApp {
         await this.applySavedReadingState(st);
       }
     }
-    if (this.pendingForwardSync?.page) {
-      const fs = this.pendingForwardSync; this.pendingForwardSync = null;
-      this.viewer.highlightSyncBox(fs.page, fs.x, fs.y, fs.w, fs.h);
-    }
+    if (seq !== this.loadSeq) return;
+    if (this.pendingForwardSync?.page) void this.showForwardSync(this.pendingForwardSync);
     this.statusLeftEl.textContent = tr(this.lang, 'pdfSynced');
   }
 
