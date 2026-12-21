@@ -1,3 +1,4 @@
+import { readingDock } from './pdfReadingDock';
 import { bridge, AppSettings, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { pdfSyncBeam } from './syncOptics';
 import { PdfViewerController } from '../pdf/pdfViewer';
@@ -123,6 +124,7 @@ export class EmbeddedPdfPaneController {
   private navBackBtn!: HTMLButtonElement;
   private prevPageBtn!: HTMLButtonElement;
   private nextPageBtn!: HTMLButtonElement;
+  private updateReadingDock!: ReturnType<typeof readingDock>;
   private pageInputEl!: HTMLInputElement;
   private pageTotalEl!: HTMLElement;
   private zoomLabelEl!: HTMLButtonElement;
@@ -158,9 +160,11 @@ export class EmbeddedPdfPaneController {
         this.syncLightTableBadge();
       },
       onStatusChange: (cur, total, zoom) => {
-        this.zoomLabelEl.textContent = `${zoom}%`;
-        this.pageInputEl.value = total > 0 ? String(cur) : '0';
-        this.pageTotalEl.textContent = `/ ${total}`;
+        this.updateReadingDock(cur, total, zoom);
+        const percent = String(zoom) + '%';
+        if (this.zoomLabelEl.textContent !== percent) this.zoomLabelEl.textContent = percent;
+        const pages = '/ ' + total;
+        if (this.pageTotalEl.textContent !== pages) this.pageTotalEl.textContent = pages;
         this.prevPageBtn.disabled = total <= 0 || cur <= 1;
         this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
@@ -263,6 +267,7 @@ export class EmbeddedPdfPaneController {
     this.loupeEl = $('emb-pdf-loupe'); this.loupeCanvasEl = $('emb-pdf-loupe-canvas');
     this.dockEl = $('emb-pdf-dock'); this.navBackBtn = $('emb-btn-back');
     this.prevPageBtn = $('emb-btn-prev'); this.nextPageBtn = $('emb-btn-next');
+    this.updateReadingDock = readingDock($('emb-pdf-dock'));
     this.pageInputEl = $('emb-page-input'); this.pageTotalEl = $('emb-page-total');
     this.zoomLabelEl = $('emb-zoom-label'); this.findToggleBtn = $('emb-btn-find');
     this.loupeBtn = $('emb-btn-loupe'); this.viewMenuBtn = $('emb-btn-view'); this.moreMenuBtn = $('emb-btn-more');
@@ -367,7 +372,11 @@ export class EmbeddedPdfPaneController {
     this.hostEl.querySelector('#emb-pdf-find-close')!.addEventListener('click', () => this.toggleFindBar(false));
     const runFind = async (dir: 1 | -1 = 1) => {
       const hasQuery = Boolean(this.findInputEl.value.trim());
-      const r = await this.viewer.findText(this.findInputEl.value, dir);
+      const r = await this.viewer.findText(this.findInputEl.value, dir, hits => {
+        this.findStatusEl.classList.remove('is-empty');
+        this.findStatusEl.textContent = hits ? String(hits) + '…' : '…';
+      });
+      if (r.cancelled) return;
       const empty = hasQuery && r.matches === 0;
       this.findStatusEl.classList.toggle('is-empty', empty);
       this.findStatusEl.textContent = r.matches > 0
@@ -375,6 +384,11 @@ export class EmbeddedPdfPaneController {
         : (empty ? tr(this.lang, 'findNoMatch') : '');
     };
     this.findGoBtn.addEventListener('click', () => void runFind(1));
+    this.findInputEl.addEventListener('input', () => {
+      this.viewer.clearFindHighlights();
+      this.findStatusEl.textContent = '';
+      this.findStatusEl.classList.remove('is-empty');
+    });
     this.findInputEl.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); void runFind(ev.shiftKey ? -1 : 1); }
       if (ev.key === 'Escape') { ev.preventDefault(); this.toggleFindBar(false); }

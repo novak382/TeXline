@@ -54,8 +54,10 @@ for (const [dir, duration] of [['forward', 1200], ['inverse', 680]]) {
 const optics = load('ui/syncOptics.ts');
 const tokens = JSON.parse(read('ui/themes.json')).palettes;
 assert.equal(tokens.length, 6);
-for (const palette of tokens) for (const name of ['core', 'beam', 'glow'])
-  assert.ok(palette.tokens['--optical-' + name]);
+for (const palette of tokens) {
+  for (const name of ['core', 'beam', 'glow']) assert.ok(palette.tokens['--optical-' + name]);
+  for (const name of ['surface', 'input', 'edge']) assert.ok(palette.tokens['--ag-' + name]);
+}
 const frames = [...css.matchAll(/@keyframes ((?:sync|optical)\w+) \{((?:[^{}]|\{[^{}]*\})*)\}/g)];
 assert.equal(frames.length, 8);
 for (const [, name, body] of frames) {
@@ -102,6 +104,10 @@ function methods(from, to, deps = {}, source = main) {
   const row = css.split('\n.sidebar-item {')[1].split('}')[0];
   assert.match(row, /flex: 0 0 auto; box-sizing: border-box; min-height: 29px/);
   assert.match(row, /display: flex; align-items: center/);
+  assert.match(css, /\.ol-title \{[^}]*flex: 1 1 auto;[^}]*text-align: left/);
+  assert.match(css, /\.tex-preview-lens\[data-pending\]::after \{[^}]*infinite alternate/);
+  assert.match(css, /\.tex-preview-lens\[data-mode="draft"\]:not\(\[aria-busy="true"\]\):not\(\[data-failed\]\):hover::before \{[^}]*content: 'TeX'/);
+  assert.match(main, /if \(range\.empty && !hasReview\) \{\s*void this\.openAgentDrawer\('assist'\);\s*return;\s*\}/);
   assert.match(css, /\.sidebar-list\.is-virtualized \.sidebar-item \{ height: 29px/);
   for (const name of ['palette-row','completion-row','welcome-recent-row','diag-item','project-file-item','beamer-frame-row','ld-commit-row','sd-card']) {
     assert.match(css, new RegExp('\\.' + name + '\\b[^{}]*\\{[^}]*flex-shrink: 0'));
@@ -167,6 +173,18 @@ function methods(from, to, deps = {}, source = main) {
   obj.refSites[0].line = 7;
   app.renderSidebar();
   assert.equal(app.sbVirtual.items[2].target.startLine, 7);
+  app.activeHeading = {line: 2};
+  app.renderSidebar();
+  assert.equal(app.sbVirtual.items.length, 60);
+  const heading = app.sbVirtual.items[0].h;
+  const key = JSON.stringify([heading.filePath, heading.line, heading.title]);
+  app.outlineOverrides = new Map([[key, true]]);
+  app.renderSidebar();
+  assert.equal(app.sbVirtual.items.length, 62);
+  app.outlineOverrides.clear();
+  app.sidebarFilterInput.value = 'lemma';
+  app.renderSidebar();
+  assert.ok(app.sbVirtual.items.some(row => row.target?.id === 'a'));
 }
 console.log('PASS no flex squashing, scroll isolation, exact sidebar reuse, expanded targets and 80/81 boundary');
 
@@ -512,11 +530,12 @@ assert.equal(fresh.get('other.tex').lastSectionTitle, undefined);
 console.log('PASS workspace persistence and sanitization');
 
 const schema = load('core/settingsSchema.ts');
-assert.equal(schema.DEFAULT_SETTINGS.autoHideStatusBar, false);
-assert.equal(schema.sanitizeSettings({ autoHideStatusBar: 'true' }).autoHideStatusBar, false);
+assert.equal(schema.DEFAULT_SETTINGS.autoHideStatusBar, true);
+assert.equal(schema.sanitizeSettings({ autoHideStatusBar: 'true' }).autoHideStatusBar, true);
+assert.equal(schema.sanitizeSettings({ autoHideStatusBar: false }).autoHideStatusBar, false);
 assert.equal(schema.sanitizeSettings({ autoHideStatusBar: true }).autoHideStatusBar, true);
-assert.equal(schema.getTabResetPatch('writing').autoHideStatusBar, false);
-assert.match(css, /\.statusbar\.auto-hide:not\(:hover,:focus-within,\.relevant\)/);
+assert.equal(schema.getTabResetPatch('writing').autoHideStatusBar, true);
+assert.match(css, /\.statusbar\.auto-hide:not\(:hover,:focus-within,\.relevant,\.has-selection\)/);
 console.log('PASS auto-hide schema, reset and visibility guards');
 
 const { isCurrentReviewRange: valid } = load('editor/reviewMicroBar.ts', { '../ui/i18n': i18n });

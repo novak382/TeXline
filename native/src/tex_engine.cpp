@@ -1317,7 +1317,7 @@ static std::wstring fontCacheFor(const fs::path& exe, const fs::path& profile) {
 }
 
 static std::vector<wchar_t> buildEnvBlockPrepend(const std::vector<std::pair<std::wstring, std::wstring>>& prepends,
-                                                 bool preview = false, const std::wstring& fontCache = {}, bool compact = false) {
+                                                 bool preview = false, const std::wstring& fontCache = {}, bool compact = false, bool disposableDocument = false) {
     struct Entry { std::wstring key, upper, val; };
     std::vector<Entry> entries;
     auto toUp = [](std::wstring s) { for (auto& c : s) c = (wchar_t)towupper(c); return s; };
@@ -1335,7 +1335,7 @@ static std::vector<wchar_t> buildEnvBlockPrepend(const std::vector<std::pair<std
     // change a user's environment or the limits on the normal fallback run.
     if (compact) {
         for (const auto& [k,v] : std::initializer_list<std::pair<std::wstring,std::wstring>>{
-                {L"font_mem_size",L"1600000"}, {L"pool_size",L"1800000"},
+                {L"font_mem_size",disposableDocument ? L"1000000" : L"1600000"}, {L"pool_size",L"1800000"},
                 {L"hash_extra",L"100000"}, {L"max_strings",L"180000"}}) {
             auto u = toUp(k);
             if (std::none_of(entries.begin(), entries.end(), [&](const Entry& e) { return e.upper == u; }))
@@ -1436,7 +1436,10 @@ struct EnginePipes {
 // Stock Web2C waits at ** for a file name. No document is opened, no
 // preamble executed, and no auxiliary file held until the normal build
 // lease, save and snapshot have all succeeded. Never reuse a TeX state.
+namespace { struct PreviewWorker; }
 struct TexStartup : EnginePipes {
+    bool seedOnly = false;
+    std::function<std::shared_ptr<PreviewWorker>()> fragment;
     std::function<bool(const fs::path&, const std::atomic<bool>&, std::string&)> document;
     int checkpointLine = 0;
     std::function<bool()> ready;
@@ -1773,13 +1776,20 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         auto runTex = [&](std::string& log) {
             auto p = std::move(startup);
             if (p && !companion && !m_cancelRequested.load() && p->document &&
-                p->root == rootP && p->cache == cacheDir && p->exe == exe && !prevAuxSig.empty() &&
+                p->root == rootP && p->cache == cacheDir && p->exe == exe && p->seedOnly == prevAuxSig.empty() &&
                 p->document(snapshot, m_cancelRequested, log)) {
                 exitCode = 0;
                 if (onLogChunk) onLogChunk(log);
                 return true;
             }
-            if (p && p->document) p.reset();
+            if (p && p->document) {
+                if (p->seedOnly && log.starts_with("=== TeXline warm auxiliary pass")) {
+                    prevAuxSig = computeAuxGroupSig(cacheDir, stem);
+                    ++texPasses;
+                    emitPhase({"pass2", "tex2", engine, engine, texPasses});
+                }
+                p.reset();
+            }
             if (p && !companion && !m_cancelRequested.load() && p->feed(rootP, cacheDir, exe)) {
                 {
                     std::lock_guard lock(m_mutex);
@@ -1792,7 +1802,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         };
         // A first build commonly needs a second pass. Overlap only engine
         // startup, never let two passes read or write the auxiliary files together.
-        auto second = !companion && prevAuxSig.empty() && (engine == "xelatex" || engine == "pdflatex")
+        auto second = !companion && !(startup && startup->seedOnly) && prevAuxSig.empty() && (engine == "xelatex" || engine == "pdflatex")
             ? TexStartup::prepare(rootP, cacheDir, exe, userDataDir) : nullptr;
         bool stepOk = runTex(pass1Log);
         startup = std::move(second);
@@ -2038,6 +2048,7 @@ struct PreviewWorker {
     PreviewProcess proc, converter;
     bool splitXdv = false;
     std::string key = previewToken();
+    std::wstring xdvStem = L"driver";
     fs::path dir;
     double readyMs = 0;
     bool keep = false;
@@ -2223,7 +2234,7 @@ struct PreviewManager::State {
         return {};
     }
 
-    void execute(const PreviewConfig& c, Fragment f, std::unique_ptr<PreviewWorker> worker, uint64_t version) {
+    void execute(const PreviewConfig& c, Fragment f, std::shared_ptr<PreviewWorker> worker, uint64_t version) {
         Json result = previewEvent(c, f, "execution");
         auto& proc = worker->proc;
         const auto file = worker->dir / L"driver.pdf";
@@ -2235,7 +2246,7 @@ struct PreviewManager::State {
             previewWrite(worker->dir / L"piece.tex", f.piece) &&
             WriteFile(proc.input.value, "go\n", 3, &n, nullptr) && n == 3) {
             proc.input.close();
-            if (proc.drain("TEXLINE-ACK-" + worker->key, false, ack, epoch, version) && worker->convert(epoch, version)) {
+            if (proc.drain("TEXLINE-ACK-" + worker->key, false, ack, epoch, version) && worker->convert(epoch, version, nullptr, worker->xdvStem)) {
                 std::string pdf;
                 if (ack != TimePoint{} && readFileBytesFastW(file.wstring(), pdf, 64 * 1024 * 1024, true) &&
                     pdf.starts_with("%PDF-") && trimSv(pdf).ends_with("%%EOF")) {
@@ -2283,11 +2294,26 @@ struct PreviewManager::State {
             if (newest) {
                 auto old = std::move(startup);
                 lock.unlock();
+                // Consume the same one-shot slot for explicit typesetting. Never
+                // leave a second XeTeX waiting behind the preview.
+                auto worker = old && old->fragment ? old->fragment() : nullptr;
+                const bool reused = worker && old->ready();
+                if (worker && !reused) {
+                    // A manual request during startup must not throw away
+                    // the already running CJK font and package load.
+                    const auto start = PreviewClock::now();
+                    TimePoint ack;
+                    SetPriorityClass(worker->proc.process.value, NORMAL_PRIORITY_CLASS);
+                    if (!worker->proc.drain("TXL-BODY-" + worker->key, true, ack, epoch, version, 90))
+                        worker.reset();
+                    else worker->readyMs = elapsedMs(start);
+                }
                 old.reset();
-                auto worker = prewarm(c, version);
+                if (!worker && epoch.load() == version) worker = prewarm(c, version);
                 lock.lock();
                 if (epoch.load() != version || !newest) continue;
                 Fragment f = std::move(*newest);
+                f.hit = reused;
                 newest.reset();
                 if (!worker) {
                     c.emit("tex.preview.done", previewEvent(c, f, "prewarm"));

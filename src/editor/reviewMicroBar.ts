@@ -51,6 +51,15 @@ export class ReviewMicroBar {
       b.onclick = run;
       bar.append(b);
     };
+    const comparison = document.createElement('div');
+    comparison.className = 'review-comparison';
+    for (const [tag, text] of [['del', target.item.oldText], ['ins', target.item.replacement]]) {
+      if (!text) continue;
+      const line = document.createElement(tag);
+      line.textContent = text.length > 360 ? text.slice(0, 360) + '…' : text;
+      comparison.append(line);
+    }
+    bar.append(comparison);
     bar.append(index + ' / ' + total);
     button('↑', () => actions.navigate(-1), tr(lang, 'review.previousEditAlt'));
     button('↓', () => actions.navigate(1), tr(lang, 'review.nextEditAlt'));
@@ -66,10 +75,19 @@ export class ReviewMicroBar {
       const rect = this.pane.getBoundingClientRect();
       if (!pos || pos.bottom < rect.top || pos.top > rect.bottom) return void this.hide();
       bar.hidden = false;
-      const left = Math.min(pos.left - rect.left, rect.width - bar.offsetWidth - 5);
+      const end = this.view.coordsAtPos(target.to);
+      const line = this.view.state.doc.lineAt(target.from);
+      const tail = this.view.coordsAtPos(line.to);
+      // Mixed-script glyph runs have different ascent. Test for the same
+      // visual line by overlap instead of comparing tops at fractional DPI.
+      const margin = rect.width >= 740 && end && tail && target.to <= line.to &&
+        Math.max(pos.top, end.top, tail.top) < Math.min(pos.bottom, end.bottom, tail.bottom) &&
+        Math.max(pos.right, end.right, tail.right) + 336 < rect.right;
+      bar.classList.toggle('in-margin', !!margin);
+      const left = margin ? rect.width - bar.offsetWidth - 16 : Math.min(pos.left - rect.left, rect.width - bar.offsetWidth - 5);
       const minTop = Math.max(5, (document.getElementById('chrome-top')?.getBoundingClientRect().bottom ?? 0) - rect.top + 5);
       const above = pos.top - rect.top - bar.offsetHeight - 5;
-      const top = above >= minTop ? above : pos.bottom - rect.top + 5;
+      const top = margin ? pos.top - rect.top - 6 : above >= minTop ? above : pos.bottom - rect.top + 5;
       bar.style.left = Math.max(5, left) + 'px';
       bar.style.top = Math.max(minTop, Math.min(top, rect.height - bar.offsetHeight - 5)) + 'px';
     };

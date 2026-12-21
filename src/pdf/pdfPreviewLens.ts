@@ -1,6 +1,7 @@
 import type { PDFDocumentLoadingTask, RenderTask } from 'pdfjs-dist';
 import type { PdfPaperColor } from '../bridge/nativeBridge';
 import { tr } from '../ui/i18n';
+import { attachPreviewGlass } from '../ui/liquidGlass';
 
 export function computeInkedCropBounds(
   rgba: Uint8ClampedArray | Uint8Array, width: number, height: number,
@@ -26,20 +27,53 @@ export function computeInkedCropBounds(
   return { x, y, width: Math.min(width, right + pad + 1) - x, height: Math.min(height, bottom + pad + 1) - y };
 }
 
+// For a single numbered display, trim only a large blank gutter immediately
+// before a narrow, detached right tag. Never infer a tag in prose or alignments.
+export function equationInk(rgba: Uint8ClampedArray, stride: number,
+  box: { x: number; y: number; width: number; height: number }, dpr: number) {
+  const cols = new Uint8Array(box.width);
+  for (let y = box.y; y < box.y + box.height; y++) {
+    for (let x = 0, i = (y * stride + box.x) * 4; x < cols.length; x++, i += 4) {
+      if (Math.min(rgba[i], rgba[i+1], rgba[i+2]) < 243 && rgba[i+3]) cols[x] = 1;
+    }
+  }
+  const start = cols.indexOf(1), end = cols.lastIndexOf(1) + 1;
+  if (start < 0) return null;
+  for (let x = end - 1; x > start && x >= end - 56*dpr; x--) {
+    if (!cols[x]) continue;
+    const left = cols.lastIndexOf(1, x - 1);
+    if (x - left > 34*dpr && end - x >= 6*dpr) {
+      return { start, body: left + 1 - start, tag: x, tagWidth: end - x };
+    }
+  }
+  return null;
+}
+
 export class PdfPreviewLens {
   private readonly content = document.createElement('div');
-  private readonly typeset = document.createElement('button');
+  private readonly glass = document.createElement('div');
+  private readonly status = document.createElement('span');
+  private readonly slip = document.createElement('aside');
   private anchor?: () => { top: number; bottom: number; left: number; right: number } | null;
   private dragged = false;
-
   private range = '';
-  context(first: number, last: number, anchor: NonNullable<PdfPreviewLens['anchor']>): void {
+  private firstLine?: number;
+  private numbered = false;
+
+  context(first: number, last: number, anchor: NonNullable<PdfPreviewLens['anchor']>, numbered = false): void {
+    if (first !== this.firstLine) this.previousX = undefined;
+    this.firstLine = first;
     this.range = 'L' + first + (first === last ? '' : '–' + last);
     this.anchor = anchor;
+    this.numbered = numbered;
   }
 
   private lang: 'zh' | 'en' = 'zh';
   private motion?: Animation;
+  private revealMotion?: Animation;
+  private glassTimer?: number;
+  private releaseGlass?: () => void;
+  private glassSize = '';
   private previousX?: number;
   private phaseTimer?: number;
   private placementFrame = 0;
@@ -50,52 +84,91 @@ export class PdfPreviewLens {
       !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
 
-  private present(node: HTMLElement, lang: 'zh' | 'en', paper: PdfPaperColor, draft: boolean): void {
-    const { slip, content } = this;
-    const entering = slip.hidden || slip.dataset.closing === 'true';
-    const previous = entering ? null : slip.getBoundingClientRect();
-    const changed = !entering && this.hasDraft !== draft;
+  private stopMotion(): void {
     this.motion?.cancel();
-    this.motion = undefined;
-    delete slip.dataset.closing;
+    this.revealMotion?.cancel();
+    this.motion = this.revealMotion = undefined;
+  }
+
+  private clearGlass(): void {
+    window.clearTimeout(this.glassTimer);
+    this.releaseGlass?.();
+    this.releaseGlass = undefined;
+    this.glassSize = '';
+  }
+
+  private settleGlass(): void {
+    const dark = this.slip.dataset.paper === 'night';
+    const size = [this.slip.offsetWidth, this.slip.offsetHeight, dark, this.motionAllowed].join('/');
+    if (size === this.glassSize) return;
+    this.clearGlass();
+    this.glassSize = size;
+    // A CSS backdrop covers the resize. Generate one Snell map after typing stops.
+    this.glassTimer = window.setTimeout(() => {
+      if (this.visible && this.motionAllowed) this.releaseGlass = attachPreviewGlass(this.glass, dark);
+    }, 225);
+  }
+
+  private present(node: HTMLElement, lang: 'zh' | 'en', paper: PdfPaperColor, draft: boolean): void {
+    const { slip, content, glass } = this;
+    const entering = !this.visible;
+    // Sample the interpolated outline before cancelling, so rapid input can
+    // retarget an unfinished expansion without snapping to the previous end.
+    const previous = entering ? null : glass.getBoundingClientRect();
+    const changed = !entering && this.hasDraft !== draft;
+    const oldSide = slip.dataset.side;
+    this.stopMotion();
     slip.inert = false;
     if (draft && this.canvas.width * this.canvas.height > 500_000) this.canvas.width = this.canvas.height = 0;
     this.lang = lang;
     slip.dataset.paper = paper;
     slip.dataset.mode = draft ? 'draft' : 'tex';
-    this.title.textContent = tr(lang, draft ? 'previewDraft' : 'previewLens');
-    this.typeset.hidden = !draft;
-    this.typeset.textContent = tr(lang, 'previewTypeset');
-    this.typeset.title = tr(lang, 'previewTypeset') + ' · Alt+P';
+    delete slip.dataset.failed;
     this.busy(false);
-    this.title.title = this.range;
-    this.close.setAttribute('aria-label', tr(lang, 'diagClose'));
-    this.close.title = tr(lang, 'diagClose') + ' · Esc';
+    this.status.textContent = tr(lang, draft ? 'previewDraft' : 'previewLens');
     content.replaceChildren(node);
+    content.style.width = node.dataset.draftWidth || '';
+    content.style.minHeight = node.dataset.draftHeight || '';
     content.scrollTop = content.scrollLeft = 0;
     slip.hidden = false;
+    this.label();
     if (entering) this.previousX = undefined;
     this.avoidCaret();
+    this.settleGlass();
     if (!this.motionAllowed) return;
-    const easing = 'cubic-bezier(.18,.82,.24,1)';
-    if (!previous) {
-      const dy = slip.dataset.side === 'above' ? 7 : -7;
-      this.motion = slip.animate([{opacity: 0, transform: 'translateY(' + dy + 'px) scale(.975)'},
-        {opacity: 1, transform: 'none'}], {duration: 165, easing});
-    } else {
-      const next = slip.getBoundingClientRect();
-      // Resize only the isolated floating panel. Never stretch a TeX glyph.
-      const dx = previous.left - next.left, dy = previous.top - next.top;
-      if (Math.abs(dx) + Math.abs(dy) < 160 &&
-          Math.abs(previous.width - next.width) + Math.abs(previous.height - next.height) > 2) {
-        this.motion = slip.animate([
-          {width: previous.width + 'px', height: previous.height + 'px', transform: 'translate(' + dx + 'px,' + dy + 'px)'},
-          {width: next.width + 'px', height: next.height + 'px', transform: 'none'},
-        ], {duration: changed ? 190 : 130, easing});
-      }
-      if (changed) node.animate([{opacity: .35, transform: 'translateY(3px)'}, {opacity: 1, transform: 'none'}],
-        {duration: 155, easing});
+    const above = slip.dataset.side === 'above';
+    const next = slip.getBoundingClientRect();
+    if (!previous || oldSide !== slip.dataset.side ||
+        Math.abs(above ? previous.bottom - next.bottom : previous.top - next.top) > 10) {
+      this.motion = slip.animate([{opacity: 0, transform: 'translateY(' + (above ? 5 : -5) + 'px)'},
+        {opacity: 1, transform: 'none'}], {duration: 145, easing: 'cubic-bezier(.18,.82,.24,1)'});
+      return;
     }
+    const dw = previous.width - next.width, dh = previous.height - next.height;
+    const delta = Math.max(Math.abs(dw), Math.abs(dh));
+    if (delta > 1 && next.width && next.height) {
+      // Only the glass stretches. The ink is laid out once at final size.
+      const dx = previous.left - next.left, dy = previous.top - next.top;
+      const duration = Math.min(220, 145 + delta * .45);
+      const bounce = Math.min(4, delta * .055) / delta;
+      const shape = (t: number) => `translate(${dx*t}px,${dy*t}px) scale(${1 + dw*t/next.width},${1 + dh*t/next.height})`;
+      this.motion = glass.animate([
+        {transform: shape(1), easing: 'cubic-bezier(.2,.72,.26,1)'},
+        {transform: shape(-bounce), offset: .72, easing: 'ease-in-out'},
+        {transform: shape(0)},
+      ], {duration});
+      if (dw < -1 || dh < -1 || Math.abs(dx) > 1) {
+        // Follow the leading edge as a wide result slides away from the
+        // right window edge. Reveal the new suffix without scaling letters.
+        const right = Math.max(0, -dw);
+        const bottom = Math.max(0, -dh);
+        this.revealMotion = content.animate([
+          {transform: `translate(${dx}px,${dy}px)`, clipPath: `inset(0px ${right}px ${bottom}px 0px round 16px)`},
+          {transform: 'none', clipPath: 'inset(0px round 16px)'},
+        ], {duration: duration * .72, easing: 'cubic-bezier(.2,.72,.26,1)'});
+      }
+    }
+    if (changed) node.animate([{opacity: .65}, {opacity: 1}], {duration: 105, easing: 'ease-out'});
   }
 
   private readonly reposition = () => this.followCaret();
@@ -107,7 +180,7 @@ export class PdfPreviewLens {
       if (!this.visible) return;
       const pos = this.anchor?.();
       if (!this.dragged && (!pos || pos.bottom < 0 || pos.top > innerHeight)) this.dismiss();
-      else this.avoidCaret();
+      else { this.avoidCaret(); this.settleGlass(); }
     });
   }
 
@@ -125,12 +198,11 @@ export class PdfPreviewLens {
     }
     // Hold the horizontal anchor during typing. Flip vertically before covering the caret.
     const above = cursor.bottom + height + 50 > window.innerHeight && cursor.top > window.innerHeight - cursor.bottom;
-    const x = this.previousX ?? (cursor.left - Math.min(width * .32, 130));
+    // Keep the preferred position, not the temporary viewport clamp.
+    const x = this.previousX ??= cursor.left - Math.min(width * .32, 130);
     const y = above ? cursor.top - height - 14 : cursor.bottom + 14;
     this.place(x, y);
-    this.previousX = slip.offsetLeft;
     slip.dataset.side = above ? 'above' : 'below';
-    slip.style.transformOrigin = Math.max(8, Math.min(width - 8, cursor.left - slip.offsetLeft)) + 'px ' + (above ? 'bottom' : 'top');
   }
 
   private place(x: number, y: number): void {
@@ -142,8 +214,7 @@ export class PdfPreviewLens {
   async draft(formula: string, display: boolean, lang: 'zh' | 'en', paper: PdfPaperColor, manual = false): Promise<boolean> {
     this.invalidate();
     if (manual && this.hasDraft && formula === this.lastFormula && this.lang === lang &&
-        this.slip.dataset.paper === paper && !this.typeset.disabled &&
-        this.title.textContent === tr(lang, 'previewDraft')) {
+        this.slip.dataset.paper === paper && !this.slip.dataset.failed && this.slip.getAttribute('aria-busy') !== 'true') {
       this.avoidCaret();
       return true;
     }
@@ -154,6 +225,8 @@ export class PdfPreviewLens {
       if (version !== this.version) return false;
       const body = document.createElement('div');
       body.className = 'preview-draft';
+      body.dataset.display = String(display);
+      if (this.numbered) body.dataset.numbered = 'true';
       k.render(formula, body, { displayMode: display, throwOnError: true, trust: false,
         strict: false, maxExpand: 500, maxSize: 16, macros: getMergedKatexMacros() });
       this.lastFormula = formula;
@@ -161,9 +234,6 @@ export class PdfPreviewLens {
       return true;
     } catch { return false; }
   }
-  private readonly slip = document.createElement('aside');
-  private readonly title = document.createElement('span');
-  private readonly close = document.createElement('button');
   private canvas = document.createElement('canvas');
   // Only cropped results, bounded by both count and pixels. Preview paths
   // are unique per worker and can only be reached through the fragment LRU.
@@ -177,8 +247,8 @@ export class PdfPreviewLens {
     this.anchor = undefined;
     this.dragged = false;
     this.slip.removeAttribute('style');
-    this.slip.classList.remove('above');
-    this.motion?.cancel();
+    this.stopMotion();
+    this.clearGlass();
     this.slip.hidden = true;
     this.content.replaceChildren();
     this.canvas.width = this.canvas.height = 0;
@@ -195,35 +265,56 @@ export class PdfPreviewLens {
   private version = 0;
 
   constructor(private readonly dismiss: () => void, typeset: () => void) {
-    this.slip.className = 'tex-preview-lens';
-    this.title.className = 'preview-title';
-    this.title.setAttribute('role', 'status');
+    const { slip, content, glass, status } = this;
+    slip.className = 'tex-preview-lens';
+    slip.hidden = true;
+    slip.tabIndex = 0;
+    slip.setAttribute('role', 'button');
+    slip.setAttribute('aria-keyshortcuts', 'Alt+P Escape');
+    glass.className = 'preview-glass';
+    glass.setAttribute('aria-hidden', 'true');
+    content.className = 'preview-content';
+    status.className = 'preview-status';
+    status.setAttribute('role', 'status');
     window.addEventListener('resize', this.reposition);
-    this.slip.hidden = true;
-    this.close.type = 'button';
-    this.close.textContent = '×';
-    this.close.addEventListener('click', dismiss);
-    const header = document.createElement('header');
-    this.content.className = 'preview-content';
-    this.typeset.type = 'button';
-    this.typeset.className = 'preview-typeset';
-    this.typeset.addEventListener('click', typeset);
-    header.addEventListener('mousedown', e => { if (e.button === 0) e.preventDefault(); });
-    header.append(this.title, this.typeset, this.close);
-    header.addEventListener('pointerdown', e => {
-      if (e.button !== 0 || e.target === this.close || e.target === this.typeset) return;
+    const activate = () => {
+      if (slip.getAttribute('aria-busy') === 'true') return;
+      if (this.hasDraft || slip.dataset.failed) typeset();
+      else dismiss();
+    };
+    slip.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Escape') return;
       e.preventDefault();
-      this.motion?.cancel();
-      const dx = e.clientX - this.slip.offsetLeft, dy = e.clientY - this.slip.offsetTop;
-      header.setPointerCapture(e.pointerId);
-      header.onpointermove = event => {
-        this.dragged = true;
-        this.place(event.clientX - dx, event.clientY - dy);
-      };
-      header.onlostpointercapture = () => { header.onpointermove = null; };
+      e.stopPropagation();
+      if (e.key === 'Escape') dismiss();
+      else activate();
     });
-    this.slip.append(header, this.content);
-    document.body.append(this.slip);
+    let moved = false;
+    slip.addEventListener('click', e => { if (!moved || !e.detail) activate(); });
+    slip.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      moved = false;
+      // Leave native scrolling to oversized displays, including their scrollbars.
+      if (content.scrollWidth > content.clientWidth || content.scrollHeight > content.clientHeight) return;
+      e.preventDefault();
+      const x = e.clientX, y = e.clientY, left = slip.offsetLeft, top = slip.offsetTop;
+      slip.setPointerCapture(e.pointerId);
+      slip.onpointermove = event => {
+        const dx = event.clientX - x, dy = event.clientY - y;
+        if (!moved && Math.hypot(dx, dy) < 4) return;
+        if (!moved) this.stopMotion();
+        this.dragged = moved = true;
+        this.place(left + dx, top + dy);
+      };
+      slip.onlostpointercapture = () => { slip.onpointermove = null; };
+    });
+    slip.append(glass, content, status);
+    document.body.append(slip);
+  }
+
+  private label(): void {
+    const action = this.slip.dataset.failed ? 'previewRetry' : this.hasDraft ? 'previewTypeset' : 'diagClose';
+    this.slip.setAttribute('aria-label', [this.range, this.status.textContent, tr(this.lang, action)].join(' '));
   }
 
   waitForTex(lang: 'zh' | 'en', paper: PdfPaperColor): void {
@@ -232,35 +323,36 @@ export class PdfPreviewLens {
       placeholder.className = 'preview-placeholder';
       this.present(placeholder, lang, paper, false);
       this.slip.dataset.mode = 'waiting';
-      this.title.textContent = tr(lang, 'previewPreparing');
+      this.status.textContent = tr(lang, 'previewPreparing');
     }
   }
 
   phase(key: 'previewPreparing' | 'previewWaiting' | 'previewDrawing'): void {
-    if (this.slip.hidden || this.slip.inert || !this.typeset.disabled) return;
+    if (!this.visible || this.slip.getAttribute('aria-busy') !== 'true') return;
     window.clearTimeout(this.phaseTimer);
-    this.title.textContent = tr(this.lang, key);
+    this.status.textContent = tr(this.lang, key);
+    this.slip.dataset.pending = 'true';
   }
 
   busy(waiting: boolean): void {
     window.clearTimeout(this.phaseTimer);
-    this.typeset.disabled = waiting;
+    delete this.slip.dataset.pending;
     this.slip.setAttribute('aria-busy', String(waiting));
     if (waiting) {
-      // Do not flash a loader for a painted cache hit.
       this.phaseTimer = window.setTimeout(() => this.phase('previewPreparing'), 110);
     } else if (this.slip.dataset.mode === 'waiting') this.hide();
   }
 
   failed(): void {
-    if (this.slip.hidden || this.slip.inert) return;
+    if (!this.visible) return;
     this.slip.dataset.mode = this.hasDraft ? 'draft' : 'error';
+    this.slip.dataset.failed = 'true';
     this.busy(false);
-    this.title.textContent = tr(this.lang, 'previewFailed');
-    this.typeset.hidden = false;
-    this.typeset.textContent = tr(this.lang, 'previewRetry');
+    this.status.textContent = tr(this.lang, 'previewFailed') + ' · ' + tr(this.lang, 'previewRetry');
+    this.label();
     this.content.querySelector('.preview-placeholder')?.remove();
     this.avoidCaret();
+    this.settleGlass();
   }
 
   get visible(): boolean { return !this.slip.hidden && !this.slip.inert; }
@@ -282,9 +374,11 @@ export class PdfPreviewLens {
     this.placementFrame = 0;
     const { slip } = this;
     if (slip.hidden || slip.inert) return;
-    this.motion?.cancel();
+    this.stopMotion();
+    this.clearGlass();
+    this.dragged = false;
     slip.inert = true;
-    slip.dataset.closing = 'true';
+    delete slip.dataset.pending;
     slip.setAttribute('aria-busy', 'false');
     const finish = () => {
       slip.hidden = true;
@@ -292,7 +386,7 @@ export class PdfPreviewLens {
       if (this.canvas.width * this.canvas.height > 500_000) this.canvas.width = this.canvas.height = 0;
     };
     if (!this.motionAllowed || !slip.isConnected) { finish(); return; }
-    const exit = this.motion = slip.animate([{opacity: 1}, {opacity: 0, transform: 'scale(.985)'}],
+    const exit = this.motion = slip.animate([{opacity: 1}, {opacity: 0}],
       {duration: 105, easing: 'ease-in'});
     exit.onfinish = () => { if (exit === this.motion && slip.inert) finish(); };
   }
@@ -300,7 +394,11 @@ export class PdfPreviewLens {
   async show(path: string, beamer: boolean, lang: 'zh' | 'en', paper: PdfPaperColor): Promise<boolean> {
     this.invalidate();
     const version = this.version;
-    const key = JSON.stringify([path, beamer, window.devicePixelRatio]);
+    const draft = this.hasDraft ? this.content.querySelector<HTMLElement>('.katex-html') : null;
+    const draftWidth = draft?.getBoundingClientRect().width ?? 0;
+    const draftHeight = draft ? this.content.offsetHeight : 0;
+    const numbered = this.numbered && !beamer && draftWidth > 0;
+    const key = JSON.stringify([path, beamer, window.devicePixelRatio, numbered, draftWidth, draftHeight]);
     const hit = this.painted.get(key);
     if (hit) {
       this.painted.delete(key);
@@ -330,18 +428,38 @@ export class PdfPreviewLens {
       this.render = page.render({ canvasContext: ctx, viewport });
       await this.render.promise;
       if (version !== this.version) return false;
-      const box = computeInkedCropBounds(ctx.getImageData(0, 0, off.width, off.height).data, off.width, off.height,
-        { beamer, padding: 18 * dpr });
+      const pixels = ctx.getImageData(0, 0, off.width, off.height).data;
+      const box = computeInkedCropBounds(pixels, off.width, off.height,
+        { beamer, padding: (draft ? 3 : 12) * dpr });
       if (!box) return false;
       const cropped = document.createElement('canvas');
-      cropped.width = box.width;
+      const ink = numbered ? equationInk(pixels, off.width, box, dpr) : null;
+      const bodyWidth = ink?.body ?? box.width - 6*dpr;
+      const scaleToDraft = bodyWidth > 0 ? draftWidth * dpr / bodyWidth : 0;
+      const match = draft && scaleToDraft > .72 && scaleToDraft < 1.55;
+      const ratio = match ? scaleToDraft / dpr : 1 / dpr;
+      // Balance the glass around the formula itself. Only whitespace in the
+      // transient thumbnail changes; both ink regions are copied at native DPR.
+      const gutter = ink ? Math.max(Math.round(58 / ratio), ink.tagWidth + Math.ceil(26 / ratio)) : 0;
+      cropped.width = ink ? ink.body + 2*gutter : box.width;
       cropped.height = box.height;
-      cropped.style.width = `${box.width / dpr}px`;
-      cropped.getContext('2d')!.drawImage(off, -box.x, -box.y);
+      cropped.style.width = cropped.width * ratio + 'px';
+      if (match) {
+        cropped.dataset.draftHeight = draftHeight + 'px';
+        if (!ink) cropped.dataset.draftWidth = this.content.offsetWidth + 'px';
+      }
+      const paint = cropped.getContext('2d')!;
+      if (ink) {
+        cropped.dataset.numbered = 'true';
+        const copy = (x: number, w: number, dest: number) =>
+          paint.drawImage(off, box.x + x, box.y, w, box.height, dest, 0, w, box.height);
+        copy(ink.start, ink.body, gutter);
+        copy(ink.tag, ink.tagWidth, cropped.width - ink.tagWidth - Math.round(16 / ratio));
+      } else paint.drawImage(off, -box.x, -box.y);
       cropped.dataset.page = '2';
       cropped.dataset.fullHeight = String(off.height);
       off.width = off.height = 0;
-      const size = box.width * box.height;
+      const size = cropped.width * cropped.height;
       if (size <= 500_000) {
         while (this.painted.size >= 3 || this.pixels + size > 500_000) {
           const [oldest, old] = this.painted.entries().next().value!;
@@ -366,8 +484,6 @@ export class PdfPreviewLens {
     window.removeEventListener('resize', this.reposition);
     this.slip.remove();
     this.hide();
-    this.motion?.cancel();
     this.clear();
-    this.close.removeEventListener('click', this.dismiss);
   }
 }

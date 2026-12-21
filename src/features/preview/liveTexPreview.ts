@@ -1,3 +1,5 @@
+import type { Text } from '@codemirror/state';
+
 export interface PreviewBlock {
   kind: 'math' | 'theorem' | 'tikz' | 'frame' | 'paragraph';
   environment: string;
@@ -29,7 +31,13 @@ function mask(text: string, cursor = -1): string | null {
 }
 
 export function extractPreamble(text: string): PreviewPreamble | null {
-  const head = mask(text.slice(0, 524288))!;
+  // Stop on a whole line so a commented or verbatim delimiter cannot
+  // change the meaning of the preamble. Fall back on ambiguous headers.
+  const limit = Math.min(text.length, 524288);
+  const raw = /\\begin\s*\{document\}/.exec(text.slice(0, limit));
+  const nl = raw ? text.indexOf('\n', raw.index + raw[0].length) : -1;
+  let head = mask(text.slice(0, nl < 0 ? limit : Math.min(limit, nl)))!;
+  if (nl >= 0 && nl < limit && !/\\begin\s*\{document\}/.test(head)) head = mask(text.slice(0, limit))!;
   const cls = /\\documentclass\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/.exec(head);
   const start = /\\begin\s*\{document\}/.exec(head);
   if (!cls || !start || start.index < cls.index || unsafe.test(head.slice(0, start.index))) return null;
@@ -104,7 +112,54 @@ export function draftFormula(block: PreviewBlock): string | null {
   return text.trim() || null;
 }
 
-export function extractPreviewBlock(text: string, cursor: number, header = extractPreamble(text), manual = false): PreviewBlock | null {
+// Keep one bounded snapshot. Only reuse the outer stack if both sides are
+// byte-for-byte unchanged. Rescan the complete math environment (including
+// comments and labels), never splice offsets across arbitrary edits.
+interface ValidRegion { text: string | Text; start: number; from: number; to: number; math: boolean }
+let recent: ValidRegion | undefined;
+export function extractPreviewBlock(text: string | Text, cursor: number, header = extractPreamble(text.toString()), manual = false): PreviewBlock | null {
+  const old = recent;
+  recent = undefined;
+  if (!header || manual || (typeof text === 'string' && text.length > 2097152) || cursor < header.bodyStart || cursor > text.length)
+    return scanBlock(text.toString(), cursor, header, manual);
+  if (old && old.start === header.bodyStart && cursor >= old.from) {
+    const to = old.to + text.length - old.text.length;
+    // CodeMirror immutable slices share unchanged subtrees. No whole-book
+    // string allocation is needed after the first validated edit.
+    const sameSides = () => typeof text === 'string'
+      ? typeof old.text === 'string' && text.startsWith(old.text.slice(0, old.from)) && text.endsWith(old.text.slice(old.to))
+      : typeof old.text !== 'string' && text.slice(0, old.from).eq(old.text.slice(0, old.from)) && text.slice(to).eq(old.text.slice(old.to));
+    if (cursor <= to && to - old.from < 8192 && sameSides()) {
+      const run = text.slice(old.from, to).toString();
+      if (!old.math && !/[\\$%{}\n\r]/.test(run)) {
+        recent = { ...old, text, to };
+        return null;
+      }
+      // The opening and closing delimiters are part of the slice. If the
+      // boundary changes (including a new adjacent dollar) recheck globally.
+      if (old.math && run[0] === old.text.slice(old.from, old.from + 1).toString() && run.at(-1) === old.text.slice(old.to - 1, old.to).toString() &&
+          !run.includes('%') && !run.includes('\\verb') && !run.includes('\\end{document}') &&
+          !/\\(?:begin|end)\s*\{document\}/.test(run)) {
+        const block = scanBlock(run + '\n\\end{document}', cursor - old.from, { ...header, bodyStart: 0 }, false);
+        if (block?.kind === 'math' && !block.from && block.to === run.length) {
+          recent = { ...old, text, to };
+          return { ...block, from: old.from, to };
+        }
+      }
+    }
+  }
+  const source = text.toString();
+  const block = scanBlock(source, cursor, header, manual, (from, to) => {
+    recent = { text, start: header.bodyStart, from, to, math: false };
+  });
+  if (block?.kind === 'math' && block.source.length < 8192 && !block.source.includes('%') && !block.source.includes('\\verb') &&
+      !/[$\\]/.test(source[block.from - 1]) && source[block.to] !== '$') {
+    recent = { text, start: header.bodyStart, from: block.from, to: block.to, math: true };
+  }
+  return block;
+}
+
+function scanBlock(text: string, cursor: number, header = extractPreamble(text), manual = false, plain?: (from: number, to: number) => void): PreviewBlock | null {
   if (!header || cursor < header.bodyStart || cursor > text.length) return null;
   const clean = mask(text, cursor);
   if (!clean || unsafe.test(clean.slice(0, cursor))) return null;
@@ -122,6 +177,11 @@ export function extractPreviewBlock(text: string, cursor: number, header = extra
     if (/^\\[{}$]$/.test(raw)) continue;
     if (env === 'document') {
       if (op !== 'end' || stack.length || depth !== 0) return null;
+      if (plain && !chosen && !nested && cursor < match.index) {
+        const from = text.lastIndexOf('\n', cursor - 1) + 1, to = text.indexOf('\n', cursor);
+        if (from >= header.bodyStart && to > from && to < match.index && to - from < 8192 &&
+            !/[\\$%{}\r]/.test(text.slice(from, to))) plain(from, to);
+      }
       return chosen ?? (manual && !nested && !header.slides ? paragraph(text, cursor, header.bodyStart, match.index) : null);
     }
     if (op === 'begin' || raw === '\\[' || raw === '\\(' || ((raw === '$$' || raw === '$') && top?.name !== raw)) {
@@ -146,7 +206,10 @@ export function extractPreviewBlock(text: string, cursor: number, header = extra
   return null; // No matching end of the document.
 }
 
+let lastCounts: { prefix: string; counts: Record<string, number> } | undefined;
 export function estimateCounters(prefix: string, aux?: Aux | null): Record<string, number> {
+  // Aux maps may be mutated by callers. Only reuse counts independent of labels.
+  if (lastCounts?.prefix === prefix) return { ...lastCounts.counts };
   const clean = mask(prefix)!;
   const header = extractPreamble(prefix);
   const pre = clean.slice(0, header?.bodyStart ?? 0);
@@ -198,6 +261,7 @@ export function estimateCounters(prefix: string, aux?: Aux | null): Record<strin
     } else { current = ''; continue; }
     counts[current] = (counts[current] || 0) + inc;
   }
+  lastCounts = prefix.length <= 1048576 && !/\\label\b/.test(prefix) ? { prefix, counts: { ...counts } } : undefined;
   return counts;
 }
 
@@ -215,5 +279,5 @@ export class FragmentCache {
     this.entries.set(key, pdfPath);
     if (this.size > FragmentCache.MAX) this.entries.delete(this.entries.keys().next().value!);
   }
-  clear(): void { this.entries.clear(); }
+  clear(): void { this.entries.clear(); recent = undefined; lastCounts = undefined; }
 }

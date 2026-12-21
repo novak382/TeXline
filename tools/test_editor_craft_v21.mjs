@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import katex from 'katex';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -1165,6 +1166,17 @@ test('completion: context-aware ranking boosts recent \\label/\\cite keys and pr
     ]),
     seq: 10,
   };
+
+  for (const [prefix, count] of [['\\mat', 4], ['\\cas', 1], ['\\ali', 1]]) {
+    const items = completionEngine.mathTemplates(prefix);
+    assert.equal(items.length, count);
+    for (const item of items) {
+      const { text, stops } = completionEngine.parseSnippetBody(item.insertText, '');
+      assert.equal(text, item.sample);
+      assert.deepEqual(stops.map(stop => stop.index), [1,2,3,4,0]);
+      assert.ok(katex.renderToString(item.sample, {trust:false, throwOnError:true}).includes('katex'));
+    }
+  }
 
   // Recently used label floats to #1!
   const rankedLabels = completionEngine.rankLabelCandidates(labels, 'eq:', 'eqref', tracker, 24);

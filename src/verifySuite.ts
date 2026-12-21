@@ -234,18 +234,21 @@ async function runBookScaleStressSuite(app: TeXlineAppInstance, verifyDir: strin
         const fn = pendingPerf.get(ev.reqId)!; pendingPerf.delete(ev.reqId); fn(ev);
       }
     });
-    const sendPdfPerf = (cmd: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom', extra: Record<string, unknown> = {}) =>
+    const sendPdfPerf = (cmd: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom' | 'search' | 'dock', extra: Record<string, unknown> = {}) =>
       new Promise<any>((resolve) => {
         const reqId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        const tm = window.setTimeout(() => { pendingPerf.delete(reqId); resolve({ timeout: true }); }, 20000);
+        const tm = window.setTimeout(() => { pendingPerf.delete(reqId); resolve({ timeout: true }); }, cmd === 'stats' ? 620 : 20000);
         pendingPerf.set(reqId, (ev) => { window.clearTimeout(tm); resolve(ev); });
         void bridge.invoke('window.pdfForwardSync', { page: 0, x: 0, y: 0, w: 0, h: 0, demoPerfCmd: cmd, demoReqId: reqId, ...extra });
       });
 
     const tOpen0 = performance.now();
     await bridge.invoke('window.openPdf', { pdfPath, title: 'book_150p.pdf', focus: false });
-    await sleep(900);
-    const stInit = await sendPdfPerf('stats');
+    let stInit;
+    do {
+      await sleep(180);
+      stInit = await sendPdfPerf('stats');
+    } while ((!stInit?.totalPages || !stInit?.activeCanvases) && performance.now() - tOpen0 < 10000);
     const openToFirstPageMs = Math.round((performance.now() - tOpen0) * 100) / 100;
     const stJump75 = await sendPdfPerf('jump', { demoGoPage: 75 });
     const stJump150 = await sendPdfPerf('jump', { demoGoPage: 150 });
@@ -255,6 +258,16 @@ async function runBookScaleStressSuite(app: TeXlineAppInstance, verifyDir: strin
     const stZoom = await sendPdfPerf('zoom', { demoZoomScale: 1.35 });
     const stOverlapZoom = await sendPdfPerf('overlapZoom');
     const stReload = await sendPdfPerf('reload');
+    await sleep(920);
+    await bridge.invoke('debug.capturePng', {path: joinWinPath(verifyDir, 'reading-count.png'), target: 'pdf'});
+    const dock = await sendPdfPerf('dock');
+    await sleep(220);
+    await bridge.invoke('debug.capturePng', {path: joinWinPath(verifyDir, 'reading-dock.png'), target: 'pdf'});
+    const lookup = [];
+    for (const query of ['spectral','spectral','probability','non-backtracking']) {
+      const r = await sendPdfPerf('search', { query });
+      lookup.push([query, r.elapsedMs, r.errMsg, r.lookup]);
+    }
     unsub();
 
     const samples = [stInit, stJump75, stJump150, stJump40, stJump110, stJump1, stZoom, stOverlapZoom, stReload];
@@ -263,7 +276,7 @@ async function runBookScaleStressSuite(app: TeXlineAppInstance, verifyDir: strin
     const overlapZoomHydratedOk = Boolean(!stOverlapZoom?.timeout && !stOverlapZoom?.errMsg && Number(stOverlapZoom?.activeCanvases || 0) > 0);
     out.angles.angle6_bookPdf150Pages = {
       totalPages,
-      openToFirstPageMs,
+      openToFirstPageMs, dock: dock.geometry, lookup,
       jump75Ms: stJump75?.elapsedMs,
       jump75Page: stJump75?.currentPage,
       jump150Ms: stJump150?.elapsedMs,
@@ -2054,16 +2067,20 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string, chinese = 
     results.checks.draft = !!draft()?.querySelector('.katex');
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     results.draftFrameMs = Math.round(performance.now() - editStart);
-    await sleep(220);
+    await sleep(260);
     const panel = document.querySelector<HTMLElement>('.tex-preview-lens')!;
     const box = panel.getBoundingClientRect(), caret = view.coordsAtPos(view.state.selection.main.head);
+    const glass = panel.querySelector<HTMLElement>('.preview-glass')!;
+    results.checks.bareBubble = !panel.querySelector('button, header') && !!glass;
+    results.checks.refraction = !!glass.style.getPropertyValue('--lg-lens-url') ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.classList.contains('reduce-motion');
     results.checks.anchored = !!caret && (box.bottom < caret.top || box.top > caret.bottom) &&
       box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
     results.draftShot = await bridge.invoke('debug.capturePng', {
       target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_draft.png'),
     });
     const exactStart = performance.now();
-    if (chinese) document.querySelector<HTMLButtonElement>('.preview-typeset')?.click();
+    if (chinese) panel.click();
     else toggle();
     results.checks.pendingDraft = await until(() => panel.getAttribute('aria-busy') === 'true' && !!draft(), 900);
     if (motion) {
@@ -2098,16 +2115,58 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string, chinese = 
     results.checks.settled = await until(() => panel.getAttribute('aria-busy') === 'false' &&
       !panel.getAnimations({subtree:true}).length, 900);
     results.settledMs = Math.round(performance.now() - settledStart);
-    results.checks.actionHidden = getComputedStyle(document.querySelector('.preview-typeset')!).display === 'none';
+    results.checks.actionHidden = !panel.querySelector('button, header') && panel.dataset.mode === 'tex';
+    const typesetBox = panel.getBoundingClientRect();
+    results.bubble = { draft: box.toJSON(), typeset: typesetBox.toJSON(), numbered: canvas.dataset.numbered === 'true' };
+    results.checks.stableCenter = Math.abs(typesetBox.left + typesetBox.width/2 - box.left - box.width/2) < 3 &&
+      Math.abs(typesetBox.top + typesetBox.height/2 - box.top - box.height/2) < 3 && results.bubble.numbered;
     results.shot = await bridge.invoke('debug.capturePng', {
       target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_preview.png'),
     });
+    if (motion) {
+      const add = '+a+b+c+d+e+f+g';
+      const animated = () => glass.getAnimations().some(a => a.playState === 'running');
+      change(end, end, add);
+      const growing = await until(() => !!draft() && panel.offsetWidth > box.width + 30 && animated(), 800);
+      const first = glass.getAnimations()[0];
+      const midWidth = glass.getBoundingClientRect().width;
+      results.bubble.intermediateWidth = midWidth;
+      const extra = '+z';
+      change(end + add.length, end + add.length, extra);
+      const restarted = await until(() => !!draft()?.textContent?.includes('z') && animated() &&
+        glass.getAnimations()[0] !== first, 600);
+      await sleep(290);
+      results.bubble.expanded = panel.getBoundingClientRect().toJSON();
+      results.checks.grow = growing && restarted && !!draft() && getComputedStyle(draft()!).transform === 'none' &&
+        panel.getBoundingClientRect().right <= innerWidth;
+      await bridge.invoke('debug.capturePng', {
+        target: 'editor', previewShot: true, path: joinWinPath(dir, 'v22_expanded.png'),
+      });
+      change(end, end + add.length + extra.length, '');
+      results.checks.contract = await until(() => animated() && panel.offsetWidth <= box.width + 2, 900);
+      await sleep(320);
+      results.bubble.restored = panel.getBoundingClientRect().toJSON();
+      results.checks.returnToAnchor = Math.abs(results.bubble.restored.x - box.x) < 2;
+      const tall = '+\\frac{1}{1+\\frac{1}{x}}';
+      change(end, end, tall);
+      results.checks.taller = await until(() => !!draft() && animated() && panel.offsetHeight > box.height + 8, 800);
+      await sleep(280);
+      results.bubble.tall = panel.getBoundingClientRect().toJSON();
+      const wide = '+x'.repeat(45);
+      change(end, end + tall.length, wide);
+      const scroller = panel.querySelector<HTMLElement>('.preview-content')!;
+      results.checks.overflow = await until(() => scroller.scrollWidth > scroller.clientWidth &&
+        panel.getBoundingClientRect().right <= innerWidth && panel.offsetWidth <= 640, 850);
+      change(end, end + wide.length, '');
+      results.checks.backToFormula = await until(() => !!lens(), 1500);
+    }
     const anchor = view.state.doc.toString().indexOf('$A$') + 2;
     view.dispatch({ selection: { anchor } });
     results.checks.inlineOnly = await until(() => !!draft()?.querySelector('.katex') &&
       !draft()!.textContent?.includes(chinese ? '矩阵' : 'matrix'), 900);
     view.dispatch({ selection: { anchor: plain } });
     results.checks.closedOnProse = await until(hidden, 600);
+    results.checks.glassReleased = !glass.style.getPropertyValue('--lg-lens-url');
     toggle();
     results.checks.manualProse = await until(() => !!lens(), 20000);
     toggle();
@@ -2142,6 +2201,19 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string, chinese = 
       const item = { id: 'motion-test', from: start, to: start + 8, source: 'agent' as const,
         oldText: 'Spectral', replacement: 'Eigenvalue', author: 'Test' };
       app.editor.setReviewItems([item], []);
+      (app as any).closePopovers();
+      if (app.settings.showOutline) document.getElementById('btn-sidebar')?.click();
+      await sleep(310);
+      const { ReviewMicroBar } = await import('./editor/reviewMicroBar');
+      const testBar = new ReviewMicroBar(document.getElementById('editor-pane')!, view);
+      testBar.show(app.lang, { id: item.id, item, from: start, to: start + 8, anchored: true }, 1, 1, {
+        resolve() {}, navigate() {}, details() {},
+      });
+      await sleep(220);
+      results.margin = document.querySelector('.review-micro-bar:not([hidden])')?.classList.contains('in-margin');
+      results.checks.review = document.querySelector('.review-micro-bar:not([hidden]) ins')?.textContent === 'Eigenvalue';
+      await bridge.invoke('debug.capturePng', {target: 'editor', path: joinWinPath(dir, 'margin.png')});
+      testBar.hide();
       results.checks.agent = !!document.querySelector('.cm-tc-ins.source-agent');
       const before = view.state.doc.toString();
       results.checks.reject = app.editor.rejectAllSuggestions([item.id]).count === 1 && view.state.doc.toString() === before;
@@ -3953,7 +4025,15 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     const ux: Record<string, boolean | number> = {};
     const tabs = document.getElementById('buffer-tabs')!;
     ux.tabs = tabs.parentElement?.id === 'chrome-top' && getComputedStyle(tabs).display === 'none';
-    ux.footer = document.querySelector('.statusbar')!.getBoundingClientRect().height === 24 && !document.getElementById('status-agent-btn');
+    const footer = document.querySelector<HTMLElement>('.statusbar')!;
+    const pane = document.getElementById('editor-pane')!;
+    const position = document.getElementById('status-pos')!, engine = document.getElementById('status-engine-btn')!;
+    const posStyle = getComputedStyle(position), engineStyle = getComputedStyle(engine);
+    ux.footer = footer.parentElement === pane && getComputedStyle(footer).position === 'absolute' &&
+      Math.abs(document.getElementById('workspace')!.getBoundingClientRect().bottom - innerHeight) < 1 &&
+      posStyle.fontSize === engineStyle.fontSize && posStyle.lineHeight === engineStyle.lineHeight &&
+      Math.abs(position.getBoundingClientRect().top - engine.getBoundingClientRect().top) < 0.5 &&
+      !document.getElementById('status-agent-btn');
     const shell = document.getElementById('shell')!;
     const active = () => document.querySelector<HTMLElement>('#editor-host .cm-lineNumbers .cm-activeLineGutter')!;
     const pulse = () => document.querySelector<HTMLElement>('#editor-host .cm-lineNumbers .cm-synctex-pulse');
@@ -4086,6 +4166,7 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
         if (!ink.height || ink.top < clip.top - 0.5 || ink.bottom > clip.bottom + 0.5 || clip.top < rect.top || clip.bottom > rect.bottom) return false;
         const arrow = row.querySelector('.ol-expand')?.getBoundingClientRect();
         if (arrow && (arrow.right > clip.left || Math.abs(arrow.top + arrow.height / 2 - rect.top - rect.height / 2) > 0.5)) return false;
+        if (arrow && row.classList.contains('ol-sec') && (clip.left - arrow.right > 10 || Math.abs(ink.left - clip.left) > 1.5)) return false;
       }
       return visible > 1 && list.clientHeight > 0 && list.scrollHeight > list.clientHeight;
     };
@@ -4109,6 +4190,8 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     await app.refreshArticleAndSymbols();
     app.renderSidebar();
     const keptReal = await noTeardown(true);
+    // The original geometry fixture checks all 2,000 rows, including closed sections.
+    (app as any).fullOutline = true;
     app.articleStruct = await analyzeArticleStructure(app.currentFilePath, sample);
     app.renderSidebar();
     await sleep(220);

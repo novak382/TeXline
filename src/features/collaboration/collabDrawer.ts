@@ -31,6 +31,7 @@ export interface CollabDrawerHost {
   getSelection: () => { from: number; to: number; text: string };
   getPreferredEngine: () => string;
   jumpToOffset: (from: number, to: number) => void;
+  onScopedReview?: (id: string) => void;
   setReviewDecorations: (suggestions: ActiveSuggestionItem[], comments: ActiveCommentMarker[], activeId?: string | null) => void;
   setSuggestingMode: (enabled: boolean) => void;
   isSuggestingMode: () => boolean;
@@ -324,7 +325,10 @@ export class CollabDrawerController {
     const saved = await this.persistSuggestions(created.map((c) => c.id));
     if (!saved.ok) return { ok: false, count: 0, error: saved.error };
     this.syncDecorations();
-    this.open('changes');
+    if (source === 'agent' && created[0] && created.length <= 8 && this.host.onScopedReview) {
+      this.close();
+      this.host.onScopedReview(created[0].id);
+    } else this.open('changes');
     return { ok: true, count: created.length };
   }
 

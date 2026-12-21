@@ -19,7 +19,21 @@ function load(file, deps = {}) {
 }
 
 const { draftFormula, extractPreviewBlock, extractPreamble, estimateCounters, FragmentCache } = load('src/features/preview/liveTexPreview.ts');
-const { computeInkedCropBounds: crop } = load('src/pdf/pdfPreviewLens.ts', { '../ui/i18n': {} });
+const { computeInkedCropBounds: crop, equationInk } = load('src/pdf/pdfPreviewLens.ts', {
+  '../ui/i18n': {}, '../ui/liquidGlass': {},
+});
+{
+  const pixels = new Uint8ClampedArray(200*12*4).fill(255);
+  const ink = (x, w) => { for (let i = x; i < x+w; ++i) pixels[(200*5+i)*4] = 0; };
+  const box = { x: 10, y: 3, width: 180, height: 6 };
+  assert.equal(equationInk(pixels, 200, box, 1), null);
+  ink(15, 62);
+  assert.equal(equationInk(pixels, 200, box, 1), null);
+  ink(170, 15);
+  assert.deepEqual(equationInk(pixels, 200, box, 1), {start:5, body:62, tag:160, tagWidth:15});
+  ink(103, 60);
+  assert.equal(equationInk(pixels, 200, box, 1), null);
+}
 const tex = String.raw;
 const pre = tex`% \begin{document}
 \documentclass[11pt]{article}
@@ -134,6 +148,24 @@ assert.deepEqual(crop(rgba, 100, 80, { beamer: true }), { x: 0, y: 0, width: 100
 dot(99, 79, 1, 2, 3, 255);
 assert.deepEqual(crop(rgba, 100, 80, { padding: 3 }), { x: 17, y: 27, width: 83, height: 53 });
 assert.equal(crop(rgba, 101, 80), null);
+{
+  const sample = pre + '中文正文\n\\begin{equation}\n\\lambda_i = x\n\\end{equation}\n\\end{document}';
+  const fast = load('src/features/preview/liveTexPreview.ts');
+  const cold = load('src/features/preview/liveTexPreview.ts');
+  for (const value of ['x', 'xy', 'x+y', '\\frac{a}{b}', 'x%hidden', '{', '\\read1', 'x\\end{equation}', 'z']) {
+    const text = sample.replace('= x', '= ' + value);
+    const pos = text.indexOf('= ') + 2 + value.length;
+    const actual = fast.extractPreviewBlock(text, pos);
+    cold.extractPreviewBlock('', 0);
+    assert.deepEqual(actual, cold.extractPreviewBlock(text, pos));
+  }
+  for (const value of ['正文','正文补充','$x$','\\begin{verbatim}']) {
+    const text = sample.replace('正文', value);
+    const pos = text.indexOf('中文') + 3;
+    cold.extractPreviewBlock('', 0);
+    assert.deepEqual(fast.extractPreviewBlock(text, pos), cold.extractPreviewBlock(text, pos));
+  }
+}
 console.log('PASS blocks, exclusions, prefix/aux counters, LRU, RGBA crop');
 
 async function testReload() {
@@ -143,7 +175,7 @@ async function testReload() {
     'pdfjs-dist': pdfjs, 'pdfjs-dist/build/pdf.worker.min.mjs?url': {}, './pdfLinkPreview': {},
     './pdfOpticalStage': optical, '../bridge/platform': { getMaxHydratedPdfPages: () => 12, buildPdfResourceUrl: f => f },
   });
-  globalThis.window = { location: { href: 'https://texline.app/' }, devicePixelRatio: 1 };
+  globalThis.window = { clearTimeout, setTimeout, location: { href: 'https://texline.app/' }, devicePixelRatio: 1 };
   globalThis.document = { createElement: () => ({ appendChild() {}, getContext: () => ({ drawImage() {} }), remove() {} }) };
   const stage = new optical.PdfOpticalStage();
   const node = n => ({
@@ -151,10 +183,41 @@ async function testReload() {
     canvas: { ownerDocument: document, width: 600, height: 800, getBoundingClientRect: () => ({}), style: {} },
   });
   const viewer = Object.create(PdfViewerController.prototype);
+  {
+    const v = Object.create(PdfViewerController.prototype);
+    const revealed = [], reads = [];
+    let release;
+    Object.assign(v, {
+      doc: { numPages: 4 }, findCache: { query: '', pages: [], idx: -1 }, findGen: 0,
+      findChars: 0, findTextCache: new Map(), getCurrentPageNumber: () => 3,
+      goToPage: p => revealed.push(p), applyFindSpanHighlights() {},
+      getCachedPage: async (_, p) => ({ getTextContent: async () => {
+        reads.push(p);
+        return { items: [{str: p === 1 || p === 3 ? '中文 Spectral' : 'Other'}] };
+      } }),
+    });
+    const first = await v.findText('中文');
+    assert.equal(first.currentPage, 3);
+    assert.deepEqual(reads, [3,4,1,2]);
+    assert.equal((await v.findText('中文')).currentPage, 1);
+    assert.equal((await v.findText('SPECTRAL')).matches, 2);
+    assert.equal(reads.length, 4);
+    for (let i=5; i<660; ++i) v.rememberPageText(i, 'y'.repeat(4096));
+    assert.ok(v.findChars <= 1048576 && v.findTextCache.size <= 512);
+    v.dropPageText();
+    v.getCachedPage = () => new Promise(r => {release = r;});
+    const old = v.findText('x');
+    ++v.findGen;
+    release({});
+    assert.equal((await old).cancelled, true);
+    assert.equal(v.findTextCache.size, 0);
+    assert.deepEqual(revealed, [3,1,3]);
+  }
   let swaps = 0, replaced = 0, opt = 0;
   stage.onPageReloaded = (_meta, _canvas, reveal) => { if (reveal) opt++; };
   Object.assign(viewer, {
-    scrollEl: { scrollTop: 930, clientHeight: 500, replaceChildren() { swaps++; } },
+    findTextCache: new Map(), findGen: 0,
+    scrollEl: { querySelectorAll: () => [], scrollTop: 930, clientHeight: 500, replaceChildren() { swaps++; } },
     currentPath: '/000041/main.pdf', logicalDocId: '/src/main.tex', pages: [node(1), node(2), node(3)],
     callbacks: {}, loadToken: 0, renderToken: 0, pageUseSeq: 0, pageCache: new Map(), opticalStage: stage,
     cancelPendingZoomGesture() {}, cancelLoupe() {}, linkPopover: { hideNow() {} }, cancelAllTextLayers() {},

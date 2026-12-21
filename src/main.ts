@@ -273,10 +273,9 @@ class TeXEditorApp {
   private statusMsgEl!: HTMLElement; private statusEngineBtn!: HTMLButtonElement; private statusPosEl!: HTMLElement;
   private lastStatusRender: ((l: Lang) => string) | null = null;
   private statusTimer = 0;
-  private statusError = false;
-  private setStatus(render: (l: Lang) => string, error = false): void {
+  private setStatus(render: (l: Lang) => string, error = false, duration = 3500): void {
     window.clearTimeout(this.statusTimer);
-    this.statusError = error;
+    this.statusMsgEl.setAttribute('role', error ? 'alert' : 'status');
     const idle = render(this.lang) === tr(this.lang, 'ready');
     this.lastStatusRender = idle ? null : render;
     this.statusMsgEl.textContent = idle ? '' : render(this.lang);
@@ -286,7 +285,7 @@ class TeXEditorApp {
         this.lastStatusRender = null;
         this.statusMsgEl.textContent = '';
         this.syncStatusChromeVisibility();
-      }, 3500);
+      }, duration);
     }
   }
   private wordCountTimer: number | null = null;
@@ -414,7 +413,8 @@ class TeXEditorApp {
       },
       onCursorStats: (st) => {
         const sel = st.selectedChars > 0 ? ' · ' + (st.selectedLines > 1 ? tr(this.lang, 'selCharsLines', { chars: st.selectedChars, lines: st.selectedLines }) : tr(this.lang, 'selChars', { chars: st.selectedChars })) : '';
-        const label = tr(this.lang, 'linePos', { line: st.line, total: st.totalLines });
+        const label = tr(this.lang, 'linePos', { line: st.line, total: st.totalLines }) + sel;
+        if (sel || this.statusPosEl.title) this.statusPosEl.closest('footer')?.classList.toggle('has-selection', !!sel);
         if (this.statusPosEl.textContent !== label) this.statusPosEl.textContent = label;
         if (this.statusPosEl.title !== sel.slice(3)) this.statusPosEl.title = sel.slice(3);
       },
@@ -430,6 +430,12 @@ class TeXEditorApp {
       onActiveHeadingChange: (act) => {
         if (this.activeHeading?.line === act?.line && this.activeHeading?.title === act?.title) return;
         this.activeHeading = act; this.syncActiveOutlineRow(); this.syncFocusSectionPill(act);
+        if (this.settings.sidebarTab === 'sections' && this.articleStruct?.theorems.length && !this.fullOutline) {
+          window.clearTimeout(this.outlineRefresh);
+          this.outlineRefresh = window.setTimeout(() => {
+            if (!this.editor.view.composing && !this.sidebarFilterInput?.value) this.renderSidebar();
+          }, 180);
+        }
       },
       onSyncBeam: sourceSyncBeam,
       onEditorScroll: () => {
@@ -871,6 +877,9 @@ class TeXEditorApp {
         getCurrentFilePath: () => this.currentFilePath, getDocRelPath: () => this.getDocRelPath(), getText: () => this.editor.getText(),
         isDirty: () => this.editor.isDirty(), saveBeforeMilestone: () => this.saveCurrentFile(true),
         getSelection: () => { const s = this.editor.view.state.selection.main; return { from: s.from, to: s.to, text: this.editor.view.state.doc.sliceString(s.from, s.to) }; },
+        onScopedReview: id => {
+          if (!this.focusMode) void this.inspectReviewTarget(id);
+        },
         getPreferredEngine: () => this.settings.preferredEngine, jumpToOffset: (f, t) => this.editor.jumpToOffset(f, t),
         setReviewDecorations: (sug, cmt, act) => this.editor.setReviewItems(sug, cmt, act),
         setSuggestingMode: (en) => { this.editor.setSuggestingMode(en); if (en) this.dismissPreview(true); else this.scheduleLivePreview(); }, isSuggestingMode: () => this.editor.isSuggestingMode(),
@@ -992,6 +1001,16 @@ class TeXEditorApp {
           <div class="split-stage" id="split-stage">
             <section class="editor-pane" id="editor-pane">
               <div class="editor-host" id="editor-host"></div>
+              <footer class="statusbar">
+                <div class="status-group status-note"><span id="status-msg"></span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
+                <div class="status-group status-info">
+                  <button class="status-btn" id="status-ipad-btn" style="display:none">iPad</button>
+                  <button class="status-btn" id="status-wordcount-btn" style="display:none"></button>
+                  <button class="status-btn" id="status-publish-btn" style="display:none">待发布</button>
+                  <button class="status-btn" id="status-review-btn" style="display:none"></button>
+                  <span id="status-pos"></span><button class="status-btn" id="status-engine-btn"></button>
+                </div>
+              </footer>
               <div class="focus-edge-fade-top" aria-hidden="true"></div>
               <div class="focus-edge-fade-bottom" aria-hidden="true"></div>
             </section>
@@ -1008,16 +1027,6 @@ class TeXEditorApp {
           </div>
           <div class="diag-body" id="diag-body"></div>
         </section>
-        <footer class="statusbar">
-          <div class="status-group"><span id="status-msg"></span><button class="status-diff-btn" id="status-diff-btn" style="display:none"></button></div>
-          <div class="status-group">
-            <button class="status-btn" id="status-ipad-btn" style="display:none">iPad</button>
-            <button class="status-btn" id="status-wordcount-btn" style="display:none"></button>
-            <button class="status-btn" id="status-publish-btn" style="display:none">待发布</button>
-            <button class="status-btn" id="status-review-btn" style="display:none"></button>
-            <span id="status-pos"></span><button class="status-btn" id="status-engine-btn"></button>
-          </div>
-        </footer>
         <div class="focus-dwell-zone" id="focus-dwell-zone"></div>
         <div class="focus-topbar" id="focus-topbar" inert>
           <div class="focus-capsule focus-cap-left">
@@ -1078,6 +1087,9 @@ class TeXEditorApp {
     return [['sections', tr(l, 'tabSections')], ['theorems', tr(l, 'tabTheorems')], ['files', tr(l, 'tabFiles')], ['labels', tr(l, 'tabLabels')]];
   }
 
+  private fullOutline = false;
+  private outlineOverrides = new Map<string, boolean>();
+  private outlineRefresh = 0;
   private expandedTheorems = new Set<string>();
   private buildNormalSidebarHtml(): string {
     const l = this.lang;
@@ -1113,6 +1125,14 @@ class TeXEditorApp {
         choice.dataset.tab = id;
         this.scopePopover.append(choice);
       }
+      if (this.settings.sidebarTab === 'sections') {
+        this.scopePopover.append(this.mkSep(), this.mkMenuBtn(tr(this.lang, 'outline.showAllTheorems'), '', () => {
+          this.fullOutline = !this.fullOutline;
+          this.outlineOverrides.clear();
+          this.sidebarSignature = [];
+          this.renderSidebar();
+        }, this.fullOutline));
+      }
       this.placePopover(this.scopePopover, mode);
     };
     document.getElementById('btn-sidebar-filter')?.addEventListener('click', () => {
@@ -1142,6 +1162,13 @@ class TeXEditorApp {
       if (!btn || !this.sbVirtual) return;
       const item = this.sbVirtual.items[parseInt(btn.dataset.sbIdx || '-1', 10)];
       if (!item) return;
+      if (item.foldKey && (ev.target as Element).closest('.ol-expand')) {
+        const {filePath, line, title} = item.h;
+        this.outlineOverrides.set(JSON.stringify([filePath, line, title]), !item.showObjects);
+        if (this.outlineOverrides.size > 256) this.outlineOverrides.delete(this.outlineOverrides.keys().next().value!);
+        this.renderSidebar();
+        return;
+      }
       if (item.target) {
         if ((ev.target as Element).closest('.ol-expand')) {
           const id = item.target.id;
@@ -1231,8 +1258,9 @@ class TeXEditorApp {
       const selChars = sel.empty ? 0 : sel.to - sel.from;
       const selLines = sel.empty ? 0 : st.doc.lineAt(sel.to).number - st.doc.lineAt(sel.from).number + 1;
       const selTxt = selChars > 0 ? ' · ' + (selLines > 1 ? tr(l, 'selCharsLines', { chars: selChars, lines: selLines }) : tr(l, 'selChars', { chars: selChars })) : '';
-      this.statusPosEl.textContent = tr(l, 'linePos', { line: ln, total: st.doc.lines });
+      this.statusPosEl.textContent = tr(l, 'linePos', { line: ln, total: st.doc.lines }) + selTxt;
       this.statusPosEl.title = selTxt.slice(3);
+      this.statusPosEl.closest('footer')?.classList.toggle('has-selection', !!selTxt);
     } else {
       this.statusPosEl.textContent = tr(l, 'linePos', { line: 1, total: 1 });
     }
@@ -1285,7 +1313,39 @@ class TeXEditorApp {
     this.compileMainBtn.addEventListener('click', () => this.isCompiling ? this.stopCompile() : void this.compileCurrentFile());
     this.compileMainBtn.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.openEnginePopover(ev.currentTarget as HTMLElement); });
     this.statusReviewBtn.addEventListener('click', () => void this.toggleCollabDrawer());
-    this.agentTopBtn.onclick = () => void this.toggleAgentDrawer();
+    this.agentTopBtn.onclick = ev => {
+      ev.stopPropagation();
+      if (this.agentDrawer?.isVisible()) { this.agentDrawer.close(); return; }
+      const state = this.editor.view.state;
+      const range = state.selection.main;
+      const hasReview = this.hasPendingReviewHunks();
+      if (range.empty && !hasReview) {
+        void this.openAgentDrawer('assist');
+        return;
+      }
+      const l = this.lang;
+      const menu = this.scopePopover;
+      menu.replaceChildren();
+      if (hasReview) menu.append(this.mkMenuBtn(tr(l, 'agent.nextChange'), '', () => void this.navigateReviewHunk(1)));
+      if (!range.empty) {
+        const choices: Array<[string, string]> = [
+          [tr(l, 'agent.selPolish'), tr(l, 'agent.selPolishPrompt')],
+          [tr(l, 'agent.selExplain'), tr(l, 'agent.selExplainPrompt')],
+          [tr(l, 'agent.selCheck'), tr(l, 'agent.selCheckPrompt')],
+        ];
+        for (const [label, prompt] of choices) menu.append(this.mkMenuBtn(label, '', () => {
+          void this.ensureAgentDrawer().then(drawer => {
+            if (this.editor.view.state.doc !== state.doc || !this.editor.view.state.selection.main.eq(range)) return;
+            this.collabDrawer?.close();
+            drawer.addPromptDraft(prompt);
+          });
+        }));
+        menu.append(this.mkSep());
+      }
+      menu.append(this.mkMenuBtn(tr(l, 'agent.chat'), '', () => void this.openAgentDrawer('assist')),
+        this.mkMenuBtn(tr(l, 'agent.connectTab'), '', () => void this.openAgentDrawer('connect')));
+      this.placePopover(menu, this.agentTopBtn, true);
+    };
     this.agentTopBtn.oncontextmenu = ev => { ev.preventDefault(); ev.stopPropagation(); void this.openAgentDrawer('connect'); };
     this.statusEngineBtn.addEventListener('click', (ev) => { ev.stopPropagation(); this.openEnginePopover(ev.currentTarget as HTMLElement); });
     this.statusDiffBtn.addEventListener('click', () => void this.openLastExternalSyncReview());
@@ -1361,8 +1421,8 @@ class TeXEditorApp {
     this.paletteInput.addEventListener('input', () => { this.paletteSelIdx = 0; this.renderPaletteList(); });
     this.paletteInput.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') { ev.preventDefault(); this.closeCommandPalette(); }
-      else if (ev.key === 'ArrowDown') { ev.preventDefault(); this.paletteSelIdx = Math.min(this.paletteFiltered.length - 1, this.paletteSelIdx + 1); this.renderPaletteList(); }
-      else if (ev.key === 'ArrowUp') { ev.preventDefault(); this.paletteSelIdx = Math.max(0, this.paletteSelIdx - 1); this.renderPaletteList(); }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); this.paletteSelIdx = Math.max(0, Math.min(this.paletteFiltered.length - 1, this.paletteSelIdx + 1)); this.syncPaletteSelection(); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); this.paletteSelIdx = Math.max(0, this.paletteSelIdx - 1); this.syncPaletteSelection(); }
       else if (ev.key === 'Enter') { ev.preventDefault(); const cmd = this.paletteFiltered[this.paletteSelIdx]; this.closeCommandPalette(); cmd?.run(); }
     });
     window.addEventListener('focus', () => void this.handleExternalChange());
@@ -1411,6 +1471,8 @@ class TeXEditorApp {
     });
 
     const editorHostEl = document.getElementById('editor-host')!;
+    editorHostEl.addEventListener('focusin', () => this.shellEl.classList.add('source-focused'));
+    editorHostEl.addEventListener('focusout', () => this.shellEl.classList.remove('source-focused'));
     editorHostEl.addEventListener('dragover', (ev) => {
       const types = ev.dataTransfer?.types ? Array.from(ev.dataTransfer.types) : [];
       if (!types.includes('Files')) return;
@@ -1495,7 +1557,8 @@ class TeXEditorApp {
     const showRev = Boolean(this.settings.showStatusReview) || hasPendingRev;
     const footer = this.statusMsgEl?.closest('footer');
     footer?.classList.toggle('auto-hide', this.settings.autoHideStatusBar);
-    footer?.classList.toggle('relevant', this.statusError || hasPendingRev || showPub || !!this.lastStatusRender || this.diagnostics.some(d => d.severity === 'error'));
+    // A transient build message shouldn't expose the editing controls.
+    footer?.classList.toggle('relevant', hasPendingRev || showPub);
     if (this.statusWordCountBtn) {
       this.statusWordCountBtn.style.display = showWc ? '' : 'none';
       if (!showWc) this.statusWordCountBtn.textContent = '';
@@ -1734,6 +1797,16 @@ class TeXEditorApp {
     b.dataset.secKey = `${(h.filePath || this.currentFilePath).toLowerCase()}#${h.line}`;
     b.className = `sidebar-item ol-sec level-${h.level}${h.isPreamble ? ' ol-preamble' : ''}${isAct ? ' active' : ''}`;
     if (isAct) b.setAttribute('aria-current', 'location');
+    if (item.foldKey) {
+      const arrow = document.createElement('span');
+      arrow.className = 'ol-expand';
+      arrow.textContent = item.showObjects ? '▾' : '▸';
+      b.setAttribute('aria-expanded', String(item.showObjects));
+      b.append(arrow);
+      b.onkeydown = ev => {
+        if (ev.key === (item.showObjects ? 'ArrowLeft' : 'ArrowRight')) { ev.preventDefault(); arrow.click(); }
+      };
+    }
     const rawTitle = h.isPreamble ? tr(l, 'preambleLabel') : h.title;
     b.title = `${rawTitle} (L${h.line})`;
     titleEl.textContent = h.isExternal ? `${rawTitle} ↗` : rawTitle;
@@ -1806,10 +1879,10 @@ class TeXEditorApp {
           if (row.h) {
             const h = row.h;
             if (prev[k] !== 1 || prev[k + 1] !== h.filePath || prev[k + 2] !== h.line || prev[k + 3] !== h.level
-              || prev[k + 4] !== h.title || prev[k + 5] !== h.isPreamble || prev[k + 6] !== h.isExternal || prev[k + 7] !== row.idx) {
+              || prev[k + 4] !== h.title || prev[k + 5] !== h.isPreamble || prev[k + 6] !== h.isExternal || prev[k + 7] !== row.idx || prev[k + 8] !== row.showObjects || prev[k + 9] !== row.foldKey) {
               same = false; break;
             }
-            k += 8;
+            k += 10;
           } else if (kind === 'files') {
             if (prev[k] !== row.fullPath || prev[k + 1] !== row.relPath) { same = false; break; }
             k += 2;
@@ -1839,7 +1912,7 @@ class TeXEditorApp {
         const row = rows[i];
         if (row.h) {
           const h = row.h;
-          signature.push(1, h.filePath, h.line, h.level, h.title, h.isPreamble, h.isExternal, row.idx);
+          signature.push(1, h.filePath, h.line, h.level, h.title, h.isPreamble, h.isExternal, row.idx, row.showObjects, row.foldKey);
         } else if (kind === 'files') signature.push(row.fullPath, row.relPath);
         else if (kind === 'labels') signature.push(row.name, row.line);
         else {
@@ -1877,10 +1950,11 @@ class TeXEditorApp {
       const allSecs = this.articleStruct?.sections.length ? this.articleStruct.sections : this.cachedHeadings.map((h) => ({ ...h, filePath: this.currentFilePath, isExternal: false, isAbstract: false }));
       let n1 = 0, n2 = 0, n3 = 0;
       const objects = this.articleStruct?.theorems ?? [];
+      const needsProofLinks = objects.some(obj => obj.env === 'proof');
       const linked = new Set<string>(), expanded = this.expandedTheorems.size ? new Set<string>() : this.expandedTheorems;
       for (let i = 0; i < objects.length; ++i) {
         const obj = objects[i];
-        if (obj.linkedProofLine) linked.add(obj.linkedProofFile + ':' + obj.linkedProofLine);
+        if (needsProofLinks && obj.linkedProofLine) linked.add(obj.linkedProofFile + ':' + obj.linkedProofLine);
         if (this.expandedTheorems.size && this.expandedTheorems.has(obj.id)) expanded.add(obj.id);
       }
       this.expandedTheorems = expanded;
@@ -1894,9 +1968,16 @@ class TeXEditorApp {
           else { n1 ||= 1; n2 ||= 1; n3++; idx = `${n1}.${n2}.${n3}`; }
         }
         const matches = Boolean(h && (!q || h.title.toLowerCase().includes(q)));
-        if (matches) items.push({ h, idx });
+        const foldKey = !!(!q && h && pos < objects.length && objects[pos].sectionIndex === i);
+        // The common unmodified outline needs no per-heading string keys.
+        const override = foldKey && h && this.outlineOverrides?.size
+          ? this.outlineOverrides.get(JSON.stringify([h.filePath, h.line, h.title])) : undefined;
+        const showObjects = !foldKey || (override ??
+          (this.fullOutline || !this.activeHeading || (h && !h.isExternal && this.activeHeading.line === h.line)));
+        if (matches) items.push({ h, idx, foldKey, showObjects });
         while (pos < objects.length && (objects[pos].sectionIndex ?? -1) <= i) {
           const obj = objects[pos++];
+          if (!showObjects) continue;
           if (obj.env === 'proof' && linked.size && linked.has(obj.filePath + ':' + obj.startLine)) continue;
           if (!matches && q && ![obj.displayKind, obj.title, obj.label].some(x => x.toLowerCase().includes(q))) continue;
           items.push({ target: obj });
@@ -2835,7 +2916,11 @@ class TeXEditorApp {
 
   private async runLivePreview(revision: number, edit?: { from: number; to: number; manual?: boolean; navigation?: boolean }): Promise<void> {
     if (revision !== this.previewRevision || !this.previewAllowed()) return;
-    const text = this.editor.getText(), header = extractPreamble(text);
+    const doc = this.editor.view.state.doc;
+    const text = doc.lines > 1500 ? doc : this.editor.getText();
+    const header = typeof text === 'string' ? extractPreamble(text)
+      : extractPreamble(text.sliceString(0, Math.min(32768, text.length))) ??
+        extractPreamble(text.sliceString(0, Math.min(524288, text.length)));
     if (!header) { this.dismissPreview(true); return; }
     const preambleEdit = !edit || edit.from < header.bodyStart;
     const cursor = this.editor.view.state.selection.main.head;
@@ -2850,7 +2935,7 @@ class TeXEditorApp {
       this.previewLens ??= new PdfPreviewLens(() => this.dismissPreview(false), () => this.typesetPreview());
       const view = this.editor.view;
       this.previewLens.context(view.state.doc.lineAt(block.from).number, view.state.doc.lineAt(block.to).number,
-        () => view.coordsAtPos(view.state.selection.main.head));
+        () => view.coordsAtPos(view.state.selection.main.head), block.environment === 'equation');
       const formula = draftFormula(block);
       if (formula) {
         const shown = await this.previewLens.draft(formula, block.environment !== '$' && block.environment !== '\\(', this.lang, this.settings.pdfPaperColor, edit.manual);
@@ -2887,9 +2972,9 @@ class TeXEditorApp {
     if (generation !== this.docGeneration || revision !== this.previewRevision || !this.previewAllowed()) return;
     if (!prepared?.ok) { if (exact) this.previewLens?.failed(); return; }
     this.warmDocumentUntil = prepared.warmDocument ? performance.now() + 11000 : 0;
-    if (!block) return;
+    if (!block || (!exact && !this.previewCache.size)) return;
     const hash = prepared.preambleHash;
-    const counters = estimateCounters(text.slice(0, block.from), this.currentAuxLabels);
+    const counters = estimateCounters(text.slice(0, block.from).toString(), this.currentAuxLabels);
     const key = JSON.stringify([hash, counters, block.source]);
     const hit = this.previewCache.get(key);
     if (hit) { void this.paintPreview(hit, block.kind === 'frame'); return; }
@@ -4212,7 +4297,7 @@ class TeXEditorApp {
       this.setStatus((l) => {
         const eng = formatEngineLabel(rawEng, l);
         return warnN ? tr(l, 'compileDoneWarn', { engine: eng, sec, w: warnN }) : tr(l, 'compileDone', { engine: eng, sec });
-      });
+      }, false, warnN ? 3500 : 1250);
       if (this.settings.autoHideOutput) this.setDiagnosticsPanel(false);
       this.diagQuickFix?.hide();
       void this.refreshAuxGhostLabels(this.docGeneration);
@@ -4403,7 +4488,9 @@ class TeXEditorApp {
 
   private async openProjectPopover(anchor: HTMLElement): Promise<void> {
     const l = this.lang; this.projectPopover.innerHTML = '';
-    this.projectPopover.append(this.mkMenuBtn(tr(l, 'menuOpenFile'), 'Ctrl+O', () => void this.openFileDialog()), this.mkMenuBtn(tr(l, 'menuQuickSwitch'), 'Ctrl+P', () => this.openCommandPalette('files')), this.mkMenuBtn(tr(l, 'menuNewBlank'), 'Ctrl+N', () => void this.newDocument(false)));
+    this.projectPopover.append(this.mkMenuBtn(tr(l, 'menuNewBlank'), 'Ctrl+N', () => void this.newDocument(false)),
+      this.mkMenuBtn(tr(l, 'menuOpenFile'), 'Ctrl+O', () => void this.openFileDialog()),
+      this.mkMenuBtn(tr(l, 'palette.searchFilesOrCommands'), 'Ctrl+P', () => this.openCommandPalette('files')));
     if (this.currentFilePath) this.projectPopover.append(this.mkMenuBtn(tr(l, 'menuReveal'), '', () => bridge.invoke('file.revealInExplorer', { path: this.currentFilePath }).catch(() => {})));
     if (this.projectEntries.length) {
       this.projectPopover.append(this.mkSep(), this.mkLabel(tr(l, 'menuSameDir')));
@@ -4466,6 +4553,7 @@ class TeXEditorApp {
         if (this.reviewBar?.hide()) return;
         if (this.findBar?.isOpen()) return this.findBar.close();
         if (this.collabDrawer?.isVisible()) return this.collabDrawer.close();
+        if (this.agentDrawer?.dismissMenu()) return;
         if (this.agentDrawer?.isVisible()) return this.agentDrawer.close();
         if (this.activePopover) return this.closePopovers();
         if (this.diagQuickFix?.isVisible()) return this.diagQuickFix.hide();
@@ -4707,13 +4795,21 @@ class TeXEditorApp {
 
   public openCommandPalette(mode: 'commands' | 'files' = 'commands'): void {
     this.closePopovers();
-    this.paletteCommands = mode === 'files' ? this.getFileSwitchItems() : this.getCommands();
-    this.paletteInput.placeholder = tr(this.lang, mode === 'files' ? 'paletteFilePlaceholder' : 'paletteCmdPlaceholder');
+    const files = this.getFileSwitchItems(), commands = this.getCommands();
+    this.paletteCommands = mode === 'files' ? [...files, ...commands] : [...commands, ...files];
+    this.paletteInput.placeholder = tr(this.lang, 'palette.searchFilesOrCommands');
     this.paletteInput.value = ''; this.paletteSelIdx = 0; this.renderPaletteList();
     this.paletteBackdrop.classList.add('visible'); this.paletteInput.focus();
   }
   public closeCommandPalette(): void { this.paletteBackdrop.classList.remove('visible'); this.editor.focus(); }
   private syncPaletteScrollFade(): void { this.paletteListWrap.classList.toggle('has-more', this.paletteList.scrollTop + this.paletteList.clientHeight < this.paletteList.scrollHeight - 1); }
+
+  private syncPaletteSelection(): void {
+    this.paletteList.querySelector('.selected')?.classList.remove('selected');
+    const row = this.paletteList.children[this.paletteSelIdx];
+    row?.classList.add('selected');
+    row?.scrollIntoView({ block: 'nearest', behavior: 'instant' as ScrollBehavior });
+  }
 
   private renderPaletteList(): void {
     const q = this.paletteInput.value.trim().toLowerCase();
@@ -4901,7 +4997,7 @@ class TeXEditorApp {
         const res = await (await this.ensureCollabDrawer()).addBatchSuggestions(patches, 'agent', { id: 'patch-import', display: tr(this.lang, 'app.patch') });
         if (!res.ok) return false;
         this.showToast(tr(this.lang, 'app.importedPatchHunkS', { count: res.count }));
-        await this.openCollabDrawer('changes');
+        if (res.count > 8) await this.openCollabDrawer('changes');
         return true;
       },
     });
@@ -5686,6 +5782,8 @@ class TeXEditorApp {
     const hit = pending[index];
     if (!hit?.anchored) return this.openCollabDrawerInspect(id);
     drawer.selectHunk(id);
+    // An incoming suggestion must not move the user's selection. Navigation
+    // is explicit; off-screen edits remain in the pending review queue.
     const shown = { ...hit, item: { ...hit.item } };
     this.reviewBar ??= new ReviewMicroBar(document.getElementById('editor-pane')!, this.editor.view);
     this.reviewBar.show(this.lang, shown, index + 1, pending.length, {

@@ -743,7 +743,9 @@ await test('src/main.ts wires all v2.1 workflow-ux contracts cleanly', () => {
   assert.ok(mainSrc.includes("this.setCompilePhase('pass1')"), 'Missing pass1 compile phase');
   assert.ok(mainSrc.includes("this.setCompilePhase('bib')"), 'Missing bib compile phase');
   assert.ok(mainSrc.includes("this.setCompilePhase('pass2')"), 'Missing pass2 compile phase');
-  assert.ok(mainSrc.includes("this.setCompilePhase('success', 650)"), 'Missing success 650ms clear');
+  assert.ok(mainSrc.includes("? 'warn' : 'success'") &&
+    mainSrc.includes("this.setCompilePhase(performance.now() - this.compileStarted < 180 ? '' : phase, 650)"),
+    'Fast compiles stay quiet and visible success clears in 650ms');
   assert.ok(mainSrc.includes("this.setCompilePhase('error', 1400)"), 'Missing error 1400ms clear');
   assert.ok(mainSrc.includes('new DiagQuickFixController('), 'Missing DiagQuickFixController mounting');
   assert.ok(mainSrc.includes('onOpenLog:'), 'Missing onOpenLog callback for capsule [日志] button');

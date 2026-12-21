@@ -3,7 +3,7 @@ import { isWebKitEngine } from '../bridge/platform';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 export const LIQUID_LENS_SELECTOR = [
-  '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
+  '.status-group', '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
   '.emb-top-pill', '.focus-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
   '.tl-diag-quickfix', '.pdf-lt-badge', '.pdf-cite-picker',
@@ -144,18 +144,18 @@ function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, 
   return { dispUrl: disp.c.toDataURL('image/png'), specUrl: spec.c.toDataURL('image/png'), dispScale };
 }
 
-function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, blurPx: number, specStrength: number, isDark: boolean): LensMapBundle {
+function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, blurPx: number, specStrength: number, isDark: boolean, transient = false): LensMapBundle {
   const ew = Math.max(20, Math.round(w)), eh = Math.max(18, Math.round(h));
   const er = Math.min(Math.round(r), Math.floor(Math.min(ew, eh) / 2)), eb = Math.round(bezel);
   const key = `${ew}x${eh}r${er}b${eb}s${blurPx}p${specStrength}d${isDark ? 1 : 0}`;
-  const existing = mapCache.get(key);
+  const existing = transient ? undefined : mapCache.get(key);
   if (existing && existing.filterEl.isConnected) {
     mapCache.delete(key);
     mapCache.set(key, existing);
     return existing;
   }
   if (existing) mapCache.delete(key);
-  while (mapCache.size >= MAX_FILTER_CACHE) evictOneFilter();
+  while (!transient && mapCache.size >= MAX_FILTER_CACHE) evictOneFilter();
 
   const { dispUrl, specUrl, dispScale } = generateAppleLiquidGlassMaps(ew, eh, er, eb, specStrength, isDark);
   const defs = ensureSvgDefs(), filterId = `tl-lg-lens-${++filterSeq}`;
@@ -182,8 +182,21 @@ function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, 
   );
   defs.appendChild(filter);
   const bundle: LensMapBundle = { filterId, key, filterEl: filter };
-  mapCache.set(key, bundle);
+  if (!transient) mapCache.set(key, bundle);
   return bundle;
+}
+
+// Formula widths change on every keystroke. Keep just the settled lens, outside
+// the shared menu LRU and its ResizeObserver, and release it on hide or resize.
+export function attachPreviewGlass(el: HTMLElement, dark: boolean): (() => void) | undefined {
+  if (isWebKitEngine() || !el.isConnected || el.offsetWidth < 20 || el.offsetHeight < 18) return;
+  const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius);
+  const lens = getOrCreateGlassFilter(el.offsetWidth, el.offsetHeight, radius, 12, 3.2, .82, dark, true);
+  el.style.setProperty('--lg-lens-url', 'url(#' + lens.filterId + ')');
+  return () => {
+    el.style.removeProperty('--lg-lens-url');
+    lens.filterEl.remove();
+  };
 }
 
 function getThemeClassSig(el: HTMLElement): string {
@@ -324,7 +337,7 @@ function syncElementLens(el: HTMLElement): void {
     || el.classList.contains('tl-peek-card') || el.classList.contains('tl-diag-tooltip')
     || el.classList.contains('pdf-link-preview') || el.classList.contains('pdf-cite-picker');
   const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
-  const isDock = el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill')
+  const isDock = el.classList.contains('status-group') || el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill')
     || el.classList.contains('pdf-lt-badge') || el.classList.contains('tl-diag-quickfix');
   const isToast = el.classList.contains('toast');
   const isDark = isToast || (!window.__TEXLINE_APPEARANCE__ && Boolean(el.closest('.shell.pdf-night-mode, .pdf-window-body.tint-night, .emb-pdf-stage.pdf-night-mode'))) || document.documentElement.classList.contains('theme-dark');

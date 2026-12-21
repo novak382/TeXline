@@ -286,6 +286,26 @@ export class PdfViewerController {
   private historyStack: number[] = [];
   private findCache: { query: string; pages: number[]; idx: number } = { query: '', pages: [], idx: -1 };
   private findGen = 0;
+  private findTextCache = new Map<number, string>();
+  private findChars = 0;
+  private findExpiry = 0;
+
+  private dropPageText(): void {
+    window.clearTimeout(this.findExpiry);
+    this.findTextCache.clear();
+    this.findChars = 0;
+  }
+  private rememberPageText(page: number, text: string): void {
+    // Limit both retained UTF-16 payload and per-entry overhead.
+    if (text.length > 131072) return;
+    while (this.findChars + text.length > 1048576 || this.findTextCache.size >= 512) {
+      const first = this.findTextCache.keys().next().value!;
+      this.findChars -= this.findTextCache.get(first)!.length;
+      this.findTextCache.delete(first);
+    }
+    this.findTextCache.set(page, text);
+    this.findChars += text.length;
+  }
   private activeFindQuery = '';
   private activeFindPage = 0;
   private grabMode = false;
@@ -377,6 +397,7 @@ export class PdfViewerController {
   }
 
   destroy(): void {
+    this.dropPageText();
     this.clearSyncBox();
     this.destroyed = true; this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.cancelLoupe();
     this.cancelPendingZoomGesture(true, true);
@@ -905,38 +926,74 @@ export class PdfViewerController {
     }
   }
 
-  async findText(query: string, direction: 1 | -1 = 1): Promise<{ matches: number; currentIdx: number; currentPage: number; firstPage: number }> {
-    const needle = query.trim().toLowerCase();
-    const doc = this.doc;
-    if (!doc || !needle) { this.clearFindHighlights(); return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 }; }
+  async findText(query: string, direction: 1 | -1 = 1, progress?: (hits: number) => void) {
+    const doc = this.doc, needle = query.trim().toLowerCase();
+    const empty = { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0, cancelled: false };
+    if (!doc || !needle) { this.clearFindHighlights(); return empty; }
     const gen = ++this.findGen;
+    const stale = () => gen !== this.findGen || doc !== this.doc || this.destroyed;
+    const cancelled = { ...empty, cancelled: true };
+    const reveal = (page: number) => {
+      this.activeFindQuery = needle;
+      this.activeFindPage = page;
+      this.goToPage(page);
+      this.applyFindSpanHighlights(needle, page);
+    };
     let pages = this.findCache.pages;
-    if (this.findCache.query !== needle) {
-      pages = [];
-      for (let p = 1; p <= doc.numPages; p++) {
-        if (gen !== this.findGen || this.doc !== doc || this.destroyed) return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 };
-        const tc = await (await this.getCachedPage(doc, p)).getTextContent();
-        if (gen !== this.findGen || this.doc !== doc || this.destroyed) return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 };
-        if (tc.items.map((it: any) => it.str || '').join('').toLowerCase().includes(needle)) pages.push(p);
+    let target = 0;
+    window.clearTimeout(this.findExpiry);
+    try {
+      if (this.findCache.query !== needle) {
+        pages = [];
+        this.activeFindQuery = ''; this.activeFindPage = 0;
+        this.applyFindSpanHighlights('', 0);
+        const start = this.getCurrentPageNumber() || 1;
+        let slice = performance.now();
+        for (let i = 0; i < doc.numPages; ++i) {
+          const p = (start - 1 + direction * i + doc.numPages) % doc.numPages + 1;
+          if (stale()) return cancelled;
+          let text = this.findTextCache.get(p);
+          if (text === undefined) {
+            const page = await this.getCachedPage(doc, p);
+            if (stale()) return cancelled;
+            const tc = await page.getTextContent();
+            if (stale()) return cancelled;
+            text = tc.items.map((it: any) => it.str || '').join('').toLowerCase();
+            this.rememberPageText(p, text);
+          }
+          if (text.includes(needle)) {
+            pages.push(p);
+            if (!target) { target = p; reveal(p); progress?.(1); }
+          }
+          if (performance.now() - slice >= 12) {
+            progress?.(pages.length);
+            await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+            slice = performance.now();
+          }
+        }
+        if (stale()) return cancelled;
+        pages.sort((a,b) => a - b);
+        this.findCache = { query: needle, pages, idx: pages.indexOf(target) };
+      } else if (pages.length) {
+        this.findCache.idx = (this.findCache.idx + direction + pages.length) % pages.length;
+        target = pages[this.findCache.idx];
+        reveal(target);
       }
-      this.findCache = { query: needle, pages, idx: -1 };
+      if (!target) return empty;
+      return { matches: pages.length, currentIdx: this.findCache.idx + 1, currentPage: target, firstPage: pages[0], cancelled: false };
+    } catch (error) {
+      if (stale()) return cancelled;
+      throw error;
+    } finally {
+      if (gen === this.findGen || !this.activeFindQuery) {
+        window.clearTimeout(this.findExpiry);
+        if (!this.destroyed && this.findTextCache.size) this.findExpiry = window.setTimeout(() => this.dropPageText(), 45000);
+      }
     }
-    if (!pages.length) { this.applyFindSpanHighlights('', 0); return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 }; }
-    const nextIdx = this.findCache.idx < 0
-      ? (direction > 0 ? 0 : pages.length - 1)
-      : (this.findCache.idx + direction + pages.length) % pages.length;
-    this.findCache.idx = nextIdx;
-    const targetPage = pages[nextIdx];
-    this.activeFindQuery = needle; this.activeFindPage = targetPage;
-    this.goToPage(targetPage);
-    const meta = this.pages[targetPage - 1];
-    if (meta && (!meta.hydrated || meta.stale)) await this.hydratePage(doc, meta, this.renderToken);
-    if (gen !== this.findGen || this.doc !== doc || this.destroyed) return { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0 };
-    this.applyFindSpanHighlights(needle, targetPage);
-    return { matches: pages.length, currentIdx: nextIdx + 1, currentPage: targetPage, firstPage: pages[0] };
   }
 
   clear(emptyMessage = ''): void {
+    this.dropPageText();
     this.clearSyncBox();
     this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.findGen++; this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
     this.cancelPendingZoomGesture(true, true);
@@ -1018,6 +1075,8 @@ export class PdfViewerController {
         this.onionDiffActive = false;
         this.splitCompareActive = false;
       }
+      this.dropPageText();
+      this.clearFindHighlights();
       const prevDoc = this.doc; this.cancelLoupe(); this.linkPopover.hideNow(); this.pageCache.clear();
       if (this.contentBoundsDoc !== nextDoc) {
         this.contentBounds = null;
@@ -1408,12 +1467,16 @@ export class PdfViewerController {
     if (token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected) return;
     const vp1 = page.getViewport({ scale: 1.0 }), cssW = Math.round(vp1.width * scale), cssH = Math.round(vp1.height * scale);
     const geomChanged = Math.abs(meta.widthPt - vp1.width) > 0.5 || Math.abs(meta.heightPt - vp1.height) > 0.5 || Math.abs(meta.scale - scale) > 0.001;
+    const obsolete = () => token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected ||
+      (this.hydrateDirty && Math.abs(this.getCurrentPageNumber() - meta.pageNum) > 3);
+    if (obsolete()) return;
     const off = await this.renderPageToOffscreen(page, cssW, cssH, scale, dpr);
-    if (token !== this.renderToken || this.destroyed || doc !== this.doc || !meta.wrap.isConnected) return;
+    if (obsolete()) { off.width = off.height = 0; return; }
     meta.wrap.style.width = `${cssW}px`; meta.wrap.style.height = `${cssH}px`;
     meta.canvas.width = off.width; meta.canvas.height = off.height;
     meta.canvas.style.width = `${cssW}px`; meta.canvas.style.height = `${cssH}px`;
     meta.canvas.getContext('2d', { alpha: false })?.drawImage(off, 0, 0);
+    off.width = off.height = 0;
     meta.widthPt = vp1.width; meta.heightPt = vp1.height; meta.scale = scale;
     meta.hydrated = true; meta.stale = false; meta.geometryVerified = true; meta.lastUsedSeq = ++this.pageUseSeq;
     const isCompileOptical = token === this.pendingOpticalToken;

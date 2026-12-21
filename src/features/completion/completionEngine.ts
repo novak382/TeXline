@@ -27,6 +27,7 @@ export interface CompletionItem {
   isSnippet: boolean;
   kind: 'command' | 'macro' | 'env' | 'label' | 'cite' | 'snippet' | 'file';
   usesSelection?: boolean;
+  sample?: string;
   sortKey: number;
 }
 
@@ -1405,6 +1406,21 @@ export function scanBibEntriesForCompletion(bibText: string, seen: Set<string>, 
   }
 }
 
+// Only static samples are passed to KaTeX. Insertion still goes through
+// the normal snippet session, with one undo group and real tab stops.
+export function mathTemplates(query: string): CompletionItem[] {
+  const alternatives = query === '\\mat' || query === '\\matr' || query === '\\matri' || query === '\\matrix'
+    ? ['pmatrix', 'bmatrix', 'matrix', 'vmatrix']
+    : ['\\cas','\\case','\\cases'].includes(query) ? ['cases']
+    : ['\\ali','\\alig','\\align','\\aligne','\\aligned'].includes(query) ? ['aligned'] : [];
+  return alternatives.map(env => {
+    const rows = env === 'cases' ? ['x','x>0','0','x\\le 0'] : env === 'aligned' ? ['a','=b+c','d','=e'] : ['a','b','c','d'];
+    const wrap = (v: string[]) => '\\begin{' + env + '}' + v[0] + ' & ' + v[1] + ' \\\\ ' + v[2] + ' & ' + v[3] + '\\end{' + env + '}';
+    return { label: env, kind: 'snippet', isSnippet: true, detail: 'amsmath', sortKey: -1, sample: wrap(rows),
+      insertText: wrap(rows.map((v,i) => '$' + '{' + (i+1) + ':' + v + '}')) + '$0' };
+  });
+}
+
 export class CompletionController {
   private mode: CompletionMode = 'off';
   private popupEl: HTMLDivElement | null = null;
@@ -1614,7 +1630,14 @@ export class CompletionController {
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
         ev.preventDefault();
         this.selectedIdx = (this.selectedIdx + (ev.key === 'ArrowDown' ? 1 : -1) + this.items.length) % this.items.length;
-        this.renderPopup(); return true;
+        const pop = this.ensurePopup();
+        pop.querySelector('.selected')?.classList.remove('selected');
+        const current = pop.children[this.selectedIdx] as HTMLElement;
+        current.classList.add('selected');
+        if (current.offsetTop < pop.scrollTop) pop.scrollTop = current.offsetTop;
+        else if (current.offsetTop + current.offsetHeight > pop.scrollTop + pop.clientHeight)
+          pop.scrollTop = current.offsetTop + current.offsetHeight - pop.clientHeight;
+        return true;
       }
       if ((ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.altKey) || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey))) {
         ev.preventDefault(); this.acceptSelected(); return true;
@@ -1713,6 +1736,12 @@ export class CompletionController {
       const q = cmdM[1], qLow = q.toLowerCase();
       const zone = detectCompletionZone(state.doc, pos);
       const cands = rankCommandCandidates(q, this.projectMacros, this.getEffectiveSnippets(), this.getUsageTracker(), 18, zone);
+      if (zone === 'math') {
+        const templates = mathTemplates(q);
+        const exact = cands.findIndex(it => it.label === q && (it.kind === 'macro' || it.kind === 'snippet'));
+        cands.splice(exact < 0 ? 0 : exact + 1, 0, ...templates);
+        for (const it of cands.slice(0, 5)) if (/^\\[dt]?frac$/.test(it.label)) it.sample = it.label + '{a}{b}';
+      }
       this.presentCandidates(pos - q.length, pos, cands);
       this.mergeExternalCandidates(pos - q.length, pos, qLow, line.number - 1, pos - line.from);
       return;
@@ -1761,6 +1790,7 @@ export class CompletionController {
   private renderPopup(): void {
     const pop = this.ensurePopup();
     pop.textContent = '';
+    pop.scrollTop = 0;
     this.items.forEach((it, idx) => {
       const btn = document.createElement('button');
       btn.className = `completion-row${idx === this.selectedIdx ? ' selected' : ''}`;
@@ -1770,6 +1800,18 @@ export class CompletionController {
       const det = document.createElement('span');
       det.className = 'completion-detail';
       det.textContent = it.detail;
+      if (it.kind === 'label' || it.kind === 'cite') {
+        btn.classList.add('completion-reference');
+        btn.title = it.detail;
+      }
+      if (it.sample && idx < 5) {
+        const sample = it.sample;
+        det.classList.add('completion-typeset');
+        void import('../../editor/mathPreview').then(m => m.loadKatex()).then(katex => {
+          if (!det.isConnected || !this.visible) return;
+          katex.render(sample, det, { output: 'html', throwOnError: true, trust: false, strict: 'ignore' });
+        }).catch(() => { det.textContent = it.detail; });
+      }
       btn.append(lbl, det);
       btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); this.selectedIdx = idx; this.acceptSelected(); });
       pop.appendChild(btn);

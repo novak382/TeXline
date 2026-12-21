@@ -124,7 +124,6 @@ export class AgentDrawerController {
   private activeProjectKey = '';
   private historyByProject = new Map<string, AgentChatEntry[]>();
   private draftPrompt = '';
-  private quickPromptsOpen = false;
   private panel: LocalAgentPanel;
   private activeJobId: string | null = null;
   private activeEntryId: string | null = null;
@@ -194,6 +193,14 @@ export class AgentDrawerController {
     }
   }
 
+  public addPromptDraft(text: string): void {
+    this.draftPrompt = this.draftPrompt ? this.draftPrompt + '\n\n' + text : text;
+    this.open('assist');
+    const input = this.drawerEl.querySelector<HTMLTextAreaElement>('#ag-prompt-in');
+    input?.focus();
+    input?.setSelectionRange(input.value.length, input.value.length);
+  }
+
   public isVisible(): boolean { return this.visible; }
 
   public open(view?: 'assist' | 'connect' | 'accounts'): void {
@@ -210,7 +217,18 @@ export class AgentDrawerController {
     }
   }
 
-  public close(): void { this.visible = false; this.drawerEl.classList.remove('visible'); }
+  public dismissMenu(): boolean {
+    const menu = this.drawerEl.querySelector<HTMLElement>('#ag-options:popover-open');
+    if (!menu) return false;
+    menu.hidePopover();
+    return true;
+  }
+
+  public close(): void {
+    this.dismissMenu();
+    this.visible = false;
+    this.drawerEl.classList.remove('visible');
+  }
   public toggle(view?: 'assist' | 'connect' | 'accounts'): void { if (this.visible && (!view || this.view === view)) this.close(); else this.open(view); }
 
   public async refreshProjectAgentsMd(force = false): Promise<ProjectAgentsMdState> {
@@ -574,30 +592,55 @@ export class AgentDrawerController {
     const selStart = existingTa?.selectionStart || 0, selEnd = existingTa?.selectionEnd || 0;
     const lang = this.host.getLang(), cfg = this.host.getBackendConfig();
 
-    const newChatBtn = this.view === 'assist' && this.entries.length > 0
-      ? `<button type="button" class="sd-link-btn ag-new-chat" id="ag-new-chat" title="${escHtml(tr(lang, 'agent.newChat'))}">${escHtml(tr(lang, 'agent.newChat'))}</button>`
-      : '';
+    const agentsMdChip = this.agentsMd.exists
+      ? `<span class="ag-ctx-tag is-loaded" title="${escHtml(this.agentsMd.path)}">${escHtml(tr(lang, 'agent.agentsMdLoaded'))}</span>`
+      : (this.host.createProjectAgentsMd && this.host.getDocPath()
+        ? `<button type="button" class="ag-ctx-action" id="ag-create-agents-md">${escHtml(tr(lang, 'agent.agentsMdCreate'))}</button>`
+        : '');
 
+    const chat = escHtml(tr(lang, 'agent.chat'));
+    const more = escHtml(tr(lang, 'menuMoreTitle'));
+    const fresh = escHtml(tr(lang, 'agent.newChat'));
+    const reopenMenu = this.drawerEl.querySelector('#ag-options:popover-open');
+    this.drawerEl.setAttribute('aria-label', tr(lang, 'agent.aiAssistant'));
     this.drawerEl.innerHTML = `<header class="sd-head ag-head">
-      <div class="ag-head-left">
-        <div class="sd-title">${escHtml(tr(lang, 'agent.aiAssistant'))}</div>
-      </div>
+      <button type="button" class="tb-btn icon-only${this.view === 'assist' ? ' is-active' : ''}" id="ag-view-assist" title="${chat}" aria-label="${chat}"${this.view === 'assist' ? ' aria-current="page"' : ''}>${monoIcon('agent')}</button>
       <div class="sd-head-acts">
-        ${newChatBtn}
-        <div class="ag-seg" role="tablist">
-          <button type="button" class="ag-seg-btn${this.view === 'assist' ? ' active' : ''}" id="ag-view-assist" role="tab" aria-selected="${this.view === 'assist'}">${escHtml(tr(lang, 'agent.chat'))}</button>
-          <button type="button" class="ag-seg-btn${this.view === 'connect' ? ' active' : ''}" id="ag-view-connect" role="tab" aria-selected="${this.view === 'connect'}">${escHtml(tr(lang, 'agent.connectTab'))}</button>
-          <button type="button" class="ag-seg-btn${this.view === 'accounts' ? ' active' : ''}" id="ag-view-acct" role="tab" aria-selected="${this.view === 'accounts'}">${escHtml(tr(lang, 'agent.models'))}</button>
+        <button type="button" class="tb-btn icon-only" id="ag-new-chat" title="${fresh}" aria-label="${fresh}"${this.activeJobId ? ' disabled' : ''}>${monoIcon('plus')}</button>
+        <button type="button" class="tb-btn icon-only" id="ag-more" popovertarget="ag-options" title="${more}" aria-label="${more}">${monoIcon('more')}</button>
+        <div id="ag-options" popover="auto">
+          <button type="button" id="ag-view-connect"${this.view === 'connect' ? ' class="is-active" aria-current="page"' : ''}>${escHtml(tr(lang, 'agent.connectTab'))}</button>
+          <button type="button" id="ag-view-acct"${this.view === 'accounts' ? ' class="is-active" aria-current="page"' : ''}>${escHtml(tr(lang, 'agent.models'))}</button>
+          ${agentsMdChip}
         </div>
-        <button type="button" class="tb-btn icon-only" id="ag-close" aria-label="${escHtml(tr(lang, 'diagClose'))}">${monoIcon('close')}</button>
       </div>
     </header><div class="sd-body ag-body" id="ag-body"></div>`;
-
-    this.drawerEl.querySelector<HTMLElement>('#ag-close')!.onclick = () => this.close();
+    const moreBtn = this.drawerEl.querySelector<HTMLElement>('#ag-more')!;
+    const options = this.drawerEl.querySelector<HTMLElement>('#ag-options')!;
+    const positionOptions = () => {
+      const r = moreBtn.getBoundingClientRect();
+      if (!r.width && !r.height) return;
+      const top = Math.min(Math.max(8, r.bottom + 6), Math.max(8, window.innerHeight - 140));
+      const right = Math.max(8, window.innerWidth - r.right);
+      options.style.top = `${Math.round(top)}px`;
+      options.style.right = `${Math.round(right)}px`;
+      options.style.left = 'auto';
+      options.style.bottom = 'auto';
+    };
+    options.addEventListener('beforetoggle', (ev) => {
+      if ((ev as ToggleEvent).newState === 'open') positionOptions();
+    });
+    options.addEventListener('click', () => options.hidePopover(), true);
+    if (reopenMenu) { positionOptions(); options.showPopover(); }
+    this.drawerEl.querySelector('#ag-create-agents-md')?.addEventListener('click', () => void this.createProjectAgentsMd());
     this.drawerEl.querySelector<HTMLElement>('#ag-view-assist')!.onclick = () => { this.view = 'assist'; this.render(); };
     this.drawerEl.querySelector<HTMLElement>('#ag-view-connect')!.onclick = () => { this.panel.reset(); this.view = 'connect'; this.render(); };
     this.drawerEl.querySelector<HTMLElement>('#ag-view-acct')!.onclick = () => { this.view = 'accounts'; this.render(); void this.refreshConnections(true); };
-    this.drawerEl.querySelector<HTMLElement>('#ag-new-chat')?.addEventListener('click', () => this.resetSession());
+    this.drawerEl.querySelector<HTMLElement>('#ag-new-chat')?.addEventListener('click', () => {
+      this.view = 'assist';
+      this.resetSession();
+      this.drawerEl.querySelector<HTMLTextAreaElement>('#ag-prompt-in')?.focus();
+    });
 
     const body = this.drawerEl.querySelector<HTMLElement>('#ag-body')!;
     if (this.view === 'connect') {
@@ -634,24 +677,11 @@ export class AgentDrawerController {
       ${hasFast ? `<button type="button" class="ag-mini-toggle${ctl.tier === 'fast' ? ' active' : ''}" id="ag-inline-tier" title="${escHtml(tr(lang, 'agent.speedTier'))}">${ctl.tier === 'fast' ? 'Fast' : escHtml(tr(lang, 'agent.normal'))}</button>` : ''}
     </div>` : '';
 
-    const agentsMdChip = this.agentsMd.exists
-      ? `<span class="ag-ctx-tag is-loaded" title="${escHtml(this.agentsMd.path)}">${escHtml(tr(lang, 'agent.agentsMdLoaded'))}</span>`
-      : (this.host.createProjectAgentsMd && this.host.getDocPath()
-        ? `<button type="button" class="ag-ctx-action" id="ag-create-agents-md">${escHtml(tr(lang, 'agent.agentsMdCreate'))}</button>`
-        : '');
-
-    const emptyHtml = `<div class="ag-empty">
-      <div class="ag-empty-title">${escHtml(tr(lang, 'agent.emptyTitle'))}</div>
-      <p class="ag-empty-desc">${escHtml(tr(lang, 'agent.emptyHint'))}</p>
-      <details class="ag-quick-fold" id="ag-quick-fold"${this.quickPromptsOpen ? ' open' : ''}>
-        <summary class="ag-quick-summary">${escHtml(tr(lang, 'agent.quickPrompts'))}</summary>
-        <div class="ag-quick-list">
-          <button type="button" class="ag-quick-chip" data-q="fix">${escHtml(tr(lang, 'agent.fixError'))}</button>
-          <button type="button" class="ag-quick-chip" data-q="polish">${escHtml(tr(lang, 'agent.polishProse'))}</button>
-          <button type="button" class="ag-quick-chip" data-q="audit">${escHtml(tr(lang, 'agent.checkProof'))}</button>
-          <button type="button" class="ag-quick-chip" data-q="draft">${escHtml(tr(lang, 'agent.tableEquation'))}</button>
-        </div>
-      </details>
+    const emptyHtml = `<div class="ag-quick-list" role="group" aria-label="${escHtml(tr(lang, 'agent.quickPrompts'))}">
+      <button type="button" class="ag-quick-chip" data-q="fix">${escHtml(tr(lang, 'agent.fixError'))}</button>
+      <button type="button" class="ag-quick-chip" data-q="polish">${escHtml(tr(lang, 'agent.polishProse'))}</button>
+      <button type="button" class="ag-quick-chip" data-q="audit">${escHtml(tr(lang, 'agent.checkProof'))}</button>
+      <button type="button" class="ag-quick-chip" data-q="draft">${escHtml(tr(lang, 'agent.tableEquation'))}</button>
     </div>`;
 
     const copyLbl = tr(lang, 'agent.copyCode');
@@ -674,26 +704,25 @@ export class AgentDrawerController {
           return `<article class="ag-turn role-assistant">${metaLine}${bodyContent}${this.renderMiniDiffHtml(e, lang)}</article>`;
         }).join('');
 
-    body.innerHTML = `<div class="ag-context-bar">
+    body.innerHTML = `<div class="ag-feed" id="ag-feed">${feedHtml}</div>
+    <div class="ag-composer">
+      <div class="ag-composer-shell">
+        <div class="ag-context-bar">
       <button type="button" class="ag-engine-btn" id="ag-switch-acct" title="${escHtml(tr(lang, 'agent.models'))}">
         <span class="ag-dot${ready ? ' is-ready' : ''}" aria-hidden="true"></span>
         <span>${escHtml(BACKEND_LABELS[cfg.backend])}</span>
       </button>
       <div class="ag-context-right">
         <span class="ag-scope-lbl">${escHtml(formatAgentScopeLabel(ctx, lang))}${escHtml(diagChip)}</span>
-        ${agentsMdChip}
       </div>
     </div>
-    <div class="ag-feed" id="ag-feed">${feedHtml}</div>
-    <div class="ag-composer">
-      <div class="ag-composer-shell">
         <textarea id="ag-prompt-in" class="ag-prompt-ta" rows="2" placeholder="${escHtml(tr(lang, 'agent.askAi'))}"></textarea>
         <div class="ag-composer-bar">
           ${ctrlBarHtml}
           <div class="ag-composer-acts">
             ${this.activeJobId
               ? `<button type="button" class="btn-subtle sd-btn-sm" id="ag-stop">${escHtml(tr(lang, 'stopBtn'))}</button>`
-              : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send" title="${escHtml(tr(lang, 'agent.sendHint'))}">${escHtml(tr(lang, 'agent.send'))}</button>`}
+              : `<button type="button" class="btn-primary sd-btn-sm" id="ag-send" title="${escHtml(tr(lang, 'agent.sendHint'))}" aria-label="${escHtml(tr(lang, 'agent.send'))}">${monoIcon('arrowUp')}</button>`}
           </div>
         </div>
       </div>
@@ -710,13 +739,6 @@ export class AgentDrawerController {
     if (restoreFocus) { ta.focus(); try { ta.setSelectionRange(selStart, selEnd); } catch {} }
     const feed = body.querySelector('#ag-feed');
     if (feed && this.entries.length > 0) feed.scrollTop = feed.scrollHeight;
-
-    body.querySelector<HTMLDetailsElement>('#ag-quick-fold')?.addEventListener('toggle', (ev) => {
-      this.quickPromptsOpen = (ev.currentTarget as HTMLDetailsElement).open;
-    });
-    body.querySelector<HTMLButtonElement>('#ag-create-agents-md')?.addEventListener('click', () => {
-      void this.createProjectAgentsMd();
-    });
 
     body.querySelector<HTMLSelectElement>('#ag-inline-model')?.addEventListener('change', (ev) => {
       const nextM = (ev.target as HTMLSelectElement).value;

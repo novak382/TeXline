@@ -301,7 +301,7 @@ export const SETTINGS_SCHEMA = {
     type: 'boolean', default: false, section: 'extensions', resetTabs: ['extensions'],
   },
   autoHideStatusBar: {
-    type: 'boolean', default: false, section: 'writing', resetTabs: ['writing'], labelKey: 'setAutoHideStatusBar',
+    type: 'boolean', default: true, section: 'writing', resetTabs: ['writing'], labelKey: 'setAutoHideStatusBar',
   },
   showStatusReview: {
     type: 'boolean', default: false, section: 'extensions', resetTabs: ['extensions'],

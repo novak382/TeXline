@@ -1,6 +1,7 @@
 // One-shot, complete document build. Never use the fragment PDF or a PDF
 // from a previous edit. Both the class and auxiliary state have to match
-// a successful baseline, and the new pass must converge without changes.
+// a successful baseline before publishing. With no baseline a restricted
+// worker may seed the first aux files, never the PDF or the SyncTeX map.
 namespace warm {
 constexpr size_t limit = 4 * 1024 * 1024;
 constexpr std::string_view begin = "\\begin{document}";
@@ -193,6 +194,7 @@ struct Document {
     std::wstring stem;
     std::string prefix, aux, outline;
     std::string leading;
+    bool seedOnly = false;
     bool stable(const fs::path& base) const {
         return readTextFileLimited(base / (stem + L".aux"), limit, true) == aux &&
                readTextFileLimited(base / (stem + L".out"), limit, true) == outline;
@@ -218,8 +220,23 @@ struct Document {
         TimePoint ready;
         const std::atomic<uint64_t> epoch{0};
         if (!proc.drain("TXL-BODY-" + w.key, false, ready, epoch, 0, 20, &stop) ||
-            ready == TimePoint{} || stop.load() || hasExplicitRerunWarning(proc.tail) ||
-            !stable(dir) || !stable(c.cache) || !safePreviewPath(dir)) return false;
+            ready == TimePoint{} || stop.load() || !stable(c.cache) || !safePreviewPath(dir)) return false;
+        if (seedOnly) {
+            // No replacement, and no publication. The normal build always
+            // runs next, including its full convergence and error checks.
+            const auto seed = [&](const wchar_t* ext) {
+                auto file = stem + ext;
+                uint64_t stamp, size;
+                return statRegularFileW((dir / file).wstring(), stamp, size) && size <= limit &&
+                    MoveFileW((dir / file).c_str(), (c.cache / file).c_str());
+            };
+            if (seed(L".aux")) {
+                seed(L".out");
+                log += "=== TeXline warm auxiliary pass ===\n";
+            }
+            return false;
+        }
+        if (hasExplicitRerunWarning(proc.tail) || !stable(dir)) return false;
         // Compress the independent SyncTeX stream while xdvipdfmx embeds fonts.
         auto mapping = std::async(std::launch::async, [&] { return sync(c,dir,stem); });
         if (!w.convert(epoch, 0, &stop, stem, dir) || stop.load() || !mapping.get()) return false;
@@ -251,35 +268,59 @@ void primeDocument(const PreviewConfig& c, TexStartup& startup) {
     auto stem = c.root.stem().wstring();
     if (stem.empty() || stem.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::wstring::npos) return;
     auto past = readTextFileLimited(c.cache / (stem + L".built-source.tex"),warm::limit,true);
+    const bool first = past.empty() && c.cjk && engine == L"xelatex.exe";
+    if (first) {
+        std::error_code ec;
+        for (auto base : {c.cache, c.root.parent_path()}) {
+            for (auto ext : {L".aux",L".out",L".toc",L".bbl",L".bcf",L".lof",L".lot"})
+                if (fs::exists(base / (stem + ext), ec) || ec) return;
+        }
+        past = readTextFileLimited(c.root, warm::limit, true);
+    }
     if (!warm::eligible(past)) return;
     auto doc = std::make_shared<warm::Document>();
-    doc->c = c; doc->stem = stem;
+    doc->c = c; doc->stem = stem; doc->seedOnly = first;
     doc->prefix = past.substr(0,past.find(warm::begin)+warm::begin.size());
     doc->aux = readTextFileLimited(c.cache / (stem + L".aux"),warm::limit,true);
     doc->outline = readTextFileLimited(c.cache / (stem + L".out"),warm::limit,true);
-    if (doc->aux.empty() || doc->aux.find("\\@input") != std::string::npos || doc->aux.find("\\bibdata") != std::string::npos) return;
+    if ((!first && doc->aux.empty()) || doc->aux.find("\\@input") != std::string::npos || doc->aux.find("\\bibdata") != std::string::npos) return;
     auto start = [&](PreviewWorker& w, const std::string& lead) {
         const auto dir = c.previews / utf8ToWide(w.key);
         std::error_code ec;
         if (w.key.empty() || !fs::create_directory(dir,ec) || !safePreviewPath(dir)) return false;
         w.dir = dir;
         const auto driver = lead + "\\typeout{TXL-BODY-" + w.key + "}\\read-1 to\\TeXlineContinue\n\\input{body.tex}\n";
-        if (!previewWrite(dir / L"prefix.tex", driver) || !previewWrite(dir / (stem + L".aux"), doc->aux) ||
+        if (!previewWrite(dir / L"prefix.tex", driver) || (!first && !previewWrite(dir / (stem + L".aux"), doc->aux)) ||
             (!doc->outline.empty() && !previewWrite(dir / (stem + L".out"),doc->outline))) return false;
         w.splitXdv = engine == L"xelatex.exe";
         if (w.splitXdv && !w.primeConverter(c,true)) return false;
-        auto env = buildEnvBlockPrepend({}, true, fontCacheFor(c.engine,c.profile), true);
+        auto env = buildEnvBlockPrepend({}, true, fontCacheFor(c.engine,c.profile), true, true);
         auto cmd = quoteArg(c.engine) + L" -no-shell-escape -halt-on-error -file-line-error -interaction=scrollmode -synctex=-1 -jobname=" +
             stem + (w.splitXdv ? L" -no-pdf" : L"") + L" prefix.tex";
         return w.proc.start(c.engine,dir,cmd,env);
     };
-    if (engine == L"xelatex.exe") {
+    if (!first && engine == L"xelatex.exe") {
         if (auto cut = warm::checkpoint(past,doc->prefix.size(),c.editLine)) {
             doc->leading = past.substr(0,cut);
             startup.checkpointLine = int(std::count(doc->leading.begin(),doc->leading.end(),'\n')) + 1;
         }
     }
     if (!start(doc->w,doc->leading.empty() ? doc->prefix : doc->leading)) return;
+    startup.seedOnly = first;
+    auto pre = doc->prefix.substr(0,doc->prefix.size()-warm::begin.size());
+    std::erase(pre, '\r');
+    if (c.cjk && doc->w.splitXdv && doc->leading.empty() && trimSv(pre) == trimSv(c.preamble) &&
+        past.find("\\includegraphics") == std::string::npos) {
+        startup.fragment = [doc]() -> std::shared_ptr<PreviewWorker> {
+            auto& w = doc->w;
+            if (!doc->stable(doc->c.cache) || !safePreviewPath(w.dir)) return {};
+            w.xdvStem = doc->stem;
+            auto body = "\\thispagestyle{empty}\nTeX $x^2+\\sum_{i=1}^n i$ 中文\n\\clearpage\n"
+                        "\\input{piece.tex}\n\\typeout{TEXLINE-ACK-" + w.key + "}\n\\end{document}\n";
+            if (!previewWrite(w.dir / L"body.tex", body)) return {};
+            return {doc, &w};
+        };
+    }
     startup.ready = [doc, seen = false]() mutable {
         if (seen) return true;
         std::string buf(64 * 1024, '\0');

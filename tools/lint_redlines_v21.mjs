@@ -926,7 +926,7 @@ function checkI18nCatalogParityAndPurity() {
   let inlineViolations = 0;
   const legacyHelperRe = /\b(?:isEnUi\s*\(|L\s*\(\s*['"`])/;
   const pairPropRe = /\b(?:nameEn|tabEn|titleEn|detailEn|descEn|labelEn|scopeLabelEn)\b/;
-  const bareTernaryRe = /\b(?:en|isEn|lang\s*===\s*['"]en['"]|l\s*===\s*['"]en['"]|this\.lang\s*===\s*['"]en['"])\s*\?\s*['"`][^'"`\n]*['"`]\s*:\s*['"`][^'"`\n]*[\u4e00-\u9fff][^'"`\n]*['"`]/;
+  const bareTernaryRe = /\b(?:en|isEn|(?:this\.)?(?:lang|l)\s*===\s*['"]en['"])\s*\?\s*['"`][^'"`\n]*['"`]\s*:\s*['"`][^'"`\n]*[\u4e00-\u9fff][^'"`\n]*['"`]|\b(?:zh|isZh|(?:this\.)?(?:lang|l)\s*===\s*['"]zh['"])\s*\?\s*['"`][^'"`\n]*[\u4e00-\u9fff][^'"`\n]*['"`]\s*:\s*['"`][^'"`\n]*['"`]/;
 
   for (const abs of walkFiles(path.join(ROOT, 'src'), ['.ts'])) {
     const rel = relPath(abs);

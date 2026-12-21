@@ -110,7 +110,6 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
       }
       const res = await drawer.addBatchSuggestions(patches, 'agent', { id: 'agent', display: tr(app.lang, 'localAgent.agentName') });
       if (res.ok && res.count > 0) {
-        drawer.open('changes');
         app.showToast(tr(app.lang, 'agent.sentToReview'));
       }
       return res;

@@ -1,3 +1,4 @@
+import { readingDock } from './pdfReadingDock';
 import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { pdfSyncBeam } from './syncOptics';
 import { PdfViewerController } from '../pdf/pdfViewer';
@@ -81,6 +82,7 @@ export class PdfWindowApp {
   private zoomLabelEl!: HTMLButtonElement;
   private prevPageBtn!: HTMLButtonElement;
   private nextPageBtn!: HTMLButtonElement;
+  private updateReadingDock!: ReturnType<typeof readingDock>;
   private pageInputEl!: HTMLInputElement;
   private pageTotalEl!: HTMLElement;
   private loupeEl!: HTMLElement;
@@ -124,9 +126,11 @@ export class PdfWindowApp {
         this.syncLightTableBadge();
       },
       onStatusChange: (cur, total, zoom) => {
-        this.zoomLabelEl.textContent = `${zoom}%`;
-        this.pageInputEl.value = total > 0 ? String(cur) : '0';
-        this.pageTotalEl.textContent = `/ ${total}`;
+        this.updateReadingDock(cur, total, zoom);
+        const percent = String(zoom) + '%';
+        if (this.zoomLabelEl.textContent !== percent) this.zoomLabelEl.textContent = percent;
+        const pages = '/ ' + total;
+        if (this.pageTotalEl.textContent !== pages) this.pageTotalEl.textContent = pages;
         this.prevPageBtn.disabled = total <= 0 || cur <= 1;
         this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
@@ -238,7 +242,7 @@ export class PdfWindowApp {
       void this.replayPendingExternalReload();
     });
     bridge.on('pdf.citeResult', (res: PointToCiteResult) => this.handleCiteResult(res));
-    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLoupeX?: number; demoLoupeY?: number; demoAnnNote?: { excerpt: string; comment: string; xFrac?: number; yFrac?: number } | false; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom'; demoZoomScale?: number; demoReqId?: string; demoLightTable?: 'blink' | 'onion' | 'split' | 'off' | 'status'; demoSplitRatio?: number; armCite?: 'toggle' | boolean; demoArmCite?: boolean; demoPointToCite?: { page?: number; xFrac?: number; yFrac?: number; destName?: string } }) => {
+    bridge.on('pdf.highlightSync', (ev: { page: number; x: number; y: number; w: number; h: number; demoLoupe?: boolean; demoLoupeX?: number; demoLoupeY?: number; demoAnnNote?: { excerpt: string; comment: string; xFrac?: number; yFrac?: number } | false; demoLinkHover?: boolean | string; demoTextSelect?: boolean; demoGoPage?: number; demoClickLink?: string; demoGoBack?: boolean; demoFind?: string | false; demoPerfCmd?: 'stats' | 'jump' | 'zoom' | 'reload' | 'overlapZoom' | 'search' | 'dock'; query?: string; demoZoomScale?: number; demoReqId?: string; demoLightTable?: 'blink' | 'onion' | 'split' | 'off' | 'status'; demoSplitRatio?: number; armCite?: 'toggle' | boolean; demoArmCite?: boolean; demoPointToCite?: { page?: number; xFrac?: number; yFrac?: number; destName?: string } }) => {
       if (ev?.demoLightTable) {
         if (ev.demoLightTable === 'blink') this.viewer.setBlinkMode(true);
         else if (ev.demoLightTable === 'onion') this.viewer.setOnionDiffMode(true);
@@ -302,11 +306,21 @@ export class PdfWindowApp {
         return;
       }
       if (ev?.demoPerfCmd) {
+        let geometry: unknown, lookup: unknown;
         void (async () => {
           const t0 = performance.now();
           let errMsg = '';
           try {
-            if (ev.demoPerfCmd === 'jump' && ev.demoGoPage) {
+            if (ev.demoPerfCmd === 'search') {
+              lookup = await this.viewer.findText(ev.query || '');
+            } else if (ev.demoPerfCmd === 'dock') {
+              this.pageInputEl.focus({ preventScroll: true });
+              geometry = [this.pageInputEl, this.pageTotalEl, this.zoomLabelEl, document.getElementById('btn-pdf-zoom-in')!].map(el => {
+                const { top, height } = el.getBoundingClientRect();
+                const { fontSize, lineHeight } = getComputedStyle(el);
+                return { id: el.id, center: top + height / 2, fontSize, lineHeight };
+              });
+            } else if (ev.demoPerfCmd === 'jump' && ev.demoGoPage) {
               this.viewer.goToPage(ev.demoGoPage, true);
               await this.viewer.ensureVisibleWindowHydrated();
             } else if (ev.demoPerfCmd === 'zoom' && ev.demoZoomScale) {
@@ -326,7 +340,7 @@ export class PdfWindowApp {
           }
           const stats = this.viewer.getPerfStats();
           bridge.invoke('window.pdfReportState', {
-            verifyKind: 'pdfPerf',
+            verifyKind: 'pdfPerf', geometry, lookup,
             reqId: ev.demoReqId || '',
             cmd: ev.demoPerfCmd,
             elapsedMs: Math.round((performance.now() - t0) * 100) / 100,
@@ -526,6 +540,7 @@ export class PdfWindowApp {
   private syncDockStatus(phase?: string): void {
     const showStale = this.isStale && !this.isCompiling;
     this.stalePillBtn.classList.toggle('visible', showStale);
+    this.stalePillBtn.closest('.pdf-float-dock')?.classList.toggle('is-stale', showStale);
     this.recompileBtn.classList.toggle('pdf-toolbar-auto-hide', !showStale && !this.isCompiling);
     this.statusLeftEl.classList.toggle('hidden', showStale);
     if (this.isCompiling) {
@@ -630,6 +645,7 @@ export class PdfWindowApp {
     this.annOrigBtn = $('btn-ann-orig'); this.annViewBtn = $('btn-ann-view'); this.findBarEl = $('pdf-find-bar');
     this.findInputEl = $('pdf-find-input'); this.findStatusEl = $('pdf-find-status'); this.statusLeftEl = $('pdf-status-left');
     this.zoomLabelEl = $('pdf-zoom-label'); this.prevPageBtn = $('btn-pdf-prev'); this.nextPageBtn = $('btn-pdf-next');
+    this.updateReadingDock = readingDock($('pdf-float-dock'));
     this.pageInputEl = $('pdf-page-input'); this.pageTotalEl = $('pdf-page-total');
     this.loupeEl = $('pdf-loupe'); this.loupeCanvasEl = $('pdf-loupe-canvas');
     this.ltBadgeEl = $('pdf-lt-badge');
@@ -999,13 +1015,22 @@ export class PdfWindowApp {
         this.findStatusEl.classList.remove('is-empty');
         return;
       }
-      const r = await this.viewer.findText(q, dir);
+      const r = await this.viewer.findText(q, dir, hits => {
+        this.findStatusEl.classList.remove('is-empty');
+        this.findStatusEl.textContent = hits ? String(hits) + '…' : '…';
+      });
+      if (r.cancelled) return;
       this.findStatusEl.classList.toggle('is-empty', r.matches === 0);
       this.findStatusEl.textContent = r.matches > 0
         ? (tr(this.lang, 'pdfPane.p', { currentIdx: r.currentIdx, matches: r.matches, currentPage: r.currentPage }))
         : tr(this.lang, 'findNoMatch');
     };
     on('pdf-find-go', 'click', () => void runFind(1));
+    this.findInputEl.addEventListener('input', () => {
+      this.viewer.clearFindHighlights();
+      this.findStatusEl.textContent = '';
+      this.findStatusEl.classList.remove('is-empty');
+    });
     this.findInputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); void runFind(e.shiftKey ? -1 : 1); }
       if (e.key === 'Escape') this.toggleFindBar(false);
