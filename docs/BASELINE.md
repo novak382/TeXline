@@ -1,16 +1,20 @@
 # 最近版本与验证基线
 
-## Windows 2.2.0 · 2026-12-22 细节收口与门禁巩固（待安装）
+## Windows 2.2.0 · 2026-12-22 细节收口与门禁巩固（已安装）
 
 - 在 12-21 四轮迭代基础上完成以下收口（未改原生编译引擎或 RPC 协议）：
   - **大纲左对齐修复（[theme.css](../src/styles/theme.css)、[verifySuite.ts](../src/verifySuite.ts)）**：为 `.ol-title` 补齐 `flex: 1 1 auto; text-align: left`，根治含折叠箭头的短章节标题被 `justify-content: space-between` 推至侧栏水平居中的排版缺陷，并在隐藏桌面几何断言与单元测试加入防回归守卫。
   - **AI 玻璃面板一击直达与六主题同步（[main.ts](../src/main.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[themes.json](../src/ui/themes.json)、[theme.css](../src/styles/theme.css)）**：无选区且无待审修订时，左键点击顶栏星标直接打开 AI 对话（有选区或待审时保留快捷菜单，右键直达连接）；将 `--ag-surface / --ag-input / --ag-edge` 纳入 `themes.json` 六套配色（亮色提高底透洁净度至 `0.93`，手稿纸与深色系随色温联动）；`#ag-options` 改为相对 `#ag-more` 动态定位并复用玻璃菜单材质，区分对话/连接/模型视图激活态。
   - **公式气泡等待态与悬停微标（[theme.css](../src/styles/theme.css)）**：等待蓝线由 2 次改为持续脉动直至完成（退出等待态即移除），草稿态悬停于右下角浮现极轻 `TeX` 提示（零额外 DOM，静止仍保持零控件）。
   - **双语字典与静态门禁收口（[zh-CN.ts](../src/ui/locales/zh-CN.ts)、[en.ts](../src/ui/locales/en.ts)、[main.ts](../src/main.ts)、[lint_redlines_v21.mjs](../tools/lint_redlines_v21.mjs)）**：将 `main.ts` 中 9 处散落中英三元式全部迁入双语目录（`1783` 键 1:1 零中文句号），同步收紧静态红线双向拦截中文三元式。
-- **验证与候选产物**：
+- **验证与正式安装**：
   - `sync_themes.py --check`（6 套配色）、`check_rpc_schema.py --check`（113 RPC / 39 事件）、`lint_redlines_v21`（20/20，0 警告，17 处 `backdrop-filter`）、9 组前端/架构单元测试 + `test_v22_preview.mjs` 真实引擎（pdfLaTeX / LuaLaTeX / XeLaTeX）、`npm run build` 与 `python -B build_native.py` 全部通过；
   - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（`30.2 s`；`uxCraft` **24/24** 含新增 `.ol-sec` 左对齐断言，2,000 行大纲重绘中位数 `1.6 ms`），已目检新实拍 `geo_outline_map.png`、`geo_ai_connect.png`、`geo_paper_sepia.png`、`geo_dark_obsidian.png`；未替代物理键鼠、真实中文输入法、前台 DWM 与双屏实测；
-  - 候选产物：`release/TeXline-v2.exe`（`2,369,024` 字节，SHA-256 `5E659AF942E3E2AE595A36DD3F199675C2455D3A4AC794E65F1D936E29A64170`）+ `release/dist/`（`282` 个文件）；因 `D:\TeXworks-Research\TeXline.exe` 当前有 7 个后台 `--mcp` 进程驻留，未强杀覆盖，待授权退出 `--mcp` 后即可原子安装。
+  - 经授权结束 6 个后台 `--mcp` 进程并确认无运行中 `TeXline.exe` 后，已原子安装至 `D:\TeXworks-Research\`（未新增快捷方式，未动 `.webview2-data` 与个人设置）：
+    - `D:\TeXworks-Research\TeXline.exe`：`2,369,024` 字节，SHA-256 `5E659AF942E3E2AE595A36DD3F199675C2455D3A4AC794E65F1D936E29A64170`；
+    - `D:\TeXworks-Research\WebView2Loader.dll`：SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`；
+    - `D:\TeXworks-Research\dist\`：`282` 个文件，清单 SHA-256 `FB8574ED305AEBF223FE5CC30F3489C01C30A0CBA9B9FF5219B3AF9EE2A6ED6A`；
+    - 回退快照：`D:\TeXworks-Research\validation\latest-rollback\`（原 `TeXline.exe` SHA-256 `7C059816E083C7820CCD74FBA58F89536214D9D3977502B0143CD1F348B408DF` + `dist/` 282 文件清单 `569AAEE19EFBC9A5605EE7A854E66ACB28F55B40AAFE105DC9780A05DF05D9A6`）；已清理 `bubble / lean / footer / glass` 4 个旧验证目录，安装目录总计 `75.7 MB`，主仓库 `0.236 GB`。
 
 ## Windows 2.2.0 · 2026-12-21 AI 玻璃面板（已安装）
 
