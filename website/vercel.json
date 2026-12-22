@@ -3,6 +3,11 @@
   "trailingSlash": false,
   "redirects": [
     {
+      "source": "/downloads/TeXline-2.3.0-Setup-x64.exe",
+      "destination": "https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe",
+      "statusCode": 302
+    },
+    {
       "source": "/downloads/TeXline-2.2.0-Setup-x64.exe",
       "destination": "https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe",
       "statusCode": 302

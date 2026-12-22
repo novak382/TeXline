@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.0 · MCP v2 Optical Takeover, Precision SyncTeX Optics & Pure-Subtraction Craft (2026-12-22)
+
+### Windows (`windows-v2.3.0-setup`)
+- **MCP v2 dual-window optical takeover**: Expanded `TeXline --mcp` to 10 tools with read-only `trace_impact` layout verification and SHA-256-checked `revert_agent_turn` rollback, zero-polling dual-window telemetry, borderless sculpted-light optics (zero visual delta at rest, hidden in Focus mode), instant `Esc`/typing human yield, and 17 concurrency/security fixes.
+- **Antigravity one-click MCP & simplified cloud sync**: Added Antigravity (`~/.gemini/config/mcp_config.json`) to the first-screen one-click MCP client list alongside Codex, Claude Code, Claude Desktop, and Cursor; collapsed the cloud-folder right-click compile menu to strictly 2 choices (**Local preview** / **Write directly to cloud**).
+- **Living mark `137_`, SyncTeX optical beam & pure-subtraction UI**: Introduced the `137_` current-line mark with cross-window GPU SyncTeX comet beam and split-divider prism refraction, single-tier top bar, hierarchical Paper Structure Map outline (`1.1 ms` median at 2,000 items), long-document lag fixes, instant live-preview settings, quiet auto-hide status bubble, and translucent 6-theme AI glass drawer.
+- **Glass formula bubble & lean Chinese warm compile**: Added spring-kinetic liquid-glass formula preview bubbles with on-demand Snell refraction and single-slot Chinese warm compilation (~32% faster first compile, ~80% lower prewarm memory on tested drafts).
+- Installer: `TeXline-2.3.0-Setup-x64.exe` (`3.55 MB`, `3,552,599` bytes, SHA-256 `F821AB737ED0A8C63F5DC32A3E0044053891F1F2A985789340C6A7B004FB6045`; installed footprint `9.63 MB`, `286` files; `TeXline.exe` `2.42 MB`, SHA-256 `A1E4AEE11C7298B9ACFB5870A1B52603A409A5082A787E49B42B463567373126`). Full notes in [docs/V2.3_RELEASE_NOTES.md](docs/V2.3_RELEASE_NOTES.md).
+
+---
+
 ## Apple 2.2.0 · 2026-12-20
 
 [Mac build 11](https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11) · [TeXline Remote build 10](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10)

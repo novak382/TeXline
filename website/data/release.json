@@ -1,10 +1,10 @@
 {
-  "version": "2.2.0",
-  "releaseDate": "2026-12-20",
+  "version": "2.3.0",
+  "releaseDate": "2026-12-22",
   "platform": "Windows 10 / 11 x64",
-  "runtimeFootprint": "9.30 MB",
-  "exeSizeBytes": 2266112,
-  "exeSizeLabel": "2.27 MB",
+  "runtimeFootprint": "9.63 MB",
+  "exeSizeBytes": 2415104,
+  "exeSizeLabel": "2.42 MB",
   "githubRepo": "https://github.com/novak382/TeXline",
   "releasesUrl": "https://github.com/novak382/TeXline/releases",
   "issuesUrl": "https://github.com/novak382/TeXline/issues",
@@ -12,19 +12,19 @@
     "windows": {
       "labelEn": "Windows installer",
       "labelZh": "Windows 安装程序",
-      "filename": "TeXline-2.2.0-Setup-x64.exe",
-      "url": "/downloads/TeXline-2.2.0-Setup-x64.exe",
-      "size": "3.45 MB",
-      "sha256": "830631E18A25DA14423804BF1E76E5E823BF4DFAD33E2F4B0F1CF945D5DFE652",
+      "filename": "TeXline-2.3.0-Setup-x64.exe",
+      "url": "/downloads/TeXline-2.3.0-Setup-x64.exe",
+      "size": "3.55 MB",
+      "sha256": "F821AB737ED0A8C63F5DC32A3E0044053891F1F2A985789340C6A7B004FB6045",
       "quickConnect": true,
-      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe",
       "nativeCompanion": "Win32 Winsock2",
       "signed": false
     },
     "coreBinary": {
-      "filename": "TeXline.exe (v2.2.0 native host)",
-      "size": "2,266,112 bytes",
-      "sha256": "F8FDACFDBC9E845B0F84E0EBBFC5BC4813C909ED9568B20925046E8DE776C756"
+      "filename": "TeXline.exe (v2.3.0 native host)",
+      "size": "2,415,104 bytes",
+      "sha256": "A1E4AEE11C7298B9ACFB5870A1B52603A409A5082A787E49B42B463567373126"
     },
     "mac": {
       "version": "2.2.0",
@@ -121,5 +121,5 @@
     "appStore": false,
     "version": "2.2.0"
   },
-  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.2.0-setup"
+  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.3.0-setup"
 }

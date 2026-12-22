@@ -1,5 +1,15 @@
 # 最近版本与验证基线
 
+## Windows 2.3.0 · 2026-12-22 正式打包与线上发布（已验证）
+
+- 在下方 `ea3afa8`（MCP v2 后现代光学接管、云端右键二选一、Antigravity 一键连接）与 12-20 至 12-22 全部特性（`137_` 活徽标、跨窗光学 SyncTeX 光束、液态玻璃公式气泡、轻量中文预热、AI 玻璃面板、单层顶栏与论文结构地图）基础上，单一版本源 `package.json` 升级至 `2.3.0`（同步 `version_gen.h`、`app.manifest`、`Version.xcconfig`、`AppVersion.swift`），重新编译前端、Win32 C++20 宿主与 `apple/Resources/dist/`（`280` 文件）。
+- **NSIS 3.11 打包与隐藏桌面安装测试（`tools/package_windows.py` + `tools/test_windows_setup.py`）**：
+  - 安装程序：`TeXline-2.3.0-Setup-x64.exe`（`3,552,599` 字节 / `3.55 MB`，SHA-256 `F821AB737ED0A8C63F5DC32A3E0044053891F1F2A985789340C6A7B004FB6045`）；
+  - 原生主程序：`release/TeXline-v2.exe`（`2,415,104` 字节 / `2.42 MB`，SHA-256 `A1E4AEE11C7298B9ACFB5870A1B52603A409A5082A787E49B42B463567373126`）；
+  - 解包安装体积：`9,630,452` 字节（`9.63 MB`，`286` 个文件，原生 Winsock2 零 Node.js）；
+  - 隔离隐藏桌面安装测试 3/3 全绿：`PASS install 286 exact files, native companion`、`PASS repair and user-file preservation`、`PASS uninstall, untouched shell, foreign folder refused`。
+- **线上发布同步**：同步更新 `website/`（`release.json`、`vercel.json` 精确 302 跳转、`index.html`、`release.html`）、`CHANGELOG.md`、`docs/V2.3_RELEASE_NOTES.md`、`README.md` 与 `README.zh-CN.md`；源码仅推至私有仓库 `novak382/TeXline-private`（自动触发 `texline.dev` 部署），公开仓库 `novak382/TeXline` 仅发布 `windows-v2.3.0-setup` Release 与门户文档。
+
 ## Windows 2.2.0 · 2026-12-22 MCP v2 后现代光学接管、云端右键二选一与 Antigravity 一键补强（已安装）
 
 - **MCP v2 协议、双窗实时遥测与即时接管（[local_agent_control.h](../native/src/local_agent_control.h)、[local_agent_control.cpp](../native/src/local_agent_control.cpp)、[main.cpp](../native/src/main.cpp)、[RpcDispatcher.swift](../apple/macOS/RpcDispatcher.swift)、[LocalAgentControl.swift](../apple/macOS/LocalAgentControl.swift)、[rpc_schema.json](../protocol/rpc_schema.json)、[localAgentBridge.ts](../src/features/agent/localAgentBridge.ts)、[localAgentHost.ts](../src/core/localAgentHost.ts)、[agentActivity.ts](../src/features/agent/agentActivity.ts)）**：
