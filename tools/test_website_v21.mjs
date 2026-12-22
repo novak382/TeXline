@@ -445,6 +445,9 @@ test('MCP walkthrough precedes writing and devices, with local vector artwork', 
     assert.ok(story.includes('data-note="' + step + '"'));
   }
   assert.ok(story.includes('data-note="idle"'));
+  assert.equal((story.match(/class="line-anchor"/g) || []).length, 2);
+  assert.match(css, /\.source \.line-anchor\s*\{[^}]*width:16px/);
+  assert.match(css, /\.print-equation \.line-anchor\s*\{[^}]*width:12px/);
   const comparison = story.slice(story.indexOf('class="compare-sheet"'));
   assert.match(comparison, /input type="range"/);
   for (const ratio of [3, 5]) assert.ok(comparison.includes('href="#curve' + ratio + '"'));

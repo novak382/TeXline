@@ -48,8 +48,8 @@ function createShowcase(svg, scene, lang) {
   function code(lines,w,h,start=20,size=11,active=5) {
     const dy=size*1.67;
     return '<svg width="'+w+'" height="'+h+'" overflow="hidden">'+rect(0,0,w,h,white,8)+
-      rect(0,active*dy,w,dy,chrome)+rect(2,active*dy,2,dy,blue)+
-      lines.map((s,i)=>text(7,dy*i+size*1.28,start+i,size*.83,muted)+
+      rect(18,active*dy+size*1.25,10,1.25,'var(--accent-cool)')+
+      lines.map((s,i)=>text(17,dy*i+size*1.28,start+i,size*.83,i===active?ink:muted,i===active?600:400,mono,'end')+
         text(32,dy*i+size*1.28,s.replace(/&/g,'&amp;').replace(/\\[a-z]+/gi,m=>'<tspan fill="'+(/begin|end/.test(m)?'var(--demo-teal)':blue)+'">'+m+'</tspan>'),size,ink,400,mono)).join('')+
       rect(w-4,30,3,h*.47,line,2)+'</svg>';
   }

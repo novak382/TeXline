@@ -15,9 +15,8 @@ html .site-header .nav-pill {
 @media(max-height:490px) { .site-header {position:relative;top:0} }
 .intro { text-align:center }
 .intro h1, .remote h2, .get h2 { margin:0; font-size:clamp(52px,6.3vw,104px); font-weight:600; line-height:1.08; letter-spacing:-.062em;text-wrap:balance }
-.intro em,.remote em,.focus em { font:italic 400 1.055em/1 var(--serif);letter-spacing:-.046em; white-space:nowrap }
-:lang(zh-CN) .intro h1 { font-size:clamp(42px,4.9vw,80px);letter-spacing:-.045em;line-height:1.2 }
-:lang(zh-CN) .intro em,:lang(zh-CN) .remote em,:lang(zh-CN) .focus em { color:var(--ink-secondary);font:inherit;letter-spacing:inherit }
+.remote em,.focus em { font:italic 400 1.055em/1 var(--serif);letter-spacing:-.046em; white-space:nowrap }
+:lang(zh-CN) .remote em,:lang(zh-CN) .focus em { color:var(--ink-secondary);font:inherit;letter-spacing:inherit }
 .desk {
   width:calc(100% - 88px); max-width:1110px; margin:auto; padding:0 9px 9px; text-align:left;
   border-radius:24px; background:var(--panel);
@@ -86,7 +85,6 @@ html .site-header .nav-pill {
 .remote h2,.focus h2,.get h2 {font-size:clamp(34px,4.05vw,63px);line-height:1.08;letter-spacing:-.052em}
 .remote h2 em,.focus h2 em {display:block;margin-top:5px}
 :lang(zh-CN) .remote h2,:lang(zh-CN) .focus h2 {line-height:1.15}
-.device-roles { margin:18px 0 0; max-width:34ch; font-size:15px; line-height:1.58; color:var(--ink-secondary) }
 .pair {display:inline-block;margin-top:20px;color:var(--accent-cool);font-size:15px;transition:color .16s ease}
 .pair:hover {text-decoration:underline;text-underline-offset:3px}
 .exchange {position:relative;padding:0 3%}
@@ -187,7 +185,7 @@ html .site-header .nav-pill {
 .showcase-nav {display:flex;justify-content:center;gap:clamp(14px,3vw,50px);margin:0 auto 32px}
 .showcase-nav button {position:relative;padding:10px 0;background:none;border:0;color:var(--ink-secondary);font:inherit;font-size:clamp(16px,1.5vw,21px);letter-spacing:-.025em;cursor:pointer}
 .showcase-nav button[aria-pressed=true],.showcase-nav button:hover {color:var(--ink-primary)}
-.showcase-nav button:after {content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--accent-cool);transform:scaleX(0);transition:transform .28s var(--ease-out)}
+.showcase-nav button:after {content:"";position:absolute;left:50%;bottom:0;width:16px;margin-left:-8px;height:2px;background:var(--accent-cool);transform:scaleX(0);transition:transform .28s var(--ease-out)}
 .showcase-nav [aria-pressed=true]:after {transform:scaleX(1)}
 @media(max-width:700px) {
   .strip {row-gap:74px}
@@ -240,7 +238,6 @@ html .site-header .nav-pill {
 .diff-key span+span::before {background:var(--added)}
 .equation-tag {margin-left:3cqw;color:var(--accent-cool);outline:1px solid currentColor;border-radius:7px;padding:.08em .24em}
 .paper-cite code {color:var(--accent-cool);font:400 4.1cqw/1.5 var(--font-mono)}
-.pdf-feature figcaption {font-size:clamp(13px,1.1vw,16px);color:var(--ink-secondary);margin-top:14px}
 @media(prefers-reduced-motion:no-preference) {
   .pdf-feature.revealed .paper-diff del {animation:old-build 4.6s both}
   .pdf-feature.revealed .paper-diff ins {animation:new-build 4.6s both}
@@ -275,8 +272,6 @@ html .site-header .nav-pill {
 }
 @media(max-width:700px) {
   .intro h1 {padding:0 12px}
-  .intro h1 em,.intro h1 span {display:block}
-  :lang(zh-CN) .intro h1 {font-size:min(8.3vw,50px)}
   .nav-controls .btn-primary.btn-sm {display:flex;font-size:12px;padding:0 12px;height:32px}
   .nav-controls {gap:4px}
   .brand {font-size:16px}
@@ -300,7 +295,6 @@ html .site-header .nav-pill {
   .changes del,.changes ins {padding:4px 9px}
   .duet,.appearance {width:calc(100% - 40px);max-width:455px;display:flex;flex-direction:column;gap:28px;text-align:center}
   .remote h2,.focus h2 {font-size:min(8.5vw,46px)}
-  .device-roles {margin:14px auto 0;font-size:14px}
   .picker {text-align:center}
   .tones {margin:18px 0 4px;justify-content:center}
   .tones button {padding:8px}
@@ -342,9 +336,16 @@ html .site-header .nav-pill {
 
 /* MCP walkthrough — the paper scrolls over a stationary working window. */
 .curve-bank {position:absolute;pointer-events:none}
-.intro {padding:clamp(45px,5.8vw,96px) 0 0}
-.intro h1 {font-size:clamp(56px,6.05vw,100px);letter-spacing:-.052em}
-.intro h1 em,:lang(zh-CN) .intro h1 em {color:var(--accent-cool)}
+.intro {padding:clamp(36px,4vw,72px) 0 0}
+.intro h1 {font-size:clamp(56px,8.2vw,122px);letter-spacing:-.048em;font-weight:600}
+.intro h1::after {
+  content:'';display:inline-block;margin-left:.075em;width:.64em;height:.08em;
+  background:var(--accent-cool);transform-origin:left
+}
+@media(prefers-reduced-motion:no-preference) {
+  .intro h1::after {animation:sign-line .52s cubic-bezier(.22,.8,.22,1) both}
+}
+@keyframes sign-line {from{transform:scaleX(.0625)}}
 .lead,.writing-copy p {font-size:clamp(17px,1.45vw,22px);letter-spacing:-.023em;color:var(--ink-secondary);text-wrap:balance}
 .lead {margin:18px auto 28px;padding:0 20px}
 .sequence,#writing,#features,#devices,#download {scroll-margin-top:80px}
@@ -362,22 +363,21 @@ html .site-header .nav-pill {
 .bar .pilot-mark {color:var(--accent-cool);outline:7px solid #2470ff12;border-radius:4px;background:#2470ff12;margin:0 10px}
 .bar .file:after {content:'⌄';color:var(--ink-secondary);margin-left:8px}
 .source .code {counter-reset:n 132}
-.source .variable {background:linear-gradient(0deg,#2362ff21,transparent);line-height:1.65}
+/* TeXline's 23px gutter: 1px after the number, 16px ink, 6px before the code. */
+.source .row {padding-left:calc(2.58em + 23px)}
+.source .variable {background:none;line-height:1.65}
 .source .variable:before {color:var(--ink-primary);font-weight:600}
-.source .variable .caret:before {
-  content:'';position:absolute;bottom:.25em;left:2.62em;background:#497dff;
-  height:2px;width:1.08em;box-shadow:0 0 5px #4f88ff88
+.source .variable .caret {background:var(--ink-primary)}
+.source .variable,.paper .math {cursor:pointer}
+@media(hover:hover) {
+  .source .variable:hover .freq,.paper .math:hover .freq {color:var(--accent-cool)}
 }
-.desk[data-scene=pdf] .target {background:#2362ff0e}
-.desk[data-scene=pdf] .variable {background:none}
-.desk[data-scene=pdf] .variable .caret {display:none}
-.desk[data-scene=pdf] :is(.target,.math):after {
-  content:'';position:absolute;bottom:0;left:0;right:0;height:2px;
-  background:#689aff;transform-origin:left
-}
-.desk[data-scene=pdf] .target:after {left:-3.45em}
-.source .equation {border-left:2px solid #85a9ff;margin-left:3.45em;padding-left:.65em}
-.source .equation:before {left:-3.8em}
+.source .variable:focus-visible,.paper .math:focus-visible {outline:1px solid var(--accent-cool);outline-offset:-1px}
+.line-anchor {position:absolute;height:2px;pointer-events:none}
+.source .line-anchor {top:calc(50% + 4px);left:calc(2.58em + 1px);width:16px;background:var(--accent-cool);transform-origin:left}
+.print-equation {position:relative;white-space:nowrap}
+.print-equation .line-anchor {width:12px;right:calc(100% + 6px);bottom:.15em;transform-origin:right;transform:scaleX(0);background:#2563eb}
+.desk[data-scene=pdf] .variable .caret {visibility:hidden}
 .pilot {position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:1;
   display:flex;align-items:center;gap:12px;white-space:nowrap;padding:8px 15px;border-radius:24px;
   background:var(--editor);outline:1px solid var(--border);font-size:13px}
@@ -386,28 +386,25 @@ html .site-header .nav-pill {
 .pilot:hover span:last-child,.change-head button {color:var(--accent-cool)}
 .desk:not([data-scene=undo]) .change,.desk:not([data-scene=pdf]) .pilot {display:none}
 .desk:not([data-scene=pdf]) .pilot-mark {color:var(--ink-secondary);background:none;outline:none}
-.desk:not([data-scene=pdf]) .equation {border-color:transparent}
-.desk:is([data-scene=idle],[data-scene=undo]) .variable {background:none}
-.desk[data-scene=pdf] .math {background:#3266ff0e;border-inline-start:2px solid #629aff}
 .plot {contain:paint}
 .plot .revised {position:absolute;inset:0}
 .desk.revised .plot .orbit:first-child,.desk:not(.revised) .plot .revised {opacity:0}
 @media(prefers-reduced-motion:no-preference) {
   .plot .orbit {transition:opacity .28s ease-out}
 }
-.scene-note {min-height:3.2em;margin:18px auto;color:var(--ink-secondary);font-size:14px;padding:0 20px;text-wrap:balance}
+.scene-note {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 .cover {
   position:relative;isolation:isolate;padding:clamp(68px,7vw,116px) 6vw 46px;
   background:var(--bg-chrome);color:var(--ink-primary)
 }
 .review-spread {max-width:1160px;margin:auto;display:grid;grid-template-columns:1fr 1.12fr;gap:8%;align-items:center;text-align:left}
 .cover h2,.writing h2 {margin:0;font-weight:600;line-height:1.08;letter-spacing:-.055em;text-wrap:balance}
-.cover h2 {font-size:clamp(30px,4.2vw,64px)}
+.cover h2 {font-size:clamp(28px,3.6vw,56px)}
 .cover h2 span {display:block}
-.cover h2 span+span {color:var(--accent-cool);margin-top:.08em}
+.cover h2 span+span {color:var(--ink-secondary);margin-top:.08em}
 :lang(zh-CN) .cover h2 {line-height:1.2;letter-spacing:-.04em}
 .cover p {color:var(--ink-secondary);line-height:1.6;text-wrap:pretty}
-.control-copy p,.writing-copy p {margin:22px 0 0;font-size:clamp(16px,1.34vw,21px)}
+.writing-copy p {margin:18px 0 0;font-size:clamp(16px,1.34vw,21px)}
 .clients {max-width:1160px;margin:clamp(42px,5vw,78px) auto 0;border-top:1px solid var(--border);padding-top:26px;font-size:14px}
 .compare {container-type:inline-size;min-width:0}
 .compare-labels {display:flex;justify-content:space-between;margin:0 4px 12px;color:var(--ink-secondary);font-size:14px}
@@ -437,14 +434,11 @@ html .site-header .nav-pill {
 .result {white-space:pre;display:inline-block;overflow:hidden;vertical-align:bottom}
 #features {padding-bottom:70px}
 @media(prefers-reduced-motion:no-preference) {
-  .desk[data-scene=pdf] .target:after {animation:sweep .28s ease-out both}
-  .desk[data-scene=pdf] .math:after {animation:sweep .32s .17s ease-out both}
   .formula-stage.revealed .lens:before {animation:grow-math .25s .48s var(--ease-out) backwards}
   .formula-stage.revealed .expression {animation:math-in .25s .48s var(--ease-out) backwards}
   .formula-stage.revealed .result {animation:show-result .18s .48s backwards}
   .formula-stage.revealed .caret {animation:extend .18s .48s backwards}
 }
-@keyframes sweep {from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes grow-math {from{transform:scaleX(.81)}}
 @keyframes math-in {
   from{transform:translateX(.83em);clip-path:inset(0 25% 0 0)}
@@ -459,16 +453,12 @@ html .site-header .nav-pill {
 }
 @media(max-width:700px) {
   .intro {padding-top:40px}
-  .intro h1 {font-size:clamp(32px,10.3vw,62px)}
   .lead {margin:14px auto 22px;font-size:16px}
   .pin {top:70px}
   .steps {margin-bottom:15px}
   .steps button {padding:7px 11px;font-size:12px}
   .source {padding:48px 0 12px}
-  .source .code {counter-reset:n 135;font-size:clamp(11px,3.45vw,15px)}
-  .source .variable .caret:before {width:.8em}
-  .source .equation {margin-left:3.1em;padding-left:.5em}
-  .source .equation:before {left:-3.36em}
+  .source .code {counter-reset:n 135;font-size:clamp(10px,3.28vw,15px)}
   .pilot {font-size:11px;top:8px;padding:6px 12px}
   .desk .variable {line-height:1.65}
   .desk .change {position:absolute;bottom:4%;padding:9px 14px;margin:0}
@@ -477,7 +467,6 @@ html .site-header .nav-pill {
   .desk .changes del,.desk .changes ins {padding:1px 4px}
   .desk .paper {padding:5% 11%}
   .desk .plot {max-width:305px}
-  .scene-note {font-size:12px;min-height:3.2em}
   .review-spread,.writing {grid-template-columns:1fr;gap:38px}
   .writing-copy {grid-row:1}
   .cover {padding:66px 7% 36px}
@@ -498,46 +487,60 @@ html .site-header .nav-pill {
 }
 
 
-.sky {position:absolute;inset-inline:0;pointer-events:none}
-.sky {
-  top:-168px;height:clamp(460px,43vw,760px);overflow:clip;
-  background:radial-gradient(ellipse 37% 48% at 0 48%,#266dff22,transparent),
-             radial-gradient(ellipse 33% 50% at 100% 44%,#984fff21,transparent)
+.sync-optics {
+  --optical-core:#f6fcff;--optical-beam:var(--accent-cool);--optical-glow:#2563eb45;
+  position: absolute; inset: 0; z-index: 18; contain: strict; pointer-events: none; overflow: hidden;
 }
-.sky svg {width:100%;height:100%}
-.sky svg {opacity:.78}
-.intro h1 em {
-  background:linear-gradient(110deg,#145de8 10%,#248aff 38%,#5141ee 72%,#9654ef);
-  background-clip:text;-webkit-text-fill-color:transparent;padding-inline-end:.08em
+.sync-optics * { pointer-events: none; }
+.optical-track {
+  position: absolute; height: 12px; overflow: hidden;
+  --flight: 160ms; --departure: 0ms; --curve: cubic-bezier(0.16, 1, 0.3, 1);
 }
-.theme-dark .intro h1 em {background-image:linear-gradient(110deg,#43ceff,#9d9aff,#dfabff)}
-.intro h1,.lead {position:relative;z-index:1}
-.signal {position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2}
-.signal i {
-  position:absolute;left:-17px;top:-17px;width:34px;height:34px;opacity:0;
-  background:radial-gradient(circle,#fff 4%,#59edff 9%,#1957ff 16%,#365dff54 28%,transparent 67%)
+.optical-entry { --departure: 218ms; --flight: 170ms; }
+.optical-sweep { --departure: 356ms; --flight: 400ms; --curve: cubic-bezier(0.25, 0.7, 0.32, 1); }
+.optical-ray {
+  position: absolute; inset: 5px 0; height: 2px;
+  animation: opticalFlight var(--flight) var(--curve) var(--departure) both;
 }
-.signal i:before,.signal i:after {
-  content:'';position:absolute;top:50%;height:2px;transform:translateY(-50%)
+.optical-ray::before, .optical-ray::after { content: ''; position: absolute; right: 0; height: 2px; }
+.optical-ray::before {
+  width: 100%; max-width: 360px; transform-origin: right center;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--optical-beam) 7%, transparent) 32%,
+    color-mix(in srgb, var(--optical-beam) 24%, transparent) 58%,
+    color-mix(in srgb, var(--optical-beam) 62%, transparent) 81%, var(--optical-beam) 97%);
+  animation: opticalTrail var(--flight) ease-in-out var(--departure) both;
 }
-.signal i:before {
-  right:50%;width:56px;background:linear-gradient(90deg,transparent,#2760ffb3 68%,#69eaff 88%,white)
+.optical-ray::after {
+  width: 6px; background: linear-gradient(90deg, var(--optical-beam), var(--optical-core) 80%);
+  box-shadow: -5px 0 4px 1px var(--optical-glow), 0 0 2px var(--optical-beam);
 }
-.signal i:after {
-  left:0;width:100%;transform:rotate(90deg);background:linear-gradient(90deg,transparent,#fff,transparent)
+@keyframes opticalFlight {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(0, 0, 0); }
 }
-@media(max-width:700px) {
-  .sky {top:-70px;height:320px}
-  .sky svg {opacity:.48}
+@keyframes opticalTrail {
+  0%, 100% { transform: scaleX(0); }
+  34% { transform: scaleX(1); }
 }
+.optical-track { animation: opticalPass var(--flight) linear var(--departure) both; }
+@keyframes opticalPass {
+  0%, 100% { opacity: 0; }
+  6%, 80% { opacity: 1; }
+}
+.optical-prism {
+  position:absolute;left:calc(50% - 1px); width: 2px; height: 48px;
+  contain: layout style; overflow: visible;
+  background: linear-gradient(transparent, var(--optical-beam) 38%, var(--optical-core) 50%, var(--optical-beam) 62%, transparent);
+  box-shadow: 0 0 4px var(--optical-glow);
+  animation: opticalRelay 118ms cubic-bezier(0.34, 0, 0.22, 1) 128ms both;
+}
+@keyframes opticalRelay {
+  0% { opacity: 0; transform: translate3d(0, 0, 0); }
+  19%, 78% { opacity: 1; }
+  100% { opacity: 0; transform: translate3d(0, var(--travel-y), 0); }
+}
+
 @media(prefers-reduced-motion:no-preference) {
-  .sky svg {animation:unfold .85s cubic-bezier(.18,.72,.18,1) both}
-  .plot:after {
-    content:'';position:absolute;inset:0;
-    background:linear-gradient(108deg,transparent 33%,#ffffffcd 49%,transparent 62%);
-    animation:glint 1.3s .72s both;pointer-events:none
-  }
-  .desk.revised .plot:after {animation-name:revision-glint}
   @supports (animation-timeline:view()) {
     .cover {view-timeline:--chap block}
     .review-spread {
@@ -545,11 +548,8 @@ html .site-header .nav-pill {
     }
   }
 }
-@keyframes unfold {from{transform:translateY(20%);opacity:0}}
-@keyframes glint {from{transform:translateX(-90%)}to{transform:translateX(90%)}}
-@keyframes revision-glint {from{transform:translateX(-90%)}to{transform:translateX(90%)}}
 @keyframes rise-in {from{transform:translateY(30px);opacity:0}to{transform:none;opacity:1}}
 @media(forced-colors:active) {
-  .intro h1 em,.cover h2 {-webkit-text-fill-color:currentColor}
-  .sky,.signal {display:none}
+  .line-anchor,.intro h1::after {background:Highlight;forced-color-adjust:none}
+  .sync-optics {display:none}
 }

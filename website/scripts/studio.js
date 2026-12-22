@@ -15,7 +15,10 @@
   const preview = $('.folio');
   const sourceCode = $('.source .code');
   if (preview && sourceCode) {
-    preview.append(sourceCode.cloneNode(true));
+    const copy = sourceCode.cloneNode(true);
+    const example = $('.variable', copy);
+    for (const attr of ['tabindex','role','aria-label','data-label-zh']) example.removeAttribute(attr);
+    preview.append(copy);
   }
   const palette = $('.tones');
   let current = 1;
@@ -161,86 +164,81 @@
     }
   }
 
-  // Ruled surfaces. Each family of curves is painted once, then moved as a unit.
-  function weave(container) {
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox','0 0 1440 500');
-    svg.setAttribute('preserveAspectRatio','none');
-    const id = 'daylight';
-    const colors = ['#4b28f6','#1264ff','#06c2fe','#8380ff','#3949ff','#b237ff','#ff82ae'];
-    const stops = colors.map((c,i) => '<stop offset="'+i/6+'" stop-color="'+c+'"/>').join('');
-    svg.innerHTML = '<defs><linearGradient id="'+id+'" gradientUnits="userSpaceOnUse" x2="1440">'+stops+'</linearGradient></defs>';
-    for (let i=0; i<=48; i+=2) {
-      const t = i/48;
-      const line = document.createElementNS(ns, 'path');
-      const d = [-10,55+340*t, 230,525-535*t, 420,130+355*t, 720,415, 995,560-355*t, 1270,-125+560*t, 1450,330-265*t];
-      line.setAttribute('d','M'+d.slice(0,2).join(' ')+' C'+d.slice(2).map(Math.round).join(' '));
-      line.setAttribute('stroke-width', i%12 === 0 ? 1.65 : .85);
-      line.setAttribute('opacity', i%12 === 0 ? .9 : .28 + .38*t);
-      svg.append(line);
-    }
-    svg.setAttribute('stroke', 'url(#'+id+')');
-    svg.setAttribute('fill','none');
-    container.append(svg);
-  }
-
-  // Sample one continuous trip through the editor, then trace the plotted equation.
-  // The compositor interpolates the samples. There is no per-frame JS or scroll handler.
+  // Mirror the editor's SyncTeX relay (src/ui/syncOptics.ts).
   function linkPanes(desk) {
     const panes = $('.panes', desk);
-    const trail = document.createElement('div');
-    trail.className = 'signal';
-    trail.setAttribute('aria-hidden', 'true');
-    panes.append(trail);
-    const spark = trail.appendChild(document.createElement('i'));
+    const source = $('.variable', desk);
+    const pdf = $('.math', desk);
+    const from = $('.line-anchor', source);
+    const to = $('.line-anchor', pdf);
+    let animations = [];
     function stop() {
-      spark.getAnimations?.().forEach(a => a.cancel());
+      animations.forEach(a => a.cancel());
+      animations = [];
+      $('.sync-optics', panes)?.remove();
     }
-    function trace() {
+    function trace(direction) {
       stop();
-      if (reduced.matches || !spark.animate || document.hidden) return;
-      const origin = panes.getBoundingClientRect();
-      if (origin.bottom < 0 || origin.top > innerHeight) return;
-      const start = $('.variable .freq', desk).getBoundingClientRect();
-      const eq = $('.math .freq', desk).getBoundingClientRect();
-      const graph = $('.plot', desk).getBoundingClientRect();
-      const revised = desk.classList.contains('revised');
-      const ratio = revised ? 5 : 3;
-      const frames = [];
-      const point = (x, y, offset) => frames.push({
-        x: x-origin.x, y: y-origin.y, offset,
-        opacity: Math.min(1, offset * 24, (1-offset) * 15)
-      });
-      function arc(x, y, u, v, from, to) {
-        for (let i=0; i<12; i++) {
-          const t=i/12;
-          point(x+(u-x)*t, y+(v-y)*t*t*(3-2*t), from+(to-from)*t);
-        }
+      if (direction === 'idle' || document.hidden) return;
+      const back = direction === 'inverse' || direction === 'undo';
+      const still = reduced.matches;
+      const duration = back ? 680 : 1200;
+      const mark = (el,rest,linked) => {
+        const transform = scale => 'scaleX(' + scale + ')';
+        const frames = still ? [{transform:transform(linked)}, {transform:transform(linked)}]
+          : (back ? [[0,linked],[.58,linked],[1,rest]]
+                  : [[0,rest],[160/1200,linked],[1040/1200,linked],[1,rest]])
+            .map(([offset,k]) => ({offset, transform:transform(k), easing:'cubic-bezier(.45,0,.55,1)'}));
+        animations.push(el.animate(frames,{duration}));
+      };
+      mark(from,1,.25);
+      mark(to,0,1);
+      if (still) return;
+      const root = panes.getBoundingClientRect();
+      const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
+      const left = $('.source',desk).getBoundingClientRect();
+      const right = $('.paper',desk).getBoundingClientRect();
+      const target = $('.print-equation',pdf).getBoundingClientRect();
+      const overlay = document.createElement('div');
+      overlay.className = 'sync-optics';
+      overlay.setAttribute('aria-hidden','true');
+      function beam(kind,x1,x2,y) {
+        const track = document.createElement('div');
+        track.className = 'optical-track optical-' + kind;
+        Object.assign(track.style, {left:Math.min(x1,x2)-root.left+'px',top:y-root.top-5+'px',
+          width:Math.abs(x2-x1)+'px',transform:x2<x1?'scaleX(-1)':'none'});
+        track.innerHTML = '<div class="optical-ray"></div>';
+        overlay.append(track);
       }
-      arc(start.right, start.bottom, eq.right, eq.bottom, 0, .26);
-      arc(eq.right, eq.bottom, graph.left+.007*graph.width, graph.top+.5*graph.height, .26, .41);
-      const samples = 16*ratio;
-      for (let i=0; i<=samples; i++) {
-        const t = Math.PI*(1-i/samples);
-        point(graph.x+graph.width*(.5+.493*Math.cos(t)), graph.y+graph.height*(.5-.482*Math.sin(ratio*t)), .41+.59*i/samples);
+      const split = right.left >= left.right;
+      beam(back?'entry':'launch',back?left.right:a.left+4,back?a.left+4:left.right,a.top);
+      beam(back?'launch':'entry',back?b.right:right.left,back?right.left:b.right,b.top);
+      if (!back) beam('sweep',target.left,target.right,b.top);
+      if (split) {
+        const relay = document.createElement('div');
+        relay.className = 'optical-prism';
+        relay.style.top = (back?b:a).top-root.top-23+'px';
+        relay.style.setProperty('--travel-y', (back?a.top-b.top:b.top-a.top)+'px');
+        overlay.append(relay);
       }
-      // Align the streak with the local tangent, even at the crests.
-      let angle = 0;
-      const tangents = frames.map(({x,y,offset,opacity}, i) => {
-        const prev = frames[Math.max(i-1,0)], next = frames[Math.min(i+1,frames.length-1)];
-        const turn = Math.atan2(next.y-prev.y,next.x-prev.x)-angle;
-        angle += Math.atan2(Math.sin(turn), Math.cos(turn));
-        return {offset, opacity, transform:'translate3d('+x+'px,'+y+'px,0) rotate('+angle+'rad)'};
-      });
-      spark.animate(tangents, {duration:1900});
+      panes.append(overlay);
+      animations[0].onfinish = () => overlay.remove();
     }
-    if (!reduced.matches && !location.hash) document.fonts.ready.then(() => {
-      if (desk.dataset.scene === 'source') trace();
+    for (const el of [source,pdf]) {
+      el.onclick = () => trace(el === source ? 'forward' : 'inverse');
+      el.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          el.click();
+        }
+      };
+    }
+    if (!location.hash && !reduced.matches) document.fonts.ready.then(() => {
+      if (desk.dataset.scene === 'source') trace('forward');
     });
-    if (reduced.addEventListener) reduced.addEventListener('change', stop);
-    window.addEventListener('resize', stop);
-    return name => name === 'idle' ? stop() : trace();
+    reduced.addEventListener?.('change', stop);
+    window.addEventListener('resize',stop);
+    return trace;
   }
 
   function prepareDemo() {
@@ -285,7 +283,6 @@
   }
 
   language(initial || lang);
-  weave($('.sky'));
   const split = $('.compare-sheet input');
   function compare() {
     split.parentElement.style.setProperty('--split', split.value + '%');

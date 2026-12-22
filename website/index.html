@@ -67,15 +67,14 @@
       </defs>
     </svg>
     <section class="intro" id="top" aria-labelledby="intro-title">
-      <h1 id="intro-title"><span data-zh="专为论文写作打造的">A LaTeX editor</span> <em data-zh="LaTeX 编辑器">for research.</em></h1>
-      <p class="lead" data-zh="写公式、核对排版，和 AI 一起改稿">Write equations, check the PDF, and revise with your AI assistant.</p>
+      <h1 id="intro-title">TeXline</h1>
+      <p class="lead" data-zh="从一行 LaTeX 到一页 PDF">From a line of LaTeX to a PDF.</p>
       <div class="sequence" id="mcp">
-        <div class="sky" aria-hidden="true"></div>
         <div class="pin">
           <div class="steps" role="group" aria-label="MCP demo on Windows" data-label-zh="Windows MCP 演示">
             <button type="button" data-step="source" aria-pressed="true" data-zh="原稿">Original</button>
             <button type="button" data-step="pdf" aria-pressed="false" data-zh="与 AI 改稿">Revise with AI</button>
-            <button type="button" data-step="undo" disabled aria-pressed="false" data-zh="撤回这一轮">Undo edit</button>
+            <button type="button" data-step="undo" disabled aria-pressed="false" data-zh="撤回">Undo</button>
           </div>
           <div class="desk" id="story" data-scene="source">
             <div class="bar" aria-hidden="true">
@@ -94,7 +93,7 @@
                   <div class="row setup"></div>
                   <div class="row"><b>\section*</b>{Harmonic orbits}</div>
                   <div class="row blank"></div>
-                  <div class="row variable"><b>\def</b><i>\cycles</i>{<strong class="freq">3</strong>}<span class="caret"></span></div>
+                  <div class="row variable" role="button" tabindex="0" aria-label="Line 137 · Show in PDF" data-label-zh="第 137 行 · 定位到 PDF"><span class="line-anchor"></span><b>\def</b><i>\cycles</i>{<strong class="freq">3</strong>}<span class="caret"></span></div>
                   <div class="row equation"><i>\begin</i>{equation}<b>\label</b>{eq:orbit}<span class="ghost-num" aria-hidden="true">(1)</span></div>
                   <div class="row equation">  x = <b>\cos</b> t,<b>\quad</b></div>
                   <div class="row equation target">  y = <b>\sin</b>(<i>\cycles</i> t + <b>\phi</b>)</div>
@@ -116,7 +115,7 @@
               <div class="paper" id="proof">
                 <div class="leaf">
                   <div class="typeset">Harmonic orbits</div>
-                  <div class="math"><i>x</i> = cos <i>t</i>,&emsp;<i>y</i> = sin (<span class="freq">3</span><i>t</i> + <i>φ</i>)<span class="eq-num" aria-hidden="true">(1)</span></div>
+                  <div class="math" role="button" tabindex="0" aria-label="Return to line 137" data-label-zh="定位到第 137 行"><span class="print-equation"><span class="line-anchor"></span><i>x</i> = cos <i>t</i>,&emsp;<i>y</i> = sin (<span class="freq">3</span><i>t</i> + <i>φ</i>)</span><span class="eq-num" aria-hidden="true">(1)</span></div>
                   <div class="plot" aria-label="Family of Lissajous curves" data-label-zh="利萨如曲线族" role="img">
                     <svg fill="none" stroke="url(#spectrum)" stroke-width="2" stroke-opacity=".88" class="orbit" viewBox="0 0 1000 500" aria-hidden="true"><use href="#curve3"/></svg>
                     <svg fill="none" stroke="url(#spectrum)" stroke-width="2" stroke-opacity=".88" class="orbit revised" viewBox="0 0 1000 500" aria-hidden="true"><use href="#curve5"/></svg>
@@ -136,8 +135,7 @@
         <section class="cover" aria-labelledby="control-title">
           <div class="review-spread">
             <div class="control-copy">
-              <h2 id="control-title"><span data-zh="和 AI 改稿">Revise with AI.</span> <span data-zh="在 PDF 里校对">Check the PDF.</span></h2>
-              <p data-zh="让 AI 检查哪些页面变了、哪些行越界了，沿着 PDF 跳回源码逐条审阅，或只撤回这一轮">Ask your assistant to flag layout changes, overflowing lines and renumbered references. Jump back to the source to review each edit or undo just this round.</p>
+              <h2 id="control-title"><span data-zh="和 AI 改稿">Revise with AI.</span> <span data-zh="逐行核对">Review line by line.</span></h2>
             </div>
             <div class="compare">
               <div class="compare-labels"><span data-zh="原稿">Original</span><span data-zh="改稿后">Revised</span></div>
@@ -155,7 +153,7 @@
               </div>
             </div>
           </div>
-          <p class="clients" data-zh="Windows · 通过 MCP 一键接入 Codex、Claude Code、Claude Desktop、Cursor 和 Antigravity">Windows · One-click MCP setup for Codex, Claude Code, Claude Desktop, Cursor and Antigravity</p>
+          <p class="clients">Windows MCP &nbsp;·&nbsp; Codex &nbsp;·&nbsp; Claude Code &nbsp;·&nbsp; Claude Desktop &nbsp;·&nbsp; Cursor &nbsp;·&nbsp; Antigravity</p>
         </section>
       </div>
     </section>
@@ -165,28 +163,25 @@
         <code>\int_0^\pi \sin x\,dx<span class="result"> = 2</span><span class="caret"></span></code>
       </div>
       <div class="writing-copy">
-        <h2 id="writing-title" data-zh="公式，跟着光标走">Math as you type.</h2>
-        <p data-zh="气泡随公式伸展，按 Alt+P 即可用 TeX 核对局部排版">The bubble grows with the expression. Press Alt+P to check the same passage with TeX.</p>
-        <p data-zh="中文稿件仍由 XeLaTeX 排版，Windows 版最多预热一个编译进程，空闲时释放">For Chinese manuscripts on Windows, TeXline warms at most one compiler and releases it when idle. XeLaTeX still typesets the PDF.</p>
+        <h2 id="writing-title" data-zh="随写随看">Math as you type.</h2>
+        <p data-zh="Alt+P 核对 TeX 排版">Alt+P for a TeX preview.</p>
       </div>
     </section>
     <section id="features" aria-label="Workspace" data-label-zh="工作区">
       <div class="strip">
         <figure class="pdf-feature" data-reveal>
-          <h2 data-zh="编译前后，叠影对比">Compare two builds</h2>
+          <h2 data-zh="叠影对比">Compare two builds</h2>
           <div class="example paper-diff">
             <div class="formula"><i>y</i> = sin (<del>3</del><ins>5</ins><i>t</i> + <i>φ</i>)</div>
             <div class="diff-key"><span data-zh="上次编译">Previous</span><span data-zh="本次编译">Current</span></div>
           </div>
-          <figcaption data-zh="在 PDF 中按 Shift+B 查看叠影，也可切换卷帘对比">Press Shift+B in the PDF for an overlay, or use Split to compare.</figcaption>
         </figure>
         <figure class="pdf-feature" data-reveal>
-          <h2 data-zh="点选公式，插入引用">Point to cite</h2>
+          <h2 data-zh="点选引用">Point to cite</h2>
           <div class="example paper-cite">
             <div class="formula"><i>y</i> = sin (5<i>t</i> + <i>φ</i>) <span class="equation-tag">(1)</span></div>
             <code>\eqref{eq:orbit}</code>
           </div>
-          <figcaption data-zh="在 Windows 按住 Ctrl+Shift 点选 PDF 中已标记的公式">On Windows, Ctrl+Shift-click a labeled equation in the PDF.</figcaption>
         </figure>
         <div class="showcase">
           <div class="showcase-nav" role="group" aria-label="Demos" data-label-zh="演示">
@@ -218,8 +213,7 @@
     <section class="remote" id="devices" aria-labelledby="remote-title">
       <div class="duet" data-reveal>
         <div class="copy">
-          <h2 id="remote-title"><span data-zh="电脑上写，">Write on desktop.</span><em data-zh="iOS 上批注">Mark up on iOS.</em></h2>
-          <p class="device-roles" data-zh="Windows 与 Mac 编译，iPad 手写批注，iPhone 随身阅读与高亮">Compile on Windows and Mac. Mark up on iPad. Read and highlight on iPhone.</p>
+          <h2 id="remote-title"><span data-zh="电脑上写">Write on desktop.</span><em data-zh="iPad 上批注">Mark up on iPad.</em></h2>
           <a class="pair" href="release.html#pairing" data-zh="连接指南 ›">How to pair ›</a>
         </div>
         <div class="exchange">
@@ -268,7 +262,7 @@
       </div>
     </section>
     <section id="download" class="get" data-reveal>
-      <h2 data-zh="下载 TeXline">Get TeXline</h2>
+      <h2 data-zh="下载">Download</h2>
       <div class="systems"><a href="#download">Windows</a><span>·</span><a href="#download">macOS</a><span>·</span><a href="#devices">iPad</a><span>·</span><a href="#devices">iPhone</a></div>
       <div class="options">
         <div><h3>Windows</h3><a data-dl="windows" href="/downloads/TeXline-2.3.0-Setup-x64.exe" download data-zh="安装程序 · 3.55 MB">Installer · 3.55 MB</a></div>
