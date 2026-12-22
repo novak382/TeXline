@@ -12,7 +12,7 @@
  * 6. English sentence-case consistency ("Point to cite", etc.), zero CJK characters in EN
  *    blocks, and zero Chinese periods (。) in UI buttons/nav/headings/captions/labels
  * 7. Multi-device (Windows + macOS + iPad + iPhone reader) & v2.1 story integrity
- * 8. Lazy video preload="none", IntersectionObserver pause-offscreen, and full
+ * 8. Vector gallery, IntersectionObserver pause-offscreen, and full
  *    prefers-reduced-motion coverage
  */
 
@@ -27,7 +27,7 @@ const SITE_DIR = path.join(ROOT, 'website');
 
 const HTML_FILES = ['index.html', 'release.html', 'media.html'];
 const CSS_FILES = ['styles/site.css', 'styles/studio.css'];
-const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js'];
+const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/showcase.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js'];
 
 const htmlMap = new Map(
   HTML_FILES.map((name) => [name, fs.readFileSync(path.join(SITE_DIR, name), 'utf8')])
@@ -275,20 +275,7 @@ test('All local asset URLs in HTML, CSS, and dynamic JS templates exist on disk 
     }
   }
 
-  // Dynamic data-shot & data-video media assets
-  const indexHtml = htmlMap.get('index.html');
-  const shotIds = new Set([...indexHtml.matchAll(/\bdata-shot="([^"]+)"/g)].map((m) => m[1]));
-  const videoIds = new Set([...indexHtml.matchAll(/\bdata-video="([^"]+)"/g)].map((m) => m[1]));
-  assert.ok(shotIds.size >= 4, 'Expected at least 4 data-shot items');
-  assert.deepEqual([...shotIds].sort(), [...videoIds].sort(), 'data-shot and data-video sets must match');
-
-  for (const id of shotIds) {
-    for (const lang of ['en', 'zh']) {
-      for (const suffix of ['_poster.webp', '_poster.jpg', '.mp4', '.webm']) {
-        checkFile(`assets/media/demo_${id}_${lang}${suffix}`, `dynamic demo (${id}/${lang})`);
-      }
-    }
-  }
+  checkFile('scripts/showcase.js', 'home vector gallery');
 
   // Dynamic theme gallery images referenced in media.html & pages.js
   const mediaHtml = htmlMap.get('media.html');
@@ -302,7 +289,7 @@ test('All local asset URLs in HTML, CSS, and dynamic JS templates exist on disk 
     }
   }
 
-  // Orbit worker & fallback assets
+  // Keep validating the previous renderer's assets for cached clients.
   checkFile('scripts/orbit.js', 'studio.js Worker');
   checkFile('assets/media/orbit/ratio-five.webp', 'studio.js fallback');
 
@@ -446,24 +433,40 @@ test('Multi-device ecosystem (Windows + macOS + iPad + iPhone reader) & v2.1 hig
 });
 
 // 7. Performance, Video Lazy-Loading & Reduced-Motion Parity
-test('Video elements enforce preload="none" with zero eager src, and studio.js pauses offscreen/hidden videos', () => {
-  const indexHtml = htmlMap.get('index.html');
-  const videos = [...indexHtml.matchAll(/<video\b([^>]*)>/gi)];
-  assert.equal(videos.length, 4, 'Expected 4 lazy feature preview <video> elements');
-
-  for (const [, attrs] of videos) {
-    assert.ok(/\bpreload="none"/i.test(attrs), `<video> must have preload="none": ${attrs}`);
-    assert.ok(/\bmuted\b/i.test(attrs), `<video> must be muted: ${attrs}`);
-    assert.ok(/\bplaysinline\b/i.test(attrs), `<video> must have playsinline: ${attrs}`);
-    assert.ok(/\bposter="assets\/media\/demo_[^"]+_poster\.webp"/i.test(attrs), `<video> must have WebP poster: ${attrs}`);
-    assert.equal(/\bsrc=/i.test(attrs), false, `<video> must not set eager src attribute: ${attrs}`);
+test('MCP walkthrough precedes writing and devices, with local vector artwork', () => {
+  const html = htmlMap.get('index.html');
+  const css = cssMap.get('styles/studio.css');
+  const story = html.slice(html.indexOf('id="mcp"'), html.indexOf('id="writing"'));
+  assert.ok(story.includes('id="story"') && story.includes('id="proof"'));
+  assert.ok(html.indexOf('id="devices"') > html.indexOf('id="writing"'));
+  assert.equal(/<(?:video|canvas|iframe)\b/.test(story), false);
+  for (const step of ['source', 'pdf', 'undo']) {
+    assert.ok(story.includes('data-step="' + step + '"'));
+    assert.ok(story.includes('data-note="' + step + '"'));
   }
+  assert.ok(story.includes('data-note="idle"'));
+  const comparison = story.slice(story.indexOf('class="compare-sheet"'));
+  assert.match(comparison, /input type="range"/);
+  for (const ratio of [3, 5]) assert.ok(comparison.includes('href="#curve' + ratio + '"'));
+  assert.match(css, /\.pin\s*\{position:sticky/);
+  assert.match(css, /prefers-reduced-motion:reduce\)\s*\{\s*\.pin\s*\{position:relative/);
+  for (const ratio of [3, 5]) assert.ok(html.includes('id="curve' + ratio + '"'));
+  assert.ok(html.includes('src="assets/integral.svg"'));
+});
 
-  const studioJs = jsMap.get('scripts/studio.js');
-  assert.ok(studioJs.includes('IntersectionObserver'), 'studio.js must use IntersectionObserver');
-  assert.ok(studioJs.includes('pauseStage(entry.target)'), 'studio.js must pause video when out of viewport');
-  assert.ok(studioJs.includes('visibilitychange'), 'studio.js must pause video when tab is hidden');
-  assert.ok(studioJs.includes('prefers-reduced-motion: reduce'), 'studio.js must check prefers-reduced-motion');
+test('One vector stage, four scenes, no raster or video playback on the homepage', () => {
+  const html = htmlMap.get('index.html');
+  const gallery = html.slice(html.indexOf('<div class="showcase">'), html.indexOf('<section class="focus"'));
+  assert.deepEqual([...gallery.matchAll(/data-scene-id="(\w+)"/g)].map(m=>m[1]), ['tables','beamer','sync','workspace']);
+  assert.equal((gallery.match(/class="scene-art"/g) || []).length, 1);
+  assert.ok(!/<video\b|demo_.*\.(mp4|webm)/i.test(html));
+  const art = jsMap.get('scripts/showcase.js');
+  assert.ok(!/<(?:image|video|canvas|foreignObject)\b|data:image|assets\/media/i.test(gallery + art));
+  assert.ok(art.includes('.animate(') && !art.includes('requestAnimationFrame'));
+  const js = jsMap.get('scripts/studio.js');
+  assert.ok(js.includes('stageObserver.observe(stage)') && js.includes('track.pause()'));
+  assert.ok(js.includes('visibilitychange') && js.includes('prefers-reduced-motion: reduce'));
+  assert.ok(js.includes('track.cancel()') && js.includes('tracks[0].onfinish'));
 });
 
 test('Both site.css and studio.css provide complete prefers-reduced-motion: reduce coverage', () => {
