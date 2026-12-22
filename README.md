@@ -1,6 +1,6 @@
 # TeXline
 
-[Download for Windows · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [Mac · Apple silicon · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
+[Download for Windows · 3.55 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe) · [Mac · Apple silicon · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
 
 TeXline is a native, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
 
@@ -12,7 +12,7 @@ Suppose you ask an assistant to shorten a proof. It trims a sentence you were ha
 
 TeXline shows proposed changes alongside the original text. Accept the shorter sentence, reject the stronger claim, then check the result in the PDF. If another tool edits the file on disk while you have unsaved work, you can compare the two versions and merge individual changes.
 
-The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint on Windows and the Mac direct preview, or expose TeXline itself to local agents via `TeXline --mcp` and `TeXline ctl` (one-click setup in **Settings → AI Linkage**, disabled by default). For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
+The assistant is optional. Connect Codex CLI, Claude Code, Gemini CLI, Ollama, or an OpenAI-compatible endpoint on Windows and the Mac direct preview, or expose TeXline itself to local agents via `TeXline --mcp` (10 tools with live dual-window optical takeover and instant `Esc` human yield) and `TeXline ctl` (one-click setup in **Settings → AI Linkage** for Antigravity, Codex, Claude Code, Claude Desktop, and Cursor, disabled by default). For local inference, choose a local model in Ollama. If you use a hosted model, the selected provider processes the text you send.
 
 ## From the PDF back to the source
 
@@ -51,12 +51,14 @@ Use a dedicated project folder on a trusted LAN. The default connection is unenc
 ### Windows (10 / 11 x64)
 
 1. Requires Microsoft Edge WebView2 Runtime, plus [TeX Live](https://tug.org/texlive/) or [MiKTeX](https://miktex.org/) for local compilation.
-2. Download [TeXline-2.2.0-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) (`3.45 MB`) and verify its hash against [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/SHA256SUMS).
-3. Run the per-user installer (no administrator privileges needed) and launch TeXline from the Start menu. Includes native Winsock2 Quick Connect, built-in vector walkthroughs, local MCP/CLI agent control (`TeXline --mcp` / `TeXline ctl`), and full offline PDF.js fonts.
+2. Download [TeXline-2.3.0-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe) (`3.55 MB`) and verify its hash against [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/SHA256SUMS).
+3. Run the per-user installer (no administrator privileges needed) and launch TeXline from the Start menu. Includes MCP v2 live optical takeover (`TeXline --mcp` / `TeXline ctl`), precision cross-window SyncTeX optics, glass formula preview, native Winsock2 Quick Connect, vector walkthroughs, and full offline PDF.js fonts.
 
 ```powershell
-Get-FileHash .\TeXline-2.2.0-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\TeXline-2.3.0-Setup-x64.exe -Algorithm SHA256
 ```
+
+[Windows 2.3.0 release notes & SHA-256](docs/V2.3_RELEASE_NOTES.md)
 
 ### macOS (14+ · Apple silicon & Intel)
 

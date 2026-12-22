@@ -1,5 +1,260 @@
 # 最近版本与验证基线
 
+## Windows 2.3.0 · 2026-12-22 正式打包与线上发布（已验证）
+
+- 在下方 `ea3afa8`（MCP v2 后现代光学接管、云端右键二选一、Antigravity 一键连接）与 12-20 至 12-22 全部特性（`137_` 活徽标、跨窗光学 SyncTeX 光束、液态玻璃公式气泡、轻量中文预热、AI 玻璃面板、单层顶栏与论文结构地图）基础上，单一版本源 `package.json` 升级至 `2.3.0`（同步 `version_gen.h`、`app.manifest`、`Version.xcconfig`、`AppVersion.swift`），重新编译前端、Win32 C++20 宿主与 `apple/Resources/dist/`（`280` 文件）。
+- **NSIS 3.11 打包与隐藏桌面安装测试（`tools/package_windows.py` + `tools/test_windows_setup.py`）**：
+  - 安装程序：`TeXline-2.3.0-Setup-x64.exe`（`3,552,599` 字节 / `3.55 MB`，SHA-256 `F821AB737ED0A8C63F5DC32A3E0044053891F1F2A985789340C6A7B004FB6045`）；
+  - 原生主程序：`release/TeXline-v2.exe`（`2,415,104` 字节 / `2.42 MB`，SHA-256 `A1E4AEE11C7298B9ACFB5870A1B52603A409A5082A787E49B42B463567373126`）；
+  - 解包安装体积：`9,630,452` 字节（`9.63 MB`，`286` 个文件，原生 Winsock2 零 Node.js）；
+  - 隔离隐藏桌面安装测试 3/3 全绿：`PASS install 286 exact files, native companion`、`PASS repair and user-file preservation`、`PASS uninstall, untouched shell, foreign folder refused`。
+- **线上发布同步**：同步更新 `website/`（`release.json`、`vercel.json` 精确 302 跳转、`index.html`、`release.html`）、`CHANGELOG.md`、`docs/V2.3_RELEASE_NOTES.md`、`README.md` 与 `README.zh-CN.md`；源码仅推至私有仓库 `novak382/TeXline-private`（自动触发 `texline.dev` 部署），公开仓库 `novak382/TeXline` 仅发布 `windows-v2.3.0-setup` Release 与门户文档。
+
+## Windows 2.2.0 · 2026-12-22 MCP v2 后现代光学接管、云端右键二选一与 Antigravity 一键补强（已安装）
+
+- **MCP v2 协议、双窗实时遥测与即时接管（[local_agent_control.h](../native/src/local_agent_control.h)、[local_agent_control.cpp](../native/src/local_agent_control.cpp)、[main.cpp](../native/src/main.cpp)、[RpcDispatcher.swift](../apple/macOS/RpcDispatcher.swift)、[LocalAgentControl.swift](../apple/macOS/LocalAgentControl.swift)、[rpc_schema.json](../protocol/rpc_schema.json)、[localAgentBridge.ts](../src/features/agent/localAgentBridge.ts)、[localAgentHost.ts](../src/core/localAgentHost.ts)、[agentActivity.ts](../src/features/agent/agentActivity.ts)）**：
+  - 完整向后兼容原有 8 个 MCP 工具并新增 `trace_impact`（基于 [opticalDiffModel.ts](../src/pdf/opticalDiffModel.ts) 光学差异、诊断过宽框、`.aux` 标签编号变化与 SyncTeX 锚点的只读排版核验，定位缺陷时发射逆向光丝）与 `revert_agent_turn`（按轮次撤销待审修订或经 SHA-256 原子校验回退已写盘改动，共 10 个工具）；`--mcp` 会话采集规范客户端身份并经 `emitEventAll("localAgent.activity")` 零轮询推送至源码与 PDF 双窗；新增 `localAgent.control`（`local-only`，远程 Companion 隔离）支持双窗 `Esc` 与直接输入/IME 零延迟让渡，仅终止 Agent 自有编译。
+- **极简无字光学编排与零静息像素差（[aiPilotExtension.ts](../src/editor/aiPilotExtension.ts)、[agentOptics.ts](../src/features/agent/agentOptics.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[themes.json](../src/ui/themes.json)、[theme.css](../src/styles/theme.css)、[zh-CN.ts](../src/ui/locales/zh-CN.ts)、[en.ts](../src/ui/locales/en.ts)）**：
+  - 静止态零额外 DOM、零像素改动，`#btn-agent-top` 已连接未活跃时保持单色中性，`137_` 维持唯一钴蓝焦点；活跃态于源码窗顶部挂载复用 Snell 液态玻璃的极简胶囊（仅显示 `[活体光针] <客户端> | Esc 接管`，零多余过程播报文字），配合行间扫描光束、语块竖轨与裸 `2 px` 幽灵光标，PDF 侧采用无框无角标无文字的左缘光丝与羽化光幕（内嵌分栏零额外文字标签）；全六套配色同步新增 `--ai-*` 语义令牌，严守 `17/17` `backdrop-filter` 上限与零裸 `#hex`；`F11` 专注模式完全隐藏，`reduce-motion` 跳过全部动态层仅保留静态可接管胶囊与光丝。
+- **云端目录右键二选一、Antigravity 补强与 17 项对抗审计 P0 加固（[menuBuilder.ts](../src/core/menuBuilder.ts)、[localAgentClients.ts](../src/features/agent/localAgentClients.ts)、[localAgentPanel.ts](../src/features/agent/localAgentPanel.ts)、[collabDrawer.ts](../src/features/collaboration/collabDrawer.ts)、[main.ts](../src/main.ts)）**：
+  - 同步目录编译右键菜单收束为互斥二选一（`本地预览` / `直接写入云端`，命令面板与 PDF 菜单不受影响）；Antigravity 补齐 `ProgramFiles` / `PATH` 探测、`disabled: true` 识别清除与高级选项关键词清理；修复 17 项对抗审计发现的 P0 并发/安全/坐标边界（含 `RpcSlotGuard` 异常自锁、HTTP 504 超时撤销授权、`POST /cancel` 竞态与防饥饿控制槽、重启 `paused` 同步、`parseOverfullBoxes` 行号解析、`revert_agent_turn` 环索引漂移与残留审阅微栏、`syncWorkspaceToNative` `A->B->A` 丢失、`inspect_pdf_region` 旋转/CropBox 坐标一致性等）。
+- **验证与正式安装**：
+  - 10 组静态与单元测试全部通过：`lint_redlines_v21`（20/20，0 警告，17 处 `backdrop-filter`，`1793` 键 1:1 零中文句号）、`check_rpc_schema.py --check`（114 RPC / 40 事件）、`sync_themes.py --check`（6 套配色）、`test_local_agent_v23 --unit`（**13/13**）、`test_v23_ux_craft`（17/17）、`test_aesthetics_v21`（16/16）、`test_p0_regressions_v23`（10/10）、`test_arch_consolidation`（8/8）、`test_rpc_contract_vectors`（7/7）、`test_native_v21 --skip-full-build`（6/6）；`npm run build` 与 `python -B build_native.py` 零错误完成。
+  - 隔离隐藏桌面（私有 `--user-data-dir` + 独立 `TEXLINE_LOCAL_AGENT_FILE`）：`tools/verify_geometry_invariants.py` **4/4 全绿**（`28.8 s`，`uxCraft` 24/24，大纲中位数 `1.1 ms`）；`tools/verify_mcp_takeover.py` **8/8 全绿、0 跳过**（`14.4 s`，含真实 `TeXline-v2.exe --mcp` 10 工具端到端探测、`.tex` SHA-256 零改写、被动读取 `localAgent.status` 核验 `Esc` 递增 `controlEpoch`、焦点与减少动效分流），已逐张目检 7 张实拍截图；隐藏桌面无法替代物理键鼠悬停、真实中文输入法候选窗、前台 DWM 动画与双屏拖拽实测。
+  - 经授权结束 2 个后台 `--mcp` 进程（PID `28416`、`34340`）并确认无运行中 `TeXline.exe` 后，已原子安装至 `D:\TeXworks-Research\`（未新增快捷方式，未动 `.webview2-data` 与个人设置）：
+    - `D:\TeXworks-Research\TeXline.exe`：`2,415,104` 字节，SHA-256 `8591ECF2EBE1687630601873780554E3D98B9D88F6815D574D4FC060C4353CB6`；
+    - `D:\TeXworks-Research\WebView2Loader.dll`：SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`；
+    - `D:\TeXworks-Research\dist\`：`280` 个文件，清单 SHA-256 `EA8CB0840EDB0BD750549E70E2A7F6A51545BC315A784CE5C8871D900055ADDC`；
+    - 回退快照：`D:\TeXworks-Research\validation\latest-rollback\`（原 `TeXline.exe` SHA-256 `5E659AF942E3E2AE595A36DD3F199675C2455D3A4AC794E65F1D936E29A64170` + `WebView2Loader.dll` + `dist/` 282 文件清单 `05D64BC83C4FB5F3F5018C1516F671108D5F2EEDFD73D95B36019523F4D4C29B`）；安装目录总计 `81.9 MB`，主仓库实测 `0.478 GB`（`< 5 GB`）。
+
+## Windows 2.2.0 · 2026-12-22 Antigravity 一键 MCP 连接（待安装）
+
+- 在下方细节收口版基础上，将 Antigravity 纳入 Win32 / macOS / 前端「AI 连接」首屏一键列表（[local_agent_control.cpp](../native/src/local_agent_control.cpp)、[LocalAgentControl.swift](../apple/macOS/LocalAgentControl.swift)、[localAgentClients.ts](../src/features/agent/localAgentClients.ts)、[localAgentPanel.ts](../src/features/agent/localAgentPanel.ts)、双语字典与单测），读写 `~/.gemini/config/mcp_config.json` 并校验 `.gemini` 与 `config` 重定向防护。
+- `sync_themes.py --check`、`check_rpc_schema.py --check`、`lint_redlines_v21`（20/20，1784 键 1:1 零句号）、`test_arch_consolidation`、`test_local_agent_v23`、`test_v23_ux_craft`、`test_p0_regressions_v23`、`npm run build`、`python -B build_native.py` 及隔离隐藏桌面 `verify_geometry_invariants.py` **4/4 全绿**（`27.8 s`，2,000 行大纲中位数 `1.1 ms`），已目检 `geo_ai_connect.png`。
+- 候选产物：`release/TeXline-v2.exe`（`2,370,048` 字节，SHA-256 `35F3D32B322B86451A41DB7BB9523B8F3310C7F77A238D401D6078FBF7D6BA09`）+ `release/dist/`（`282` 个文件）；当前正式版正打开 `path1221.tex`，未覆盖安装。
+
+## Windows 2.2.0 · 2026-12-22 细节收口与门禁巩固（已安装）
+
+- 在 12-21 四轮迭代基础上完成以下收口（未改原生编译引擎或 RPC 协议）：
+  - **大纲左对齐修复（[theme.css](../src/styles/theme.css)、[verifySuite.ts](../src/verifySuite.ts)）**：为 `.ol-title` 补齐 `flex: 1 1 auto; text-align: left`，根治含折叠箭头的短章节标题被 `justify-content: space-between` 推至侧栏水平居中的排版缺陷，并在隐藏桌面几何断言与单元测试加入防回归守卫。
+  - **AI 玻璃面板一击直达与六主题同步（[main.ts](../src/main.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[themes.json](../src/ui/themes.json)、[theme.css](../src/styles/theme.css)）**：无选区且无待审修订时，左键点击顶栏星标直接打开 AI 对话（有选区或待审时保留快捷菜单，右键直达连接）；将 `--ag-surface / --ag-input / --ag-edge` 纳入 `themes.json` 六套配色（亮色提高底透洁净度至 `0.93`，手稿纸与深色系随色温联动）；`#ag-options` 改为相对 `#ag-more` 动态定位并复用玻璃菜单材质，区分对话/连接/模型视图激活态。
+  - **公式气泡等待态与悬停微标（[theme.css](../src/styles/theme.css)）**：等待蓝线由 2 次改为持续脉动直至完成（退出等待态即移除），草稿态悬停于右下角浮现极轻 `TeX` 提示（零额外 DOM，静止仍保持零控件）。
+  - **双语字典与静态门禁收口（[zh-CN.ts](../src/ui/locales/zh-CN.ts)、[en.ts](../src/ui/locales/en.ts)、[main.ts](../src/main.ts)、[lint_redlines_v21.mjs](../tools/lint_redlines_v21.mjs)）**：将 `main.ts` 中 9 处散落中英三元式全部迁入双语目录（`1783` 键 1:1 零中文句号），同步收紧静态红线双向拦截中文三元式。
+- **验证与正式安装**：
+  - `sync_themes.py --check`（6 套配色）、`check_rpc_schema.py --check`（113 RPC / 39 事件）、`lint_redlines_v21`（20/20，0 警告，17 处 `backdrop-filter`）、9 组前端/架构单元测试 + `test_v22_preview.mjs` 真实引擎（pdfLaTeX / LuaLaTeX / XeLaTeX）、`npm run build` 与 `python -B build_native.py` 全部通过；
+  - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（`30.2 s`；`uxCraft` **24/24** 含新增 `.ol-sec` 左对齐断言，2,000 行大纲重绘中位数 `1.6 ms`），已目检新实拍 `geo_outline_map.png`、`geo_ai_connect.png`、`geo_paper_sepia.png`、`geo_dark_obsidian.png`；未替代物理键鼠、真实中文输入法、前台 DWM 与双屏实测；
+  - 经授权结束 6 个后台 `--mcp` 进程并确认无运行中 `TeXline.exe` 后，已原子安装至 `D:\TeXworks-Research\`（未新增快捷方式，未动 `.webview2-data` 与个人设置）：
+    - `D:\TeXworks-Research\TeXline.exe`：`2,369,024` 字节，SHA-256 `5E659AF942E3E2AE595A36DD3F199675C2455D3A4AC794E65F1D936E29A64170`；
+    - `D:\TeXworks-Research\WebView2Loader.dll`：SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`；
+    - `D:\TeXworks-Research\dist\`：`282` 个文件，清单 SHA-256 `FB8574ED305AEBF223FE5CC30F3489C01C30A0CBA9B9FF5219B3AF9EE2A6ED6A`；
+    - 回退快照：`D:\TeXworks-Research\validation\latest-rollback\`（原 `TeXline.exe` SHA-256 `7C059816E083C7820CCD74FBA58F89536214D9D3977502B0143CD1F348B408DF` + `dist/` 282 文件清单 `569AAEE19EFBC9A5605EE7A854E66ACB28F55B40AAFE105DC9780A05DF05D9A6`）；已清理 `bubble / lean / footer / glass` 4 个旧验证目录，安装目录总计 `75.7 MB`，主仓库 `0.236 GB`。
+
+## Windows 2.2.0 · 2026-12-21 AI 玻璃面板（已安装）
+
+- 复用侧栏折射，输入框用半透明叠色，顶栏保留星标、新建和更多。上下文放入输入区，连接、模型与项目指令移至更多菜单。Esc 优先收起菜单。
+- npm run build、python -B build_native.py 与 9 组回归检查通过。隐藏桌面私有副本验证菜单、视图切换、新建、Esc 与顶部按钮，125% 缩放模拟密集背景检查明暗主题。未测前台帧率、真实 IME、双屏和内存峰值。
+- 14:03 退出 MCP 后安装，程序 SHA-256 7C059816E083C7820CCD74FBA58F89536214D9D3977502B0143CD1F348B408DF，dist 282 569AAEE19EFBC9A5605EE7A854E66ACB28F55B40AAFE105DC9780A05DF05D9A6，新旧校验均通过。回退脚本 D:/TeXworks-Research/validation/glass-1797832796901/Rollback.cmd。
+
+## Windows 2.2.0 · 2026-12-21 源码状态气泡与 AI 对话（已安装）
+
+- 移除底部 24 px 占位，状态气泡锚定源码窗，默认下缘悬停、键盘聚焦、选区及待办时显示，编译消息独立显示，保留显式常显设置。AI 上下文行共用 12 px 字号与 20 px 行高，空对话仅保留输入区上方四个操作，清理中英文介绍文案。未改公式气泡或编译引擎。
+- npm run build、python -B build_native.py 完成。红线、架构、美学、编辑器、P0、本地 Agent、UX、PDF 性能、工作流 9 组及 test_v22_preview.mjs 的 JS 部分通过。发布副本隔离桌面几何 4/4，含交互 24 项，渲染中位数 1.1 ms。125% 缩放下私有配置样例的 Codex CLI、proof、生成 AGENTS.md 行框顶边均为 89.8 CSS px，源码行号与引擎行框顶边均为 713.6 CSS px。另用测试副本检查状态样式终点及模拟对话。未验证前台 DWM、物理鼠标、真实 IME 或双屏。
+- 交付目录 `D:/TeXworks-Research/validation/footer-1797799363859`。候选程序 SHA-256 `964EBB8EEBCF631F4094DAA5923B82F299F90BF942DCF40EBBFE5C336747A7E0`，dist 282 个文件，路径及 SHA-256 清单摘要 `3D2AAD299B08E60F229212EED14C5394F2F881804735280F610B7BDCE9599BF3`。独立副本安装与回退均核验通过。13:34 退出剩余 MCP 后完成正式安装，程序与 dist 清单校验通过，旧版已备份，可用 Rollback.cmd 回退。
+
+## Windows 2.2.0 · 2026-12-21 轻量编辑与中文首编（已安装）
+
+- 交付目录 `D:/TeXworks-Research/validation/lean-1797795526780`，`candidate/TeXline-v2.exe` 2,369,024 字节，SHA-256 `F2522841F327311300B0EB2707E7D1B0AF09A853618423FC3F74DA087984D0D7`，dist 清单 `282 1754EF24414EE24D66AD4484E62DABE935B6605EEB02281CA3859FAFBCAF5B3E`。2026-12-21 04:13:53 +08:00 按用户明确要求结束最后一个无窗口的 TeXline --mcp 助手（PID 62548），确认无运行中的 TeXline 后安装至 D:/TeXworks-Research。新版及 rollback 旧版的程序与各 282 个前端文件均通过 SHA-256 校验，另执行 Install.ps1 -Rollback -CheckOnly 复核通过。回退脚本为交付目录下的 Rollback.cmd。
+- 预览按文档树共享子树核对变更区域两侧，重验局部数学环境和简单正文行，复杂或跨区改动回到全文解析。未改动本轮开始时的玻璃公式气泡。编译与正式局部预览共用一个一次性槽，符合限制的首次中文文档可先在私有目录加载磁盘上的导言，保存快照和编译租约校验后才继续正文，仅为常规复编提供首遍辅助文件。正常引擎仍执行收敛检查并负责发布。未改 TeX Live、原稿、个人设置或系统环境。
+- 阅读态页码、短暂缩放值、展开态同一行高，独立和内嵌 PDF 共用。PDF 从当前页沿查找方向先显示首个命中，按页面留存最多 512 项、1,048,576 个 UTF-16 码元，空闲 45 秒或换文档清理。命令补全采用静态 KaTeX 样例，引用显示双行。小批量 AI 建议（至多 8 条）优先就地审阅，宽窗显示对照，空间不足用单行工具，其他情况留详情入口。选区操作只填草稿。大纲保留筛选与手动展开。状态栏新默认自动隐藏，保留显式设置。文件和命令合并搜索，复用顶部文件菜单，菜单、标签、审阅、设置与底栏短过渡服从减少动效。
+- 构建 npm run build、python -B build_native.py。红线、架构、美学、编辑器、P0、本地 Agent、UX、PDF 性能、工作流 9 组通过。test_v22_preview.mjs 的 JS 部分通过。隐藏桌面、独立程序及私有数据目录，中文 finalCN 与英文 enWide 各 41 项通过（英文验证脚本在副本里额外关闭菜单和侧栏），AI 使用模拟建议，未调用外部模型。未验证物理鼠标、真实 IME、双屏或前台 DWM 帧率。未重跑 LuaLaTeX 测试。
+- 同一份 ctexart、hyperref 中文单页，旧版 before 和最终版 final 的 warm-report.json 各 5 次。编辑到触发等待 6.95 秒，只有第 4 次等 0.70 秒。触发至返回 wallMs 分别为 22040 / 540 / 544 / 4045 / 532 和 14957 / 557 / 545 / 4315 / 573。首编缩短 32%，充分预热中位数 540 → 557 ms，快速提交未提速。进程树按约 0.2 秒采样，XeLaTeX 同时最多 2 → 1，连同 xdvipdfmx 私有提交峰值 379.67 → 351.13 MiB，连续改稿阶段峰值 281.16 → 276.90 MiB，停手 14 秒后均为 0。oracle/final-comparison.json 的原稿、144 dpi 全页栅格和提取文本 SHA-256 与原版 XeLaTeX 双遍结果相同。缓存已建立的 finalCN 正式局部排版首次 5948 ms，重复 39 ms。样本有限，未控制系统负载，不承诺每次一秒。
+- 大纲全展开 2,000 行曾测得 3.5 ms，超出 2 ms 预算。修改为仅在有手动覆盖时生成章节键，不含独立 proof 行时跳过关联键。最终 geometryFold 隐藏桌面几何 4/4、UX 24/24，大纲重复渲染中位数 1.7 ms，dist 清单与交付版一致。上列整稿、预览和下列压力数据在最后一处大纲优化前测得，编译器代码此后未变。
+- bookLast 的 6 项压力测试通过，49,531 行、8,183,840 字符的正文与公式击键 P95 为 5.9 / 1.9 ms。150 页 PDF 首查 366 ms，换词 1.0 / 1.4 ms，画布峰值 16。125% 缩放下页码、总页数、比例与加号中心均为 1031 CSS px，字号 12 px，行高 24 px。界面截图见 bookLast/out 和 finalCN/evidence。独立微测 cm.txt 在重复正文和公式区域使用 CodeMirror Text，分析中位数 0.42 / 0.25 ms，仅计命中后解析，首次仍约 100 ms。
+
+## Windows 2.2.0 · 2026-12-21 公式玻璃气泡与动态伸缩（已安装）
+
+- 公式预览移除常驻标题、排版按钮与关闭键。点击草稿或按 Alt+P 请求正式排版，Esc 收起，可拖动。普通正文不触发自动预览。失败时保留草稿并显示重试入口。
+- 伸缩时从当前屏幕轮廓接续，145–220 ms，回弹量上限 4 CSS px。仅玻璃外壳缩放，公式做局部揭示与平移。缩回后返回未受边界挤压的原锚点，超长式可内部滚动。稳定 225 ms 后使用独立 Snell 折射贴图，尺寸改变或隐藏即释放，不占菜单滤镜缓存。减少动态效果时直接更新。
+- 单个 equation 环境识别右侧独立窄编号，气泡中只压缩长段空白，按草稿尺寸对齐原生 TeX 墨迹。文稿、PDF 文件与引擎不变。其他结构保留整块裁切。
+- 验证目录 `D:/TeXworks-Research/validation/bubble-1797792700743`。执行 `npm run build`、`python -B build_native.py`。预览测试覆盖裁切、调度和 pdfLaTeX、LuaLaTeX、XeLaTeX。红线、架构、美学、编辑器、P0、本地 Agent 和 UX 七组通过。独立副本、私有数据目录、隐藏桌面验证通过几何 4/4，UX 24/24，中英文预览各 40/40。另在 seek 副本固定动画进度，测得外壳宽度 492.8 → 580.7 → 576.7 px，公式无缩放。该抽样不代表前台实际帧率。
+- 安装版副本 `installed/evidence/v22_preview_report.json` 中文复测 40/40。气泡宽 294.31 → 576.74 → 294.30 px，原点恢复到 (635, 231)，嵌套分式高度 79.31 → 93.39 px。单次草稿首帧 119 ms，首次正式预览 12,389 ms，缓存恢复 41 ms。未实测前台 DWM、物理键鼠、真实输入法、双屏或整机内存差值。
+- 确认无运行中的 TeXline 后，在 `D:/TeXworks-Research/` 同卷切换 dist 并替换 EXE，保留 `D:/TeXworks-Research/validation/bubble-1797792700743/rollback/`，未改个人设置及快捷方式。安装后复核 EXE SHA-256 `06DE984985E8B6F77169B9511C7C3A334E9AB291599F8B73EBEA55DE3D65D76D`，dist 282 个文件，清单 SHA-256 `3879DCB8FD4A1A89DB5EA2E9574862969D67E1A56DFEF68FF09DEC87AAEC6559`（相对路径以 / 分隔，空格接大写文件哈希，区分大小写排序，LF 拼接，UTF-8 无末尾换行）。
+
+## Windows 2.2.0 · 2026-12-21 跨窗精密光学光束、大纲修复与长文去卡顿版（已安装，分支 `v2.3-ux-craft`）
+
+在下方 `137_` 守恒蓝线版基础上，彻底修复长文大纲行压缩裁切与多项真实卡顿热路径，并落地「跨窗精密光学 SyncTeX 光束 + 中缝棱镜折射」动效（未改 C++ 原生引擎、RPC 协议或 TeX 字体渲染）：
+
+- **大纲行压扁裁切根治与虚拟滚动增强（[theme.css](../src/styles/theme.css)、[main.ts](../src/main.ts)）：**
+  - 修复 `.sidebar-list`（纵向 Flex 滚动容器）下非虚拟化 `.sidebar-item` 因 `overflow: hidden` 且缺少 `flex: 0 0 auto` 导致 25–160 项真实论文行高被压扁截断的缺陷，并同步排查全仓 Flex 滚动列表行均显式锁定 `flex-shrink: 0`；
+  - 统一四类侧栏行高（`29 px` 垂直居中、单行省略号不截字形），虚拟滚动阈值由 `160` 降至 `80`，滚动时保留重叠 DOM 节点，复用虚拟容器时同步读取实时 `scrollTop`。
+- **长文打字与滚动卡顿系统性消除（[main.ts](../src/main.ts)、[latexEditor.ts](../src/editor/latexEditor.ts)、[manuscriptDecorations.ts](../src/editor/manuscriptDecorations.ts)、[reviewExtension.ts](../src/editor/reviewExtension.ts)、[ghostLabels.ts](../src/editor/ghostLabels.ts)、[completionEngine.ts](../src/features/completion/completionEngine.ts)、[theme.css](../src/styles/theme.css)）：**
+  - 移除编辑器热路径 `:has(...)` 子树重算与 `.cm-line` 逐行颜色过渡，改由轻量状态类控制；
+  - 拆分滚动事件与光标活动回调，避免每次滚动触发布局测量与无谓 `window.getBounds` 原生 IPC 往返；工作区快照合并节流；
+  - 为 `renderSidebar()` 引入零分配单遍结构比对（未变化零 DOM 重建，2,000 项侧栏重绘中位数实测 `1.10 ms`），同步修复长稿折叠边界全扫描、审阅槽滚动重建、幽灵标签扫描、实时预览输入后 16 ms 全文扫描与 5,000 标签补全排序（`2.15 ms`，90/90 结果与前版等价）。
+- **跨窗精密光学 SyncTeX 光束与中缝棱镜折射（[syncOptics.ts](../src/ui/syncOptics.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[themes.json](../src/ui/themes.json)、[theme.css](../src/styles/theme.css)）：**
+  - 六套配色同步新增 `--optical-core` / `--optical-beam` / `--optical-glow` 单一事实来源色值（全仓 0 裸 `#hex`）；
+  - 显式正向 SyncTeX 时，源码行基线射出白蓝内核彗星光束，单窗分栏经中缝 `#split-resizer` 的 `2 × 48 px` 棱镜折射纵移对准目标高度（双窗模式经既有同步通道接续），再由 PDF 左侧切入沿公式基线扫亮并收束为 `12 px` 锚线；反向 SyncTeX 镜像倒放；
+  - 纯 GPU `transform` / `opacity` 合成，单光束守恒，取消、改稿、切换文档、专注模式及减弱动效下立即清理或静默退让，静止写作零开销且完整保留 `137_` 活徽标。
+- **门禁、隐藏桌面实拍与构建状态：**
+  - `sync_themes.py --check`（6 套配色）、`check_rpc_schema.py --check`（113 RPC / 39 事件）、`npm run build`、`python build_native.py`、`lint_redlines_v21`（20/20，0 警告，1776 键双语 1:1 零中文句号，17 处 `backdrop-filter`）、`test_arch_consolidation`（8/8）、`test_aesthetics_v21`（16/16）、`test_editor_craft_v21`（26/26）、`test_p0_regressions_v23`（10/10）、`test_local_agent_v23`（6/6）与 `test_v23_ux_craft`（16/16，5 万行热扫描中位数 `2.52 ms`）全部通过；
+  - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（`26.9 s`；`uxCraft` **24/24** 含 60 项非虚拟化不压扁、2,000 项滚动与展开不裁切、正反向光束与自动清理、`renderMedianMs = 1.10 ms`），并目检光束扫亮帧、展开态大纲与三套核心主题截图；未替代物理键鼠、真实中文输入法、前台 DWM 与双屏实测；
+  - 用户关闭编辑器窗口并授权结束 3 个后台 `--mcp` 助手后，已原子安装至 `D:\TeXworks-Research\`（未新增快捷方式，未动 `.webview2-data` 与个人设置）：
+    - `D:\TeXworks-Research\TeXline.exe`：`2,363,392` 字节，SHA-256 `9B241E7B1FC8BAA01E509E93EAFDF39639318530C194E033C22767EE2C918CD6`；
+    - `D:\TeXworks-Research\WebView2Loader.dll`：SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`；
+    - `D:\TeXworks-Research\dist\`：`282` 个文件，清单 SHA-256 `021F6BA22232D5567F6C31C37F91D102EF2958E88A51A3159FF9911B85517DC3`；
+    - 回退快照：`D:\TeXworks-Research\validation\latest-rollback\`（原 `TeXline.exe` SHA-256 `57361C0CDE77C8D7D5DF4992475F88612FDD91AECF276CA2F9BB4CB8A0FB2B0A` + `WebView2Loader.dll` + `dist/`）；
+    - 目录体积实测：主项目 `2.021 GB` + 工作树 `0.102 GB` = `2.124 GB`（远低于 `5 GB` 上限）。
+
+## Windows 2.2.0 · 2026-12-20 纯减法极简与 `137_` 守恒蓝线版（已安装，分支 `v2.3-ux-craft`）
+
+基于下方界面动效版与内存优先版，在不新增后台轮询、不改动原生 TeX 字体保真与双窗独立架构的前提下，完成面向科研高频写作与 AI 联动的纯减法前端重构，并确立「活徽标 `137_` + 16 px 守恒 SyncTeX 蓝线」品牌视觉签名：
+
+- **活徽标 `137_` 与 16 px 守恒 SyncTeX 蓝线（[latexEditor.ts](../src/editor/latexEditor.ts)、[pdfViewer.ts](../src/pdf/pdfViewer.ts)、[embeddedPdfPane.ts](../src/ui/embeddedPdfPane.ts)、[pdfWindow.ts](../src/ui/pdfWindow.ts)、[theme.css](../src/styles/theme.css)）：**
+  - 移除传统 `2×8 px` 竖向当前行刻度与整行灰底高亮，改为紧贴当前行号基线右侧的 `16×2 px` 直角钴蓝短横线（`1 px` 贴号 + `16 px` 蓝线 + `6 px` 正文留白，总宽严格等于原 23 px 槽宽、代码区零位移）；鼠标移入折叠槽时自动退让为折叠箭头，专注模式、关闭当前行高亮或关闭行号时自动隐去；
+  - 显式 SyncTeX 正向跳转时，源码 `137_` 在 `160 ms` 内收短为 `4 px`，PDF 目标行基线左侧（保留 6 px 印刷呼吸距、右锚向左生长、无渐变背景块）同步长出 `12 px`（始终守恒 `4 + 12 = 16 px`），停留 `880 ms` 后回到 `16 px / 0 px`（总计 `1200 ms`）；反向 SyncTeX 呈逆向收放（`580 ms`）；减少动态效果下直接切换不播放过渡动画；
+  - 收敛常规界面中的钴蓝干扰：激活标签页底线与大纲选中标线改为沉稳主墨色，让 `137_` 独占写作视图中的唯一钴蓝视觉焦点；顶栏编译细线增加 `180 ms` 延迟并补齐存在警告时的短暂琥珀态。
+- **单层顶栏、顶栏 AI 入口与真一键 MCP 连接（[main.ts](../src/main.ts)、[agentDrawer.ts](../src/features/agent/agentDrawer.ts)、[localAgentPanel.ts](../src/features/agent/localAgentPanel.ts)）：**
+  - 多文件标签栏并入单层顶栏（单文件隐藏、多文件内联平铺并保留拖拽区），彻底移除第二层标签横栏；
+  - 纯单色 AI 入口图标提至顶栏右侧（与其余 5 枚按钮 `28×28 px` 齐平、`0 px` 偏差），左键切对话抽屉、右键直达「连接」页；抽屉与设置共用 `LocalAgentPanel`，首屏直出「本地 AI 连接」与 `Codex / Claude Code / Claude Desktop / Cursor` 状态；点击任一客户端「连接」在无损写入配置成功后自动开启本地 MCP 服务总开关（绝不自动开启「允许自动写入」，该项仍保留显式二次确认），端口自检、通用 JSON 配置与 CLI PATH 收进「高级选项」。
+- **论文结构地图、纸面轻底栏与即时偏好设置（[articleManager.ts](../src/features/article/articleManager.ts)、[settingsModal.ts](../src/ui/settingsModal.ts)、[settingsSchema.ts](../src/core/settingsSchema.ts)）：**
+  - 侧栏四标签收束为单一 `大纲 ▾` 下拉切换；默认大纲升级为论文结构地图，章节下分层嵌套定理/引理，按需展开关联「证明」与 `\ref` / `\eqref` / `\cref` 引用点（单文件缓存隔离、每标签上限 24 条）；5 万行大书稿热扫描中位数 `2.45 ms`，虚拟滚动容器复用后 2000 项重绘中位数约 `1.5 ms`；
+  - 底部状态栏融于画布底色并去掉常驻「就绪」与冗余底栏 AI 按钮，新增可选「自动隐藏状态栏」设置（`autoHideStatusBar`）；设置中心改为即时生效（数值 `120 ms` 防抖）+ 一键「撤销本次更改」+ 当前论文正文实时抽样预览。
+- **继续写作欢迎页、压薄预览窗、一行审阅微栏与就地错误轻修（[welcomeView.ts](../src/ui/welcomeView.ts)、[workspaceMemory.ts](../src/features/collaboration/workspaceMemory.ts)、[pdfPreviewLens.ts](../src/pdf/pdfPreviewLens.ts)、[reviewMicroBar.ts](../src/editor/reviewMicroBar.ts)、[diagQuickFix.ts](../src/ui/diagQuickFix.ts)）：**
+  - 欢迎页持久化最近章节与行数并呈现「继续写作」主卡、最近打开列表与底部轻文字入口；局部预览压薄阴影与冗余装饰；行内修订点击浮现 `30 px` 单行审阅微栏（严格校验文本与范围防漂移，一步撤销）；明确的环境不匹配报错支持一键就地改为对应 `\end{...}`。
+- **门禁、隐藏桌面实拍与原子安装：**
+  - `tools/sync_themes.py --check`（清理旧版 10 处裸 `#hex`，全仓 0 裸色值）、`tools/check_rpc_schema.py --check`（113 RPC / 39 事件）、`npm run build`、`python build_native.py`、`lint_redlines_v21`（20/20，0 警告，1776 键双语 1:1 零中文句号）、`test_arch_consolidation`（8/8）、`test_aesthetics_v21`（16/16）、`test_p0_regressions_v23`（10/10）、`test_local_agent_v23`（6/6）与 `test_v23_ux_craft`（11/11，覆盖 `137_` 几何/折叠让位/正反向 16 px 守恒与 4 客户端一键 MCP 自动启总开关）全部通过；
+  - 隔离隐藏桌面 `tools/verify_geometry_invariants.py` **4/4 全绿**（`24.1 s`；顶栏均一性 `0 px` 偏差、PDF 适合内容零裁切、中英 12 组引导页 0 溢出 0 重叠、`uxCraft` 全项通过），并逐张目检冷白 / 暗墨 / 手稿纸静止态 `137_`、SyncTeX 守恒 `4 px / 12 px` 瞬态、结构图展开、AI 连接页、即时设置与欢迎页实拍截图。未替代物理鼠标与触控板手感、真实中文输入法候选窗、前台 DWM 合成与双屏体验；
+  - 经用户授权结束 3 个后台 `--mcp` 助手进程后，已原子安装至 `D:\TeXworks-Research\`（未新增快捷方式，未动 `.webview2-data` 与个人设置，并清理早先暂存目录 `validation\v230-ux-minimal-20261220`）：
+    - `D:\TeXworks-Research\TeXline.exe`：`2,363,392` 字节，SHA-256 `57361C0CDE77C8D7D5DF4992475F88612FDD91AECF276CA2F9BB4CB8A0FB2B0A`；
+    - `D:\TeXworks-Research\WebView2Loader.dll`：`195,424` 字节，SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`；
+    - `D:\TeXworks-Research\dist\`：`282` 个文件，清单 SHA-256 `60F385F806FF96E38EE69FAD5C06392F830B3F57ADEECEEF46214B6A5B9E0A66`；
+    - 回退快照：`D:\TeXworks-Research\validation\latest-rollback\`（原 `TeXline.exe` SHA-256 `24B22CF5B5E764C6936B648479BC3FA265F8991062101BD009FBA0390489B43A` + `WebView2Loader.dll` + `dist/`）；
+    - 目录体积实测：主项目 `2.021 GB` + 工作树 `0.102 GB` = `2.123 GB`（远低于 `5 GB` 上限）。
+
+## Windows 2.2.0 · 2026-12-20 界面动效版（待安装）
+
+基于内存优先版。TeX 引擎、编译调度、字体和预热策略不变。原生程序与前版逐字节比对，剔除 PE 时间戳及校验和后完全一致。dist 文件从 280 增至 281，体积增加 15,397 字节，无新增依赖或后台进程。
+
+### 交互变化
+
+- 公式窗靠近光标，空间不足时向上展开。横向位置在连续输入间保持稳定，支持拖动和滚动跟随。正文不自动弹窗。按 Alt+P 或「TeX 排版」核对真实局部结果。等待期间保留可用的 KaTeX 草稿，标题显示准备、排版、绘制等状态，排版失败可重试。预览缓存仍最多三项、共 50 万像素。
+- 控件按下 85 ms、悬停 120 ms、公式进入 165 ms、结果切换至多 190 ms、侧栏内容 180 ms。主菜单、子菜单和两个 PDF 视图的菜单根据锚点展开。编译细线按轮次、文献、同步、成功和错误状态反馈。AI 工作指示仅在任务中显示，审阅处理最多高亮六个可见行，不引入额外事务。保留减少动态效果与专注模式。
+- PDF 更新仅对可见且检出变化的页面做 185 ms 交接，复用已有的上一版快照，取消每帧重绘和额外整页过渡画布。局部变动用短时色带提示，大范围重排只提示重排起点。闪回、分割对比、叠图或切文档时清理动效。
+
+### 前后对照
+
+独立程序副本、隐藏桌面、私有用户目录、合成文档。前后组使用同一台电脑同一类样稿及相同截屏次数。测试时未锁定系统负载。UI 为测试程序与其 WebView2 子进程合计私有提交量，单独记录 TeX 子进程，不能将各自峰值相加推断同一时刻总内存。下表来自 pairedOld.report 和 pairedNew.report，每项各取一轮，约每 350 ms 加采样开销测一次，短峰可能漏采。
+
+| 样稿与版本 | 草稿到两次帧回调 ms | 手动 TeX 到画布 ms | 缓存命中 ms | UI 峰值 MiB | UI 采样中位数 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 中文旧版 | 141 | 6609 | 39 | 386.2 | 315.35 |
+| 中文新版 | 125 | 7016 | 39 | 372.8 | 309.8 |
+| 英文旧版 | 141 | 4507 | 41 | 367.3 | 305.45 |
+| 英文新版 | 143 | 4540 | 41 | 389.2 | 339.0 |
+
+英文组峰值增加 21.9 MiB，中文组下降 13.4 MiB。手动请求的首次真实局部排版仍需数秒。草稿显示与缓存命中计时不含全部过渡完成时间。隐藏桌面从缓存画布出现到检测不到活动动画还用了 635 / 214 ms，含 50 ms 间隔的检查，无法据此推断前台刷新率。未验证物理鼠标、真实输入法、前台 DWM 与双屏。
+
+下表来自 motionBefore.report、motionAfter.report 和 motionControl.report。中文 ctexart 1 页和 31 页，已有辅助文件和字体缓存。每份文档修改末段字符五次。按旧版、新版、旧版复测顺序运行，后两次运行期间用户另有正式版窗口打开。第四次编辑后 0.7 秒触发，其余等 6.95 秒。耗时从编辑器调用编译至返回，含保存，不含前面的等待或前台 PDF 绘制。TeX 峰值合计 XeLaTeX 与 xdvipdfmx 的私有提交量，每次采样间隔约 90 ms 加采样开销。
+
+| 样稿与版本 | 五次耗时 ms | 充分预热中位数 ms | 其中引擎外耗时中位数 ms | TeX 峰值 MiB | 停手至释放 s | 释放时 UI MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 页旧版 | 606 / 561 / 509 / 4053 / 562 | 561.5 | 82 | 281.5 | 12.02 | 244.1 |
+| 1 页新版 | 1191 / 601 / 584 / 4342 / 620 | 610.5 | 72 | 281.5 | 12.06 | 241.3 |
+| 1 页旧版复测 | 1109 / 586 / 564 / 4544 / 600 | 593 | 72.5 | 281.5 | 12.08 | 238.2 |
+| 31 页旧版 | 588 / 565 / 527 / 4870 / 588 | 576.5 | 81 | 282.0 | 11.83 | 266.6 |
+| 31 页新版 | 618 / 556 / 611 / 5223 / 623 | 614.5 | 101 | 282.1 | 11.86 | 249.0 |
+| 31 页旧版复测 | 588 / 698 / 672 / 5627 / 613 | 642.5 | 98 | 282.0 | 11.86 | 257.0 |
+
+引擎外耗时按每次调用的 wallMs 减 engineMs 后取中位数，含保存、消息传递及界面响应。充分预热一列和引擎外耗时一列均只计四次常规触发。短稿新版第一轮 1191 ms 里原生阶段 1112 ms。两组系统负载未控制，不能据此保证零影响或恒定一秒内完成。两份样稿打开和停手 14 秒后均未观测到编译器或转换器，同时最多一份 XeLaTeX。
+
+### 校验与交付
+
+- 通过 npm run build、python build_native.py、git diff --check。独立副本的 test_aesthetics_v21.mjs 16 项、test_pdf_perf_v21.mjs、test_p0_regressions_v23.mjs 10 项、test_local_agent_v23.mjs 6 项、test_v22_preview.mjs 均通过。中英文各 30 项界面检查覆盖行内与独立公式、正文静默、手动排版、缓存、菜单、侧栏、减少动效、专注模式、模拟 AI 建议接受与拒绝和撤销、PDF 动画复用与清理。审阅使用本地构造的建议，未连接外部模型。页面动画测试使用受控画布。真实 PDF 另以原版 XeLaTeX 作为对照。
+- 新版 10 次整稿编译逐次检查 PDF 新字符。160 页全页 110 dpi RGB SHA-256 与原版一致，最终 .aux 一致。14 处 SyncTeX 正向命中数和反向行号一致，最大坐标差 0.000061 pt。
+- 交付目录 D:\TeXworks-Research\validation\v220-motion-20261220-2100。ready\TeXline.exe 共 2,363,392 字节，SHA-256 为 04FCC64B7D50BE7A73F34C90D3FDACD20533DFD510200AB3ECDE12CD8631DA85。dist 共 281 项，清单 SHA-256 为 2F62087747CA256009F299118F357C6C2CA280B8075B61694FEF3B5306959D43。独立程序附本机 248 个已校验字体缓存文件。正式目录处于使用中，未覆盖。退出 TeXline 与 Codex 后运行 Install-TeXline.cmd，检查安装前后摘要并保留备份。隔离模拟目标已通过占用拦截、备份替换及重复运行验证。evidence\preview.html 可切换实测截图，原始记录在同目录。
+
+## Windows 2.2.0 · 2026-12-20 内存优先版（待安装）
+
+本节替代下方的三份预热队列。实时 TeX 预览默认开启。打开文件、移动光标不启动整稿预热，实际编辑正文时最多保留一份一次性编译器。XeLaTeX 配一份 xdvipdfmx。局部排版共用这份预算，整稿编译后不补队列，停止编辑约 12 秒后回收。预热进程独立设置 Web2C 的四个表容量，保留已有环境变量。未改系统环境、TeX Live 或用户设置。只对已有成功快照和稳定辅助文件的部分单文件项目做正文预热。简单长文可预排到本次编辑前的完整段落，前缀或辅助文件不一致时走常规编译。首次编译、文献、多文件、自定义宏、连续提交均可能超过一秒。
+
+正文编辑不自动弹出预览。公式优先显示 KaTeX 即时草稿，按 Alt+P 或点击「TeX 排版」可核对局部 TeX 结果。KaTeX 无法显示的受支持片段会尝试真实局部排版。正文仍可用 Alt+P 手动查看。预览位图缓存最多 3 项、合计 50 万像素，去掉 PDF.js 预览工作线程的空闲保留。整稿 PDF 仍由原版引擎生成。
+
+### 本机实测
+
+独立程序副本、隐藏桌面与私有用户目录，TeX Live 2023、已有辅助文件与本机字体缓存。CodeMirror 对中文 ctexart 测试稿最后一段改一个字符，五次分别等 6.95、6.95、6.95、0.70、6.95 秒再触发编译。计时从调用编辑器编译到返回，含保存，未计入此前的编辑等待及前台绘制。每次另用 pdftotext 核对新字符。存在其他构建或测试负载。约每 90 毫秒加上采样开销测一次直接子进程。私有提交量与工作集只合计 TeX 引擎和转换器，未计主程序、WebView2、PDF 窗口。采样峰值可能漏掉瞬态峰值。
+
+| 中文样稿 | 预热私有提交 MiB | 工作集 MiB | 采样峰值提交 MiB | 编译返回 ms，第四次提早触发 | 停手至退出 s |
+| --- | ---: | ---: | ---: | --- | ---: |
+| 1 页 | 280.1 | 244.9 | 281.6 | 1063 / 568 / 610 / 4540 / 615 | 12.12 |
+| 31 页 | 282.0 | 247.3 | 282.1 | 624 / 600 / 602 / 5842 / 596 | 12.11 |
+
+两份样稿打开时、各次编译返回后及停手 14 秒时实测编译子进程均为零，同时观测到的 XeLaTeX 最多一份。上一轮预热私有提交约 1409 和 1381 MiB，本轮约降八成。早期两轮原始记录也保留在 lowram.report 与 lowfinal.report，最终使用 lowdeliver.report。该比例仅描述这两份样稿的预热开销。
+
+- 中英文各 13 项预览检查通过。首个公式草稿到两帧回调耗时 140 / 130 ms，手动请求真实 TeX 到显示 7603 / 4995 ms，命中已排版结果 42 / 37 ms。包含输入、草稿切换、行内公式、移回正文收起、手动段落预览、未保存内容保护。未测物理鼠标、真实输入法、前台 DWM 与双屏。
+- 两份样稿共 10 次编译，160 页和同源原版 XeLaTeX 的 110 dpi 全页 RGB SHA-256 均一致，两份最终 .aux 均一致。14 处 SyncTeX 正向命中数和逆向行号一致，坐标差最大 0.000061 pt。
+- npm run build、python build_native.py、git diff --check 通过。隔离副本 test_p0_regressions_v23.mjs 10/10、test_local_agent_v23.mjs 6/6、test_v22_preview.mjs 通过，含仅移动光标不请求引擎的回归测试。最终程序与界面测试副本只差 PE 时间戳和校验和，280 个 dist 文件逐个核验一致。
+- 交付目录 D:\TeXworks-Research\validation\v220-lean-20261220-1900。ready\TeXline.exe 为 2,363,392 字节，SHA-256 为 24B22CF5B5E764C6936B648479BC3FA265F8991062101BD009FBA0390489B43A。独立副本预填 248 个本机字体缓存文件。安装脚本只替换程序与 dist，隔离模拟目标验证了占用拦截、备份、替换与重复运行。正式版仍有 TeXline.exe --mcp 运行，未覆盖。退出 TeXline 和 Codex 后运行 Install-TeXline.cmd。原始记录及预览截图见 evidence。
+
+## Windows 2.2.0 · 2026-12-20 连续编译版（待安装）
+
+在下方正文预热版上增加有上限的一次性进程队列。启动时检查逻辑处理器数、可用物理内存和可提交内存。对符合条件的中文文档，最多准备三个整稿 XeLaTeX 进程。较长的简单正文可在约 75% 之前的完整段落处预排，最多两个这样的进程共用一个从正文起点等候的备用进程。另有局部预览、常规编译备用进程和转换器。进程只用一次，队列由已有协调线程按事件补充，不轮询。只有单轮成功、辅助文件一致、未运行文献工具、编辑器仍是同一文档时才保留队列。前文改变则从正文起点编译并废弃旧队列。没有修改 TeX Live 或论文源文件。
+
+- 环境与样稿同下。独立程序、隐藏桌面、独立用户数据及 MCP 发现文件。先用已有 .aux 和已验证的字体缓存预热 12 秒，每次修改最后一段的一个字符后立即写盘并调用 MCP compile。连续组每轮之间仅有读回 PDF 文本、记录进程和保存测试产物的开销，间隔组另等 2.5 秒。每行五次，未控制系统负载。墙钟时间从写入开始，包含客户端启动和 MCP 响应，不含前台 PDF 窗绘制。
+- 对照为上一版 D6CDAF... 的隔离程序副本，预热 11 秒，测两次连续提交。中文短稿第二次编译 4652 ms，31 页第二次 5895 ms。对照组与本轮原生构建有时间重叠。原始记录见 control.report。
+
+| 样稿 | 编译 ms | 写入至响应 ms |
+| --- | --- | --- |
+| 1 页，连续 | 560 / 526 / 547 / 2858 / 662 | 726 / 693 / 760 / 3017 / 821 |
+| 31 页，连续 | 758 / 738 / 3703 / 763 / 805 | 945 / 903 / 3885 / 944 / 959 |
+| 1 页，间隔 2.5 秒 | 428 / 525 / 511 / 519 / 514 | 581 / 686 / 667 / 675 / 668 |
+| 31 页，间隔 2.5 秒 | 718 / 741 / 749 / 725 / 734 | 874 / 913 / 920 / 893 / 889 |
+
+- 两组共 20 次，写入至响应低于 1 秒的次数为 18 次。连续组中短稿第 4 次、长稿第 3 次需等待补充进程。另测 31 页改首段用 1563 ms，再改末段用 740 ms。预热完成后抽样，TeX 引擎与转换器合计私有提交量约 1409 MiB（短稿）和 1381 MiB（长稿），上一版约 717 / 1034 MiB。这个数字不是常驻物理内存。保留原有 90 秒空闲释放，停用后实测剩余进程与 prefix.tex 均为零。
+- 上述 22 份 PDF 共 382 页，用 pdftoppm 110 dpi 比较每份全页 RGB 内容的 SHA-256，与常规原版 XeLaTeX 输出一致。三份最终 .aux 相同。25 次 SyncTeX 正反向检查包含首尾及预排版交界，逆向行号、正向命中数相同，最大坐标差 0.000061 pt。更改章节编号和导言、故意写错命令及恢复的测试通过，错误未覆盖上次成功的 PDF。安装程序另在隔离副本上验证了占用拦截、模拟目标替换、备份及重复执行。
+- npm run build 与 python build_native.py 均通过。隔离副本 test_p0_regressions_v23.mjs 10/10、test_local_agent_v23.mjs 6/6、test_v22_preview.mjs 通过。未测试真实输入法、物理鼠标、前台 DWM 与双屏。不保证首次、复杂导言、引用变化或连续密集提交在一秒内完成。
+- 交付目录 D:\TeXworks-Research\validation\v220-burst-20261220-1818，ready\TeXline.exe 为 2,366,464 字节，SHA-256 为 246CF7EE91B06E3EA5F0BFFCA5B7E80AFF22972377EE6C5D1270B800E97B64F0，dist/ 共 280 个文件。原目录仍被 Codex 的 TeXline.exe --mcp 占用，未安装。退出 Codex 和 TeXline 后可运行本目录 Install-TeXline.cmd，检查旧版和新版哈希、备份、替换程序与前端文件。独立副本另外预填 248 个本机字体缓存文件，未复制个人设置。原始测试记录与脚本见 evidence。
+
+## Windows 2.2.0 · 2026-12-20 正文预热版（待安装）
+
+在下方本机版上继续优化，保持 2.2.0 版本号。MXE 构建增加 zlib 用于 SyncTeX，未更改 TeX Live、引擎、字体、文档源文件或最终 PDF 的压缩参数。Zig 构建未启用本轮整稿预热。
+
+- 实时 TeX 预览开启、已有成功的源快照和 .aux 时，允许的单文件文档用隔离的一次性进程预加载导言，原版 TeX 通过标准输入等候。长篇简单中文稿额外预排到约三分之二之前的完整段落。比较新快照的前缀字节和辅助文件后，选用相符的进程。前文变动时从正文开头重排。使用原版 XeLaTeX 的 XDV 输出与 xdvipdfmx，映射 SyncTeX 源文件及行号，后台并行压缩。不会拼接旧 PDF 或局部预览。
+- 限定 TeX Live XeLaTeX/pdfLaTeX、ASCII 字母数字及下划线或短横线的主文件名、ctexart/ctexrep/ctexbook/article 及受支持的导言。自定义类、复杂宏、插图、子文件、外部文献、辅助文件变化、需要重跑、异常等改走既有编译流程。实时预览就绪事件报告已有整稿进程时，停顿编译等待缩至 220 ms，否则 650 ms。不会启用手动模式下的自动保存。预热进程用后重新启动，空闲 90 秒释放。
+
+在独立副本、隔离隐藏桌面、私有用户数据与本地 MCP 发现文件下验证，使用 TeX Live 2023、已准备的字体缓存和下方测试稿的辅助文件。表中每次先改稿，短稿等 7 秒、长稿等 10 秒，再调用 MCP compile。前列是原生 elapsed_ms，后列含新启动 MCP 客户端到收到响应的耗时，不含此前等待与 PDF 窗口呈现。部分测试与其他验证重叠，均为少量样本。
+
+| 样稿与修改 | 编译 ms | MCP 调用 ms |
+| --- | --- | --- |
+| 中文 1 页，2 段 | 503 / 490 / 551 | 655 / 646 / 708 |
+| 中文 31 页，仅改最后一段 | 753 / 788 | 907 / 956 |
+| 中文 31 页，同时改 500 段 | 1698 / 1469 | 1866 / 1627 |
+| 英文 1 页 | 740 / 741 | 900 / 902 |
+
+另一次先预热 10 秒再改末段，写完立即发请求。中文 1 页引擎 507 / 473 ms，从写入到响应 663 / 635 ms。中文 31 页引擎 776 / 738 ms，从写入到响应 946 / 1001 ms。抽取文本确认均为最新编辑。中文 1 页紧接着无预热再改，4310 / 4478 ms（编译 / 写入到响应）。首次编译、密集连编、导言变化和整篇改写不保证一秒。
+
+- 对上述 9 份新 PDF 共 129 页，与常规编译对照，pdftoppm 110 dpi 全页 RGB 数据 SHA-256 全部相同。三份最终 .aux 一致。synctex view/edit 检查 17 处（含分段前后及末页），命中数和逆向行号相同，最大前向坐标差小于 0.001 pt。原始 XDV 的 SyncTeX 偏移量及字节流不同。
+- 缓存失效测试覆盖章节编号变化、导言变化、正文第 6 行错误及恢复，错误时保留上次发布的 PDF。子文件和 BibTeX 更新、报错与修复通过。npm run build、python build_native.py、test_p0_regressions_v23.mjs（10 项）、test_local_agent_v23.mjs（6 项）、test_v22_preview.mjs 通过。未测试前台 DWM、真实输入法、物理键鼠与双屏。
+- 安装目录 D:\TeXworks-Research 中仍有运行的 TeXline.exe --mcp，未覆盖。候选程序位于 validation\v220-warm-20261220-1759\ready，2,361,344 字节，SHA-256 为 D6CDAFFEB8EFA89D78F7B17F0177906559B56FA04FA7B8F1DA53AF6D46A99DD6。上级目录 Install-TeXline.cmd 在退出 TeXline 和 Codex 后运行，检查新旧程序和两套 dist 各 280 份文件、保留同卷回退并替换。已在隔离安装副本验证占用拦截和模拟目标的替换、备份及重复执行。实测报告位于同级 evidence。
+
+## Windows 2.2.0 · 2026-12-20 本机编译加速版
+
+基于 v2.2-arch-slim 的 e5ec9a6，保留既有 2.2.0 版本号，仅更新本机 Windows 安装，未发布安装包。正式编译仍运行原版引擎、原稿、SyncTeX 与原有文献和辅助文件收敛流程，未复用正文或预览 PDF。TeX Live 的字体缓存放在用户数据目录的 fontconfig 下，沿用系统字体配置和 fontconfig 的失效检查，已有自定义环境优先。安装时已预填本机验证过的 248 个缓存文件。新配置第一次使用还需一次缓存初始化。
+
+- 实时预览开启时，符合条件的 TeX Live XeLaTeX/pdfLaTeX 单独预启动，等保存、构建锁和快照成功后才给出文件名。首轮无辅助文件时可提前启动第二轮引擎，两轮读写串行。特殊文件名、格式指定行或引擎和路径不符时走常规命令。伴侣请求不走预启动。闲置预览进程 90 秒后释放。
+- 中文正文新增单行局部预览，支持简单行内数学，排除复杂环境。仅临时 XeLaTeX 预览使用原版 XDV 与并行预热的 xdvipdfmx。PDF.js 复用解析进程，最近裁切画布最多 6 张、合计 150 万像素。编辑防抖 36 ms，停顿自动编译为 650 ms，编译中仅保留最近有效请求，手动模式不自动保存。
+- 隔离隐藏桌面，独立程序副本、私有用户数据与 MCP 发现文件，TeX Live 2023。通过 MCP compile 计时，表中是 elapsed_ms，首次指无项目辅助文件，后两次是不同正文，改后各等 5 秒再发出编译请求。短稿 2 段，长稿 500 段，均加载 amsmath、amssymb、amsthm、graphicx、hyperref 并交叉引用。每种只跑一组，未控制全部后台负载，部分验证重叠。该计时不含独立 PDF 窗首次呈现。
+
+| 样稿 | 原 2.2.0 首次 / 两次改稿 (ms) | 本机版首次 / 两次改稿 (ms) |
+| --- | --- | --- |
+| 中文 ctexart，XeLaTeX，1 页 | 25231 / 13221 / 12615 | 15803 / 6167 / 5410 |
+| 中文 ctexart，XeLaTeX，31 页 | 25977 / 13206 / 13114 | 13424 / 6173 / 6189 |
+| 英文 article，pdfLaTeX，1 页 | 5925 / 3294 / 3325 | 4830 / 2296 / 2274 |
+
+- 9 对输出共 99 页，逐份比较 pdftoppm 110 dpi 全页 RGB 字节流的 SHA-256，全部一致。三组最终 .aux 和去除文件路径、字节锚点后的 SyncTeX 内容分别一致。另测子文件、BibTeX 变化、故意编译错误及修复，编号和文献正确更新，失败保留旧 PDF。
+- V22_PREVIEW_MODE.json 含 ctexart 时运行中文正文验证。实测首次预热 5807 ms，命中后执行 363 ms，从编辑到画布可读 669 ms，恢复同一片段复用画布 66 ms，6/6 检查通过。英文公式命中后执行 128 ms、编辑到画布 463 ms，5/5 通过。一次性预热进程消耗后需要补充，连续新片段可能等待。上述为 WebView2 画布耗时，未覆盖真实输入法、物理键鼠、前台 DWM 和双屏。
+- npm run build 与 python build_native.py 通过。隔离副本 test_p0_regressions_v23.mjs 10/10、test_local_agent_v23.mjs 6/6、test_v22_preview.mjs 通过，包含自动编译合并、取消和版本守卫。第一轮原生改动后 test_native_v21.py --skip-full-build 6/6。最终程序完成上述 MCP 与预览验证。
+- 确认 TeXline 已退出，保留同卷回退 D:\TeXworks-Research\validation\v220-speed-20261220-1708\installed-before，测试报告及样稿脚本在同级 evidence。主程序 2,281,472 字节，SHA-256 为 38DCEFB8E51B9764A44E2AEF34CCF31D1CCFA39BE55DAB581B26C8AB4280391E，dist/ 280 份逐文件 SHA-256 一致，未改动个人设置、快捷方式与系统 TeX Live。
+
 ## Apple 2.2.0 · 2026-12-20
 
 [Mac build 11](https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11) · [TeXline Remote build 10](https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10)
@@ -25,6 +280,7 @@ Both Mac downloads are ad hoc signed and unnotarized. Gatekeeper rejected both. 
 - **本地 AI 代理控制面（`TeXline --mcp` 与 `TeXline ctl`）**：默认关闭，仅监听 `127.0.0.1` 随机端口并经高熵 Token（Windows 当前用户 SID DACL / macOS `0600`）与 Host/Origin 校验隔离。提供 `get_workspace_state`、`get_structure`、`compile`、`run_preflight`、`inspect_pdf_region`、`render_pdf_page`、`propose_edit`（强制入审阅队列，不静默覆盖 `.tex`）与 `navigate`；设置「AI 联动」支持 Codex、Claude Code、Claude Desktop、Cursor 一键无损增量接入与连通性自检。
 - **编辑器、SyncTeX、补全与多语言**：新增无冲突 `Alt+Click` 与 `Ctrl+Alt+J` 正向跳转并在云盘目录下始终隔离产出 `.synctex.gz`；按实测墨迹外框修复 PDF「适合内容」缩放居中与零裁切；重做 AI 抽屉（多轮记忆、Markdown/KaTeX、内联红绿预览、项目 `AGENTS.md` 自动加载 ≤ 8 KB）；补全引擎扩至 250+ 命令并接入 `.aux` 编号、`.bib` 预览与项目文件路径补全；完成 1,757 键严格 1:1 强类型多语言词典（`zh-CN` / `en`）。
 - **单一真相源与自动化门禁**：固化版本号（`package.json` → 前端/Win32/Apple/Companion）、62 项 `AppSettings` Schema、107 条命令与 36 项 macOS 菜单注册表、6 套语义色板与原生外框清单（`themes.json`）、113 项 RPC / 39 项事件三端 Schema 与黑盒契约测试向量，以及隐藏桌面几何不变量门禁。全矩阵构建与测试（`lint_redlines_v21.mjs` 20/20 `WARN=0 FAIL=0`、`verify_rpc_parity.py` 110/110 + 36 菜单、`test_native_v21.py` 7/7、`test_arch_consolidation.mjs` 8/8、`test_rpc_contract_vectors.mjs` 7/7、`test_p0_regressions_v23.mjs` 10/10、`test_local_agent_v23.mjs` 6/6、`test_companion_e2e.mjs` 21/21、`test_website_v21.mjs`、`verify_geometry_invariants.py` 3/3 与两轮无上下文视觉盲审 `PASS_ZERO_AI_SLOP`）全通过。未覆盖物理鼠标拖拽、真实中文输入法候选窗、前台 DWM 与多屏热插拔真机场景。
+- **本地原子安装**：确认无运行中 `TeXline.exe` 进程后，先将旧版 2.1.0 主程序、加载器、343 份 `dist/` 与已废弃的 `apple/` 伴侣脚本备份至 `D:\TeXworks-Research\validation\v220-20261220-162916\installed-before`，随后同卷原子更新 `D:\TeXworks-Research\TeXline.exe`（`2,266,112` 字节，SHA-256 `F8FDACFDBC9E845B0F84E0EBBFC5BC4813C909ED9568B20925046E8DE776C756`）、`WebView2Loader.dll`（SHA-256 `37996D81F0F3A13E93549F74F722FCE25D70B00E93E4A470C34B75D7231BFD1D`）、`LICENSE`、`ThirdPartyNotices.txt` 与 280 份 `dist/` 资源（逐文件 SHA-256 一致，保留 `.webview2-data/` 与原快捷方式，未新增快捷方式）。
 
 ## 2026-12-20 · Windows / 跨端 2.1.0 正式发布版（含亚秒真 TeX 局部预览与视觉精修，已安装并打包）
 

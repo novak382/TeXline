@@ -1,6 +1,6 @@
 # TeXline
 
-[下载 Windows 安装程序 · 3.45 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe) · [Mac · Apple 芯片 · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
+[下载 Windows 安装程序 · 3.55 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe) · [Mac · Apple 芯片 · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
 
 TeXline 是一款原生轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
@@ -12,7 +12,7 @@ TeXline 是一款原生轻量、本地优先的 LaTeX 编辑器，提供 Windows
 
 在 TeXline 里，你可以对照原文，接受第一处，拒绝第二处，再检查 PDF。即使是其他工具直接改写了磁盘上的文件，你也可以把它和手里还没保存的草稿逐处比较，选出要合并的改动。
 
-AI 助手按需开启。Windows 版与 Mac 直发预览版均可接入 Codex CLI、Claude Code、Gemini CLI、Ollama 或兼容 OpenAI 的接口；也可以在「设置 → AI 联动」按需启用本地回环 MCP / CLI 控制面（`TeXline --mcp` 与 `TeXline ctl`，默认关闭），一键接入 Codex、Claude Code、Claude Desktop 或 Cursor。需要在本机推理时，可在 Ollama 中选用本地模型；使用云端模型时，所发送的文本会交给相应服务商处理。
+AI 助手按需开启。Windows 版与 Mac 直发预览版均可接入 Codex CLI、Claude Code、Gemini CLI、Ollama 或兼容 OpenAI 的接口；也可以在「设置 → AI 联动」按需启用本地回环 MCP v2 / CLI 控制面（`TeXline --mcp` 与 `TeXline ctl`，10 项工具支持双窗光学接管与 `Esc` 零延迟让渡，默认关闭），一键接入 Antigravity、Codex、Claude Code、Claude Desktop 或 Cursor。需要在本机推理时，可在 Ollama 中选用本地模型；使用云端模型时，所发送的文本会交给相应服务商处理。
 
 ## 从 PDF 回到源码
 
@@ -51,14 +51,14 @@ Windows 采用原生 Winsock2，Mac 采用 Swift Network.framework，两端均�
 ### Windows（10 / 11 x64）
 
 1. 系统需已安装 Microsoft Edge WebView2 Runtime；本地编译需安装 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
-2. 下载 [TeXline-2.2.0-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe)（`3.45 MB`），并与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/SHA256SUMS) 核对哈希。
-3. 双击运行单用户安装程序（无需管理员权限），安装后从开始菜单启动。已内置原生 Winsock2 快捷联动、纯矢量入门引导、本地 MCP / CLI 代理控制与完整离线 PDF.js 字体。
+2. 下载 [TeXline-2.3.0-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe)（`3.55 MB`），并与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/SHA256SUMS) 核对哈希。
+3. 双击运行单用户安装程序（无需管理员权限），安装后从开始菜单启动。已内置 MCP v2 双窗光学接管、跨窗光学 SyncTeX 光束、液态玻璃公式气泡、原生 Winsock2 快捷联动、纯矢量入门引导与完整离线 PDF.js 字体。
 
 ```powershell
-Get-FileHash .\TeXline-2.2.0-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\TeXline-2.3.0-Setup-x64.exe -Algorithm SHA256
 ```
 
-[Apple 2.2.0 包体积与 SHA-256 校验值](docs/V2.2_RELEASE_NOTES.md#apple-220--2026-12-20)
+[Windows 2.3.0 发布说明与 SHA-256 校验值](docs/V2.3_RELEASE_NOTES.md) · [Apple 2.2.0 包体积与 SHA-256 校验值](docs/V2.2_RELEASE_NOTES.md#apple-220--2026-12-20)
 
 ### macOS（14+ · Apple 芯片与 Intel）
 
