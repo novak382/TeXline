@@ -101,18 +101,149 @@ function createShowcase(svg, scene, lang) {
     return editor(30,76,475,388,'spectral_'+lang+'.tex',group(0,32,code(spectral,475,338,22,11,7)))+
       editor(517,76,413,388,'spec…',group(17,51,paper())+(diff?layer(group(17,51,paper(true)),3.08):'')+tools(101,343,79),true);
   }
+  // Logical line numbers stay fixed when the editor reflows into a separate window.
+  function layoutSource(split) {
+    const cn=lang==='zh';
+    const rows=cn ? [
+      [22,'\\det\\!\\bigl(I - u A + u^2 (D - I)\\bigr),'],
+      [23,'\\end{align}'],
+      [24,'其中 $m = \\frac{1}{2}\\sum_{i=1}^n d_i$ 表示无向边数。在自定义内积 $\\ip{u}{v}$ 与谱集 $\\Spec(B)$ 下，\\kaishu 楷体注释与\\heiti 黑体强调\\songti 严守原始 TeX 排印字体。'],
+      [25,''],[26,'\\section{谱间隙估计与主要定理}'],
+      [27,'\\begin{theorem}[谱半径界]\\label{thm:spectral}'],
+      [28,'设 $\\lambda_2(B)$ 为非回溯矩阵的第二大特征值，结合公式~\\eqref{eq:ihara} 与标准收敛分析，在大样本极限下有'],
+      [29,'\\begin{align}\\label{eq:bound}'],
+      [30,'|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_{\\mathbb{P}}(1), \\qquad \\norm{v} = 1.'],
+      [31,'\\end{align}'],[32,'\\end{theorem}'],[33,''],
+      [34,'在稀疏随机块模型中，非回溯算子的实特征值落在半径 $\\sqrt{\\rho(B)}$ 的圆盘之外，因此直接提取对应特征向量即可接近信息论检测阈值。'],
+      [35,'\\end{document}']
+    ] : [
+      [24,'the inner product $\\ip{u}{v}$ and spectrum $\\Spec(B)$, the operator isolates informative signal directions cleanly from high-degree hubs.'],
+      [25,''],[26,'\\section{Spectral Radius Bound}'],
+      [27,'\\begin{theorem}[Bulk Spectral Bound]\\label{thm:spectral}'],
+      [28,'Let $\\lambda_2(B)$ denote the second-largest eigenvalue of the non-backtracking matrix. Combining~\\eqref{eq:ihara} with concentration bounds yields, in the large-graph limit,'],
+      [29,'\\begin{align}\\label{eq:bound}'],
+      [30,'|\\lambda_2(B)| \\le \\sqrt{\\rho(B)} + o_{\\mathbb{P}}(1), \\qquad \\norm{v} = 1.'],
+      [31,'\\end{align}'],[32,'\\end{theorem}'],[33,''],
+      [34,'In sparse stochastic block models, real informative eigenvalues of $B$ escape outside the bulk disk of radius $\\sqrt{\\rho(B)}$, enabling spectral recovery down to the information-theoretic threshold.'],
+      [35,'\\end{document}']
+    ];
+    const w=split?475:388, h=split?337:413;
+    const x=split?35:40, size=split?10.65:12.25, dy=split?17.95:20.3;
+    const spans=s=>s.replace(/\\(?:begin|end)\{[a-z]+\}|\\[a-zA-Z]+|[$]|[{}]|\d+/g,token=>{
+      const c=/^\\(begin|end)/.test(token)?'var(--demo-teal)':/[{}]/.test(token)?muted:
+        /^\\(?:label|eqref|section)$/.test(token)?'var(--demo-command)':blue;
+      return '<tspan fill="'+c+'">'+token+'</tspan>';
+    });
+    // Match the wrap points in the two recorded editor widths.
+    const breaks = split ? {
+      'zh24':['$\\ip','\\songti'], 'zh28':['结合公式'], 'en28':['non-backtracking','concentration'],
+      'zh30':['\\norm'], 'en30':['\\norm']
+    } : {
+      'zh24':['向边数','$\\Spec','\\songti'],
+      'zh28':['合公式','极限下有'],
+      'en27':['Bound]'], 'en28':['largest','matrix.','concentration','graph limit'],
+      'zh30':['o_{'], 'en30':['o_{']
+    };
+    const lines=rows.map(([n,s])=>{
+      const wrap = breaks[lang+n];
+      if (wrap) {
+        const parts=[];
+        let offset=0;
+        for (const token of wrap) {
+          const pos=s.indexOf(token,offset);
+          if(pos<0) continue;
+          parts.push(s.slice(offset,pos).trimEnd());
+          offset=pos;
+        }
+        parts.push(s.slice(offset).trimStart());
+        return {n,parts};
+      }
+      const parts=[''];
+      let used=0;
+      // Geist Mono advances 0.6 em; each CJK glyph occupies one em.
+      for (const word of s.match(/\\[a-zA-Z]+|[a-zA-Z]+|./gu)||[]) {
+        const advance=(word.codePointAt(0)>255?1:.6)*size*word.length;
+        if (used+advance>w-x-7) {parts.push('');used=0}
+        if (!used && word===' ') continue;
+        parts[parts.length-1]+=word;
+        used+=advance;
+      }
+      return {n,parts};
+    });
+    const before=lines.filter(row=>row.n<28).reduce((k,row)=>k+row.parts.length,0);
+    let y=(split?(cn?147:97):(cn?190:169))-before*dy;
+    let body='';
+    for (const {n,parts} of lines) {
+      const active=n===28;
+      body+=text(x-20,y,n,size*.83,active?ink:muted,active?600:400,'var(--font-mono)','end');
+      if(active) body+=rect(x-19,y-1,14,1.75,'var(--accent-cool)');
+      for(const part of parts) {
+        body+=text(x,y,spans(part),size,ink,400,'var(--font-mono)');
+        y+=dy;
+      }
+    }
+    return '<svg width="'+w+'" height="'+h+'" overflow="hidden">'+rect(0,0,w,h,white,9)+body+
+      rect(w-4,split?161:127,2.5,split?124:205,line,1)+'</svg>';
+  }
   function workspace() {
-    const joined=editor(79,31,802,478,'spectral_'+lang+'.tex',
-      group(9,39,code(spectral.slice(1),388,413,22,12.1,7))+group(405,39,rect(0,0,387,413,white,10)+group(9,12,paper()))+tools(482,408,70));
-    const pop=group(0,-62,panel(225,181,340,87,chrome,16)+text(237,203,L('公式','Equation')+' · eq:ihara',10,ink,600)+
-      btn(516,189,39,L('转到','Go to'))+rect(234,214,322,45,white,10)+center(395,241,formula,13,ink,400,serif));
-    const peek=panel(89,375,387,105,chrome,10)+text(101,393,L('预览 · 定理','Peek · Theorem')+' · thm:spectral',10,ink,600)+
-      group(98,401,rect(0,0,368,70,'white',5)+center(184,24,L('2    谱间隙估计与主要定理','2    Spectral gap estimates'),9,paperInk,600)+center(184,49,'|λ₂(B)| ≤ √ρ(B) + oₚ(1),       ‖v‖ = 1.',11,paperInk,400,serif));
-    const lens=panel(625,159,198,134,'white',14)+center(724,186,'Ihara–Bass',14,paperInk,400,serif)+
-      center(724,213,'(1 − u²)ᵐ⁻ⁿ det(I − uA',18,paperInk,400,serif)+center(724,248,L('在自定义内积 ⟨u, v⟩ 下','For the product ⟨u, v⟩'),14,paperInk,400,serif)+
-      rect(782,271,33,16,'#222',4)+text(789,282,'2.5×',9,'white');
-    return layer(joined,0,5.78,0)+layer(pop,1.92,3.82)+layer(peek,4.05,5.72)+layer(spread(),5.78,0,0)+layer(lens,6.25)+
-      cursor([[0,305,303,0],[1.1,305,303],[1.85,272,222],[3.5,272,222],[4,737,453],[5.6,737,453],[6.27,745,299],[7.5,745,299,0]]);
+    const cn=lang==='zh';
+    const paperFile=cn?'assets/layout-zh.svg':'assets/layout-en.svg';
+    const filename='spectral_'+lang+'.tex';
+    // One vector page, also used for the theorem peek and magnifier.
+    const defs='<defs><image id="layout-page" width="382" height="410" href="'+paperFile+'"/>'+
+      '<clipPath id="layout-lens">'+rect(0,0,188,134,'white',14)+'</clipPath></defs>';
+    const crop=(w,h,x,y,k=1)=>'<svg width="'+w+'" height="'+h+'" viewBox="'+
+      [x,y,w/k,h/k].join(' ')+'" overflow="hidden">'+rect(0,0,382,410,'white')+'<use href="#layout-page"/></svg>';
+    const glass='color-mix(in srgb, var(--demo-sheet) 95%, transparent)';
+    function search(x,y,c=muted) {
+      return group(x,y,'<circle r="4" stroke="'+c+'" fill="none" stroke-width="1.25"/>'+path('M3 3l4 4',c,1.25));
+    }
+    const sheetIcon=path('M0 0h5l3 3v7H0Z M5 0v3h3',ink,1.1);
+    function toolbar(w,split) {
+      return group(0,split?16:19,
+        rect(16,-5,11,10,'none',1,muted)+path('M21 -5v10',muted)+group(45,-5,sheetIcon)+
+        text(62,4,filename,10.5,ink,500)+path('M151 -1l3 3 3-3 M168 -7v14',muted)+
+        text(179,4,L('全文','Full')+'  ﹀',10)+search(237,0)+
+        group(w-183,0,panel(0,-12,28,24,white,12)+text(10,4,'▸',13)+rect(33,-12,24,24,white,6)+
+          rect(39,-5,11,10,'none',1.5,ink)+path('M44 -5v10',ink)+text(65,4,'⋯',12)+
+          path('M83 -7v14m11-7h8m22-3h5v6h-5zM153 -3l6 6m0-6l-6 6',muted)));
+    }
+    function status(w,h) {
+      return text(11,h-7,L('就绪','Ready'),9.5,muted)+
+        text(w-141,h-7,L('AI     │    自动    │   行 28 / 36','AI    │    Auto    │   Ln 28 / 36'),9.5,muted);
+    }
+    const pdfBar=group(549,438,panel(0,0,259,32,glass,16)+
+      text(14,20,'‹',14,muted)+text(47,20,'1  /  1',10)+text(88,20,'›',14,muted)+
+      path('M106 9v14 M154 9v14',line)+text(120,20,'70%',10)+search(169,15)+
+      layer(circle(193,16,12,'#2563eb19'),3.95)+search(193,15)+path('M191 15h4 M193 13v4',blue)+
+      group(214,11,sheetIcon)+text(236,20,'⋯',12));
+    const joined=panel(79,31,802,478,chrome,10)+group(79,31,toolbar(802,false)+status(802,478))+
+      rect(88,70,388,413,white,12,line)+group(88,70,layoutSource(false))+
+      rect(485,70,387,413,'white',11,line)+group(485,70,crop(382,407,0,0))+
+      rect(867,77,3,301,'#d9dee4',2)+pdfBar+
+      (cn?'':group(756,79,panel(0,0,106,24,'white',12)+center(53,15,'Updated · Typeset',9,'#2563eb',500)));
+    const px=cn?225:313;
+    const pop=group(px,181,panel(0,0,340,87,glass,15)+text(11,21,L('公式','Equation')+' · eq:ihara',10.5,ink,600)+
+      btn(290,8,40,L('转到','Go to'))+rect(10,32,320,48,'white',10,line)+
+      group(17,40,crop(305,24,94,cn?162:166,1.57))+rect(22,64,294,3,'#d8dce1',2));
+    const peek=group(88,333,rect(0,0,388,150,chrome,10,line)+path('M0 30H388',line)+
+      text(11,20,L('查阅 · 定理 (谱半径界) · thm:spectral','Ref · Theorem (Bulk Spectral Bound) · thm:sp…'),10,ink,500)+
+      rect(cn?194:257,8,29,16,line,4)+text(cn?199:262,19,'PDF',9)+
+      text(cn?290:292,20,L('转到源码','Source'),10)+text(350,20,L('关闭','Close'),10)+
+      rect(12,39,352,cn?91:81,'white',8,line)+group(20,47,crop(336,cn?76:63,23,cn?207:208)));
+    const separate=group(30,76,panel(0,0,475,388,chrome,9)+toolbar(475,true)+
+      group(0,33,layoutSource(true))+status(475,388))+
+      group(517,76,panel(0,0,413,388,chrome,9)+text(14,20,L('←  源码     ‹      查看  ﹀','←  Source     ‹     View  ﹀'),10)+
+        search(154,16)+text(191,20,'spec…',10,ink,600)+rect(284,6,22,21,'#2563eb18',5)+search(295,15,blue)+
+        text(313,20,'⋯     −      □      ×',10)+path('M0 33h413',line)+rect(17,51,374,332,'white',4,line)+
+        group(18,52,crop(372,330,4,0))+path('M21 66V55h6',muted,1.5)+rect(408,35,3,343,line,2)+tools(92,344,79));
+    const lens=group(627,cn?164:168,panel(0,0,188,134,'white',14)+
+      '<g clip-path="url(#layout-lens)">'+crop(188,134,160,cn?152.2:156.2,2.5)+'</g>'+
+      path('M89 67h10M94 62v10','#80adff',.8)+rect(156,117,26,13,'#141923d8',3)+text(160,126,'2.5×',8,'white',600));
+    const refX=cn?232:321;
+    return defs+layer(joined,0,5.84,0)+layer(pop,1.94,3.86)+layer(peek,3.99,5.78,3)+
+      layer(separate,5.84,0,0)+layer(lens,6.11,0,3)+
+      cursor([[0,refX-65,300,0],[1.36,refX-65,300,0],[1.89,refX,276],[3.67,refX,276],[3.97,refX,276,0]]);
   }
   function sync() {
     const old=L('定义归一化拉普拉斯算子 L，其非回溯矩阵 B 满足恒等式','The matrix B satisfies the following identity.');

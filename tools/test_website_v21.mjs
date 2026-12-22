@@ -464,7 +464,21 @@ test('One vector stage, four scenes, no raster or video playback on the homepage
   assert.equal((gallery.match(/class="scene-art"/g) || []).length, 1);
   assert.ok(!/<video\b|demo_.*\.(mp4|webm)/i.test(html));
   const art = jsMap.get('scripts/showcase.js');
-  assert.ok(!/<(?:image|video|canvas|foreignObject)\b|data:image|assets\/media/i.test(gallery + art));
+  assert.ok(!/<(?:video|canvas|foreignObject)\b|data:image|assets\/media|(?:href|src)=["\x27][^"\x27]*\.(?:webp|png|jpe?g|gif)\b/i.test(gallery + art));
+  assert.equal((art.match(/<image\b/g) || []).length, 1);
+  assert.ok(art.includes('<image id="layout-page"'));
+  assert.match(art, /const paperFile=cn\?'assets\/layout-zh\.svg':'assets\/layout-en\.svg'/);
+  const layout = art.slice(art.indexOf('function workspace()'),art.indexOf('function sync()'));
+  assert.ok(layout.includes('layoutSource(true)') && layout.includes('layoutSource(false)'));
+  assert.ok(layout.includes('href="#layout-page"') && !layout.includes('formula,13'));
+  for (const lang of ['en','zh']) {
+    const filename = 'assets/layout-' + lang + '.svg';
+    assert.ok(art.includes(filename));
+    const sheet = fs.readFileSync(path.join(SITE_DIR, filename), 'utf8');
+    assert.match(sheet, /dvisvgm/);
+    assert.match(sheet, /<path\b/);
+    assert.ok(!/<(?:image|script|text|foreignObject)\b|data:image/i.test(sheet));
+  }
   assert.ok(art.includes('.animate(') && !art.includes('requestAnimationFrame'));
   const js = jsMap.get('scripts/studio.js');
   assert.ok(js.includes('stageObserver.observe(stage)') && js.includes('track.pause()'));
