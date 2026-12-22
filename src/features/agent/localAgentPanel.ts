@@ -39,12 +39,13 @@ export interface LocalAgentUiPreview {
   testState?: { kind: 'idle' | 'testing' | 'ok' | 'off' | 'fail'; ms?: number; reason?: string };
 }
 
-const CLIENT_ORDER: LocalAgentClientId[] = ['codex', 'claudeCode', 'claudeDesktop', 'cursor'];
+const CLIENT_ORDER: LocalAgentClientId[] = ['codex', 'claudeCode', 'claudeDesktop', 'cursor', 'antigravity'];
 const CLIENT_NAME_KEYS: Record<LocalAgentClientId, Parameters<typeof tr>[1]> = {
   codex: 'localAgent.clientCodex',
   claudeCode: 'localAgent.clientClaudeCode',
   claudeDesktop: 'localAgent.clientClaudeDesktop',
   cursor: 'localAgent.clientCursor',
+  antigravity: 'localAgent.clientAntigravity',
 };
 
 export type AgentOptions = { localAgentEnabled?: boolean; localAgentAllowAutoWrite?: boolean };

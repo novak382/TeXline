@@ -615,9 +615,9 @@ controls.localAgentLoaded = true;
 controls.localAgentStatus = { enabled: true, allowAutoWrite: false, running: true, port: 1234, exePath: 'C:/demo/TeXline.exe' };
 controls.mount(rootEl);
 const [front, details] = rootEl.children;
-assert.equal(front.children.length, 5);
+assert.equal(front.children.length, 6);
 assert.equal(details.open, false);
-assert.deepEqual(front.children.slice(1).map(row => row.innerHTML.match(/data-la-client="(\w+)"/)[1]), ['codex','claudeCode','claudeDesktop','cursor']);
+assert.deepEqual(front.children.slice(1).map(row => row.innerHTML.match(/data-la-client="(\w+)"/)[1]), ['codex','claudeCode','claudeDesktop','cursor','antigravity']);
 const auto = details.children[1].children[0].children[0].children[1];
 confirmation = false;
 auto.checked = true;
@@ -668,7 +668,7 @@ async function clickClient(id, { enabled = false, ok = true, remove = false } = 
   assert.deepEqual(log, expected);
   assert.equal(status.allowAutoWrite, false);
 }
-for (const id of ['codex', 'claudeCode', 'claudeDesktop', 'cursor']) await clickClient(id);
+for (const id of ['codex', 'claudeCode', 'claudeDesktop', 'cursor', 'antigravity']) await clickClient(id);
 await clickClient('codex', { ok: false });
 await clickClient('cursor', { enabled: true });
 await clickClient('claudeCode', { remove: true });

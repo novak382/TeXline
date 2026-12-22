@@ -1,5 +1,11 @@
 # 最近版本与验证基线
 
+## Windows 2.2.0 · 2026-12-22 Antigravity 一键 MCP 连接（待安装）
+
+- 在下方细节收口版基础上，将 Antigravity 纳入 Win32 / macOS / 前端「AI 连接」首屏一键列表（[local_agent_control.cpp](../native/src/local_agent_control.cpp)、[LocalAgentControl.swift](../apple/macOS/LocalAgentControl.swift)、[localAgentClients.ts](../src/features/agent/localAgentClients.ts)、[localAgentPanel.ts](../src/features/agent/localAgentPanel.ts)、双语字典与单测），读写 `~/.gemini/config/mcp_config.json` 并校验 `.gemini` 与 `config` 重定向防护。
+- `sync_themes.py --check`、`check_rpc_schema.py --check`、`lint_redlines_v21`（20/20，1784 键 1:1 零句号）、`test_arch_consolidation`、`test_local_agent_v23`、`test_v23_ux_craft`、`test_p0_regressions_v23`、`npm run build`、`python -B build_native.py` 及隔离隐藏桌面 `verify_geometry_invariants.py` **4/4 全绿**（`27.8 s`，2,000 行大纲中位数 `1.1 ms`），已目检 `geo_ai_connect.png`。
+- 候选产物：`release/TeXline-v2.exe`（`2,370,048` 字节，SHA-256 `35F3D32B322B86451A41DB7BB9523B8F3310C7F77A238D401D6078FBF7D6BA09`）+ `release/dist/`（`282` 个文件）；当前正式版正打开 `path1221.tex`，未覆盖安装。
+
 ## Windows 2.2.0 · 2026-12-22 细节收口与门禁巩固（已安装）
 
 - 在 12-21 四轮迭代基础上完成以下收口（未改原生编译引擎或 RPC 协议）：

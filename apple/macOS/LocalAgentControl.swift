@@ -371,7 +371,8 @@ final class LocalAgentControl {
         ("codex", ".codex/config.toml", "codex"),
         ("claudeCode", ".claude.json", "claude"),
         ("claudeDesktop", "Library/Application Support/Claude/claude_desktop_config.json", "Claude"),
-        ("cursor", ".cursor/mcp.json", "cursor")
+        ("cursor", ".cursor/mcp.json", "cursor"),
+        ("antigravity", ".gemini/config/mcp_config.json", "agy")
     ]
     private static let configLock = NSLock()
     private struct Config {
@@ -403,10 +404,12 @@ final class LocalAgentControl {
             let folder = c.id == "claudeCode" ? LocalFiles.home.appendingPathComponent(".claude") : url.deletingLastPathComponent()
             let config = Config(url)
             let exists = config.status != "absent"
-            let application = c.id == "cursor" ? "Cursor" : c.binary
+            let application = c.id == "cursor" ? "Cursor" : (c.id == "antigravity" ? "Antigravity" : c.binary)
+            let extraFolder = c.id == "antigravity" ? LocalFiles.home.appendingPathComponent(".gemini/antigravity").path : ""
             let paths = ["/opt/homebrew/bin", "/usr/local/bin", LocalFiles.home.path + "/.local/bin"] +
                 ProcessInfo.processInfo.environment["PATH", default: ""].split(separator: ":").map(String.init)
             let installed = exists || fm.fileExists(atPath: folder.path) ||
+                (!extraFolder.isEmpty && fm.fileExists(atPath: extraFolder)) ||
                 fm.fileExists(atPath: "/Applications/\(application).app") ||
                 fm.fileExists(atPath: LocalFiles.home.path + "/Applications/\(application).app") ||
                 paths.contains(where: { fm.isExecutableFile(atPath: $0 + "/" + c.binary) })

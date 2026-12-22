@@ -1,4 +1,4 @@
-export type LocalAgentClientId = 'codex' | 'claudeCode' | 'claudeDesktop' | 'cursor';
+export type LocalAgentClientId = 'codex' | 'claudeCode' | 'claudeDesktop' | 'cursor' | 'antigravity';
 export type ClientConfigFormat = 'toml' | 'json';
 export type ClientLinkState = 'connected' | 'stale' | 'disconnected' | 'invalid';
 export type ClientDetectStatus = 'absent' | 'loaded' | 'read_error' | 'invalid_encoding' | 'too_large';

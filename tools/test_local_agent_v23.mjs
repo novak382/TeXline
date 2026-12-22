@@ -228,6 +228,10 @@ async function runSuiteA() {
         id: 'claudeDesktop', format: 'json', configPath: jsonPath, installed: true, configExists: true, content: m3.content,
       }, exeV2);
       assert.equal(conn.state, 'connected');
+      const agyConn = inspectClientConfig({
+        id: 'antigravity', format: 'json', configPath: path.join(sandboxDir, 'mcp_config.json'), installed: true, configExists: true, content: m3.content,
+      }, exeV2);
+      assert.equal(agyConn.state, 'connected');
 
       // Remove
       const rm = removeJsonConfig(m3.content);

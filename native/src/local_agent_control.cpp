@@ -593,7 +593,8 @@ constexpr Client clients[] = {
     {"codex",L"\\.codex\\config.toml",L"codex"},
     {"claudeCode",L"\\.claude.json",L"claude"},
     {"claudeDesktop",L"\\Claude\\claude_desktop_config.json",nullptr},
-    {"cursor",L"\\.cursor\\mcp.json",L"cursor"}
+    {"cursor",L"\\.cursor\\mcp.json",L"cursor"},
+    {"antigravity",L"\\.gemini\\config\\mcp_config.json",L"agy"}
 };
 mutex configLock;
 struct Config {
@@ -628,6 +629,12 @@ bool installed(const Client& c, const wstring& path) {
     auto local = env(L"LOCALAPPDATA");
     if (!c.binary) return !local.empty() && existsFile(local+L"\\AnthropicClaude\\claude.exe");
     if (c.id == string_view("cursor") && !local.empty() && existsFile(local+L"\\Programs\\cursor\\Cursor.exe")) return true;
+    if (c.id == string_view("antigravity")) {
+        auto agyDir = folder.parent_path() / L"antigravity";
+        auto agyAttrs = GetFileAttributesW(agyDir.c_str());
+        if (agyAttrs != INVALID_FILE_ATTRIBUTES && (agyAttrs & FILE_ATTRIBUTE_DIRECTORY)) return true;
+        if (!local.empty() && existsFile(local+L"\\Programs\\Antigravity\\Antigravity.exe")) return true;
+    }
     // Do not include the document directory in the binary search.
     auto dirs = env(L"PATH");
     for (auto ext : {L".cmd",L".exe"}) {
@@ -749,8 +756,11 @@ Json LocalAgentControl::writeClientConfig(const Json& p) {
         error = "Expected a SHA-256 or expectAbsent";
     else {
         auto dir = fs::path(path).parent_path();
+        auto parent = dir.parent_path();
         DWORD attrs = GetFileAttributesW(dir.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) error = "Redirected client folder";
+        DWORD parentAttrs = str(p,"clientId") == "antigravity" ? GetFileAttributesW(parent.c_str()) : INVALID_FILE_ATTRIBUTES;
+        if ((attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) ||
+            (parentAttrs != INVALID_FILE_ATTRIBUTES && (parentAttrs & FILE_ATTRIBUTE_REPARSE_POINT))) error = "Redirected client folder";
         else {
             Config current(path);
             if (absent ? current.status != "absent" : current.status != "loaded" || expected != current.sha)
