@@ -1,0 +1,92 @@
+{
+  "cleanUrls": true,
+  "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/downloads/TeXline-2.3.0-Setup-x64.exe",
+      "destination": "https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.2.0-Setup-x64.exe",
+      "destination": "https://github.com/novak382/TeXline/releases/download/windows-v2.2.0-setup/TeXline-2.2.0-Setup-x64.exe",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.1.0-Setup-x64.exe",
+      "destination": "https://github.com/novak382/TeXline/releases/download/windows-v2.1.0-setup/TeXline-2.1.0-Setup-x64.exe",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.0.1-Setup-x64.exe",
+      "destination": "https://github.com/novak382/TeXline/releases/download/windows-v2.0.1-setup/TeXline-2.0.1-Setup-x64.exe",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.0.1-macOS-10-Preview.dmg",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.dmg",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.0.1-macOS-10-Preview.zip",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.0.1-build.10/TeXline-2.0.1-macOS-10-Preview.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+      "destination": "https://github.com/novak382/TeXline/releases/download/ios-v2.0.1-build.9/TeXline-Remote-2.0.1-iOS-9-Source.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.zip",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.zip",
+      "destination": "https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip",
+      "destination": "https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip",
+      "statusCode": 302
+    },
+    {
+      "source": "/downloads/:path*",
+      "destination": "https://github.com/novak382/TeXline/releases",
+      "statusCode": 302
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+      ]
+    },
+    {
+      "source": "/assets/fonts/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/assets/media/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>TeXline — A LaTeX editor for research</title>
+  <meta name="description" content="Write and typeset papers in TeXline for Windows and Mac. Work with your AI assistant on revisions, check the PDF and choose which changes to keep.">
+  <meta property="og:title" content="TeXline — A LaTeX editor for research">
+  <meta property="og:description" content="Write and typeset papers in TeXline for Windows and Mac. Work with your AI assistant on revisions, check the PDF and choose which changes to keep.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://texline.dev/assets/texline-review.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="TeXline editing LaTeX beside the typeset PDF">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta property="og:url" content="https://texline.dev/">
+  <link rel="canonical" href="https://texline.dev/">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="stylesheet" href="styles/site.css">
+  <script defer src="scripts/i18n.js"></script>
+  <link rel="stylesheet" href="styles/studio.css">
+  <script defer src="scripts/showcase.js"></script>
+  <script defer src="scripts/studio.js"></script>
+</head>
+<body data-page="home">
+  <a class="skip-link" href="#main" data-zh="跳至正文">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav-pill" aria-label="Main navigation" data-label-zh="主导航">
+      <a class="brand" href="#top" aria-label="TeXline home" data-label-zh="TeXline 首页">
+        <img class="brand-mark" src="assets/icon.svg" alt="" width="24" height="24">
+        <span>TeXline</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#mcp">MCP</a>
+        <a href="#writing" data-zh="写作">Writing</a>
+        <a href="#features" data-zh="工作区">Workspace</a>
+        <a href="#devices">iOS</a>
+        <a href="https://github.com/novak382/TeXline" target="_blank" rel="noopener">GitHub<svg class="external" aria-hidden="true" viewBox="0 0 12 12"><path d="M2 10l8-8M3 2h7v7"/></svg></a>
+      </div>
+
+      <div class="nav-controls">
+        <div class="seg-track" id="lang-seg" role="group" aria-label="Language" data-label-zh="语言">
+          <button type="button" class="seg-btn active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="seg-btn" data-lang="zh" id="lang-zh-btn" aria-pressed="false">ZH</button>
+        </div>
+        <button type="button" class="icon-btn" id="theme-toggle-btn" aria-label="Toggle theme">
+          <svg viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="3.6"/>
+            <path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/>
+          </svg>
+        </button>
+        <a class="btn-primary btn-sm" href="#download" data-zh="下载">Download</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <svg class="curve-bank" width="0" height="0" aria-hidden="true">
+      <defs>
+        <linearGradient id="spectrum" x2="100%" y2="35%">
+          <stop stop-color="#1732c1"/><stop offset=".38" stop-color="#225dff"/><stop offset=".62" stop-color="#0096c6"/><stop offset="1" stop-color="#3525b6"/>
+        </linearGradient>
+        <g id="curve3"></g><g id="curve5"></g>
+      </defs>
+    </svg>
+    <section class="intro" id="top" aria-labelledby="intro-title">
+      <h1 id="intro-title">TeXline</h1>
+      <p class="lead" data-zh="从一行 LaTeX 到一页 PDF">From a line of LaTeX to a PDF.</p>
+      <div class="sequence" id="mcp">
+        <div class="pin">
+          <div class="steps" role="group" aria-label="MCP demo on Windows" data-label-zh="Windows MCP 演示">
+            <button type="button" data-step="source" aria-pressed="true" data-zh="原稿">Original</button>
+            <button type="button" data-step="pdf" aria-pressed="false" data-zh="与 AI 改稿">Revise with AI</button>
+            <button type="button" data-step="undo" disabled aria-pressed="false" data-zh="撤回">Undo</button>
+          </div>
+          <div class="desk" id="story" data-scene="source">
+            <div class="bar" aria-hidden="true">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M7 3v14"/></svg>
+              <span class="file">Orbit.tex</span>
+              <svg class="search-mark" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg>
+              <svg class="pilot-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2q1 5 6 6-5 1-6 6-1-5-6-6 5-1 6-6ZM13 1v4m-2-2h4"/></svg>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12l10-6Z" fill="currentColor"/></svg>
+              <svg class="layout-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M10 3v14"/></svg>
+            </div>
+            <div class="panes">
+              <div class="source">
+                <button class="pilot" type="button" aria-label="Take over demo" data-label-zh="接手演示"><span>Codex</span><span data-zh="Esc 接管">Esc Take over</span></button>
+                <div class="code">
+                  <div class="row setup"><i>\begin</i>{document}</div>
+                  <div class="row setup"></div>
+                  <div class="row"><b>\section*</b>{Harmonic orbits}</div>
+                  <div class="row blank"></div>
+                  <div class="row variable" role="button" tabindex="0" aria-label="Line 137 · Show in PDF" data-label-zh="第 137 行 · 定位到 PDF"><span class="line-anchor"></span><b>\def</b><i>\cycles</i>{<strong class="freq">3</strong>}<span class="caret"></span></div>
+                  <div class="row equation"><i>\begin</i>{equation}<b>\label</b>{eq:orbit}<span class="ghost-num" aria-hidden="true">(1)</span></div>
+                  <div class="row equation">  x = <b>\cos</b> t,<b>\quad</b></div>
+                  <div class="row equation target">  y = <b>\sin</b>(<i>\cycles</i> t + <b>\phi</b>)</div>
+                  <div class="row equation"><i>\end</i>{equation}</div>
+                  <div class="row blank"></div>
+                  <div class="row snippet"><i>\begin</i>{tikzpicture}[x=2cm]</div>
+                  <div class="row snippet">  <b>\foreach</b> <i>\p</i> in {-24,-21,...,24}</div>
+                  <div class="row snippet">    <b>\draw</b>[blue,samples=180,domain=0:360]</div>
+                  <div class="row snippet">      plot ({cos(<i>\x</i>)},</div>
+                  <div class="row snippet">            {sin(<i>\cycles</i>*<i>\x</i>+<i>\p</i>)});</div>
+                  <div class="row snippet"><i>\end</i>{tikzpicture}</div>
+                  <div class="row snippet"><i>\end</i>{document}</div>
+                </div>
+                <div class="change">
+                  <div class="change-head"><span data-zh="已撤回这一轮">Turn reverted</span><button type="button" data-replay data-zh="回到源码">Back to source</button></div>
+                  <div class="changes"><del>− \def\cycles{5}</del><ins>+ \def\cycles{3}</ins></div>
+                </div>
+              </div>
+              <div class="paper" id="proof">
+                <div class="leaf">
+                  <div class="typeset">Harmonic orbits</div>
+                  <div class="math" role="button" tabindex="0" aria-label="Return to line 137" data-label-zh="定位到第 137 行"><span class="print-equation"><span class="line-anchor"></span><i>x</i> = cos <i>t</i>,&emsp;<i>y</i> = sin (<span class="freq">3</span><i>t</i> + <i>φ</i>)</span><span class="eq-num" aria-hidden="true">(1)</span></div>
+                  <div class="plot" aria-label="Family of Lissajous curves" data-label-zh="利萨如曲线族" role="img">
+                    <svg fill="none" stroke="url(#spectrum)" stroke-width="2" stroke-opacity=".88" class="orbit" viewBox="0 0 1000 500" aria-hidden="true"><use href="#curve3"/></svg>
+                    <svg fill="none" stroke="url(#spectrum)" stroke-width="2" stroke-opacity=".88" class="orbit revised" viewBox="0 0 1000 500" aria-hidden="true"><use href="#curve5"/></svg>
+                  </div>
+                  <div class="figure">Fig. 1<span class="dash"></span>Frequency ratio 1 ∶ <span class="freq">3</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="scene-note" aria-live="polite">
+            <span data-note="source" data-zh="MCP 演示 · 请 Codex 把频率比从 1∶3 调到 1∶5">MCP demo · Ask Codex to change the frequency ratio from 1∶3 to 1∶5.</span>
+            <span hidden data-note="pdf" data-zh="第 137 行已修改，和 Codex 一起核对 PDF 中的公式和曲线">Check the new equation and curve with Codex after the edit on line 137.</span>
+            <span hidden data-note="undo" data-zh="频率比恢复为 1∶3，其余修改保留">The ratio returns to 1∶3. Other edits stay in place.</span>
+            <span hidden data-note="idle" data-zh="已接手，保留本轮修改">You have control. Completed edits stay in place.</span>
+          </p>
+        </div>
+        <section class="cover" aria-labelledby="control-title">
+          <div class="review-spread">
+            <div class="control-copy">
+              <h2 id="control-title"><span data-zh="和 AI 改稿">Revise with AI.</span> <span data-zh="逐行核对">Review line by line.</span></h2>
+            </div>
+            <div class="compare">
+              <div class="compare-labels"><span data-zh="原稿">Original</span><span data-zh="改稿后">Revised</span></div>
+              <div class="compare-sheet">
+                <div class="revision" aria-hidden="true">
+                  <div><i>y</i> = sin (5<i>t</i> + <i>φ</i>)</div>
+                  <svg viewBox="0 0 1000 500"><use href="#curve5"/></svg>
+                </div>
+                <div class="revision original" aria-hidden="true">
+                  <div><i>y</i> = sin (3<i>t</i> + <i>φ</i>)</div>
+                  <svg viewBox="0 0 1000 500"><use href="#curve3"/></svg>
+                </div>
+                <div class="divider" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="m13 12-4 4 4 4m6-8 4 4-4 4"/></svg></div>
+                <input type="range" min="0" max="100" value="29" aria-label="Compare the original and revised PDF" data-label-zh="拖动对比原稿与改稿后的 PDF">
+              </div>
+            </div>
+          </div>
+          <p class="clients">Windows MCP &nbsp;·&nbsp; Codex &nbsp;·&nbsp; Claude Code &nbsp;·&nbsp; Claude Desktop &nbsp;·&nbsp; Cursor &nbsp;·&nbsp; Antigravity</p>
+        </section>
+      </div>
+    </section>
+    <section id="writing" class="writing" aria-labelledby="writing-title">
+      <div class="formula-stage" data-reveal>
+        <div class="lens"><div class="expression"><img src="assets/integral.svg" alt="Integral of sine from zero to pi equals two" loading="lazy"></div></div>
+        <code>\int_0^\pi \sin x\,dx<span class="result"> = 2</span><span class="caret"></span></code>
+      </div>
+      <div class="writing-copy">
+        <h2 id="writing-title" data-zh="随写随看">Math as you type.</h2>
+        <p data-zh="Alt+P 核对 TeX 排版">Alt+P for a TeX preview.</p>
+      </div>
+    </section>
+    <section id="features" aria-label="Workspace" data-label-zh="工作区">
+      <div class="strip">
+        <figure class="pdf-feature" data-reveal>
+          <h2 data-zh="叠影对比">Compare two builds</h2>
+          <div class="example paper-diff">
+            <div class="formula"><i>y</i> = sin (<del>3</del><ins>5</ins><i>t</i> + <i>φ</i>)</div>
+            <div class="diff-key"><span data-zh="上次编译">Previous</span><span data-zh="本次编译">Current</span></div>
+          </div>
+        </figure>
+        <figure class="pdf-feature" data-reveal>
+          <h2 data-zh="点选引用">Point to cite</h2>
+          <div class="example paper-cite">
+            <div class="formula"><i>y</i> = sin (5<i>t</i> + <i>φ</i>) <span class="equation-tag">(1)</span></div>
+            <code>\eqref{eq:orbit}</code>
+          </div>
+        </figure>
+        <div class="showcase">
+          <div class="showcase-nav" role="group" aria-label="Demos" data-label-zh="演示">
+            <button data-scene-id="tables" type="button" aria-pressed="true" data-zh="表格与插图">Tables &amp; figures</button>
+            <button data-scene-id="beamer" type="button" aria-pressed="false" data-zh="Beamer 讲稿">Beamer</button>
+            <button data-scene-id="sync" type="button" aria-pressed="false" data-zh="云盘协作">Cloud folders</button>
+            <button data-scene-id="workspace" type="button" aria-pressed="false" data-zh="窗口布局">Window layouts</button>
+          </div>
+          <div class="shot-stage">
+            <svg class="scene-art" viewBox="0 0 960 540" aria-hidden="true"></svg>
+            <button type="button" class="shot-toggle" aria-label="Play preview" data-label-zh="播放预览" aria-pressed="false">
+              <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2L12.6 8 5 12.8z"/></svg>
+              <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.7"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.7"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="focus" aria-labelledby="focus-title">
+      <div class="appearance" data-reveal>
+        <div class="picker">
+          <h2 id="focus-title"><span data-zh="专注写作">Focus mode.</span> <em data-zh="六套主题">Six themes.</em></h2>
+          <div class="tones" role="group" aria-label="Editor theme" data-label-zh="编辑器主题"></div>
+          <div class="theme-name" aria-live="polite"></div>
+        </div>
+        <div class="folio" aria-hidden="true"></div>
+      </div>
+    </section>
+    <section class="remote" id="devices" aria-labelledby="remote-title">
+      <div class="duet" data-reveal>
+        <div class="copy">
+          <h2 id="remote-title"><span data-zh="电脑上写">Write on desktop.</span><em data-zh="iPad 上批注">Mark up on iPad.</em></h2>
+          <a class="pair" href="release.html#pairing" data-zh="连接指南 ›">How to pair ›</a>
+        </div>
+        <div class="exchange">
+          <div class="received" aria-hidden="true">
+            <div class="bar"><svg viewBox="0 0 20 20"><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 12l2 2 4-4"/></svg>Orbit-review.pdf</div>
+            <div class="snapshot"></div>
+          </div>
+          <div class="tablet">
+            <div class="tablet-bar">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13 4l-6 6 6 6"/></svg>
+              <span>Orbit.pdf</span>
+              <span><svg viewBox="0 0 20 20"><path d="m7 3-5 5 5 5M3 8h9c7 0 7 9 0 9H9"/></svg></span>
+            </div>
+            <div class="sheet">
+              <div class="leaf">
+                <div class="typeset">Harmonic orbits</div>
+                <div class="math"><i>x</i> = cos <i>t</i>,&emsp;<i>y</i> = sin (<span class="freq">5</span><i>t</i> + <i>φ</i>)</div>
+                <svg fill="none" stroke="url(#spectrum)" stroke-width="2" stroke-opacity=".88" class="orbit" viewBox="0 0 1000 500" aria-hidden="true"><use href="#curve5"/></svg>
+                <div class="figure">Fig. 1<span class="dash"></span>Frequency ratio 1 ∶ <span class="freq">5</span></div>
+              </div>
+              <svg id="ink" viewBox="0 0 400 470" preserveAspectRatio="none" aria-hidden="true">
+                <path pathLength="1" d="M290 104C275 96 224 100 212 111S219 130 250 129S306 120 301 111S268 99 243 103"/>
+                <path pathLength="1" d="M314 110l9 10 19-28"/>
+                <path class="mark" pathLength="1" d="M175 384Q220 381 305 383"/>
+              </svg>
+            </div>
+            <div class="pens" aria-hidden="true"><span></span><span></span><span></span></div>
+          </div>
+          <div class="phone" aria-hidden="true">
+            <div class="phone-island"></div>
+            <div class="phone-bar"><span>Orbit.pdf</span></div>
+            <div class="phone-sheet">
+              <div class="leaf">
+                <div class="typeset">Harmonic orbits</div>
+                <div class="math"><i>x</i> = cos <i>t</i>, <mark><i>y</i> = sin (5<i>t</i> + <i>φ</i>)</mark></div>
+                <svg fill="none" stroke="url(#spectrum)" stroke-width="2" stroke-opacity=".88" class="orbit" viewBox="0 0 1000 500" aria-hidden="true"><use href="#curve5"/></svg>
+                <div class="figure">Fig. 1<span class="dash"></span>Ratio 1 ∶ 5</div>
+              </div>
+              <div class="phone-dock">
+                <span class="phone-page">1 / 4</span>
+                <svg viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.6 4 13.5z"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="download" class="get" data-reveal>
+      <h2 data-zh="下载">Download</h2>
+      <div class="systems"><a href="#download">Windows</a><span>·</span><a href="#download">macOS</a><span>·</span><a href="#devices">iPad</a><span>·</span><a href="#devices">iPhone</a></div>
+      <div class="options">
+        <div><h3>Windows</h3><a data-dl="windows" href="/downloads/TeXline-2.3.0-Setup-x64.exe" download data-zh="安装程序 · 3.55 MB">Installer · 3.55 MB</a></div>
+        <div>
+          <h3>macOS</h3>
+          <a data-dl="mac" href="/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg" download data-zh="Apple 芯片 · 3.74 MB">Apple silicon · 3.74 MB</a>
+          <small>
+            <a data-dl="macIntel" href="/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg" download>Intel · 3.83 MB</a>
+            <span data-zh="尚未公证 · 首次打开被拦截？">Not notarized · First launch blocked?</span><br>
+            <span data-zh="系统设置 → 隐私与安全性 → 仍要打开">System&nbsp;Settings → Privacy&nbsp;&amp;&nbsp;Security → Open&nbsp;Anyway</span>
+          </small>
+        </div>
+        <div>
+          <h3>iPad &amp; iPhone</h3>
+          <a data-dl="remote" href="/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip" download data-zh="Xcode 源码 · 3.59 MB">Xcode source · 3.59 MB</a>
+          <small data-zh="iOS / iPadOS 17+ 测试版 · 尚未上架 App Store">iOS &amp; iPadOS 17+ · Beta</small>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="#top"><img class="brand-mark" src="assets/icon.svg" alt="" width="22" height="22">TeXline</a>
+      <div class="footer-links">
+        <a href="https://github.com/novak382/TeXline/blob/main/LICENSE" data-zh="许可">License</a>
+        <a href="release.html" data-zh="版本与校验">Release &amp; SHA-256</a>
+        <a href="media.html" data-zh="素材来源">Credits</a>
+        <a href="https://github.com/novak382/TeXline">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

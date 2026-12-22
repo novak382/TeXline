@@ -1,0 +1,125 @@
+{
+  "version": "2.3.0",
+  "releaseDate": "2026-12-22",
+  "platform": "Windows 10 / 11 x64",
+  "runtimeFootprint": "9.63 MB",
+  "exeSizeBytes": 2415104,
+  "exeSizeLabel": "2.42 MB",
+  "githubRepo": "https://github.com/novak382/TeXline",
+  "releasesUrl": "https://github.com/novak382/TeXline/releases",
+  "issuesUrl": "https://github.com/novak382/TeXline/issues",
+  "downloads": {
+    "windows": {
+      "labelEn": "Windows installer",
+      "labelZh": "Windows 安装程序",
+      "filename": "TeXline-2.3.0-Setup-x64.exe",
+      "url": "/downloads/TeXline-2.3.0-Setup-x64.exe",
+      "size": "3.55 MB",
+      "sha256": "F821AB737ED0A8C63F5DC32A3E0044053891F1F2A985789340C6A7B004FB6045",
+      "quickConnect": true,
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe",
+      "nativeCompanion": "Win32 Winsock2",
+      "signed": false
+    },
+    "coreBinary": {
+      "filename": "TeXline.exe (v2.3.0 native host)",
+      "size": "2,415,104 bytes",
+      "sha256": "A1E4AEE11C7298B9ACFB5870A1B52603A409A5082A787E49B42B463567373126"
+    },
+    "mac": {
+      "version": "2.2.0",
+      "filename": "TeXline-2.2.0-macOS-11-arm64-Preview.dmg",
+      "url": "/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg",
+      "size": "3.74 MB",
+      "bytes": 3739179,
+      "sha256": "5F6DE836D7E627924ECE858A7E8AF6F971B625E2931A174EE1BFAA4FF6D022FA",
+      "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg",
+      "build": 11,
+      "architecture": [
+        "arm64"
+      ],
+      "labelEn": "Apple silicon DMG preview",
+      "labelZh": "Apple 芯片 DMG 预览版",
+      "platform": "macOS 14+ (Apple silicon)",
+      "quickConnect": true,
+      "nativeCompanion": "Swift Network.framework",
+      "notarized": false,
+      "signature": "ad hoc",
+      "gatekeeper": "rejected"
+    },
+    "remote": {
+      "labelEn": "iOS source for Xcode",
+      "labelZh": "iOS 源码（Xcode）",
+      "name": "TeXline Remote",
+      "platforms": [
+        "iPadOS 17+",
+        "iOS 17+"
+      ],
+      "build": 10,
+      "distribution": "source",
+      "filename": "TeXline-Remote-2.2.0-iOS-10-Source.zip",
+      "url": "/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip",
+      "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10",
+      "bytes": 3592316,
+      "size": "3.59 MB",
+      "sha256": "76999B7CCDA646B21666C444A0868157E01570AC5EB650C41A7B5C36C39D10CF",
+      "buildGuide": "https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10",
+      "pairingGuide": "https://github.com/novak382/TeXline/blob/main/docs/IPAD_REMOTE.md",
+      "appStore": false,
+      "version": "2.2.0"
+    },
+    "macIntel": {
+      "version": "2.2.0",
+      "filename": "TeXline-2.2.0-macOS-11-x86_64-Preview.dmg",
+      "url": "/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg",
+      "size": "3.83 MB",
+      "bytes": 3827427,
+      "sha256": "83C1776A994CCEE2CE490A6E0BF2C3FB0EF6B26676B58D3B66F9AFE736494FDC",
+      "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg",
+      "build": 11,
+      "architecture": [
+        "x86_64"
+      ],
+      "labelEn": "Intel DMG preview",
+      "labelZh": "Intel DMG 预览版",
+      "platform": "macOS 14+ (Intel)",
+      "quickConnect": true,
+      "nativeCompanion": "Swift Network.framework",
+      "notarized": false,
+      "signature": "ad hoc",
+      "gatekeeper": "rejected"
+    }
+  },
+  "platforms": [
+    "Windows 10/11 x64",
+    "macOS 14+",
+    "iPadOS 17+",
+    "iOS 17+"
+  ],
+  "remote": {
+    "labelEn": "iOS source for Xcode",
+    "labelZh": "iOS 源码（Xcode）",
+    "name": "TeXline Remote",
+    "platforms": [
+      "iPadOS 17+",
+      "iOS 17+"
+    ],
+    "build": 10,
+    "distribution": "source",
+    "filename": "TeXline-Remote-2.2.0-iOS-10-Source.zip",
+    "url": "/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip",
+    "githubUrl": "https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip",
+    "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10",
+    "bytes": 3592316,
+    "size": "3.59 MB",
+    "sha256": "76999B7CCDA646B21666C444A0868157E01570AC5EB650C41A7B5C36C39D10CF",
+    "buildGuide": "https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10",
+    "pairingGuide": "https://github.com/novak382/TeXline/blob/main/docs/IPAD_REMOTE.md",
+    "appStore": false,
+    "version": "2.2.0"
+  },
+  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.3.0-setup"
+}

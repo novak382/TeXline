@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>TeXline 2.3.0 — Release, Checksums &amp; Source</title>
+  <meta name="description" content="Get TeXline for Windows and macOS, verify your download, and pair TeXline Remote on iOS.">
+  <link rel="canonical" href="https://texline.dev/release">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="stylesheet" href="styles/site.css">
+  <script defer src="scripts/i18n.js"></script>
+  <script defer src="scripts/pages.js"></script>
+</head>
+<body data-page="release">
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav-pill glass-surface" data-glass="nav" aria-label="Main navigation">
+      <a class="brand" href="./" aria-label="TeXline home">
+        <img class="brand-mark" src="assets/icon.svg" alt="" width="24" height="24">
+        <span>TeXline</span>
+      </a>
+      <div class="nav-links">
+        <a href="./" data-i18n="footerOverview">Overview</a>
+        <a href="release.html" class="active" data-i18n="footerRelease">Release &amp; SHA-256</a>
+        <a href="media.html" data-i18n="footerMedia">Credits</a>
+      </div>
+      <div class="nav-controls">
+        <div class="seg-track" id="lang-seg" role="group" aria-label="Language">
+          <div class="seg-thumb" aria-hidden="true"></div>
+          <button type="button" class="seg-btn active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="seg-btn" data-lang="zh" id="lang-zh-btn" aria-pressed="false">ZH</button>
+        </div>
+        <button type="button" class="icon-btn" id="theme-toggle-btn" aria-label="Toggle theme">
+          <svg viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="3.6"/>
+            <path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.05 4.05l1.13 1.13M12.82 12.82l1.13 1.13M13.95 4.05l-1.13 1.13M5.18 12.82l-1.13 1.13"/>
+          </svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" class="subpage-main">
+    <div class="wrap">
+
+      <header class="subpage-head"><h1>TeXline 2.3.0</h1></header>
+      <section class="doc-section" id="downloads">
+        <div data-lang-block="en">
+          <h2>Windows 10/11 x64</h2>
+          <p><a href="/downloads/TeXline-2.3.0-Setup-x64.exe" download>Download installer · 3.55 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.3.0-setup">GitHub release</a></p>
+          <p>Verify the unsigned installer, close TeXline and run the EXE. Open TeXline from the Start menu. Includes MCP v2 live optical takeover (10 tools with one-click setup for Antigravity, Codex, Claude Code, Claude Desktop, and Cursor), precision cross-window SyncTeX optics, glass formula preview, native Win32 Winsock2 Quick Connect, and crisp vector walkthroughs. Requires WebView2 and a local TeX distribution for typesetting.</p>
+          <p>Uninstall through Windows Settings. Your local profile stays on this PC. An existing portable copy keeps its own drafts and settings.</p>
+          <p><a href="https://github.com/novak382/TeXline/blob/main/docs/licenses/Legacy-Personal-Research.txt">Windows 2.3.0 installer license</a> · <a href="https://github.com/novak382/TeXline">Source (AGPL-3.0-only)</a></p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>Windows 10/11 x64</h2>
+          <p><a href="/downloads/TeXline-2.3.0-Setup-x64.exe" download>下载安装程序 · 3.55 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.3.0-setup">GitHub 版本说明</a></p>
+          <p>此安装程序尚未签名。校验后关闭 TeXline，双击 EXE 安装，从开始菜单打开。内置 MCP v2 双窗光学接管（10 项工具，一键接入 Antigravity、Codex、Claude Code、Claude Desktop 与 Cursor）、跨窗光学 SyncTeX 光束、液态玻璃公式气泡、原生 Win32 Winsock2 快捷联动与纯矢量引导动画。需要 WebView2，本地排版需 TeX Live 或 MiKTeX</p>
+          <p>在 Windows 设置中卸载，保留本机用户数据。旧便携版中的草稿与设置仍在原目录</p>
+          <p><a href="https://github.com/novak382/TeXline/blob/main/docs/licenses/Legacy-Personal-Research.txt">Windows 2.3.0 安装包许可</a> · <a href="https://github.com/novak382/TeXline">源码 (AGPL-3.0-only)</a></p>
+        </div>
+        <div class="code-block">Get-FileHash .\TeXline-2.3.0-Setup-x64.exe -Algorithm SHA256</div>
+        <p>Windows · SHA-256<br><code>F821AB737ED0A8C63F5DC32A3E0044053891F1F2A985789340C6A7B004FB6045</code></p>
+      </section>
+
+      <section class="doc-section" id="mac">
+        <div data-lang-block="en">
+          <h2>macOS 14+ · Preview build 11</h2>
+          <p><a href="/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg" download>Apple silicon DMG · 3.74 MB</a> · <a href="/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg" download>Intel DMG · 3.83 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11">GitHub release</a></p>
+          <p>Both builds are ad hoc signed. Apple has not notarized them. Gatekeeper rejected both in testing.</p>
+          <p>Verify the DMG, open it and drag TeXline to Applications. Install MacTeX for local typesetting. This build supports local CLI assistants, custom commands and SSH compilation. Quick Connect runs in Swift using Network.framework.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>macOS 14+ · 预览版构建 11</h2>
+          <p><a href="/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg" download>Apple 芯片 DMG · 3.74 MB</a> · <a href="/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg" download>Intel DMG · 3.83 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11">GitHub 版本说明</a></p>
+          <p>两个版本均为临时签名，未经 Apple 公证，测试时被 Gatekeeper 拦截</p>
+          <p>核对校验值后打开镜像，将 TeXline 拖到「应用程序」，本地排版需安装 MacTeX，此版本支持本地命令行 AI 助手、自定义命令和 SSH 远程编译，快捷联动采用 Swift 原生网络服务</p>
+        </div>
+        <div class="code-block">shasum -a 256 TeXline-2.2.0-macOS-11-arm64-Preview.dmg</div>
+        <p>arm64 DMG · SHA-256<br><code>5F6DE836D7E627924ECE858A7E8AF6F971B625E2931A174EE1BFAA4FF6D022FA</code></p>
+        <p>Intel DMG · SHA-256<br><code>83C1776A994CCEE2CE490A6E0BF2C3FB0EF6B26676B58D3B66F9AFE736494FDC</code></p>
+      </section>
+
+      <section class="doc-section" id="mobile">
+        <div data-lang-block="en">
+          <h2>iPad &amp; iPhone · TeXline Remote build 10</h2>
+          <p>Beta · Not yet on the App Store</p>
+          <p><a href="/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip" download>Download Xcode source · 3.59 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10">GitHub release</a></p>
+          <p>Requires iOS or iPadOS 17 or later. One Xcode target covers both devices: source editing and Apple Pencil markup on iPad, plus a native PDFKit reader with search, outline, bookmarks, highlights, and notes on iPhone. Extract the ZIP on a Mac with Xcode and XcodeGen. Run the following commands from the extracted folder.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>iPad 与 iPhone · TeXline Remote 构建 10</h2>
+          <p>测试版，尚未上架 App Store</p>
+          <p><a href="/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip" download>下载 Xcode 源码 · 3.59 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10">GitHub 版本说明</a></p>
+          <p>需要 iOS 或 iPadOS 17 及以上版本，同一 Xcode 工程同时覆盖两端：iPad 提供源码编辑与 Apple Pencil 手写批注，iPhone 提供带搜索、目录、书签、高亮与备注的原生 PDFKit 阅读器，请在 Mac 上安装 Xcode 和 XcodeGen，解压后从源码包根目录运行以下命令</p>
+        </div>
+        <div class="code-block">cd apple<br>xcodegen generate &amp;&amp; open TeXlineApple.xcodeproj</div>
+        <p data-lang-block="en">Select the <code>TeXlineiPad</code> scheme, your iPad or iPhone, and your signing team in Xcode, then choose Run.</p>
+        <p data-lang-block="zh" hidden>在 Xcode 中选择 <code>TeXlineiPad</code> 方案、目标 iPad 或 iPhone 和自己的签名团队，然后点「运行」</p>
+        <p>ZIP · SHA-256<br><code>76999B7CCDA646B21666C444A0868157E01570AC5EB650C41A7B5C36C39D10CF</code></p>
+      </section>
+
+      <section class="doc-section" id="pairing">
+        <div data-lang-block="en">
+          <h2>Pair TeXline Remote on iPad and iPhone</h2>
+          <ol>
+            <li>Connect both devices to the same trusted Wi-Fi. Quick Connect is included with the Windows installer and Mac build 11.</li>
+            <li>Open a saved TeX file in a dedicated folder. Press <strong>Ctrl+Alt+I</strong> on Windows or <strong>⌘⌥I</strong> on Mac and choose <strong>Pair &amp; Remember</strong>.</li>
+            <li>Scan the QR code in TeXline Remote and confirm the host address. Sharing allows reading, editing and compiling in this folder. The LAN connection is unencrypted. Keep the code private and stop sharing when done. If campus Wi-Fi isolates devices, use a private network that permits peer connections.</li>
+          </ol>
+          <p>On iPad, follow the live PDF, edit source with ⌘Return to compile on your computer, or send back a copy annotated with Apple Pencil. On iPhone, pull the latest compiled PDF to read, search, bookmark, and highlight offline.</p>
+        </div>
+        <div data-lang-block="zh" hidden>
+          <h2>连接 iPad 与 iPhone</h2>
+          <ol>
+            <li>两台设备连接同一可信 Wi-Fi。Windows 安装版与 Mac 构建 11 均可直接配对，无需另装 Node.js</li>
+            <li>打开独立项目文件夹中已保存的主文稿，Windows 按 <strong>Ctrl+Alt+I</strong>，Mac 按 <strong>⌘⌥I</strong>，选择「配对并记住」</li>
+            <li>用 TeXline Remote 扫码并核对主机地址，共享允许读写和编译项目文件，局域网连接未加密，请保管好二维码，用完停止共享。若校园网隔离设备，请改用允许设备互访的私人网络</li>
+          </ol>
+          <p>电脑编译后，iPad 可实时刷新 PDF、按 ⌘Return 远程编译源码，或用 Apple Pencil 手写批注并回传副本；iPhone 可拉取最新编译版 PDF，离线阅读、搜索、书签与高亮</p>
+        </div>
+      </section>
+      <div data-lang-block="en">
+        <section class="doc-section" id="v23-highlights">
+          <h2>Windows 2.3.0 changes</h2>
+          <ul>
+            <li>MCP v2 optical takeover: expanded <code>TeXline --mcp</code> to 10 tools with read-only layout verification (<code>trace_impact</code>) and SHA-256-checked turn rollback (<code>revert_agent_turn</code>), real-time zero-polling dual-window telemetry, borderless sculpted-light choreography across source and PDF (zero visual footprint at rest, hidden in Focus mode), instant human yield on <code>Esc</code> or typing, and 17 concurrency and security fixes.</li>
+            <li>First-class one-click Antigravity MCP setup alongside Codex, Claude Code, Claude Desktop, and Cursor, plus a simplified two-choice cloud-folder right-click menu (Local preview / Write directly to cloud).</li>
+            <li>Living mark <code>137_</code> and precision cross-window SyncTeX optics: conserved 16 px cobalt bar paired with GPU comet beam and split-divider prism refraction, single-tier top bar, hierarchical Paper Structure Map outline (2,000-item smooth rendering in 1.1 ms), instant live-preview settings, quiet auto-hide status bubble, and translucent six-theme AI glass drawer.</li>
+            <li>Liquid-glass formula bubble with spring-kinetic resize and Snell refraction on demand, plus lean single-slot Chinese warm compilation (32% faster first compile and ~80% lower prewarm memory on tested manuscripts).</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="v22-highlights">
+          <h2>Windows 2.2.0 changes</h2>
+          <ul>
+            <li>Native Win32 C++20 Winsock2 Quick Connect server replaces the bundled Node.js runtime and vector SVG walkthroughs replace offline MP4 videos, cutting the Windows installer from 48.71 MB to 3.45 MB (9.30 MB installed) while keeping full offline PDF.js CMap and font fidelity.</li>
+            <li>Local AI Agent control plane: run <code>TeXline --mcp</code> (stdio MCP server) or <code>TeXline ctl</code> over a loopback-only authenticated channel with one-click setup in Settings for Codex, Claude Code, Claude Desktop, and Cursor. Agents can read workspace state, compile, crop PDF regions around a source line, propose edits into inline Track Changes, and navigate source and PDF together.</li>
+            <li>Upgraded SyncTeX navigation with unconditional <code>Alt+Click</code> and <code>Ctrl+Alt+J</code> forward jump while always isolating <code>.synctex.gz</code> inside <code>.texline-cache</code>, fixed Fit Content PDF centering using measured ink bounds, redesigned the AI drawer with multi-turn memory, Markdown/KaTeX rendering, inline mini-diffs, and automatic project <code>AGENTS.md</code> loading, and expanded LaTeX completion to 250+ commands with live <code>.aux</code> numbers, <code>.bib</code> previews, and project file paths.</li>
+            <li>Architectural consolidation: strict 1:1 typed i18n catalogs, single-source version, settings schema, command registry, semantic theme tokens, three-platform RPC schema, and 28 security and stability fixes across local agent, native companion, and editor core.</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="v21-highlights">
+          <h2>Windows 2.1.0 changes</h2>
+          <ul>
+            <li>Sub-second local real-TeX preview uses prewarmed disposable engine workers and an auto-cropped authentic PDF lens for active equations, theorems, TikZ figures, and Beamer frames without saving your <code>.tex</code> file.</li>
+            <li>Cursor-anchored two-stage GPU zoom with inline dock feedback, off-main-thread optical diff worker, two-phase non-flashing PDF reload, and multi-key smart citation merging in Point to cite.</li>
+            <li>Live ghost equation and theorem numbers from <code>.aux</code> (hidden in Focus mode), paired <code>\begin</code>/<code>\end</code> rename, math surround and smart <code>\label{}</code> prefixes, single-row error quick-fix routing AI fixes through inline review, direct arXiv/DOI BibTeX lookup, spreadsheet table paste, and manuscript preflight checks.</li>
+            <li>Refined top bar and tab strip hierarchy, removed full-line warning squiggles and phantom PDF scrollbars, and cut warm 15-chapter book cache latency to 6.8 ms.</li>
+          </ul>
+        </section>
+
+        <section class="doc-section">
+          <h2>Windows 2.0.1 changes</h2>
+          <ul>
+            <li>Double-click PDF text to jump back to the source with SyncTeX. The iOS status entry appears once a device connects.</li>
+            <li>Unsaved drafts stay in the local <code>%LOCALAPPDATA%\TeXline\User Data</code> folder. The newest edits may still be pending when the app stops. Keep this folder private.</li>
+            <li>Switching tabs no longer drops queued saves. Save As stops if another tab has the destination open.</li>
+            <li>Finishing an IME composition in suggestion mode no longer changes the next tab.</li>
+            <li>Repeated scans of multi-file papers reuse the outline after checking the included files. Off-screen editor and PDF windows move back into view when the display layout changes.</li>
+          </ul>
+        </section>
+
+        <section class="doc-section">
+          <h2>Build for Windows</h2>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_windows.py</div>
+          <p>Requires NSIS 3, Node.js 20+ for the TypeScript + Vite frontend and WSL Ubuntu with MXE <code>x86_64-w64-mingw32.static-g++</code> for the native Win32 C++20 host. Output lands in <code>release/</code>.</p>
+        </section>
+
+        <section class="doc-section">
+          <h2>System requirements &amp; known limits</h2>
+          <p>Targets Windows 10/11 x64 with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11). Automated verification runs on an isolated 150% DPI desktop; physical mouse drag feel, live CJK IME candidate windows, foreground DWM composition, and multi-monitor hot-plugging remain best validated interactively on your machine.</p>
+        </section>
+      </div>
+      <div data-lang-block="zh" hidden>
+        <section class="doc-section" id="v23-highlights-zh">
+          <h2>Windows 2.3.0 更新</h2>
+          <ul>
+            <li>MCP v2 双窗光学接管：<code>TeXline --mcp</code> 扩充至 10 项工具，新增只读排版核验（<code>trace_impact</code>）与 SHA-256 校验按轮回退（<code>revert_agent_turn</code>），支持零轮询双窗实时遥测、静止态零像素开销的源码与 PDF 无框光学编排、按 <code>Esc</code> 或直接输入零延迟人工接管，以及 17 项并发与安全边界加固。</li>
+            <li>首屏一键 MCP 连接正式纳入 Antigravity（与 Codex、Claude Code、Claude Desktop、Cursor 并列），同步目录编译右键菜单收束为「本地预览 / 直接写入云端」二选一。</li>
+            <li>确立 <code>137_</code> 活徽标与跨窗精密光学 SyncTeX 光束（中缝棱镜折射与 16 px 守恒锚线），合并单层顶栏、升级论文结构地图大纲（2,000 项重绘中位数 1.1 ms）、即时生效设置中心、自动隐藏源码状态气泡与六主题同步的 AI 液态玻璃面板。</li>
+            <li>液态玻璃公式气泡支持弹性伸缩与按需 Snell 折射，配合轻量单槽中文预热编译（实测样稿首编提速约 32%、预热内存占用下降约八成）。</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="v22-highlights-zh">
+          <h2>Windows 2.2.0 更新</h2>
+          <ul>
+            <li>原生 Win32 C++20 Winsock2 伴侣服务替代随包 Node.js，6 组纯矢量引导动画替代离线 MP4 视频，配合 <code>woff2</code> 字体与二进制裁剪，Windows 安装包由 48.71 MB 降至 3.45 MB（解包安装 9.30 MB），同时完整保留 PDF.js 离线 CMap 与字体忠实度。</li>
+            <li>新增本地 AI 代理控制面：支持无窗口 <code>TeXline --mcp</code>（标准 stdio MCP）与 <code>TeXline ctl</code> 命令行，经仅限 <code>127.0.0.1</code> 的鉴权回环信道提供读写状态、编译体检、按源码行裁剪 PDF 局部视觉自检、安全提案入审阅与双窗同步跳转，并在设置「AI 联动」提供 Codex、Claude Code、Claude Desktop 与 Cursor 一键无损接入。</li>
+            <li>重构 SyncTeX 双向跳转（新增无冲突 <code>Alt+Click</code> 与 <code>Ctrl+Alt+J</code> 正向跳转，云盘目录亦始终在 <code>.texline-cache</code> 产出同步文件），按真实墨迹外框修复 PDF「适合内容」居中防裁切；重做 AI 抽屉（多轮记忆、Markdown/KaTeX、内联红绿预览、自动加载项目 <code>AGENTS.md</code>）；补全引擎扩至 250+ 高频命令并接入 <code>.aux</code> 编号、<code>.bib</code> 预览与项目路径补全。</li>
+            <li>完成 1:1 强类型多语言重构、版本号/设置/命令快捷键/语义色板/三端 RPC 协议单一真相源收口，以及 28 项安全与稳定性加固。</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="v21-highlights-zh">
+          <h2>Windows 2.1.0 更新</h2>
+          <ul>
+            <li>新增亚秒级局部真 TeX 预览：基于预热一次性原生 TeX 进程与自动裁切真 PDF 纸片，不保存原稿即可快速查看当前公式、定理、TikZ 与 Beamer 幻灯片排版。</li>
+            <li>双阶段光标锚定 GPU 缩放配底部浮条内联高亮、离主线程光学叠影 Worker、增删页无闪白两阶段重载，以及指向引用多键智能合并。</li>
+            <li>新增可见视口 <code>.aux</code> 幽灵编号、成对 <code>\begin</code>/<code>\end</code> 同步改名、<code>$</code> 选区包裹与 <code>\label{}</code> 上下文补全、单行报错速修浮卡（AI 修复统一走行内修订）、arXiv/DOI 直查 BibTeX、表格粘贴自动 <code>booktabs</code> 与投稿预检。</li>
+            <li>统一顶栏与胶囊标签视觉层级、去除整行警告波浪线与 PDF 多余水平滚动条，15 章多文件书稿热缓存降至 6.8 ms。</li>
+          </ul>
+        </section>
+
+        <section class="doc-section">
+          <h2>Windows 2.0.1 更新</h2>
+          <ul>
+            <li>双击 PDF 正文可通过 SyncTeX 跳回源码。iOS 状态栏入口在设备连接后显示</li>
+            <li>未保存的草稿保存在本机 <code>%LOCALAPPDATA%\TeXline\User Data</code> 目录。意外退出前最后几秒的修改可能还没写入。请勿把这个目录分享给他人。</li>
+            <li>连续保存后立即切换标签，排队中的保存仍会写到原文件。另存为时，已在其他标签打开的文件受到保护。</li>
+            <li>修复建议模式下中文输入结束后切换标签，输入内容可能改到另一份文档的问题。</li>
+            <li>多文件论文再次扫描时，先检查章节和文献库是否变化。显示器布局改变后，移出屏幕的源码窗和 PDF 窗会回到可见区域。</li>
+          </ul>
+        </section>
+
+        <section class="doc-section">
+          <h2>构建 Windows 版</h2>
+          <div class="code-block">npm ci<br>npm run build<br>python build_native.py<br>python tools/package_windows.py</div>
+          <p>制作安装程序需 NSIS 3，前端需 Node.js 20+，原生宿主需 WSL Ubuntu 与 MXE <code>x86_64-w64-mingw32.static-g++</code>，产物输出至 <code>release/</code> 目录。</p>
+        </section>
+
+        <section class="doc-section">
+          <h2>运行环境与已知边界</h2>
+          <p>支持 Windows 10/11 x64（依赖系统内置或已安装的 WebView2 Runtime）。自动化回归在 150% DPI 隔离桌面完成，物理鼠标拖拽阻尼、真实中文输入法候选窗、前台 DWM 合成与多屏热插拔仍以真机交互体验为准。</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-inner">
+        <a class="brand" href="./">
+          <img class="brand-mark" src="assets/icon.svg" alt="" width="22" height="22">
+          <span>TeXline</span>
+        </a>
+        <div class="footer-links">
+          <a href="./" data-i18n="footerOverview">Overview</a>
+          <a href="media.html" data-i18n="footerMedia">Credits</a>
+          <a href="https://github.com/novak382/TeXline" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

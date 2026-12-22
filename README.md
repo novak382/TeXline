@@ -1,8 +1,10 @@
 # TeXline
 
+[![AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-2563eb)](LICENSE) · [Build from source](#build-from-source) · [Contribute](CONTRIBUTING.md)
+
 [Download for Windows · 3.55 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe) · [Mac · Apple silicon · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [Website](https://texline.dev/?lang=en) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/novak382/TeXline/discussions) · [简体中文](README.zh-CN.md)
 
-TeXline is a native, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
+TeXline is an open-source, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
 
 [![Try reviewing an AI edit in TeXline](docs/media/texline-review-en.png)](https://texline.dev/?lang=en)
 
@@ -70,12 +72,31 @@ Get-FileHash .\TeXline-2.3.0-Setup-x64.exe -Algorithm SHA256
 
 [Apple 2.2.0 sizes and SHA-256 checksums](docs/V2.2_RELEASE_NOTES.md#apple-220--2026-12-20)
 
-## Recovery, support & repository scope
+## Recovery and support
 
 - **Draft recovery**: After an unexpected exit, reopen TeXline and choose **Open copies** to inspect local checkpoints before saving.
-- **Public portal**: This repository hosts official TeXline releases, user guides, issue tracking and discussions. Application source development is maintained privately.
 - **Links**: [Changelog](CHANGELOG.md) · [Support & privacy](docs/SUPPORT.md) · [Report a bug](https://github.com/novak382/TeXline/issues) · [Discussions](https://github.com/novak382/TeXline/discussions) · [Release checksums](https://texline.dev/release.html)
+
+## Build from source
+
+This repository contains the Windows host, shared editor, macOS and iOS clients, local companion, MCP integration, tests and website. From the repository root, use Node.js 22 or 24, npm and Python 3.10+.
+
+```sh
+npm ci
+npm run build
+```
+
+For Windows, set up the [C++20 toolchain](CONTRIBUTING.md#windows), then restore the pinned WebView2 SDK and build the desktop app.
+
+```sh
+python tools/fetch_webview2.py
+python build_native.py
+```
+
+Output goes to `release/`. See the [Apple build guide](apple/README.md), [contribution guide](CONTRIBUTING.md) and [third-party notices](ACKNOWLEDGEMENTS.md).
 
 ## License
 
-TeXline is provided under the [TeXline Personal Research License v1.0](LICENSE) for personal, non-commercial research, study and evaluation. Redistribution, app store submission and commercial use require separate written permission. Your manuscripts and research results remain yours.
+Copyright © 2026 Jieyang Hu and the respective copyright holders. Except where separately identified, the original TeXline code and documentation in this repository are free software under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`), without warranty.
+
+The [name and logo](TRADEMARK.md) are handled separately. Third-party components retain their own licenses. Authors retain the rights to their manuscripts and research. Earlier installers and archives retain their bundled terms, including the [legacy license](docs/licenses/Legacy-Personal-Research.txt).

@@ -1,8 +1,10 @@
 # TeXline
 
+[![AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-2563eb)](LICENSE) · [从源码构建](#从源码构建) · [参与贡献](CONTRIBUTING.md)
+
 [下载 Windows 安装程序 · 3.55 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.3.0-setup/TeXline-2.3.0-Setup-x64.exe) · [Mac · Apple 芯片 · 3.74 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-arm64-Preview.dmg) · [Mac · Intel · 3.83 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.2.0-build.11/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg) · [iOS · Xcode · 3.59 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.2.0-build.10/TeXline-Remote-2.2.0-iOS-10-Source.zip) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
 
-TeXline 是一款原生轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
+TeXline 是一款开源、轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
 [![在 TeXline 中逐处审阅 AI 修改建议](docs/media/texline-review-zh.png)](https://texline.dev/?lang=zh)
 
@@ -68,12 +70,31 @@ Get-FileHash .\TeXline-2.3.0-Setup-x64.exe -Algorithm SHA256
 
 > **首次打开说明**：当前 Windows 与 macOS 预览包尚未购买商业签名与 Apple 公证。在 macOS 上若首次打开被 Gatekeeper 拦截，可前往「系统设置 → 隐私与安全性」点击「仍要打开」。
 
-## 草稿恢复、支持与仓库说明
+## 草稿恢复与支持
 
 - **草稿恢复**：意外退出后重新打开 TeXline，选择「恢复为副本」即可核对本机自动保存的检查点。
-- **公开仓库说明**：本仓库用于托管官方安装包发布、双语文档、问题反馈与讨论区；应用源码在私有仓库独立维护。
 - **常用入口**：[更新日志](CHANGELOG.md) · [隐私说明与排查](docs/SUPPORT.md) · [反馈问题](https://github.com/novak382/TeXline/issues) · [讨论区](https://github.com/novak382/TeXline/discussions) · [官网校验页](https://texline.dev/release.html)
 
-## 使用许可
+## 从源码构建
 
-TeXline 依据 [TeXline Personal Research License v1.0](LICENSE) 提供给个人用于非商业研究、学习与评估。未经另行书面许可，不得再分发、上架应用商店或商用。用户的论文与研究成果版权完全归用户本人所有。
+本仓库包含 Windows 原生宿主、共享编辑器、macOS 和 iOS 客户端、本地联动服务、MCP、测试和官网。使用 Node.js 22 或 24、npm 与 Python 3.10+，在仓库根目录运行以下命令。
+
+```sh
+npm ci
+npm run build
+```
+
+Windows 桌面版还需 WebView2 SDK 和 C++20 工具链。配置好 [Windows 构建环境](CONTRIBUTING.md#windows) 后运行以下命令。
+
+```sh
+python tools/fetch_webview2.py
+python build_native.py
+```
+
+产物在 `release/`。另见 [Apple 构建指南](apple/README.md)、[参与贡献](CONTRIBUTING.md) 与 [第三方声明](ACKNOWLEDGEMENTS.md)。
+
+## 许可
+
+版权所有 © 2026 Jieyang Hu 及各权利人。除另有标明外，本仓库中的 TeXline 原创代码和文档按 [GNU AGPL 第 3 版](LICENSE)（仅此版本，`AGPL-3.0-only`）发布，不提供担保。
+
+[名称与标志](TRADEMARK.md) 单独管理。第三方组件沿用各自许可。论文和研究成果的权利归各自权利人。开源前发布的安装包和归档仍适用随附条款，见[历史许可](docs/licenses/Legacy-Personal-Research.txt)。

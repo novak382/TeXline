@@ -1,0 +1,159 @@
+name: TeXlineApple
+options:
+  bundleIdPrefix: dev.texline
+  deploymentTarget:
+    macOS: "14.0"
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+configs:
+  Debug: debug
+  Release: release
+  DirectRelease: release
+
+configFiles:
+  Debug: Config/Version.xcconfig
+  Release: Config/Version.xcconfig
+  DirectRelease: Config/Version.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CURRENT_PROJECT_VERSION: "6"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    DEVELOPMENT_LANGUAGE: zh-Hans
+
+targets:
+  TeXlineMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Shared
+      - path: Resources/LICENSE
+        buildPhase: resources
+      - path: macOS
+      - path: Resources/dist
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: TeXline
+        CURRENT_PROJECT_VERSION: "11"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.texline.macos
+        CODE_SIGN_ENTITLEMENTS: macOS/TeXlineMac.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        DEAD_CODE_STRIPPING: YES
+        COMBINE_HIDPI_IMAGES: YES
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_KEY_CFBundleDisplayName: TeXline
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 TeXline"
+      configs:
+        DirectRelease:
+          CODE_SIGN_ENTITLEMENTS: macOS/TeXlineMac.entitlements
+          ENABLE_APP_SANDBOX: NO
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) TEXLINE_DIRECT"
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+        Release:
+          CODE_SIGN_ENTITLEMENTS: macOS/TeXlineStore.entitlements
+          ENABLE_APP_SANDBOX: YES
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) TEXLINE_STORE"
+    info:
+      path: macOS/Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.productivity
+        CFBundleDisplayName: TeXline
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: LaTeX Document
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            CFBundleTypeExtensions: [tex, bib, cls, sty]
+        NSLocalNetworkUsageDescription: "开启 iOS 联动后与已配对设备共享项目文件夹、编译结果和批注副本"
+        LSMinimumSystemVersion: "14.0"
+        NSPrincipalClass: NSApplication
+        NSHighResolutionCapable: true
+
+  TeXlineiPad:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Shared
+      - path: Resources/LICENSE
+        buildPhase: resources
+      - path: iPadOS
+      - path: Resources/dist
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: TeXline Remote
+        PRODUCT_BUNDLE_IDENTIFIER: dev.texline.ipados
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CURRENT_PROJECT_VERSION: "10"
+        SUPPORTS_MACCATALYST: NO
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_KEY_CFBundleDisplayName: TeXline
+    info:
+      path: iPadOS/Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        ITSAppUsesNonExemptEncryption: false
+        CFBundleDisplayName: TeXline Remote
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSCameraUsageDescription: "扫描电脑显示的 TeXline 配对二维码"
+        NSLocalNetworkUsageDescription: "连接电脑后获取 PDF，在平板上编辑和编译 LaTeX、发送批注副本"
+        UIRequiresFullScreen: false
+        UISupportsDocumentBrowser: false
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: PDF
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.pdf]
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.texline.pair
+            CFBundleURLSchemes:
+              - texline
+
+schemes:
+  TeXlineMacDirect:
+    build:
+      targets:
+        TeXlineMac: all
+    run:
+      config: DirectRelease
+    archive:
+      config: DirectRelease
+  TeXlineMac:
+    build:
+      targets:
+        TeXlineMac: all
+    archive:
+      config: Release
+  TeXlineiPad:
+    build:
+      targets:
+        TeXlineiPad: all
+    archive:
+      config: Release

@@ -1,0 +1,446 @@
+import { IS_MACOS } from '../bridge/platform';
+import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
+import { escHtml } from './dom';
+import { type Lang, type MessageKey, tr } from './i18n';
+import { monoIcon } from './icons';
+import { type OnboardingSceneId, renderOnboardingSceneSvg } from './onboardingScenes';
+import type { WindowLayoutMode } from '../bridge/nativeBridge';
+
+let activeOnboardingClose: (() => void) | null = null;
+
+interface OnboardingStep {
+  id: string;
+  tabKey: MessageKey;
+  titleKey?: MessageKey;
+  tone: 'cool' | 'ai' | 'sync' | 'craft' | 'cosmos' | 'warm' | 'setup';
+  sceneId?: OnboardingSceneId;
+}
+
+const STEPS: OnboardingStep[] = [
+  {
+    id: 'workspace',
+    tabKey: 'onboarding.tabWorkspace',
+    titleKey: IS_MACOS ? 'onboarding.titleWorkspaceMac' : 'onboarding.titleWorkspaceWin',
+    tone: 'cool',
+    sceneId: 'workspace',
+  },
+  {
+    id: 'ai',
+    tabKey: 'onboarding.tabAi',
+    titleKey: 'onboarding.titleAi',
+    tone: 'ai',
+    sceneId: 'ai',
+  },
+  {
+    id: 'sync',
+    tabKey: IS_MACOS ? 'onboarding.tabSyncMac' : 'onboarding.tabSyncWin',
+    titleKey: IS_MACOS ? 'onboarding.titleSyncMac' : 'onboarding.titleSyncWin',
+    tone: 'sync',
+    sceneId: 'sync',
+  },
+  {
+    id: 'tables',
+    tabKey: IS_MACOS ? 'onboarding.tabTablesMac' : 'onboarding.tabTablesWin',
+    titleKey: IS_MACOS ? 'onboarding.titleTablesMac' : 'onboarding.titleTablesWin',
+    tone: 'craft',
+    sceneId: 'tables',
+  },
+  {
+    id: 'beamer',
+    tabKey: 'onboarding.tabBeamer',
+    titleKey: 'onboarding.titleBeamer',
+    tone: 'cosmos',
+    sceneId: 'beamer',
+  },
+  {
+    id: 'focus',
+    tabKey: 'onboarding.tabFocus',
+    titleKey: IS_MACOS ? 'onboarding.titleFocusMac' : 'onboarding.titleFocusWin',
+    tone: 'warm',
+    sceneId: 'focus',
+  },
+  {
+    id: 'setup',
+    tabKey: 'onboarding.tabSetup',
+    tone: 'setup',
+  },
+];
+
+export interface OnboardingModalOptions {
+  lang: Lang;
+  layoutMode: WindowLayoutMode;
+  darkTheme: boolean;
+  onChangeLang: (lang: Lang) => void;
+  onSelectLayout?: (mode: WindowLayoutMode) => void | Promise<void>;
+  onSelectDarkTheme?: (dark: boolean) => void;
+  detectReadyTools?: () => Promise<string[]>;
+  onComplete: () => void;
+}
+
+const CHECK_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5"/></svg>`;
+
+function buildSetupStageHtml(lang: Lang, layout: WindowLayoutMode, dark: boolean, tools: string[], appearance?: AppleMode): string {
+  const dualActive = layout !== 'single';
+  const readyLine = tools.length
+    ? `<div class="ob-env-strip" id="ob-env-strip"><span class="ob-env-label">${tr(lang, IS_MACOS ? 'onboarding.readyOnMac' : 'onboarding.readyOnPc')}</span>${tools.map((t) => `<span class="ob-env-chip">${escHtml(t)}</span>`).join('')}</div>`
+    : `<div class="ob-env-strip is-empty" id="ob-env-strip"></div>`;
+
+  return `<div class="ob-setup-grid">
+    <section class="ob-setup-col">
+      <div class="ob-setup-heading">${tr(lang, 'onboarding.windowLayout')}</div>
+      <div class="ob-choice-row">
+        <button type="button" class="ob-choice-card${dualActive ? ' active' : ''}" data-ob-layout="dual" aria-pressed="${dualActive}">
+          <span class="ob-choice-check">${CHECK_SVG}</span>
+          <div class="ob-wire ob-wire-dual" aria-hidden="true">
+            <div class="ob-w-win ob-w-ed"><i class="ob-w-bar"></i><i class="ob-w-ln w72"></i><i class="ob-w-ln w54 accent"></i><i class="ob-w-ln w80"></i><i class="ob-w-ln w42"></i></div>
+            <div class="ob-w-win ob-w-pdf"><i class="ob-w-bar"></i><i class="ob-w-pg-t"></i><i class="ob-w-pg-l"></i><i class="ob-w-pg-eq"></i><i class="ob-w-pg-l short"></i></div>
+          </div>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.dualWindows')}</span>
+        </button>
+        <button type="button" class="ob-choice-card${!dualActive ? ' active' : ''}" data-ob-layout="single" aria-pressed="${!dualActive}">
+          <span class="ob-choice-check">${CHECK_SVG}</span>
+          <div class="ob-wire ob-wire-single" aria-hidden="true">
+            <div class="ob-w-frame">
+              <i class="ob-w-bar"></i>
+              <div class="ob-w-split">
+                <div class="ob-w-folio"><i class="ob-w-ln w72"></i><i class="ob-w-ln w54 accent"></i><i class="ob-w-ln w80"></i><i class="ob-w-ln w46"></i></div>
+                <div class="ob-w-folio ob-w-folio-pdf"><i class="ob-w-pg-t"></i><i class="ob-w-pg-l"></i><i class="ob-w-pg-eq"></i><i class="ob-w-dock"></i></div>
+              </div>
+            </div>
+          </div>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.singleWindow')}</span>
+        </button>
+      </div>
+    </section>
+    <section class="ob-setup-col">
+      <div class="ob-setup-heading">${tr(lang, 'onboarding.appearance')}</div>
+      ${appearance ? `<div class="ob-choice-row ob-apple-appearance">${(['system', 'light', 'dark'] as const).map((mode) =>
+        `<button type="button" class="ob-choice-card${appearance === mode ? ' active' : ''}" data-ob-theme="${mode}" aria-pressed="${appearance === mode}">
+          <div class="ob-wire ob-wire-theme is-${mode}" aria-hidden="true"><div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i></div>
+          <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i></div></div>
+          <span class="ob-choice-name">${tr(lang, mode === 'system' ? 'onboarding.themeSystem' : mode === 'dark' ? 'onboarding.themeDark' : 'onboarding.themeLight')}</span>
+        </button>`).join('')}</div>` : `<div class="ob-choice-row">
+        <button type="button" class="ob-choice-card${!dark ? ' active' : ''}" data-ob-theme="light" aria-pressed="${!dark}">
+          <span class="ob-choice-check">${CHECK_SVG}</span>
+          <div class="ob-wire ob-wire-theme is-light" aria-hidden="true">
+            <div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i><i class="ob-t-item"></i></div>
+            <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i><i class="ob-w-ln w54"></i><i class="ob-w-ln w76"></i></div>
+          </div>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.themeCoolLight')}</span>
+        </button>
+        <button type="button" class="ob-choice-card${dark ? ' active' : ''}" data-ob-theme="dark" aria-pressed="${dark}">
+          <span class="ob-choice-check">${CHECK_SVG}</span>
+          <div class="ob-wire ob-wire-theme is-dark" aria-hidden="true">
+            <div class="ob-t-sb"><i class="ob-t-item active"></i><i class="ob-t-item"></i><i class="ob-t-item"></i></div>
+            <div class="ob-t-ed"><i class="ob-w-ln w66"></i><i class="ob-w-ln w84 accent"></i><i class="ob-w-ln w54"></i><i class="ob-w-ln w76"></i></div>
+          </div>
+          <span class="ob-choice-name">${tr(lang, 'onboarding.themeCoolDark')}</span>
+        </button>
+      </div>`}
+    </section>
+  </div>${readyLine}`;
+}
+
+export function openOnboardingModal(opts: OnboardingModalOptions): { close: () => void; setStep: (i: number) => void } {
+  activeOnboardingClose?.();
+  document.getElementById('onboarding-backdrop')?.remove();
+  let lang: Lang = opts.lang;
+  let layoutMode: WindowLayoutMode = opts.layoutMode === 'single' ? 'single' : 'dual';
+  let darkTheme = Boolean(opts.darkTheme);
+  let appearance = nativeMode();
+  let readyTools: string[] = [];
+  let stepIdx = 0;
+  let closed = false;
+  let copyTimer = 0;
+
+  const prefersReducedMotion = () =>
+    document.documentElement.classList.contains('reduce-motion') ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'onboarding-backdrop';
+  backdrop.className = prefersReducedMotion() ? 'modal-backdrop visible' : 'modal-backdrop visible ob-entering';
+  backdrop.innerHTML = `<div class="workbench-box onboarding-box" role="dialog" aria-modal="true" aria-label="TeXline">
+    <header class="ob-head">
+      <div class="ob-tabs-track" id="ob-tabs-track">
+        <div class="ob-tab-thumb" id="ob-tab-thumb" aria-hidden="true"></div>
+        <div class="ob-tabs" id="ob-tabs" role="tablist"></div>
+      </div>
+      <div class="ob-head-right">
+        <div class="ob-lang-seg" id="ob-lang-seg" role="group" aria-label="Language">
+          <div class="ob-lang-thumb" id="ob-lang-thumb" aria-hidden="true"></div>
+          <button type="button" class="ob-lang-btn" data-lang="zh">中文</button>
+          <span class="ob-lang-sep" aria-hidden="true">/</span>
+          <button type="button" class="ob-lang-btn" data-lang="en">EN</button>
+        </div>
+        <button type="button" class="tb-btn icon-only ob-close-btn" id="ob-close" aria-label="Close">${monoIcon('close')}</button>
+      </div>
+    </header>
+    <div class="ob-stage" id="ob-stage" data-tone="cool">
+      <div class="ob-media-layer active" id="ob-layer-a"></div>
+      <div class="ob-media-layer" id="ob-layer-b"></div>
+      <div class="ob-setup-stage" id="ob-setup-stage" aria-hidden="true"></div>
+    </div>
+    <footer class="ob-foot">
+      <div class="ob-copy is-compact" id="ob-copy"><h2 class="ob-title" id="ob-title"></h2></div>
+      <div class="ob-dots" id="ob-dots" hidden aria-hidden="true"></div>
+      <div class="ob-nav">
+        <button type="button" class="ob-ghost-btn ob-skip" id="ob-skip"></button>
+        <button type="button" class="ob-ghost-btn" id="ob-back"></button>
+        <button type="button" class="btn-primary" id="ob-next"><span id="ob-next-lbl"></span></button>
+      </div>
+    </footer>
+  </div>`;
+  document.body.appendChild(backdrop);
+  window.requestAnimationFrame(() => backdrop.classList.remove('ob-entering'));
+
+  const $ = <T extends HTMLElement>(s: string) => backdrop.querySelector<T>(s)!;
+  const tabsTrack = $('#ob-tabs-track');
+  const tabThumb = $('#ob-tab-thumb');
+  const tabsEl = $('#ob-tabs');
+  const langSeg = $('#ob-lang-seg');
+  const langThumb = $('#ob-lang-thumb');
+  const stageEl = $('#ob-stage');
+  const setupStageEl = $('#ob-setup-stage');
+  const copyEl = $('#ob-copy');
+  const titleEl = $('#ob-title');
+  const skipBtn = $<HTMLButtonElement>('#ob-skip');
+  const dotsEl = $('#ob-dots');
+  const backBtn = $<HTMLButtonElement>('#ob-back');
+  const nextBtn = $<HTMLButtonElement>('#ob-next');
+  const nextLbl = $('#ob-next-lbl');
+  const langBtns = Array.from(backdrop.querySelectorAll<HTMLButtonElement>('.ob-lang-btn'));
+
+  let activeLayer = $('#ob-layer-a');
+  let standbyLayer = $('#ob-layer-b');
+  let renderedKey = '';
+
+  const mountScene = (layer: HTMLElement, sceneId: OnboardingSceneId, l: Lang) => {
+    const sig = `${sceneId}:${l}`;
+    if (layer.dataset.sceneSig !== sig) {
+      layer.dataset.sceneSig = sig;
+      layer.innerHTML = renderOnboardingSceneSvg(sceneId, l);
+    }
+  };
+
+  const positionThumbs = (instant = false) => {
+    const activeTab = tabsEl.querySelector<HTMLButtonElement>('.ob-tab-btn.active');
+    if (activeTab) {
+      if (instant) tabThumb.style.transition = 'none';
+      const x = activeTab.offsetLeft;
+      const w = activeTab.offsetWidth;
+      tabThumb.style.width = `${w}px`;
+      tabThumb.style.transform = `translate3d(${x}px, 0, 0)`;
+      tabThumb.style.opacity = '1';
+      if (instant) { void tabThumb.offsetWidth; tabThumb.style.transition = ''; }
+      if (activeTab.scrollIntoView) activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    const activeLang = langSeg.querySelector<HTMLButtonElement>('.ob-lang-btn.active');
+    if (activeLang) {
+      if (instant) langThumb.style.transition = 'none';
+      langThumb.style.width = `${activeLang.offsetWidth}px`;
+      langThumb.style.transform = `translate3d(${activeLang.offsetLeft}px, 0, 0)`;
+      if (instant) { void langThumb.offsetWidth; langThumb.style.transition = ''; }
+    }
+  };
+
+  const renderSetupStage = () => {
+    setupStageEl.innerHTML = buildSetupStageHtml(lang, layoutMode, darkTheme, readyTools, appearance);
+    setupStageEl.querySelectorAll<HTMLButtonElement>('[data-ob-layout]').forEach((btn) => {
+      btn.onclick = () => {
+        const nextMode: WindowLayoutMode = btn.dataset.obLayout === 'single' ? 'single' : 'dual';
+        if (nextMode === layoutMode) return;
+        layoutMode = nextMode;
+        renderSetupStage();
+        void opts.onSelectLayout?.(nextMode);
+      };
+    });
+    setupStageEl.querySelectorAll<HTMLButtonElement>('[data-ob-theme]').forEach((btn) => {
+      btn.onclick = () => {
+        if (appearance) {
+          appearance = btn.dataset.obTheme as AppleMode;
+          selectNativeMode(appearance);
+          renderSetupStage();
+          return;
+        }
+        const nextDark = btn.dataset.obTheme === 'dark';
+        if (nextDark === darkTheme) return;
+        darkTheme = nextDark;
+        renderSetupStage();
+        opts.onSelectDarkTheme?.(nextDark);
+      };
+    });
+  };
+
+  const buildTabsAndDots = () => {
+    tabsEl.innerHTML = '';
+    dotsEl.innerHTML = '';
+    STEPS.forEach((step, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      btn.className = `ob-tab-btn${i === stepIdx ? ' active' : ''}`;
+      btn.setAttribute('aria-selected', String(i === stepIdx));
+      btn.textContent = tr(lang, step.tabKey);
+      btn.onclick = () => goTo(i);
+      tabsEl.appendChild(btn);
+
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = `ob-dot${i === stepIdx ? ' active' : ''}`;
+      dot.setAttribute('aria-label', tr(lang, step.tabKey));
+      dot.onclick = () => goTo(i);
+      dotsEl.appendChild(dot);
+    });
+  };
+
+  const syncTabsAndDots = (instant = false) => {
+    const tabBtns = tabsEl.querySelectorAll<HTMLButtonElement>('.ob-tab-btn');
+    const dotBtns = dotsEl.querySelectorAll<HTMLButtonElement>('.ob-dot');
+    tabBtns.forEach((b, i) => { b.classList.toggle('active', i === stepIdx); b.setAttribute('aria-selected', String(i === stepIdx)); });
+    dotBtns.forEach((d, i) => d.classList.toggle('active', i === stepIdx));
+    langBtns.forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
+    window.requestAnimationFrame(() => positionThumbs(instant));
+  };
+
+  const render = (instant = true, dir: 1 | -1 | 0 = 0) => {
+    const step = STEPS[stepIdx];
+    const isSetup = !step.sceneId;
+    const isLast = stepIdx === STEPS.length - 1;
+
+    stageEl.dataset.tone = step.tone;
+    stageEl.classList.toggle('is-warm', step.tone === 'warm');
+    stageEl.classList.toggle('is-setup', isSetup);
+
+    if (isSetup) {
+      renderSetupStage();
+      activeLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
+      standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
+      setupStageEl.setAttribute('aria-hidden', 'false');
+      setupStageEl.classList.remove('dir-next', 'dir-prev');
+      if (!instant && dir !== 0) {
+        setupStageEl.classList.add(dir > 0 ? 'dir-next' : 'dir-prev');
+        void setupStageEl.offsetWidth;
+      }
+      setupStageEl.classList.add('visible');
+    } else {
+      setupStageEl.classList.remove('visible', 'dir-next', 'dir-prev');
+      setupStageEl.setAttribute('aria-hidden', 'true');
+      const sceneId = step.sceneId!;
+      const nextSig = `${sceneId}:${lang}`;
+
+      if (instant || !renderedKey) {
+        activeLayer.classList.remove('enter-next', 'enter-prev', 'exit-next', 'exit-prev');
+        standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
+        mountScene(activeLayer, sceneId, lang);
+        activeLayer.classList.add('active');
+        renderedKey = nextSig;
+      } else {
+        const enterCls = dir < 0 ? 'enter-prev' : 'enter-next';
+        const exitCls = dir < 0 ? 'exit-prev' : 'exit-next';
+        standbyLayer.classList.remove('active', 'enter-next', 'enter-prev', 'exit-next', 'exit-prev');
+        mountScene(standbyLayer, sceneId, lang);
+        standbyLayer.classList.add(enterCls);
+        void standbyLayer.offsetWidth;
+        standbyLayer.classList.remove(enterCls);
+        standbyLayer.classList.add('active');
+
+        activeLayer.classList.remove('active', 'enter-next', 'enter-prev');
+        activeLayer.classList.add(exitCls);
+
+        [activeLayer, standbyLayer] = [standbyLayer, activeLayer];
+        renderedKey = nextSig;
+      }
+    }
+
+    const titleTxt = step.titleKey ? tr(lang, step.titleKey) : '';
+    titleEl.textContent = titleTxt;
+    copyEl.style.display = titleTxt ? '' : 'none';
+    copyEl.classList.add('is-compact');
+    if (!instant && titleTxt) {
+      copyEl.classList.remove('ob-copy-anim');
+      void copyEl.offsetWidth;
+      copyEl.classList.add('ob-copy-anim');
+      window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => copyEl.classList.remove('ob-copy-anim'), 320);
+    }
+
+    skipBtn.textContent = tr(lang, 'onboarding.skip');
+    skipBtn.style.display = isLast ? 'none' : '';
+    backBtn.textContent = tr(lang, 'onboarding.back');
+    backBtn.style.display = stepIdx === 0 ? 'none' : '';
+    nextLbl.textContent = tr(lang, isLast ? 'onboarding.startWriting' : 'onboarding.continue');
+    nextBtn.classList.toggle('is-finish', isLast);
+    syncTabsAndDots(instant);
+  };
+
+  const goTo = (nextIdx: number, instant = false) => {
+    const clamped = Math.max(0, Math.min(STEPS.length - 1, nextIdx));
+    if (clamped === stepIdx && !instant) return;
+    const dir: 1 | -1 | 0 = clamped > stepIdx ? 1 : clamped < stepIdx ? -1 : 0;
+    stepIdx = clamped;
+    render(instant, dir);
+  };
+
+  const finish = (notifyComplete = true) => {
+    if (closed) return;
+    closed = true;
+    if (activeOnboardingClose === cancelActive) activeOnboardingClose = null;
+    window.clearTimeout(copyTimer);
+    window.removeEventListener('keydown', onKey, true);
+    ro?.disconnect();
+    backdrop.classList.add('ob-leaving');
+    window.setTimeout(() => { backdrop.remove(); }, 180);
+    if (notifyComplete) opts.onComplete();
+  };
+  const cancelActive = () => finish(false);
+  activeOnboardingClose = cancelActive;
+
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(); }
+    else if (ev.key === 'ArrowRight') { ev.preventDefault(); ev.stopPropagation(); if (stepIdx < STEPS.length - 1) goTo(stepIdx + 1); else finish(); }
+    else if (ev.key === 'ArrowLeft' && stepIdx > 0) { ev.preventDefault(); ev.stopPropagation(); goTo(stepIdx - 1); }
+    else if (ev.key === 'Enter' && !(ev.target instanceof HTMLButtonElement)) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (stepIdx < STEPS.length - 1) goTo(stepIdx + 1);
+      else finish();
+    }
+  };
+
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => positionThumbs(true)) : null;
+  ro?.observe(tabsTrack);
+
+  window.addEventListener('keydown', onKey, true);
+  backdrop.addEventListener('mousedown', (ev) => { if (ev.target === backdrop) finish(); });
+  $('#ob-close').onclick = () => finish();
+  skipBtn.onclick = () => finish();
+  backBtn.onclick = () => { if (stepIdx > 0) goTo(stepIdx - 1); };
+  nextBtn.onclick = () => { if (stepIdx < STEPS.length - 1) goTo(stepIdx + 1); else finish(); };
+  langBtns.forEach((b) => {
+    b.onclick = () => {
+      const nl: Lang = b.dataset.lang === 'en' ? 'en' : 'zh';
+      if (nl !== lang) {
+        lang = nl;
+        opts.onChangeLang(nl);
+        buildTabsAndDots();
+        render(true, 0);
+      }
+    };
+  });
+
+  buildTabsAndDots();
+  render(true, 0);
+
+  if (opts.detectReadyTools) {
+    void opts.detectReadyTools().then((tools) => {
+      if (closed || !Array.isArray(tools) || !tools.length) return;
+      readyTools = tools;
+      if (stepIdx === STEPS.length - 1) renderSetupStage();
+    }).catch(() => {});
+  }
+
+  return {
+    close: () => finish(),
+    setStep: (i: number) => goTo(i, true),
+  };
+}

@@ -1,0 +1,301 @@
+import SwiftUI
+import PencilKit
+import PDFKit
+
+// Page coordinates remain fixed during a pinch, window resize and rotation.
+private final class PaperScroll: UIScrollView, UIScrollViewDelegate, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+    let review: PaperReview
+    let paper = UIImageView()
+    var number = -1
+    var selected: InkTool?
+    var viewport = CGSize.zero
+    init(review: PaperReview) {
+        self.review = review
+        super.init(frame: .zero)
+        delegate = self
+        contentInsetAdjustmentBehavior = .never
+        showsVerticalScrollIndicator = false
+        showsHorizontalScrollIndicator = false
+        paper.isUserInteractionEnabled = true
+        paper.backgroundColor = .white
+        paper.layer.shadowColor = UIColor.black.cgColor
+        paper.layer.shadowOpacity = 0.12
+        paper.layer.shadowRadius = 6
+        paper.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(paper)
+        paper.addSubview(review.canvas)
+        review.canvas.delegate = self
+        panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        let interaction = UIPencilInteraction()
+        interaction.delegate = self
+        addInteraction(interaction)
+        refresh()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func refresh() {
+        if selected != review.tool {
+            review.canvas.tool = review.tool.tool
+            selected = review.tool
+        }
+        let policy: PKCanvasViewDrawingPolicy = review.finger ? .anyInput : .pencilOnly
+        if review.canvas.drawingPolicy != policy {
+            review.canvas.drawingPolicy = policy
+            panGestureRecognizer.minimumNumberOfTouches = review.finger ? 2 : 1
+        }
+        guard number != review.index, let page = review.document.page(at: review.index) else { return }
+        number = review.index
+        let rect = PaperReview.rect(page)
+        guard rect.width > 0 && rect.height > 0 else { return }
+        minimumZoomScale = 0.01
+        maximumZoomScale = 20
+        zoomScale = 1
+        paper.frame = rect
+        review.canvas.frame = rect
+        let scale = min(4, 3200 / max(rect.width, rect.height))
+        paper.image = page.thumbnail(of: CGSize(width: rect.width * scale, height: rect.height * scale), for: .cropBox)
+        contentSize = rect.size
+        viewport = .zero
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = bounds.size
+        guard size != viewport, size.width > 32, size.height > 32, paper.bounds.width > 0 else { return }
+        viewport = size
+        let fit = min((size.width - 24) / paper.bounds.width, (size.height - 24) / paper.bounds.height)
+        maximumZoomScale = max(fit * 6, 4)
+        minimumZoomScale = fit
+        zoomScale = fit
+        scrollViewDidZoom(self)
+        contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { paper }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        let x = max(0, (bounds.width - paper.frame.width) * 0.5)
+        let y = max(0, (bounds.height - paper.frame.height) * 0.5)
+        contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    }
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) { review.markChanged() }
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { review.pencil(UIPencilInteraction.preferredTapAction) }
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        review.pencil(UIPencilInteraction.preferredTapAction)
+    }
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        if squeeze.phase == .ended { review.pencil(UIPencilInteraction.preferredSqueezeAction) }
+    }
+}
+
+private struct PaperSurface: UIViewRepresentable {
+    @ObservedObject var review: PaperReview
+    func makeUIView(context: Context) -> PaperScroll { PaperScroll(review: review) }
+    func updateUIView(_ view: PaperScroll, context: Context) { view.refresh() }
+}
+
+struct ReviewShare: UIViewControllerRepresentable, Identifiable {
+    let url: URL
+    nonisolated var id: URL { url }
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        vc.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        return vc
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+struct ReviewView: View {
+    @ObservedObject var review: PaperReview
+    @AppStorage(PadPaper.key) private var paper = PadPaper.white
+    @ObservedObject var transport: RemoteRpcTransport
+    let library: LocalLibrary
+    @SwiftUI.State private var reading: PDFDocument?
+    @SwiftUI.State private var immersive = false
+    @SwiftUI.State private var request: DeliveryRequest?
+    @SwiftUI.State private var pairing = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SwiftUI.State private var share: ReviewShare?
+    @SwiftUI.State private var clearPage = false
+    @SwiftUI.State private var deleteOld: URL?
+
+    private func read() {
+        guard review.flush() else { return }
+        do {
+            if review.hasInk {
+                guard let preview = PDFDocument(data: try review.export()) else { throw RpcError.runtime("批注预览失败") }
+                reading = preview
+            } else { reading = review.document }
+            immersive = false
+        } catch { review.notice = error.localizedDescription }
+    }
+
+    private func annotate() {
+        guard review.document.allowsCommenting else { review.notice = "此 PDF 不允许批注"; return }
+        immersive = false
+        reading = nil
+    }
+
+    private func send() {
+        guard review.flush() else { return }
+        if let item = review.local {
+            if let value = DeliveryRequest(transport, items: [item]) { request = value }
+            else { pairing = true }
+        } else { Task { await review.send(transport) } }
+    }
+
+    private func shareCopy(_ old: URL? = nil) {
+        do {
+            let dir = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appending(path: "Review.pdf")
+            try (old == nil && !review.hasInk ? review.file.bytes : review.export(history: old)).write(to: url, options: [.atomic, .completeFileProtection])
+            share = ReviewShare(url: url)
+        } catch { review.notice = error.localizedDescription }
+    }
+
+    private func finish() {
+        guard review.flush() else { return }
+        review.file.onReturn(review.index + 1)
+        dismiss()
+    }
+
+    private var tools: some View {
+        HStack(spacing: 0) {
+            ForEach(InkTool.allCases, id: \.self) { item in
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) { review.choose(item) }
+                } label: {
+                    Image(systemName: item.icon).frame(width: 44, height: 44)
+                        .foregroundStyle(item == .pen ? Color.red : item == .marker ? Color.orange : Color.primary)
+                        .background(review.tool == item ? Color.accentColor.opacity(0.13) : .clear, in: Circle())
+                }.accessibilityLabel(item.rawValue).accessibilityAddTraits(review.tool == item ? .isSelected : [])
+            }
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) { review.finger.toggle() }
+            } label: {
+                Image(systemName: "hand.draw").frame(width: 44, height: 44)
+                    .foregroundStyle(review.finger ? Color.accentColor : .primary)
+                    .background(review.finger ? Color.accentColor.opacity(0.13) : .clear, in: Circle())
+            }.accessibilityLabel("手指书写").accessibilityAddTraits(review.finger ? .isSelected : [])
+            Divider().frame(height: 22).padding(.horizontal, 6)
+            Button { review.canvas.undoManager?.undo() } label: {
+                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+            }.accessibilityLabel("撤销").keyboardShortcut("z")
+            Button { review.canvas.undoManager?.redo() } label: {
+                Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+            }.accessibilityLabel("重做").keyboardShortcut("z", modifiers: [.command, .shift])
+        }.font(.system(size: 20)).buttonStyle(.plain).padding(4)
+            .background(.regularMaterial, in: Capsule())
+    }
+
+    private var pages: some View {
+        HStack(spacing: 0) {
+            Button { review.turn(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                .disabled(review.index == 0).accessibilityLabel("上一页").keyboardShortcut(.leftArrow, modifiers: [])
+            Text("\(review.index + 1) / \(review.document.pageCount)").monospacedDigit().font(.subheadline)
+            Button { review.turn(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                .disabled(review.index + 1 >= review.document.pageCount).accessibilityLabel("下一页").keyboardShortcut(.rightArrow, modifiers: [])
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Group {
+                    if let reading {
+                        LocalReader(document: reading, page: review.index, onPage: { review.seek($0) }, onMarkup: annotate,
+                                    onTap: { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { immersive.toggle() } }).id(ObjectIdentifier(reading))
+                    } else { PaperSurface(review: review).disabled(review.sending) }
+                }.modifier(PaperDisplay())
+                if !review.notice.isEmpty {
+                    Text(review.notice).font(.footnote).padding(.horizontal).textSelection(.enabled)
+                }
+                if reading != nil {
+                    if !immersive { pages }
+                } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 24) { tools; pages }.fixedSize()
+                    VStack(spacing: 0) { tools; pages }
+                }.padding(.vertical, 8).disabled(review.sending)
+                }
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle(review.sending ? "正在同步" : reading != nil ? review.file.path : review.finger ? "手指书写" : "手写批注")
+            .toolbar(immersive ? .hidden : .visible, for: .navigationBar)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: immersive)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(review.local == nil ? "完成" : "文稿") {
+                        if immersive {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { immersive = false }
+                        } else { finish() }
+                    }.keyboardShortcut(.escape, modifiers: []).disabled(review.sending)
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if review.local != nil {
+                        Button { if reading == nil { read() } else { annotate() } } label: {
+                            Label(reading == nil ? "阅读" : "手写批注", systemImage: reading == nil ? "book" : "pencil.tip.crop.circle")
+                        }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(review.sending)
+                    }
+                    Button(action: send) {
+                        Label("发送副本到电脑", systemImage: "desktopcomputer.and.arrow.down")
+                    }.disabled(!review.hasInk || review.sending).keyboardShortcut(.return, modifiers: [.command])
+                    Menu {
+                        Picker("PDF 显示", selection: $paper) {
+                            ForEach(PadPaper.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.pickerStyle(.menu)
+                        AppearancePicker().pickerStyle(.menu)
+                        Divider()
+                        if review.local == nil {
+                            Button {
+                                do { try library.keep(review, transport: transport); review.notice = "已存入本机文稿" }
+                                catch { review.notice = error.localizedDescription }
+                            } label: { Label("存入本机文稿", systemImage: "arrow.down.doc") }
+                        }
+                        Button { shareCopy() } label: { Label(review.hasInk ? "共享批注 PDF" : "共享 PDF", systemImage: "square.and.arrow.up") }
+                        if !review.older.isEmpty {
+                            Menu("早期版本") {
+                                ForEach(review.older, id: \.self) { url in
+                                    Menu(PaperReview.date(url).formatted()) {
+                                        Button("共享旧稿") { shareCopy(url) }
+                                        Button("删除旧稿", role: .destructive) { deleteOld = url }
+                                    }
+                                }
+                            }
+                        }
+                        if reading == nil { Button("清空本页批注", role: .destructive) { clearPage = true } }
+                    } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("更多")
+                }
+            }
+        }
+        .onAppear { if review.local != nil && !review.startWithInk { read() } }
+        .sheet(isPresented: $pairing) { PairingSheetView(transport: transport, isPresented: $pairing) }
+        .onChange(of: transport.pairingDraft) { _, draft in if draft != nil { pairing = true } }
+        .alert("同步 PDF 副本到电脑", isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }), presenting: request) { value in
+            Button("同步") {
+                Task {
+                    do { try await review.syncCopy(transport, to: value.target, workspace: value.workspace) }
+                    catch { review.notice = error.localizedDescription }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { value in Text(value.description) }
+        .sheet(item: $share) { $0 }
+        .interactiveDismissDisabled()
+        .onChange(of: phase) { _, value in if value != .active { review.flush() } }
+        .onDisappear { review.flush() }
+        .confirmationDialog("清空本页批注", isPresented: $clearPage) {
+            Button("清空", role: .destructive) { review.canvas.drawing = PKDrawing(); review.markChanged(); review.flush() }
+        }
+        .alert("删除本机旧稿", isPresented: Binding(get: { deleteOld != nil }, set: { if !$0 { deleteOld = nil } })) {
+            Button("删除", role: .destructive) { if let url = deleteOld { review.removeHistory(url) } }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}

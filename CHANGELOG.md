@@ -1,5 +1,10 @@
 # Changelog
 
+## Source publication
+
+- Published the Windows, macOS, iOS, local companion, shared editor and website sources under [AGPL-3.0-only](LICENSE), with separate [brand guidelines](TRADEMARK.md).
+- Added [build instructions](CONTRIBUTING.md), [third-party notices](ACKNOWLEDGEMENTS.md) and a checksum-verified WebView2 SDK restore step. Existing release downloads are unchanged.
+
 ## 2.3.0 · MCP v2 Optical Takeover, Precision SyncTeX Optics & Pure-Subtraction Craft (2026-12-22)
 
 ### Windows (`windows-v2.3.0-setup`)
@@ -77,7 +82,7 @@ Current release artifacts and SHA-256 checksums are published on [GitHub Release
   - **iPhone**: Dedicated offline and paired PDF reader with full-text search, text highlights, page notes, bookmarks, and annotated PDF export.
 
 ### Licensing & Portal
-- Adopted the [TeXline Personal Research License v1.0](LICENSE) (free for personal, non-commercial research, study, and evaluation) and reorganized `novak382/TeXline` into the official release, documentation, and community portal.
+- Adopted the [TeXline Personal Research License v1.0](docs/licenses/Legacy-Personal-Research.txt) (free for personal, non-commercial research, study, and evaluation) and reorganized `novak382/TeXline` into the official release, documentation, and community portal.
 
 ---
 

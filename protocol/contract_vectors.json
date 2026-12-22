@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "description": "Language-agnostic black-box RPC contract test vectors shared across Win32 Native, macOS Native, and Companion.",
+  "vectors": [
+    {
+      "id": "v1_app_init_version_and_workspace",
+      "category": "bootstrap",
+      "method": "app.init",
+      "params": {},
+      "expect": {
+        "versionMatchesPackageJson": true,
+        "requiredKeys": ["version", "workspaceRoot", "texTools", "settings"]
+      }
+    },
+    {
+      "id": "v2_atomic_create_absent",
+      "category": "atomic_write",
+      "method": "file.write",
+      "params": {
+        "path": "{{ROOT}}/contract_paper.tex",
+        "content": "\\documentclass{article}\n\\begin{document}\nHello Contract \\label{eq:contract}\\begin{equation}E=mc^2\\end{equation}\n\\end{document}\n",
+        "expectedSha256": "__ABSENT__"
+      },
+      "expect": {
+        "ok": true,
+        "sha256Length": 64
+      }
+    },
+    {
+      "id": "v3_absent_conflict_preserves_disk",
+      "category": "conflict_protection",
+      "method": "file.write",
+      "params": {
+        "path": "{{ROOT}}/contract_paper.tex",
+        "content": "OVERWRITE ATTEMPT",
+        "expectedSha256": "__ABSENT__"
+      },
+      "expect": {
+        "ok": false,
+        "conflict": true,
+        "diskUnchanged": true
+      }
+    },
+    {
+      "id": "v4_cas_write_and_stale_rejection",
+      "category": "conflict_protection",
+      "steps": [
+        {
+          "method": "file.write",
+          "params": {
+            "path": "{{ROOT}}/contract_paper.tex",
+            "content": "\\documentclass{article}\n\\begin{document}\nUpdated Contract \\label{eq:contract}\\begin{equation}a^2+b^2=c^2\\end{equation}\n\\end{document}\n",
+            "expectedSha256": "{{PREV_SHA}}"
+          },
+          "expect": { "ok": true, "shaChanged": true }
+        },
+        {
+          "method": "file.write",
+          "params": {
+            "path": "{{ROOT}}/contract_paper.tex",
+            "content": "STALE OVERWRITE ATTEMPT",
+            "expectedSha256": "{{STALE_SHA}}"
+          },
+          "expect": { "ok": false, "conflict": true, "diskUnchanged": true }
+        }
+      ]
+    },
+    {
+      "id": "v5_path_traversal_refusal",
+      "category": "security",
+      "cases": [
+        { "method": "file.read", "params": { "path": "{{ROOT}}/../outside_secret.tex" }, "expectError": true },
+        { "method": "file.write", "params": { "path": "{{ROOT}}/../outside_secret.tex", "content": "pwn", "expectedSha256": "__ABSENT__" }, "expectError": true },
+        { "method": "file.stat", "params": { "path": "{{OUTSIDE_ABS}}" }, "expectError": true }
+      ]
+    },
+    {
+      "id": "v6_local_only_security_isolation",
+      "category": "security",
+      "forbiddenRemoteMethods": [
+        { "method": "ipad.control", "params": { "op": "status" } },
+        { "method": "localAgent.status", "params": {} },
+        { "method": "shell.openExternal", "params": { "url": "https://example.com" } },
+        { "method": "debug.capturePng", "params": { "path": "{{ROOT}}/x.png" } },
+        { "method": "agent.credSet", "params": { "profileId": "x", "secret": "y" } }
+      ],
+      "disabledStubs": [
+        {
+          "method": "git.run",
+          "params": { "workDir": "{{ROOT}}", "args": ["status"] },
+          "expect": { "ok": false, "exitCode": 1, "stderr": "Remote Git is disabled" }
+        }
+      ]
+    },
+    {
+      "id": "v7_compile_aux_synctex_semantics",
+      "category": "compile_synctex",
+      "texFile": "{{ROOT}}/contract_paper.tex",
+      "engine": "pdflatex",
+      "expect": {
+        "requiredEvents": ["compile.state", "compile.phase", "compile.done"],
+        "auxContainsLabel": "eq:contract",
+        "synctexForwardLine": 3
+      }
+    }
+  ]
+}

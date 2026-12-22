@@ -1,0 +1,60 @@
+% Build in a scratch directory: xelatex website_layout.tex
+% dvisvgm --pdf --page=1-2 --no-fonts --precision=2 -o ws-%p.svg website_layout.pdf
+% Copy ws-1.svg and ws-2.svg to website/assets/layout-en.svg and layout-zh.svg.
+% Coordinates in the demo use PDF points.
+\documentclass{article}
+\usepackage[paperwidth=382bp,paperheight=410bp,margin=0pt]{geometry}
+\usepackage{amsmath,amssymb,fix-cm,xeCJK}
+\setCJKmainfont[BoldFont=FandolSong-Bold.otf]{FandolSong-Regular.otf}
+\setCJKsansfont{FandolHei-Regular.otf}
+\setCJKfamilyfont{kai}{FandolKai-Regular.otf}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\unitlength}{1bp}
+\newcommand{\atline}[2]{\put(43,-#1){\makebox(296,0)[l]{#2}}}
+\newcommand{\midline}[2]{\put(43,-#1){\makebox(296,0){#2}}}
+\newcommand{\bodyfont}{\fontsize{6.5bp}{8.5bp}\selectfont}
+\newcommand{\blocktext}[2]{\put(43,-#1){\parbox[t]{296bp}{\bodyfont #2}}}
+\newcommand{\titleface}{\fontsize{10.6bp}{12bp}\selectfont}
+\newcommand{\sectionface}{\fontsize{8.9bp}{10bp}\selectfont\bfseries}
+\newcommand{\authorface}{\fontsize{7.5bp}{9bp}\selectfont}
+\newcommand{\identity}[1]{%
+  \midline{#1}{$\displaystyle\det(I-uB)=(1-u^2)^{m-n}\det\!\bigl(I-uA+u^2(D-I)\bigr),$}%
+  \atline{#1}{\makebox(296,0)[r]{(1)}}}
+\newcommand{\bound}[1]{%
+  \midline{#1}{$\displaystyle|\lambda_2(B)|\le\sqrt{\rho(B)}+o_{\mathbb{P}}(1),\qquad \|v\|=1.$}%
+  \atline{#1}{\makebox(296,0)[r]{(2)}}}
+\newcommand{\Spec}{\operatorname{Spec}}
+\newcommand{\ip}[2]{\langle #1,#2\rangle}
+\setlength{\topskip}{0pt}
+\begin{document}
+\setmainfont{lmroman10-regular.otf}[BoldFont=lmroman10-bold.otf,ItalicFont=lmroman10-italic.otf]
+\fontsize{7bp}{9bp}\selectfont
+\begin{picture}(382,0)
+\midline{63}{\titleface Spectral Gap Analysis of Graph Laplacians and Non-Backtracking}
+\midline{76}{\titleface Operators}
+\midline{96}{\authorface Department of Statistics \& Applied Mathematics}
+\atline{125}{\sectionface 1\quad Setup and Core Identity}
+\blocktext{141}{Consider a sparse random graph with adjacency matrix $A\in\{0,1\}^{n\times n}$ and degree matrix $D$. For the normalized Laplacian $L=I-D^{-1/2}AD^{-1/2}$, its non-backtracking matrix $B$ satisfies the Ihara--Bass determinant identity:}
+\identity{173}
+\blocktext{192}{where $m=\frac12\sum_{i=1}^n d_i$ denotes the undirected edge count. Under the inner product $\ip{u}{v}$ and spectrum $\Spec(B)$, the operator isolates informative signal directions cleanly from high-degree hubs.}
+\atline{217}{\sectionface 2\quad Spectral Radius Bound}
+\blocktext{233}{\textbf{Theorem 1} (Bulk Spectral Bound). \textit{Let $\lambda_2(B)$ denote the second-largest eigenvalue of the non-backtracking matrix. Combining~(1) with concentration bounds yields, in the large-graph limit,}}
+\bound{257}
+\blocktext{276}{\hspace{1em}In sparse stochastic block models, real informative eigenvalues of $B$ escape outside the bulk disk of radius $\sqrt{\rho(B)}$, enabling spectral recovery down to the information-theoretic threshold.}
+\end{picture}
+\newpage
+\renewcommand{\bodyfont}{\fontsize{7bp}{10bp}\selectfont}
+\begin{picture}(382,0)
+\midline{67}{\titleface 谱图拉普拉斯算子与非回溯算子的谱间隙分析}
+\midline{90}{\authorface TeXline 学术排版示例}
+\midline{122}{\sectionface 1\quad 问题设定与核心恒等式}
+\blocktext{139}{\hspace{2em}考虑具有邻接矩阵 $A\in\{0,1\}^{n\times n}$ 与度矩阵 $D$ 的稀疏随机图。定义归一化拉普拉斯算子 $L=I-D^{-1/2}AD^{-1/2}$，其非回溯矩阵 $B$ 满足如下 Ihara--Bass 恒等式：}
+\identity{169}
+\blocktext{189}{其中 $m=\frac12\sum_{i=1}^n d_i$ 表示无向边数。在自定义内积 $\ip{u}{v}$ 与谱集 $\Spec(B)$ 下，{\CJKfamily{kai}楷体注释}与{\sffamily 黑体强调}严守原始 TeX 排印字体。}
+\midline{221}{\sectionface 2\quad 谱间隙估计与主要定理}
+\blocktext{238}{\textbf{定理 1}（谱半径界）．{\CJKfamily{kai}设 $\lambda_2(B)$ 为非回溯矩阵的第二大特征值，结合公式~(1) 与标准收敛分析，在大样本极限下有}}
+\bound{269}
+\blocktext{291}{\hspace{2em}在稀疏随机块模型中，非回溯算子的实特征值落在半径 $\sqrt{\rho(B)}$ 的圆盘之外，因此直接提取对应特征向量即可接近信息论检测阈值。}
+\end{picture}
+\end{document}
