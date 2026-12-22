@@ -110,10 +110,15 @@ final class LocalAgentControl {
     private var listener: NWListener?
     private var starting: [CheckedContinuation<Void, Never>] = []
     private var peers: [String: Peer] = [:]
+    private var earlyCancelOrder: [String] = []
+    private var earlyCancelledOps: Set<String> = []
+    private static let maxEarlyCancels = 128
     private var workspaceGen: UInt64 = 0
+    private var controlEpoch: UInt64 = 0
     private var workspace = "", active = "", error = ""
     private var token = Data()
-    private var enabled = false, allow = false
+    private var enabled = false, allow = false, paused = false
+    private var yieldCooldownUntil: Date = .distantPast
     private var port: UInt16 = 0
     private var published: URL?
 
@@ -121,26 +126,110 @@ final class LocalAgentControl {
         let connection: NWConnection
         var data = Data()
         var length: Int?
+        var isCancel = false
         var waiting = false
         var sending = false
+        var operationId = ""
+        var tool = ""
+        var targetFile = ""
+        var client: JSONValue = .object(["name": .string("MCP"), "transport": .string("mcp")])
+        var epoch: UInt64 = 0
+        var silent = false
         init(_ connection: NWConnection) { self.connection = connection }
     }
 
     init(_ owner: TeXlineMacController) { self.owner = owner }
 
+    private func emitActivity(_ data: JSONValue) {
+        owner?.emitToEditor(event: "localAgent.activity", data: data)
+        owner?.emitToPdf(event: "localAgent.activity", data: data)
+    }
+
+    private static func toolPhase(_ tool: String) -> String {
+        switch tool {
+        case "get_workspace_state", "get_structure", "run_preflight": return "perceiving"
+        case "navigate": return "navigating"
+        case "propose_edit", "revert_agent_turn": return "editing"
+        case "compile": return "compiling"
+        case "inspect_pdf_region", "render_pdf_page": return "inspecting_pdf"
+        case "trace_impact": return "verifying"
+        default: return "linked"
+        }
+    }
+
     func status() -> JSONValue {
         .object(["enabled": .bool(enabled), "allowAutoWrite": .bool(allow), "running": .bool(port != 0),
-                 "port": .number(Double(port)), "exePath": .string(LocalFiles.exe.path),
+                 "port": .number(Double(port)), "paused": .bool(paused), "controlEpoch": .number(Double(controlEpoch)),
+                 "exePath": .string(LocalFiles.exe.path),
                  "discoveryPath": .string(LocalFiles.discovery.path), "cliPathEnabled": .bool(LocalFiles.linked),
                  "cliShimPath": .string(LocalFiles.shim.path), "platform": .string("macos"),
                  "workspaceDir": .string(workspace), "error": .string(error)])
     }
     func setWorkspace(_ p: [String: JSONValue]) -> JSONValue {
-        let dir = p.string("workspaceDir"), file = p.string("activeFile")
+        let dir = p["workspaceDir"]?.stringValue ?? p.string("workspaceRoot")
+        let file = p.string("activeFile")
         if !dir.utf8.elementsEqual(workspace.utf8) || !file.utf8.elementsEqual(active.utf8) { workspaceGen += 1 }
         workspace = dir
         active = file
         return rpcOk(["workspaceGen": .number(Double(workspaceGen))])
+    }
+    func control(_ p: [String: JSONValue], fromEditor: Bool) -> JSONValue {
+        let op = p.string("op")
+        if op != "yield" && !fromEditor { return failure("Editor only") }
+        switch op {
+        case "yield":
+            let cooldownMs = max(0, min(60000, p["cooldownMs"]?.intValue ?? 5000))
+            let reason = p.string("reason")
+            controlEpoch += 1
+            if cooldownMs > 0 {
+                let until = Date().addingTimeInterval(Double(cooldownMs) / 1000.0)
+                if until > yieldCooldownUntil { yieldCooldownUntil = until }
+            }
+            var cancelledCount = 0
+            for (pid, peer) in peers where peer.waiting {
+                cancelledCount += 1
+                send(pid, 409, .object(["ok": .bool(false), "code": .string("USER_YIELDED"),
+                                        "error": .string("Interrupted by user in TeXline")]))
+            }
+            emitActivity(.object(["controlEpoch": .number(Double(controlEpoch)), "stage": .string("cancelled"),
+                                  "phase": .string("idle"), "error": .string(reason.isEmpty ? "USER_YIELDED" : reason),
+                                  "pdf": .object(["action": .string("clear"), "page": .number(0)])]))
+            return rpcOk(["controlEpoch": .number(Double(controlEpoch)), "paused": .bool(paused),
+                          "cancelledCount": .number(Double(cancelledCount))])
+        case "pause":
+            paused = true
+            controlEpoch += 1
+            var cancelledCount = 0
+            for (pid, peer) in peers where peer.waiting {
+                cancelledCount += 1
+                send(pid, 409, .object(["ok": .bool(false), "code": .string("PAUSED_BY_USER"),
+                                        "error": .string("Local agent control is paused by user")]))
+            }
+            emitActivity(.object(["controlEpoch": .number(Double(controlEpoch)), "stage": .string("paused"),
+                                  "phase": .string("idle"),
+                                  "pdf": .object(["action": .string("clear"), "page": .number(0)])]))
+            return rpcOk(["controlEpoch": .number(Double(controlEpoch)), "paused": .bool(true),
+                          "cancelledCount": .number(Double(cancelledCount))])
+        case "resume":
+            paused = false
+            yieldCooldownUntil = .distantPast
+            controlEpoch += 1
+            emitActivity(.object(["controlEpoch": .number(Double(controlEpoch)), "stage": .string("resumed"),
+                                  "phase": .string("idle")]))
+            return rpcOk(["controlEpoch": .number(Double(controlEpoch)), "paused": .bool(false),
+                          "cancelledCount": .number(0)])
+        case "telemetry":
+            guard var act = p["activity"]?.objectValue else { return failure("Invalid activity payload") }
+            if let ce = act["controlEpoch"]?.doubleValue, ce < Double(controlEpoch) {
+                return rpcOk(["controlEpoch": .number(Double(controlEpoch)), "paused": .bool(paused), "cancelledCount": .number(0)])
+            }
+            if act["stage"] == nil { act["stage"] = .string("progress") }
+            if act["controlEpoch"] == nil { act["controlEpoch"] = .number(Double(controlEpoch)) }
+            emitActivity(.object(act))
+            return rpcOk(["controlEpoch": .number(Double(controlEpoch)), "paused": .bool(paused), "cancelledCount": .number(0)])
+        default:
+            return failure("Unsupported localAgent.control op")
+        }
     }
     func setEnabled(_ p: [String: JSONValue]) async -> JSONValue {
         enabled = p.bool("enabled", default: enabled)
@@ -214,6 +303,12 @@ final class LocalAgentControl {
             try LocalFiles.save(Data(info.toJSONString().utf8), to: path, discovery: true)
             published = path
             port = assigned
+            paused = false
+            yieldCooldownUntil = .distantPast
+            earlyCancelOrder.removeAll()
+            earlyCancelledOps.removeAll()
+            controlEpoch += 1
+            emitActivity(.object(["controlEpoch": .number(Double(controlEpoch)), "stage": .string("resumed"), "phase": .string("idle")]))
             finishStart()
         } catch { failed() }
     }
@@ -222,6 +317,7 @@ final class LocalAgentControl {
         stop()
     }
     func stop() {
+        let wasPaused = paused
         listener?.cancel()
         listener = nil
         for peer in peers.values { peer.connection.cancel() }
@@ -231,9 +327,17 @@ final class LocalAgentControl {
             unlink(published.path)
         }
         published = nil
+        paused = false
+        yieldCooldownUntil = .distantPast
+        earlyCancelOrder.removeAll()
+        earlyCancelledOps.removeAll()
         token.resetBytes(in: 0..<token.count)
         token.removeAll()
         port = 0
+        if wasPaused {
+            controlEpoch += 1
+            emitActivity(.object(["controlEpoch": .number(Double(controlEpoch)), "stage": .string("resumed"), "phase": .string("idle")]))
+        }
         finishStart()
     }
     private func accept(_ connection: NWConnection) {
@@ -304,27 +408,79 @@ final class LocalAgentControl {
             guard host == "127.0.0.1:\(port)" || host == "localhost:\(port)" else { return reject(403, "Forbidden") }
             guard authorized(headers["authorization"] ?? "") else { return reject(401, "Unauthorized") }
             let health = ["GET /health HTTP/1.1", "GET /health HTTP/1.0"].contains(first)
-            guard health || ["POST /rpc HTTP/1.1", "POST /rpc HTTP/1.0"].contains(first) else { return reject(404, "Not Found") }
+            let cancel = ["POST /cancel HTTP/1.1", "POST /cancel HTTP/1.0"].contains(first)
+            let rpc = ["POST /rpc HTTP/1.1", "POST /rpc HTTP/1.0"].contains(first)
+            guard health || cancel || rpc else { return reject(404, "Not Found") }
             let raw = headers["content-length"] ?? (health ? "0" : "")
             guard raw.utf8.allSatisfy({ (48...57).contains($0) }), let size = Int(raw) else { return reject(400, "Invalid length") }
             guard size <= maxBody else { return reject(413, "Payload too large") }
             if health {
                 guard size == 0 else { return reject(400, "Invalid length") }
                 send(id, 200, rpcOk(["pid": .number(Double(getpid())), "port": .number(Double(port)),
-                                     "allowAutoWrite": .bool(allow), "workspaceDir": .string(workspace),
-                                     "activeFile": .string(active)]))
+                                     "allowAutoWrite": .bool(allow), "paused": .bool(paused),
+                                     "controlEpoch": .number(Double(controlEpoch)),
+                                     "workspaceDir": .string(workspace), "activeFile": .string(active)]))
                 return true
             }
+            peer.isCancel = cancel
             peer.length = size
         }
         guard let size = peer.length, peer.data.count >= size else { return false }
-        guard peer.data.count == size, let body = JSONValue.parse(data: peer.data)?.objectValue,
-              let args = (body["args"] ?? .object([:])).objectValue else { return reject(400, "Invalid request") }
+        guard peer.data.count == size, let body = JSONValue.parse(data: peer.data)?.objectValue else {
+            return reject(400, "Invalid request")
+        }
+        if peer.isCancel {
+            let opId = body.string("operationId")
+            guard !opId.isEmpty else { return reject(400, "Missing operationId") }
+            var cancelled = false
+            for (pid, other) in peers where other.waiting && other.operationId == opId {
+                cancelled = true
+                if !other.silent {
+                    emitActivity(.object(["reqId": .string(pid), "operationId": .string(opId),
+                                          "controlEpoch": .number(Double(other.epoch)), "stage": .string("cancelled"),
+                                          "phase": .string("idle"), "tool": .string(other.tool), "client": other.client,
+                                          "error": .string("Cancelled by MCP client"),
+                                          "pdf": .object(["action": .string("clear"), "page": .number(0)])]))
+                }
+                send(pid, 409, .object(["ok": .bool(false), "code": .string("CLIENT_CANCELLED"),
+                                        "error": .string("Cancelled by MCP client")]))
+            }
+            if !cancelled && !earlyCancelledOps.contains(opId) {
+                if earlyCancelOrder.count >= Self.maxEarlyCancels {
+                    earlyCancelledOps.remove(earlyCancelOrder.removeFirst())
+                }
+                earlyCancelOrder.append(opId)
+                earlyCancelledOps.insert(opId)
+            }
+            send(id, 200, rpcOk(["cancelled": .bool(cancelled)]))
+            return true
+        }
+        guard let args = (body["args"] ?? .object([:])).objectValue else { return reject(400, "Invalid request") }
         let tool = body.string("tool")
         guard let schema = ProtocolBridge.schema(tool) else { return reject(400, "Unknown tool") }
         if tool == "compile", let engine = args["engine"],
            schema["properties"]?["engine"]?["enum"]?.arrayValue?.contains(engine) != true {
             return reject(400, "Invalid engine")
+        }
+        let meta = body["meta"]?.objectValue ?? [:]
+        let opId = meta.string("operationId").isEmpty ? "op-" + UUID().uuidString.prefix(16) : meta.string("operationId")
+        if earlyCancelledOps.remove(opId) != nil {
+            if let qIdx = earlyCancelOrder.firstIndex(of: opId) { earlyCancelOrder.remove(at: qIdx) }
+            send(id, 409, .object(["ok": .bool(false), "code": .string("CLIENT_CANCELLED"),
+                                   "error": .string("Cancelled by MCP client")]))
+            return true
+        }
+        let silent = meta["silent"] == .bool(true)
+        let bypassPause = silent && tool == "get_workspace_state"
+        if !bypassPause && paused {
+            send(id, 409, .object(["ok": .bool(false), "code": .string("PAUSED_BY_USER"),
+                                   "error": .string("Local agent control is paused by user")]))
+            return true
+        }
+        if !bypassPause && Date() < yieldCooldownUntil {
+            send(id, 409, .object(["ok": .bool(false), "code": .string("USER_YIELDED"),
+                                   "error": .string("Interrupted by user in TeXline")]))
+            return true
         }
         guard let file = (args["file"] ?? .string("")).stringValue,
               let paths = LocalFiles.paths(file, in: workspace) else {
@@ -334,19 +490,68 @@ final class LocalAgentControl {
             guard let apply = field.boolValue else { return reject(400, "Invalid apply_and_diff") }
             if apply && !allow { return reject(403, "Auto-write is disabled in TeXline settings") }
         }
+        let client = meta["client"] ?? .object(["name": .string("MCP"), "transport": .string("mcp")])
+        let epoch = controlEpoch
         peer.waiting = true
+        peer.operationId = opId
+        peer.tool = tool
+        peer.targetFile = paths.target.isEmpty ? active : paths.target
+        peer.client = client
+        peer.epoch = epoch
+        peer.silent = silent
         peer.data.removeAll()
-        owner?.emitToEditor(event: "localAgent.request", data: .object(["reqId": .string(id), "tool": .string(tool), "args": .object(args),
-            "workspaceDir": .string(paths.root), "targetFile": .string(paths.target), "workspaceGen": .number(Double(workspaceGen))]))
+        owner?.emitToEditor(event: "localAgent.request", data: .object([
+            "reqId": .string(id), "operationId": .string(opId), "controlEpoch": .number(Double(epoch)),
+            "tool": .string(tool), "args": .object(args), "client": client,
+            "workspaceDir": .string(paths.root), "targetFile": .string(paths.target),
+            "workspaceGen": .number(Double(workspaceGen)), "silent": .bool(silent)]))
+        if !silent {
+            var startAct: Fields = [
+                "reqId": .string(id), "operationId": .string(opId), "controlEpoch": .number(Double(epoch)),
+                "stage": .string("start"), "phase": .string(Self.toolPhase(tool)),
+                "tool": .string(tool), "client": client, "silent": .bool(false)
+            ]
+            if !peer.targetFile.isEmpty { startAct["file"] = .string(peer.targetFile) }
+            if let ln = args["line"]?.intValue { startAct["line"] = .number(Double(ln)) }
+            if let sm = args["summary"]?.stringValue, !sm.isEmpty { startAct["summary"] = .string(sm) }
+            if let hk = args["hunks"]?.arrayValue { startAct["hunkCount"] = .number(Double(hk.count)) }
+            emitActivity(.object(startAct))
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + (extendedWait(tool, args) ? 90 : 20)) { [weak self] in
-            guard let self, self.peers[id]?.waiting == true else { return }
+            guard let self, let p = self.peers[id], p.waiting == true else { return }
+            var cancelAct: Fields = [
+                "reqId": .string(id), "operationId": .string(p.operationId),
+                "controlEpoch": .number(Double(p.epoch)), "stage": .string("cancelled"),
+                "phase": .string("idle"), "tool": .string(p.tool), "client": p.client,
+                "silent": .bool(p.silent), "timedOut": .bool(true), "error": .string("Editor timed out")
+            ]
+            if !p.silent {
+                cancelAct["pdf"] = .object(["action": .string("clear"), "page": .number(0)])
+            }
+            self.emitActivity(.object(cancelAct))
             self.send(id, 504, failure("Editor timed out"))
         }
         return true
     }
     func reply(_ p: [String: JSONValue]) -> JSONValue {
         let id = p.string("reqId"), ok = p.bool("ok"), code = p.int("code")
-        if peers[id]?.waiting == true {
+        if let peer = peers[id], peer.waiting == true {
+            if !peer.silent {
+                var endAct: Fields = [
+                    "reqId": .string(id), "operationId": .string(peer.operationId),
+                    "controlEpoch": .number(Double(peer.epoch)), "stage": .string(ok ? "end" : "error"),
+                    "phase": .string("idle"), "tool": .string(peer.tool), "client": peer.client,
+                    "silent": .bool(false)
+                ]
+                if !peer.targetFile.isEmpty { endAct["file"] = .string(peer.targetFile) }
+                if !ok && !p.string("error").isEmpty { endAct["error"] = .string(p.string("error")) }
+                if let tel = p["telemetry"]?.objectValue {
+                    for (k, v) in tel where !["reqId", "operationId", "controlEpoch", "client"].contains(k) {
+                        endAct[k] = v
+                    }
+                }
+                emitActivity(.object(endAct))
+            }
             send(id, ok ? 200 : (400...599).contains(code) ? code : 500,
                  .object(["ok": .bool(ok), "result": p["result"] ?? .null, "error": .string(p.string("error"))]))
         }
@@ -358,7 +563,7 @@ final class LocalAgentControl {
         peer.sending = true
         let body = Data(value.toJSONString().utf8)
         let status = [200:"OK", 400:"Bad Request", 401:"Unauthorized", 403:"Forbidden", 404:"Not Found",
-                      408:"Request Timeout", 413:"Payload Too Large", 504:"Gateway Timeout"][code] ?? "Error"
+                      408:"Request Timeout", 409:"Conflict", 413:"Payload Too Large", 504:"Gateway Timeout"][code] ?? "Error"
         var data = Data("HTTP/1.1 \(code) \(status)\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n".utf8)
         data.append(body)
         peer.connection.send(content: data, isComplete: true, completion: .contentProcessed { [weak self] _ in
@@ -412,7 +617,7 @@ final class LocalAgentControl {
                 (!extraFolder.isEmpty && fm.fileExists(atPath: extraFolder)) ||
                 fm.fileExists(atPath: "/Applications/\(application).app") ||
                 fm.fileExists(atPath: LocalFiles.home.path + "/Applications/\(application).app") ||
-                paths.contains(where: { fm.isExecutableFile(atPath: $0 + "/" + c.binary) })
+                paths.contains(where: { fm.isExecutableFile(atPath: $0 + "/" + c.binary) || (c.id == "antigravity" && fm.isExecutableFile(atPath: $0 + "/antigravity")) })
             return .object(["id": .string(c.id), "format": .string(c.id == "codex" ? "toml" : "json"),
                             "configPath": .string(url.path), "installed": .bool(installed), "configExists": .bool(exists),
                             "status": .string(config.status), "sha256": .string(config.sha),
@@ -495,10 +700,10 @@ final class LocalAgentControl {
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice
         let messages = """
-        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","version":"\(TeXlineVersion.current)"}}}
+        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","silent":true,"version":"\(TeXlineVersion.current)"}}}
         {"jsonrpc":"2.0","method":"notifications/initialized"}
         {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-        {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_workspace_state","arguments":{}}}
+        {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_workspace_state","arguments":{},"_meta":{"silent":true}}}
         """
         var version = "", count = 0, ok = false, connected = false, message = ""
         do {
@@ -527,7 +732,7 @@ final class LocalAgentControl {
                   let failed = replies[2]["result"]?["isError"]?.boolValue else { throw RpcError.runtime("MCP self-test failed") }
             version = replies[0]["result"]?["serverInfo"]?["version"]?.stringValue ?? ""
             count = replies[1]["result"]?["tools"]?.arrayValue?.count ?? 0
-            ok = !version.isEmpty && count == 8
+            ok = !version.isEmpty && count == ProtocolBridge.tools.count
             connected = ok && !failed
             if !connected { message = replies[2]["result"]?["content"]?.arrayValue?.first?["text"]?.stringValue ?? "MCP self-test failed" }
         } catch { message = error.localizedDescription }
@@ -554,14 +759,16 @@ final class LocalAgentControl {
 private enum ProtocolBridge {
     static let tools = JSONValue.parse(string: #"""
     [
-    {"name":"get_workspace_state","description":"Read the open workspace, active file and build state.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+    {"name":"get_workspace_state","description":"Read the open workspace, active file, selection, viewport, PDF state, diagnostics summary and build state.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
     {"name":"get_structure","description":"Read the current document outline.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
     {"name":"compile","description":"Compile the open TeX project.","inputSchema":{"type":"object","properties":{"engine":{"type":"string","enum":["auto","pdflatex","xelatex","lualatex","latexmk"]}},"additionalProperties":false}},
     {"name":"run_preflight","description":"Check the project for typesetting and reference issues.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-    {"name":"inspect_pdf_region","description":"Render a PNG around a source line using SyncTeX.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"dpi":{"type":"integer","minimum":72,"maximum":288,"default":168},"context_px":{"type":"integer","minimum":60,"maximum":900,"default":220}},"required":["line"],"additionalProperties":false}},
-    {"name":"render_pdf_page","description":"Render one PDF page as a PNG.","inputSchema":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"dpi":{"type":"integer","minimum":72,"maximum":240,"default":144}},"required":["page"],"additionalProperties":false}},
-    {"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
-    {"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true}},"required":["line"],"additionalProperties":false}}
+    {"name":"inspect_pdf_region","description":"Render a PNG around a source line using SyncTeX.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"dpi":{"type":"integer","minimum":72,"maximum":288,"default":168},"context_px":{"type":"integer","minimum":60,"maximum":900,"default":220},"reveal_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
+    {"name":"render_pdf_page","description":"Render one PDF page as a PNG.","inputSchema":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"dpi":{"type":"integer","minimum":72,"maximum":240,"default":144},"reveal_pdf":{"type":"boolean","default":false}},"required":["page"],"additionalProperties":false}},
+    {"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"turn_id":{"type":"string"},"presentation":{"type":"string","enum":["auto","quiet"],"default":"auto"},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
+    {"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true},"focus_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
+    {"name":"trace_impact","description":"Inspect layout impact, diagnostics, aux label deltas and SyncTeX anchors for target lines.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"lines":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":1,"maximum":500000}},"include_diagnostics":{"type":"boolean","default":true},"include_aux":{"type":"boolean","default":true},"signal_source_if_defect":{"type":"boolean","default":true}},"additionalProperties":false}},
+    {"name":"revert_agent_turn","description":"Revert a previous agent turn by rejecting pending review hunks or restoring a clean auto-applied file.","inputSchema":{"type":"object","properties":{"turn_id":{"type":"string"}},"additionalProperties":false}}
     ]
     """#)?.arrayValue ?? []
     static func schema(_ name: String) -> JSONValue? {
@@ -570,14 +777,16 @@ private enum ProtocolBridge {
 
     // Use the numeric IPv4 address directly, without URL redirects, proxies,
     // cookies or a browser session. Only the port comes from discovery.
-    static func call(_ name: String, _ args: Fields) -> JSONValue {
+    static func call(_ name: String, _ args: Fields, meta: Fields? = nil) -> JSONValue {
         guard schema(name) != nil else { return failure("Unknown tool") }
         guard let bytes = LocalFiles.read(LocalFiles.discovery, limit: 65536),
               let info = JSONValue.parse(data: bytes)?.objectValue,
               let port = UInt16(exactly: info.int("port")), port != 0,
               let token = info["token"]?.stringValue, token.utf8.count == 64,
               token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return failure(offline) }
-        let payload = Data(JSONValue.object(["tool": .string(name), "args": .object(args)]).toJSONString().utf8)
+        var bodyObj: Fields = ["tool": .string(name), "args": .object(args)]
+        if let meta, !meta.isEmpty { bodyObj["meta"] = .object(meta) }
+        let payload = Data(JSONValue.object(bodyObj).toJSONString().utf8)
         guard payload.count <= maxBody else { return failure("Request too large") }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return failure(offline) }
@@ -625,10 +834,33 @@ private enum ProtocolBridge {
         return value
     }
 
-    static func toolResult(_ p: Fields) -> JSONValue {
+    private struct McpSession {
+        let sessionId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
+        var clientName = ""
+        var clientVersion = ""
+        var silentProbe = false
+        var clientJson: JSONValue {
+            let low = clientName.lowercased()
+            let canonical: String
+            if low.contains("antigravity") || low == "agy" { canonical = "Antigravity" }
+            else if low.contains("codex") { canonical = "Codex" }
+            else if low.contains("claude") { canonical = "Claude" }
+            else if low.contains("cursor") { canonical = "Cursor" }
+            else if low == "cli" || low == "texline-cli" { canonical = "CLI" }
+            else if low == "texline" { canonical = "TeXline" }
+            else { canonical = clientName.isEmpty ? "MCP" : String(clientName.prefix(40)) }
+            var obj: Fields = ["name": .string(canonical), "transport": .string("mcp"), "sessionId": .string(sessionId)]
+            if !clientVersion.isEmpty { obj["version"] = .string(String(clientVersion.prefix(32))) }
+            return .object(obj)
+        }
+    }
+
+    private static func toolResult(_ p: Fields, session: McpSession) -> JSONValue {
         let name = p.string("name")
+        let silent = session.silentProbe || p["_meta"]?["silent"] == .bool(true)
+        let meta: Fields = ["client": session.clientJson, "operationId": .string("op-" + UUID().uuidString.prefix(16)), "silent": .bool(silent)]
         let response: JSONValue
-        if let args = (p["arguments"] ?? .object([:])).objectValue { response = call(name, args) }
+        if let args = (p["arguments"] ?? .object([:])).objectValue { response = call(name, args, meta: meta) }
         else { response = failure("Invalid arguments") }
         let ok = response["ok"] == .bool(true)
         var result = response["result"] ?? .null
@@ -643,7 +875,7 @@ private enum ProtocolBridge {
         return .object(["content": .array(blocks), "isError": .bool(!ok)])
     }
 
-    static func reply(_ data: Data) -> JSONValue? {
+    private static func reply(_ data: Data, session: inout McpSession) -> JSONValue? {
         let value = JSONValue.parse(data: data)
         let request = value?.objectValue ?? [:]
         let method = request.string("method"), params = request.object("params") ?? [:]
@@ -658,14 +890,19 @@ private enum ProtocolBridge {
         switch method {
         case "notifications/initialized", "notifications/cancelled": return nil
         case "initialize":
+            if let info = params["clientInfo"]?.objectValue {
+                session.clientName = info.string("name")
+                session.clientVersion = info.string("version")
+                session.silentProbe = info["silent"] == .bool(true)
+            }
             out["result"] = .object([
                 "protocolVersion": .string(params.string("protocolVersion", default: "2025-03-26")),
                 "capabilities": .object(["tools": .object([:])]),
                 "serverInfo": .object(["name": .string("texline"), "version": .string(TeXlineVersion.current)]),
-                "instructions": .string("Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs for layout defects. Propose edits to the Track Changes review queue. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output.")])
+                "instructions": .string("Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs or trace layout impact for defects. Propose edits to the Track Changes review queue and revert an agent turn cleanly if needed. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output.")])
         case "ping": out["result"] = .object([:])
         case "tools/list": out["result"] = .object(["tools": .array(tools)])
-        case "tools/call": out["result"] = toolResult(params)
+        case "tools/call": out["result"] = toolResult(params, session: session)
         default: return error(-32601, "Method not found")
         }
         return .object(out)
@@ -674,6 +911,7 @@ private enum ProtocolBridge {
     static func serve() -> Int32 {
         let output = FileHandle.standardOutput
         var buffer = Data()
+        var session = McpSession()
         let limit = maxBody + 4096
         func more() throws -> Bool {
             // FileHandle.read(upToCount:) can wait for a full buffer or EOF on
@@ -718,7 +956,7 @@ private enum ProtocolBridge {
                     message = Data(buffer.prefix(size))
                     buffer.removeFirst(size)
                 }
-                guard let value = reply(message) else { continue }
+                guard let value = reply(message, session: &session) else { continue }
                 let body = Data(value.toJSONString().utf8)
                 if framed { try output.write(contentsOf: Data("Content-Length: \(body.count)\r\n\r\n".utf8)) }
                 try output.write(contentsOf: body)
@@ -731,11 +969,14 @@ private enum ProtocolBridge {
     static func cli(_ argv: [String]) -> JSONValue {
         let command = argv.first ?? "help"
         if command == "help" || command == "--help" {
-            return rpcOk(["usage": .string("texline ctl state | outline | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--out png] | page --page P [--dpi D] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] | help | --help")])
+            return rpcOk(["usage": .string("texline ctl state | outline | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--reveal-pdf] [--out png] | page --page P [--dpi D] [--reveal-pdf] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] [--focus-pdf] | impact [--line N] [--file rel] | revert [--turn-id ID] | help | --help")])
         }
-        let commands = ["state", "outline", "compile", "preflight", "inspect", "page", "propose", "jump"]
-        guard let idx = commands.firstIndex(of: command), tools.indices.contains(idx),
-              let name = tools[idx]["name"]?.stringValue, let schema = schema(name),
+        let commandMap: [String: String] = [
+            "state": "get_workspace_state", "outline": "get_structure", "compile": "compile",
+            "preflight": "run_preflight", "inspect": "inspect_pdf_region", "page": "render_pdf_page",
+            "propose": "propose_edit", "jump": "navigate", "impact": "trace_impact", "revert": "revert_agent_turn"
+        ]
+        guard let name = commandMap[command], let schema = schema(name),
               let properties = schema["properties"]?.objectValue else { return failure("Unknown subcommand") }
         var args = Fields(), useStdin = false
         var source: String?, output: String?
@@ -744,11 +985,14 @@ private enum ProtocolBridge {
             let option = argv[i]
             i += 1
             if command == "jump" && option == "--no-sync" { args["sync_pdf"] = .bool(false) }
+            else if command == "jump" && option == "--focus-pdf" { args["focus_pdf"] = .bool(true) }
+            else if ["inspect", "page"].contains(command) && option == "--reveal-pdf" { args["reveal_pdf"] = .bool(true) }
             else if command == "propose" && option == "--apply-and-diff" { args["apply_and_diff"] = .bool(true) }
             else if command == "propose" && option == "--stdin" { useStdin = true }
             else {
                 guard option.hasPrefix("--"), i < argv.count else { return failure("Invalid option or missing value") }
-                let key = option == "--context" ? "context_px" : String(option.dropFirst(2))
+                let rawKey = String(option.dropFirst(2))
+                let key = rawKey == "context" ? "context_px" : (rawKey == "turn-id" ? "turn_id" : rawKey)
                 let value = argv[i]
                 i += 1
                 if key == "out", ["inspect", "page"].contains(command), !value.isEmpty { output = value }
@@ -793,7 +1037,11 @@ private enum ProtocolBridge {
             var info = stat()
             if lstat(output, &info) == 0 { return failure("Output file already exists") }
         }
-        let response = call(name, args)
+        let cliMeta: Fields = [
+            "client": .object(["name": .string("CLI"), "version": .string(TeXlineVersion.current), "transport": .string("cli")]),
+            "operationId": .string("cli-" + UUID().uuidString.prefix(12))
+        ]
+        let response = call(name, args, meta: cliMeta)
         if let output, response["ok"] == .bool(true) {
             guard var object = response.objectValue, var result = object.object("result"),
                   let image = result.removeValue(forKey: "pngBase64")?.stringValue,

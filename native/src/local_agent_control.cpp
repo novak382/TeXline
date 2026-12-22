@@ -11,12 +11,19 @@
 #include "extra_ops.h"
 #include "version_gen.h"
 #include <algorithm>
+#include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <climits>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <mutex>
 #include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace texline {
 namespace {
@@ -220,26 +227,110 @@ bool extendedWait(const string& tool, const Json& args) {
     return tool == "compile" || (tool == "propose_edit" && get(args,"apply_and_diff").asBool());
 }
 
+string randomHex(size_t numBytes) {
+    if (numBytes == 0 || numBytes > 32) numBytes = 8;
+    BYTE buf[32]{};
+    if (BCryptGenRandom(nullptr,buf,ULONG(numBytes),BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        static atomic<uint64_t> fallbackSeq{0};
+        uint64_t v = (uint64_t(GetCurrentProcessId()) << 32) ^ GetTickCount64() ^ (++fallbackSeq);
+        for (size_t i=0; i<numBytes; ++i) buf[i] = BYTE((v >> ((i%8)*8)) ^ (i*31));
+    }
+    string out;
+    out.reserve(numBytes*2);
+    for (size_t i=0; i<numBytes; ++i) { out += hexDigits[buf[i]>>4]; out += hexDigits[buf[i]&15]; }
+    SecureZeroMemory(buf,sizeof(buf));
+    return out;
+}
+
+string sanitizeLabel(const string& raw, size_t maxBytes = 40) {
+    if (raw.empty() || !validUtf8(raw)) return {};
+    string cleaned;
+    cleaned.reserve(min(raw.size(),maxBytes));
+    bool prevSpace = true;
+    for (size_t i=0; i<raw.size(); ) {
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c < 0x20 || c == 0x7f) { ++i; continue; }
+        if (c == ' ' || c == '\t') {
+            if (!prevSpace && cleaned.size() < maxBytes) { cleaned.push_back(' '); prevSpace = true; }
+            ++i;
+            continue;
+        }
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > raw.size() || cleaned.size() + len > maxBytes) break;
+        cleaned.append(raw,i,len);
+        prevSpace = false;
+        i += len;
+    }
+    while (!cleaned.empty() && cleaned.back() == ' ') cleaned.pop_back();
+    return cleaned;
+}
+
+string canonicalClientName(const string& raw) {
+    auto clean = sanitizeLabel(raw,40);
+    if (clean.empty()) return "MCP";
+    auto low = lower(clean);
+    if (low.find("antigravity") != string::npos || low == "agy") return "Antigravity";
+    if (low.find("codex") != string::npos) return "Codex";
+    if (low.find("claude") != string::npos) return "Claude";
+    if (low.find("cursor") != string::npos) return "Cursor";
+    if (low == "cli" || low == "texline-cli") return "CLI";
+    if (low == "texline") return "TeXline";
+    return clean;
+}
+
+Json buildClientMeta(const string& name, const string& version, const string& sessionId, const string& transport) {
+    Json c = object({{"name",canonicalClientName(name)},{"transport",transport == "cli" ? "cli" : "mcp"}});
+    auto ver = sanitizeLabel(version,32);
+    if (!ver.empty()) c["version"] = ver;
+    auto sid = sanitizeLabel(sessionId,32);
+    if (!sid.empty()) c["sessionId"] = sid;
+    return c;
+}
+
+Json sanitizeIncomingClient(const Json& raw) {
+    if (raw.type != Json::Object) return buildClientMeta("MCP","","","mcp");
+    return buildClientMeta(str(raw,"name"),str(raw,"version"),str(raw,"sessionId"),str(raw,"transport"));
+}
+
+const char* toolPhase(const string& tool) {
+    if (tool == "get_workspace_state" || tool == "get_structure" || tool == "run_preflight") return "perceiving";
+    if (tool == "navigate") return "navigating";
+    if (tool == "propose_edit" || tool == "revert_agent_turn") return "editing";
+    if (tool == "compile") return "compiling";
+    if (tool == "inspect_pdf_region" || tool == "render_pdf_page") return "inspecting_pdf";
+    if (tool == "trace_impact") return "verifying";
+    return "linked";
+}
+
 const Json& tools() {
     static const Json list = [] {
         Json j;
         Json::parse(R"tools([
-{"name":"get_workspace_state","description":"Read the open workspace, active file and build state.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+{"name":"get_workspace_state","description":"Read the open workspace, active file, selection, viewport, PDF state, diagnostics summary and build state.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"get_structure","description":"Read the current document outline.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"compile","description":"Compile the open TeX project.","inputSchema":{"type":"object","properties":{"engine":{"type":"string","enum":["auto","pdflatex","xelatex","lualatex","latexmk"]}},"additionalProperties":false}},
 {"name":"run_preflight","description":"Check the project for typesetting and reference issues.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-{"name":"inspect_pdf_region","description":"Render a PNG around a source line using SyncTeX.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"dpi":{"type":"integer","minimum":72,"maximum":288,"default":168},"context_px":{"type":"integer","minimum":60,"maximum":900,"default":220}},"required":["line"],"additionalProperties":false}},
-{"name":"render_pdf_page","description":"Render one PDF page as a PNG.","inputSchema":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"dpi":{"type":"integer","minimum":72,"maximum":240,"default":144}},"required":["page"],"additionalProperties":false}},
-{"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
-{"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true}},"required":["line"],"additionalProperties":false}}
+{"name":"inspect_pdf_region","description":"Render a PNG around a source line using SyncTeX.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"dpi":{"type":"integer","minimum":72,"maximum":288,"default":168},"context_px":{"type":"integer","minimum":60,"maximum":900,"default":220},"reveal_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
+{"name":"render_pdf_page","description":"Render one PDF page as a PNG.","inputSchema":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"dpi":{"type":"integer","minimum":72,"maximum":240,"default":144},"reveal_pdf":{"type":"boolean","default":false}},"required":["page"],"additionalProperties":false}},
+{"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"turn_id":{"type":"string"},"presentation":{"type":"string","enum":["auto","quiet"],"default":"auto"},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
+{"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true},"focus_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
+{"name":"trace_impact","description":"Inspect layout impact, diagnostics, aux label deltas and SyncTeX anchors for target lines.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"lines":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":1,"maximum":500000}},"include_diagnostics":{"type":"boolean","default":true},"include_aux":{"type":"boolean","default":true},"signal_source_if_defect":{"type":"boolean","default":true}},"additionalProperties":false}},
+{"name":"revert_agent_turn","description":"Revert a previous agent turn by rejecting pending review hunks or restoring a clean auto-applied file.","inputSchema":{"type":"object","properties":{"turn_id":{"type":"string"}},"additionalProperties":false}}
 ])tools",j);
         return j;
     }();
     return list;
 }
-const Json* toolSchema(const string& tool) {
-    for (auto& item : tools().arr) if (tool == str(item,"name")) return &get(item,"inputSchema");
+const Json* findTool(const string& tool) {
+    for (auto& item : tools().arr) if (tool == str(item,"name")) return &item;
     return nullptr;
+}
+const Json* toolSchema(const string& tool) {
+    auto item = findTool(tool);
+    return item ? &get(*item,"inputSchema") : nullptr;
 }
 bool validEngine(const Json& schema, const string& name) {
     const auto& engines = get(get(get(schema,"properties"),"engine"),"enum").arr;
@@ -262,6 +353,7 @@ bool authenticate(string_view value, const string& token) {
 
 struct Request {
     bool health = false;
+    bool cancel = false;
     unsigned length = 0;
 
     int headers(string_view raw, unsigned port, const string& token) {
@@ -299,7 +391,9 @@ struct Request {
         if (!auth || authFailed) return 401;
         if (length > maxBody) return 413;
         health = first == "GET /health HTTP/1.1" || first == "GET /health HTTP/1.0";
-        if (!health && first != "POST /rpc HTTP/1.1" && first != "POST /rpc HTTP/1.0") return 404;
+        cancel = first == "POST /cancel HTTP/1.1" || first == "POST /cancel HTTP/1.0";
+        bool rpc = first == "POST /rpc HTTP/1.1" || first == "POST /rpc HTTP/1.0";
+        if (!health && !cancel && !rpc) return 404;
         return health ? (length ? 400 : 200) : (hasLength ? 200 : 400);
     }
     bool authFailed = false;
@@ -312,7 +406,9 @@ const char* reason(int code) {
         case 403: return "Forbidden";
         case 404: return "Not Found";
         case 408: return "Request Timeout";
+        case 409: return "Conflict";
         case 413: return "Payload Too Large";
+        case 503: return "Service Unavailable";
         case 504: return "Gateway Timeout";
         default: return "Error";
     }
@@ -347,7 +443,9 @@ void respond(SOCKET socket, const Response& r) {
 } // namespace
 
 // The editor owns start/stop. Each accepted connection owns one slot until
-// its worker exits. No wait on the editor thread depends on a JS reply.
+// its worker exits. Primary slots handle up to 12 concurrent RPCs; two
+// dedicated control slots accept /health and /cancel even if all primary
+// connections are busy or slow, so cancellation can never be starved.
 struct LocalAgentControl::State {
     struct Slot {
         SOCKET socket = INVALID_SOCKET;
@@ -355,25 +453,63 @@ struct LocalAgentControl::State {
         mutex mu;
         condition_variable wake;
         string id;
+        string operationId;
+        string tool;
+        string cancelCode;
+        string cancelError;
+        Json client;
         Json answer;
+        uint64_t epoch = 0;
+        int httpCode = 0;
+        bool silent = false;
         bool done = false;
-    } slots[12];
+        bool cancelled = false;
+        bool activityEmitted = false;
+    } slots[14], controlSlots[2];
+    static constexpr size_t maxEarlyCancels = 128;
     mutex control;
     Emit emit;
-    bool enabled = false, allow = false, stopping = false, winsock = false;
+    Emit emitActivity;
+    bool enabled = false, allow = false, paused = false, stopping = false, winsock = false;
     string workspace, active, error, token;
     uint64_t workspaceGen = 0;
+    uint64_t controlEpoch = 0;
+    ULONGLONG yieldCooldownUntil = 0;
+    int activeRpcCount = 0;
+    deque<string> earlyCancelOrder;
+    unordered_set<string> earlyCancelledOps;
     unsigned port = 0;
     uint64_t next = 0;
     SOCKET listener = INVALID_SOCKET;
     thread acceptor;
     wstring published;
 
-    explicit State(Emit sink) : emit(sink) {}
-    Response handle(Slot& slot) {
+    State(Emit requestSink, Emit activitySink) : emit(requestSink), emitActivity(activitySink) {}
+    void broadcast(const Json& ev) const {
+        if (emitActivity) emitActivity(ev);
+    }
+    void recordEarlyCancelLocked(const string& opId) {
+        if (opId.empty() || earlyCancelledOps.count(opId)) return;
+        if (earlyCancelOrder.size() >= maxEarlyCancels) {
+            earlyCancelledOps.erase(earlyCancelOrder.front());
+            earlyCancelOrder.pop_front();
+        }
+        earlyCancelOrder.push_back(opId);
+        earlyCancelledOps.insert(opId);
+    }
+    bool consumeEarlyCancelLocked(const string& opId) {
+        if (opId.empty()) return false;
+        auto it = earlyCancelledOps.find(opId);
+        if (it == earlyCancelledOps.end()) return false;
+        earlyCancelledOps.erase(it);
+        auto qit = find(earlyCancelOrder.begin(),earlyCancelOrder.end(),opId);
+        if (qit != earlyCancelOrder.end()) earlyCancelOrder.erase(qit);
+        return true;
+    }
+    Response handle(Slot& slot, bool controlOnly = false) {
         string data;
-        data.reserve(20480);
-        auto deadline = GetTickCount64()+10000;
+        data.reserve(controlOnly ? 4096 : 20480);
+        auto deadline = GetTickCount64() + (controlOnly ? 2000 : 10000);
         auto read = [&](size_t limit) {
             auto now = GetTickCount64();
             if (now >= deadline) return false;
@@ -399,13 +535,37 @@ struct LocalAgentControl::State {
         if (req.health) {
             lock_guard lock(control);
             return {200,object({{"ok",true},{"pid",int64_t(GetCurrentProcessId())},{"port",int(port)},
-                                {"allowAutoWrite",allow},{"workspaceDir",workspace},{"activeFile",active}})};
+                                {"allowAutoWrite",allow},{"paused",paused},{"controlEpoch",double(controlEpoch)},
+                                {"workspaceDir",workspace},{"activeFile",active}})};
         }
+        if (controlOnly && !req.cancel) return {503,"Too many concurrent requests"};
         data.erase(0,end+4);
         if (data.size() > req.length) return {400,"Invalid length"};
         while (data.size() < req.length) if (!read(req.length-data.size())) return {408,"Read timeout"};
         Json request;
         if (!parse(data,request) || request.type != Json::Object) return {400,"Invalid JSON"};
+        if (req.cancel) {
+            auto opId = sanitizeLabel(str(request,"operationId"),64);
+            if (opId.empty()) return {400,"Missing operationId"};
+            bool cancelledAny = false;
+            {
+                lock_guard lock(control);
+                for (auto& candidate : slots) {
+                    lock_guard pending(candidate.mu);
+                    if (candidate.done || candidate.operationId != opId) continue;
+                    candidate.cancelled = true;
+                    candidate.activityEmitted = false;
+                    candidate.cancelCode = "CLIENT_CANCELLED";
+                    candidate.cancelError = "Cancelled by MCP client";
+                    candidate.httpCode = 409;
+                    candidate.done = true;
+                    candidate.wake.notify_one();
+                    cancelledAny = true;
+                }
+                if (!cancelledAny) recordEarlyCancelLocked(opId);
+            }
+            return {200,object({{"ok",true},{"cancelled",cancelledAny}})};
+        }
         const auto tool = str(request,"tool");
         auto schema = toolSchema(tool);
         if (!schema) return {400,"Unknown tool"};
@@ -414,9 +574,52 @@ struct LocalAgentControl::State {
         if (args.type != Json::Object) return {400,"Invalid arguments"};
         if (tool == "compile" && args.get("engine") && !validEngine(*schema,str(args,"engine")))
             return {400,"Invalid engine"};
+        if (tool == "propose_edit") {
+            if (auto pres = args.get("presentation"); pres && (pres->type != Json::String || (pres->str != "auto" && pres->str != "quiet")))
+                return {400,"Invalid presentation"};
+            if (auto tid = args.get("turn_id"); tid && (tid->type != Json::String || tid->str.size() > 128))
+                return {400,"Invalid turn_id"};
+        }
+        if (tool == "revert_agent_turn") {
+            if (auto tid = args.get("turn_id"); tid && (tid->type != Json::String || tid->str.size() > 128))
+                return {400,"Invalid turn_id"};
+        }
+        if (tool == "navigate") {
+            if (auto fp = args.get("focus_pdf"); fp && fp->type != Json::Bool) return {400,"Invalid focus_pdf"};
+            if (auto sp = args.get("sync_pdf"); sp && sp->type != Json::Bool) return {400,"Invalid sync_pdf"};
+        }
+        if (tool == "inspect_pdf_region" || tool == "render_pdf_page") {
+            if (auto rv = args.get("reveal_pdf"); rv && rv->type != Json::Bool) return {400,"Invalid reveal_pdf"};
+        }
+        if (tool == "trace_impact") {
+            if (auto ls = args.get("lines")) {
+                if (ls->type != Json::Array || ls->arr.size() > 32) return {400,"Invalid lines"};
+                for (const auto& item : ls->arr) {
+                    if (item.type != Json::Number || floor(item.num) != item.num || item.num < 1 || item.num > 500000)
+                        return {400,"Invalid lines"};
+                }
+            }
+            for (const char* bf : {"include_diagnostics","include_aux","signal_source_if_defect"}) {
+                if (auto fv = args.get(bf); fv && fv->type != Json::Bool) return {400,"Invalid boolean option"};
+            }
+        }
+
+        const auto& meta = get(request,"meta");
+        const auto clientObj = sanitizeIncomingClient(get(meta,"client"));
+        string opId = sanitizeLabel(str(meta,"operationId"),64);
+        if (opId.empty()) opId = "op-" + randomHex(8);
+        const bool silent = get(meta,"silent").asBool(false);
+        const bool bypassPause = silent && tool == "get_workspace_state";
 
         unique_lock lock(control);
         if (!enabled || stopping) return {503,"Stopped"};
+        if (consumeEarlyCancelLocked(opId))
+            return {409,object({{"ok",false},{"code","CLIENT_CANCELLED"},{"error","Cancelled by MCP client"}})};
+        if (!bypassPause && paused)
+            return {409,object({{"ok",false},{"code","PAUSED_BY_USER"},{"error","Local agent control is paused by user"}})};
+        if (!bypassPause && yieldCooldownUntil && GetTickCount64() < yieldCooldownUntil)
+            return {409,object({{"ok",false},{"code","USER_YIELDED"},{"error","Interrupted by user in TeXline"}})};
+        if (activeRpcCount >= 12) return {503,"Too many concurrent requests"};
         if (auto file = args.get("file"); file && file->type != Json::String)
             return {403,"Path outside open workspace"};
         const auto generation = workspaceGen;
@@ -426,25 +629,124 @@ struct LocalAgentControl::State {
         if (!validatedPaths(root,str(args,"file"),dir,target)) return {403,"Path outside open workspace"};
         lock.lock();
         if (!enabled || stopping || generation != workspaceGen) return {403,"Workspace changed"};
+        if (consumeEarlyCancelLocked(opId))
+            return {409,object({{"ok",false},{"code","CLIENT_CANCELLED"},{"error","Cancelled by MCP client"}})};
+        if (!bypassPause && paused)
+            return {409,object({{"ok",false},{"code","PAUSED_BY_USER"},{"error","Local agent control is paused by user"}})};
+        if (!bypassPause && yieldCooldownUntil && GetTickCount64() < yieldCooldownUntil)
+            return {409,object({{"ok",false},{"code","USER_YIELDED"},{"error","Interrupted by user in TeXline"}})};
+        if (activeRpcCount >= 12) return {503,"Too many concurrent requests"};
         if (tool == "propose_edit") {
             auto apply = args.get("apply_and_diff");
             if (apply && apply->type != Json::Bool) return {400,"Invalid apply_and_diff"};
             if (apply && apply->b && !allow) return {403,"Auto-write is disabled in TeXline settings"};
         }
+        ++activeRpcCount;
+        struct RpcSlotGuard {
+            State* st;
+            unique_lock<mutex>* outerLock;
+            ~RpcSlotGuard() {
+                if (outerLock && outerLock->owns_lock()) {
+                    if (st->activeRpcCount > 0) --st->activeRpcCount;
+                } else {
+                    lock_guard g(st->control);
+                    if (st->activeRpcCount > 0) --st->activeRpcCount;
+                }
+            }
+        } rpcGuard{this,&lock};
+
+        const uint64_t epoch = controlEpoch;
+        const string activeCopy = active;
         unique_lock pending(slot.mu);
         slot.id = to_string(++next);
+        slot.operationId = opId;
+        slot.tool = tool;
+        slot.client = clientObj;
+        slot.epoch = epoch;
+        slot.silent = silent;
         slot.done = false;
-        emit(object({{"reqId",slot.id},{"tool",tool},{"args",args},
-                     {"workspaceDir",dir},{"targetFile",target},{"workspaceGen",double(generation)}}));
+        slot.cancelled = false;
+        slot.activityEmitted = false;
+        slot.cancelCode.clear();
+        slot.cancelError.clear();
+        slot.httpCode = 0;
+        slot.answer = Json();
+        const string reqIdCopy = slot.id;
+
+        Json reqPayload = object({{"reqId",reqIdCopy},{"operationId",opId},{"controlEpoch",double(epoch)},
+                                  {"tool",tool},{"args",args},{"client",clientObj},
+                                  {"workspaceDir",dir},{"targetFile",target},{"workspaceGen",double(generation)},
+                                  {"silent",silent}});
+        Json startAct;
+        if (!silent) {
+            startAct = object({{"reqId",reqIdCopy},{"operationId",opId},{"controlEpoch",double(epoch)},
+                               {"stage","start"},{"phase",toolPhase(tool)},{"tool",tool},
+                               {"client",clientObj},{"silent",false}});
+            if (!target.empty()) startAct["file"] = target;
+            else if (!activeCopy.empty()) startAct["file"] = activeCopy;
+            if (auto ln = args.get("line"); ln && ln->type == Json::Number) startAct["line"] = ln->asInt(0);
+            if (auto sm = args.get("summary"); sm && sm->type == Json::String && !sm->str.empty()) startAct["summary"] = sm->str;
+            if (auto hk = args.get("hunks"); hk && hk->type == Json::Array) startAct["hunkCount"] = int(hk->arr.size());
+            if (tool == "render_pdf_page") {
+                if (auto pg = args.get("page"); pg && pg->type == Json::Number) {
+                    startAct["pdf"] = object({{"action","inspect"},{"page",pg->asInt(1)},
+                                              {"scroll",get(args,"reveal_pdf").asBool(false)}});
+                }
+            }
+        }
+        emit(reqPayload);
         lock.unlock();
+        if (!silent) broadcast(startAct);
+
         bool ready = slot.wake.wait_for(pending,chrono::seconds(extendedWait(tool,args) ? 90 : 20),[&]{return slot.done;});
         slot.id.clear();
-        if (!ready) return {504,"Editor timed out"};
+        slot.operationId.clear();
+        if (!ready) {
+            pending.unlock();
+            Json cancelAct = object({{"reqId",reqIdCopy},{"operationId",opId},{"controlEpoch",double(epoch)},
+                                     {"stage","cancelled"},{"phase","idle"},{"tool",tool},{"client",clientObj},
+                                     {"silent",silent},{"timedOut",true},{"error","Editor timed out"}});
+            if (!silent) cancelAct["pdf"] = object({{"action","clear"},{"page",0}});
+            broadcast(cancelAct);
+            return {504,"Editor timed out"};
+        }
+        if (slot.cancelled) {
+            string cCode = slot.cancelCode.empty() ? "USER_YIELDED" : slot.cancelCode;
+            string cErr = slot.cancelError.empty() ? "Interrupted by user in TeXline" : slot.cancelError;
+            int http = slot.httpCode ? slot.httpCode : 409;
+            bool alreadyBroadcast = slot.activityEmitted;
+            pending.unlock();
+            if (!silent && !alreadyBroadcast) {
+                broadcast(object({{"reqId",reqIdCopy},{"operationId",opId},{"controlEpoch",double(epoch)},
+                                  {"stage","cancelled"},{"phase","idle"},{"tool",tool},{"client",clientObj},
+                                  {"silent",false},{"error",cErr},
+                                  {"pdf",object({{"action","clear"},{"page",0}})}}));
+            }
+            return {http,object({{"ok",false},{"code",cCode},{"error",cErr}})};
+        }
         auto reply = std::move(slot.answer);
+        pending.unlock();
         bool ok = get(reply,"ok").asBool();
         auto code = get(reply,"code").asNumber();
         int http = ok ? 200 : (code >= 400 && code <= 599 ? int(code) : 500);
-        return {http,object({{"ok",ok},{"result",get(reply,"result")},{"error",str(reply,"error")}})};
+        if (!silent) {
+            Json endAct = object({{"reqId",reqIdCopy},{"operationId",opId},{"controlEpoch",double(epoch)},
+                                  {"stage",ok ? "end" : "error"},{"phase","idle"},{"tool",tool},
+                                  {"client",clientObj},{"silent",false}});
+            if (!target.empty()) endAct["file"] = target;
+            else if (!activeCopy.empty()) endAct["file"] = activeCopy;
+            if (!ok && !str(reply,"error").empty()) endAct["error"] = str(reply,"error");
+            if (auto tel = reply.get("telemetry"); tel && tel->type == Json::Object) {
+                for (const auto& kv : tel->obj) {
+                    if (kv.first == "reqId" || kv.first == "operationId" || kv.first == "controlEpoch" || kv.first == "client") continue;
+                    endAct[kv.first] = kv.second;
+                }
+            }
+            broadcast(endAct);
+        }
+        Json respBody = object({{"ok",ok},{"result",get(reply,"result")},{"error",str(reply,"error")}});
+        if (auto ec = reply.get("errorCode"); ec && ec->type == Json::String && !ec->str.empty()) respBody["code"] = ec->str;
+        return {http,std::move(respBody)};
     }
 
     void acceptLoop(SOCKET server) {
@@ -455,19 +757,25 @@ struct LocalAgentControl::State {
                 return;
             }
             lock_guard lock(control);
-            auto slot = find_if(begin(slots),end(slots),[](auto& p){return p.socket == INVALID_SOCKET;});
-            if (stopping || slot == end(slots)) { closesocket(s); continue; }
-            if (slot->worker.joinable()) slot->worker.join();
-            slot->socket = s;
+            if (stopping) { closesocket(s); continue; }
+            bool controlOnly = false;
+            Slot* chosen = nullptr;
+            for (auto& p : slots) if (p.socket == INVALID_SOCKET) { chosen = &p; break; }
+            if (!chosen) {
+                for (auto& p : controlSlots) if (p.socket == INVALID_SOCKET) { chosen = &p; controlOnly = true; break; }
+            }
+            if (!chosen) { closesocket(s); continue; }
+            if (chosen->worker.joinable()) chosen->worker.join();
+            chosen->socket = s;
             SetHandleInformation(reinterpret_cast<HANDLE>(s),HANDLE_FLAG_INHERIT,0);
             try {
-                slot->worker = thread([this,slot] {
-                    try { respond(slot->socket,handle(*slot)); } catch (...) {}
+                chosen->worker = thread([this,chosen,controlOnly] {
+                    try { respond(chosen->socket,handle(*chosen,controlOnly)); } catch (...) {}
                     lock_guard guard(control);
-                    closesocket(slot->socket);
-                    slot->socket = INVALID_SOCKET;
+                    closesocket(chosen->socket);
+                    chosen->socket = INVALID_SOCKET;
                 });
-            } catch (...) { closesocket(s); slot->socket = INVALID_SOCKET; }
+            } catch (...) { closesocket(s); chosen->socket = INVALID_SOCKET; }
         }
     }
 
@@ -476,6 +784,10 @@ struct LocalAgentControl::State {
         if (WSAStartup(MAKEWORD(2,2),&data)) return false;
         winsock = true;
         stopping = false;
+        paused = false;
+        yieldCooldownUntil = 0;
+        earlyCancelOrder.clear();
+        earlyCancelledOps.clear();
         listener = socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
         BOOL yes = TRUE;
         sockaddr_in addr{};
@@ -512,7 +824,8 @@ struct LocalAgentControl::State {
     }
 };
 
-LocalAgentControl::LocalAgentControl(Emit sink) : state(make_unique<State>(sink)) {}
+LocalAgentControl::LocalAgentControl(Emit requestSink, Emit activitySink)
+    : state(make_unique<State>(requestSink,activitySink)) {}
 LocalAgentControl::~LocalAgentControl() { stop(); }
 void LocalAgentControl::stop() {
     auto& s = *state;
@@ -520,17 +833,30 @@ void LocalAgentControl::stop() {
     {
         lock_guard lock(s.control);
         s.stopping = true;
+        s.paused = false;
+        s.yieldCooldownUntil = 0;
+        s.earlyCancelOrder.clear();
+        s.earlyCancelledOps.clear();
         if (s.listener != INVALID_SOCKET) closesocket(s.listener);
         s.listener = INVALID_SOCKET;
         for (auto& slot : s.slots) {
             if (slot.socket != INVALID_SOCKET) shutdown(slot.socket,SD_BOTH);
             lock_guard pending(slot.mu);
+            slot.cancelled = true;
+            slot.activityEmitted = true;
+            slot.cancelCode = "STOPPED";
+            slot.cancelError = "Stopped";
+            slot.httpCode = 503;
             slot.done = true;
             slot.wake.notify_one();
+        }
+        for (auto& slot : s.controlSlots) {
+            if (slot.socket != INVALID_SOCKET) shutdown(slot.socket,SD_BOTH);
         }
     }
     if (s.acceptor.joinable()) s.acceptor.join();
     for (auto& slot : s.slots) if (slot.worker.joinable()) slot.worker.join();
+    for (auto& slot : s.controlSlots) if (slot.worker.joinable()) slot.worker.join();
     if (!s.published.empty()) {
         string bytes;
         if (readFileBytesFastW(s.published,bytes,65536,true) && bytes.find(s.token) != string::npos)
@@ -545,24 +871,45 @@ void LocalAgentControl::stop() {
 }
 Json LocalAgentControl::setEnabled(const Json& p) {
     auto& s = *state;
+    bool wasPaused = false;
     {
         lock_guard lock(s.control);
+        wasPaused = s.paused;
         s.enabled = get(p,"enabled").asBool(s.enabled);
         s.allow = get(p,"allowAutoWrite").asBool(s.allow);
     }
     s.error.clear();
-    if (!s.enabled) stop();
-    else if (!s.port) {
+    bool notifyResumed = false;
+    uint64_t resumedEpoch = 0;
+    if (!s.enabled) {
+        stop();
+        if (wasPaused) {
+            lock_guard lock(s.control);
+            resumedEpoch = ++s.controlEpoch;
+            notifyResumed = true;
+        }
+    } else if (!s.port) {
         bool ok = false;
         try { ok = s.start(); } catch (...) {}
-        if (!ok) { stop(); s.error = "Cannot start the local control server or secure its discovery file"; }
+        if (!ok) {
+            stop();
+            s.error = "Cannot start the local control server or secure its discovery file";
+        } else {
+            lock_guard lock(s.control);
+            resumedEpoch = ++s.controlEpoch;
+            notifyResumed = true;
+        }
+    }
+    if (notifyResumed) {
+        s.broadcast(object({{"controlEpoch",double(resumedEpoch)},{"stage","resumed"},{"phase","idle"}}));
     }
     return status();
 }
 Json LocalAgentControl::setWorkspace(const Json& p) {
     lock_guard lock(state->control);
-    if (state->workspace != str(p,"workspaceDir") || state->active != str(p,"activeFile")) ++state->workspaceGen;
-    state->workspace = str(p,"workspaceDir");
+    const auto ws = p.get("workspaceDir") ? str(p,"workspaceDir") : str(p,"workspaceRoot");
+    if (state->workspace != ws || state->active != str(p,"activeFile")) ++state->workspaceGen;
+    state->workspace = ws;
     state->active = str(p,"activeFile");
     return object({{"ok",true},{"workspaceGen",double(state->workspaceGen)}});
 }
@@ -577,6 +924,98 @@ Json LocalAgentControl::reply(const Json& p) {
         break;
     }
     return object({{"ok",true}});
+}
+Json LocalAgentControl::control(const Json& p, bool fromEditor) {
+    auto& s = *state;
+    const auto op = str(p,"op");
+    if (op != "yield" && !fromEditor) return failure("Editor only");
+    if (op == "yield") {
+        int cooldownMs = p.get("cooldownMs") ? max(0,min(60000,p.get("cooldownMs")->asInt(5000))) : 5000;
+        string reasonText = sanitizeLabel(str(p,"reason"),64);
+        uint64_t epoch = 0;
+        bool isPaused = false;
+        int cancelledCount = 0;
+        {
+            lock_guard lock(s.control);
+            epoch = ++s.controlEpoch;
+            if (cooldownMs > 0) {
+                ULONGLONG until = GetTickCount64() + ULONGLONG(cooldownMs);
+                if (until > s.yieldCooldownUntil) s.yieldCooldownUntil = until;
+            }
+            isPaused = s.paused;
+            for (auto& slot : s.slots) {
+                lock_guard pending(slot.mu);
+                if (slot.id.empty() || slot.done) continue;
+                slot.cancelled = true;
+                slot.activityEmitted = true;
+                slot.cancelCode = "USER_YIELDED";
+                slot.cancelError = "Interrupted by user in TeXline";
+                slot.httpCode = 409;
+                slot.done = true;
+                slot.wake.notify_one();
+                ++cancelledCount;
+            }
+        }
+        s.broadcast(object({{"controlEpoch",double(epoch)},{"stage","cancelled"},{"phase","idle"},
+                            {"error",reasonText.empty() ? "USER_YIELDED" : reasonText},
+                            {"pdf",object({{"action","clear"},{"page",0}})}}));
+        return object({{"ok",true},{"controlEpoch",double(epoch)},{"paused",isPaused},{"cancelledCount",cancelledCount}});
+    }
+    if (op == "pause") {
+        uint64_t epoch = 0;
+        int cancelledCount = 0;
+        {
+            lock_guard lock(s.control);
+            s.paused = true;
+            epoch = ++s.controlEpoch;
+            for (auto& slot : s.slots) {
+                lock_guard pending(slot.mu);
+                if (slot.id.empty() || slot.done) continue;
+                slot.cancelled = true;
+                slot.activityEmitted = true;
+                slot.cancelCode = "PAUSED_BY_USER";
+                slot.cancelError = "Local agent control is paused by user";
+                slot.httpCode = 409;
+                slot.done = true;
+                slot.wake.notify_one();
+                ++cancelledCount;
+            }
+        }
+        s.broadcast(object({{"controlEpoch",double(epoch)},{"stage","paused"},{"phase","idle"},
+                            {"pdf",object({{"action","clear"},{"page",0}})}}));
+        return object({{"ok",true},{"controlEpoch",double(epoch)},{"paused",true},{"cancelledCount",cancelledCount}});
+    }
+    if (op == "resume") {
+        uint64_t epoch = 0;
+        {
+            lock_guard lock(s.control);
+            s.paused = false;
+            s.yieldCooldownUntil = 0;
+            epoch = ++s.controlEpoch;
+        }
+        s.broadcast(object({{"controlEpoch",double(epoch)},{"stage","resumed"},{"phase","idle"}}));
+        return object({{"ok",true},{"controlEpoch",double(epoch)},{"paused",false},{"cancelledCount",0}});
+    }
+    if (op == "telemetry") {
+        auto act = p.get("activity");
+        if (!act || act->type != Json::Object) return failure("Invalid activity payload");
+        uint64_t epoch = 0;
+        bool isPaused = false;
+        {
+            lock_guard lock(s.control);
+            epoch = s.controlEpoch;
+            isPaused = s.paused;
+        }
+        Json ev = *act;
+        if (auto ce = ev.get("controlEpoch"); ce && ce->type == Json::Number && ce->num < double(epoch)) {
+            return object({{"ok",true},{"controlEpoch",double(epoch)},{"paused",isPaused},{"cancelledCount",0}});
+        }
+        if (!ev.get("stage")) ev["stage"] = "progress";
+        if (!ev.get("controlEpoch")) ev["controlEpoch"] = double(epoch);
+        s.broadcast(ev);
+        return object({{"ok",true},{"controlEpoch",double(epoch)},{"paused",isPaused},{"cancelledCount",0}});
+    }
+    return failure("Unsupported localAgent.control op");
 }
 
 namespace {
@@ -634,12 +1073,15 @@ bool installed(const Client& c, const wstring& path) {
         auto agyAttrs = GetFileAttributesW(agyDir.c_str());
         if (agyAttrs != INVALID_FILE_ATTRIBUTES && (agyAttrs & FILE_ATTRIBUTE_DIRECTORY)) return true;
         if (!local.empty() && existsFile(local+L"\\Programs\\Antigravity\\Antigravity.exe")) return true;
+        auto progFiles = env(L"ProgramFiles");
+        if (!progFiles.empty() && existsFile(progFiles+L"\\Antigravity\\Antigravity.exe")) return true;
     }
     // Do not include the document directory in the binary search.
     auto dirs = env(L"PATH");
     for (auto ext : {L".cmd",L".exe"}) {
         wchar_t found[MAX_PATH];
         if (SearchPathW(dirs.c_str(),c.binary,ext,MAX_PATH,found,nullptr)) return true;
+        if (c.id == string_view("antigravity") && SearchPathW(dirs.c_str(),L"antigravity",ext,MAX_PATH,found,nullptr)) return true;
     }
     return false;
 }
@@ -720,10 +1162,20 @@ bool cliEnabled() {
 
 Json LocalAgentControl::status() {
     auto& s = *state;
-    return object({{"enabled",s.enabled},{"allowAutoWrite",s.allow},{"running",s.port != 0},{"port",int(s.port)},
+    bool en = false, al = false, pa = false;
+    unsigned pt = 0;
+    uint64_t ep = 0;
+    string ws, er;
+    {
+        lock_guard lock(s.control);
+        en = s.enabled; al = s.allow; pa = s.paused; pt = s.port; ep = s.controlEpoch;
+        ws = s.workspace; er = s.error;
+    }
+    return object({{"enabled",en},{"allowAutoWrite",al},{"running",pt != 0},{"port",int(pt)},
+                   {"paused",pa},{"controlEpoch",double(ep)},
                    {"exePath",wideToUtf8(executable())},{"discoveryPath",wideToUtf8(discovery())},
                    {"cliPathEnabled",cliEnabled()},{"cliShimPath",wideToUtf8(shim())},{"platform","windows"},
-                   {"workspaceDir",s.workspace},{"error",s.error}});
+                   {"workspaceDir",ws},{"error",er}});
 }
 
 Json LocalAgentControl::detectClients() {
@@ -812,8 +1264,8 @@ struct Internet {
     HINTERNET h;
     ~Internet() { if (h) WinHttpCloseHandle(h); }
 };
-Json call(const string& name, const Json& args) {
-    if (!toolSchema(name) || args.type != Json::Object) return failure("Unknown tool or invalid arguments");
+Json postLocal(const wchar_t* path, const string& payload, int receiveTimeoutMs) {
+    if (payload.size() > maxBody) return failure("Request too large");
     string bytes;
     Json info;
     if (!readFileBytesFastW(discovery(),bytes,65536,true) || !parse(bytes,info)) return failure(offline);
@@ -822,20 +1274,19 @@ Json call(const string& name, const Json& args) {
     auto& token = info["token"].str;
     if (!(port >= 1 && port <= 65535 && floor(port) == port) || token.size()!=64 ||
         token.find_first_not_of(hexDigits)!=token.npos) return failure(offline);
-    auto payload = object({{"tool",name},{"args",args}}).dump();
-    if (payload.size() > maxBody) return failure("Request too large");
     // Never send the bearer token through a proxy or follow redirects.
     Internet session{WinHttpOpen(L"TeXline",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,0)};
-    if (!session.h || !WinHttpSetTimeouts(session.h,1500,1500,10000,extendedWait(name,args) ? 96000 : 26000)) return failure(offline);
+    if (!session.h || !WinHttpSetTimeouts(session.h,1500,1500,10000,receiveTimeoutMs)) return failure(offline);
     Internet conn{WinHttpConnect(session.h,L"127.0.0.1",INTERNET_PORT(port),0)};
     if (!conn.h) return failure(offline);
-    Internet request{WinHttpOpenRequest(conn.h,L"POST",L"/rpc",nullptr,nullptr,nullptr,0)};
+    Internet request{WinHttpOpenRequest(conn.h,L"POST",path,nullptr,nullptr,nullptr,0)};
     DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     if (!request.h || !WinHttpSetOption(request.h,WINHTTP_OPTION_DISABLE_FEATURE,&disable,sizeof(disable))) return failure(offline);
     auto headers = L"Host: 127.0.0.1:"+to_wstring(int(port))+L"\r\nContent-Type: application/json\r\nAuthorization: Bearer ";
     headers.append(token.begin(),token.end());
     wipe(token);
-    bool sent = WinHttpSendRequest(request.h,headers.c_str(),DWORD(headers.size()),payload.data(),DWORD(payload.size()),DWORD(payload.size()),0);
+    string bodyCopy = payload;
+    bool sent = WinHttpSendRequest(request.h,headers.c_str(),DWORD(headers.size()),bodyCopy.data(),DWORD(bodyCopy.size()),DWORD(bodyCopy.size()),0);
     wipe(headers);
     if (!sent || !WinHttpReceiveResponse(request.h,nullptr)) return failure(offline);
     for (;;) {
@@ -851,10 +1302,35 @@ Json call(const string& name, const Json& args) {
     return response;
 }
 
-Json mcpCall(const Json& params) {
+Json call(const string& name, const Json& args, const Json& meta = Json()) {
+    if (!toolSchema(name) || args.type != Json::Object) return failure("Unknown tool or invalid arguments");
+    Json body = object({{"tool",name},{"args",args}});
+    if (meta.type == Json::Object && !meta.obj.empty()) body["meta"] = meta;
+    return postLocal(L"/rpc",body.dump(),extendedWait(name,args) ? 96000 : 26000);
+}
+
+void cancelRemote(const string& operationId) {
+    if (operationId.empty()) return;
+    postLocal(L"/cancel",object({{"operationId",operationId}}).dump(),1500);
+}
+
+struct McpSession {
+    string sessionId;
+    string clientName;
+    string clientVersion;
+    bool silentProbe = false;
+    McpSession() : sessionId(randomHex(8)) {}
+    Json clientJson() const {
+        return buildClientMeta(clientName,clientVersion,sessionId,"mcp");
+    }
+};
+
+Json mcpCall(const Json& params, const McpSession& session, const string& operationId) {
     auto& name = str(params,"name");
     auto args = params.get("arguments");
-    auto response = call(name,args ? *args : Json::object());
+    bool silent = session.silentProbe || get(get(params,"_meta"),"silent").asBool(false);
+    Json meta = object({{"client",session.clientJson()},{"operationId",operationId},{"silent",silent}});
+    auto response = call(name,args ? *args : Json::object(),meta);
     bool ok = get(response,"ok").asBool();
     Json result = std::move(response["result"]);
     string png;
@@ -869,9 +1345,7 @@ Json mcpCall(const Json& params) {
     return object({{"content",content},{"isError",!ok}});
 }
 
-string mcpReply(const string& input) {
-    Json req;
-    bool valid = parse(input,req);
+string mcpReply(const Json& req, bool valid, McpSession& session, const string& operationId) {
     auto& method = str(req,"method");
     auto& params = get(req,"params");
     Json out = object({{"jsonrpc","2.0"},{"id",get(req,"id")}});
@@ -879,15 +1353,23 @@ string mcpReply(const string& input) {
         out["error"] = object({{"code",valid ? -32600 : -32700},{"message",valid ? "Invalid Request" : "Parse error"}});
     else if (!req.get("id") || method == "notifications/initialized" || method == "notifications/cancelled") return {};
     else if (method == "initialize") {
+        const auto& info = get(params,"clientInfo");
+        session.clientName = sanitizeLabel(str(info,"name"),40);
+        session.clientVersion = sanitizeLabel(str(info,"version"),32);
+        session.silentProbe = get(info,"silent").asBool(false);
         out["result"] = object({{"protocolVersion",get(params,"protocolVersion").asString("2025-03-26")},
                                 {"capabilities",object({{"tools",Json::object()}})},
                                 {"serverInfo",object({{"name","texline"},{"version",TEXLINE_VERSION_STR}})},
-                                {"instructions","Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs for layout defects. Propose edits to the Track Changes review queue. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output."}});
+                                {"instructions","Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs or trace layout impact for defects. Propose edits to the Track Changes review queue and revert an agent turn cleanly if needed. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output."}});
     } else if (method == "ping") out["result"] = Json::object();
     else if (method == "tools/list") out["result"] = object({{"tools",tools()}});
-    else if (method == "tools/call") out["result"] = mcpCall(params);
+    else if (method == "tools/call") out["result"] = mcpCall(params,session,operationId);
     else out["error"] = object({{"code",-32601},{"message","Method not found"}});
     return out.dump();
+}
+
+string idKey(const Json* id) {
+    return (!id || id->type == Json::Null) ? string{} : id->dump();
 }
 
 struct Input {
@@ -927,27 +1409,169 @@ struct Input {
 };
 
 int mcp(HANDLE output) {
+    static constexpr size_t maxPendingQueue = 64;
+    static constexpr size_t maxCancelledKeys = 128;
+    struct WorkItem {
+        Json req;
+        bool valid = false;
+        bool framed = false;
+        bool isToolCall = false;
+        bool silentCall = false;
+        string key;
+        string opId;
+    };
+    mutex qMu, outMu;
+    condition_variable qCv;
+    deque<WorkItem> queue;
+    deque<string> cancelledOrder;
+    unordered_set<string> cancelledKeys;
+    string runningKey, runningOpId;
+    bool eof = false, writeFailed = false;
+    McpSession session;
+
+    auto writeReply = [&](bool framed, string payload) -> bool {
+        if (payload.empty()) return true;
+        lock_guard olk(outMu);
+        if (framed) {
+            return writeBytes(output,"Content-Length: "+to_string(payload.size())+"\r\n\r\n") && writeBytes(output,payload);
+        }
+        payload += '\n';
+        return writeBytes(output,payload);
+    };
+    auto recordCancelledKeyLocked = [&](const string& key) {
+        if (key.empty() || cancelledKeys.count(key)) return;
+        if (cancelledOrder.size() >= maxCancelledKeys) {
+            cancelledKeys.erase(cancelledOrder.front());
+            cancelledOrder.pop_front();
+        }
+        cancelledOrder.push_back(key);
+        cancelledKeys.insert(key);
+    };
+    auto eraseCancelledKeyLocked = [&](const string& key) -> bool {
+        if (key.empty()) return false;
+        auto it = cancelledKeys.find(key);
+        if (it == cancelledKeys.end()) return false;
+        cancelledKeys.erase(it);
+        auto qit = find(cancelledOrder.begin(),cancelledOrder.end(),key);
+        if (qit != cancelledOrder.end()) cancelledOrder.erase(qit);
+        return true;
+    };
+
+    thread executor([&] {
+        for (;;) {
+            WorkItem item;
+            {
+                unique_lock lk(qMu);
+                qCv.wait(lk,[&]{ return !queue.empty() || eof || writeFailed; });
+                if (writeFailed || (queue.empty() && eof)) return;
+                item = std::move(queue.front());
+                queue.pop_front();
+                if (eraseCancelledKeyLocked(item.key)) continue;
+                runningKey = item.key;
+                runningOpId = item.opId;
+            }
+            auto result = mcpReply(item.req,item.valid,session,item.opId);
+            {
+                lock_guard lk(qMu);
+                runningKey.clear();
+                runningOpId.clear();
+                eraseCancelledKeyLocked(item.key);
+            }
+            if (!writeReply(item.framed,std::move(result))) {
+                lock_guard lk(qMu);
+                writeFailed = true;
+                queue.clear();
+                return;
+            }
+        }
+    });
+
     Input input;
     string text;
+    bool readError = false;
     while (input.line(text,maxBody+4096)) {
         if (trim(text).empty()) continue;
         bool framed = lower(text.substr(0,15)) == "content-length:";
         if (framed) {
             unsigned length;
-            if (!decimal(trim(string_view(text).substr(15)),length) || length>maxBody+4096) return 1;
-            do { if (!input.line(text,8192)) return 1; } while (!text.empty());
-            while (input.pending.size() < length) if (!input.readMore()) return 1;
+            if (!decimal(trim(string_view(text).substr(15)),length) || length>maxBody+4096) { readError = true; break; }
+            bool hdrOk = true;
+            do { if (!input.line(text,8192)) { hdrOk = false; break; } } while (!text.empty());
+            if (!hdrOk) { readError = true; break; }
+            while (input.pending.size() < length) if (!input.readMore()) { readError = true; break; }
+            if (readError) break;
             text.assign(input.pending,0,length);
             input.pending.erase(0,length);
         }
-        auto result = mcpReply(text);
-        if (result.empty()) continue;
-        if (framed) {
-            if (!writeBytes(output,"Content-Length: "+to_string(result.size())+"\r\n\r\n")) return 1;
-        } else result += '\n';
-        if (!writeBytes(output,result)) return 1;
+        Json req;
+        bool valid = parse(text,req) && req.type == Json::Object;
+        if (valid && str(req,"jsonrpc") == "2.0") {
+            const auto& method = str(req,"method");
+            if (method == "notifications/cancelled") {
+                auto key = idKey(get(req,"params").get("requestId"));
+                string opToCancel;
+                if (!key.empty()) {
+                    lock_guard lk(qMu);
+                    if (key == runningKey && !runningOpId.empty()) opToCancel = runningOpId;
+                    else recordCancelledKeyLocked(key);
+                }
+                if (!opToCancel.empty()) cancelRemote(opToCancel);
+                continue;
+            }
+            if (!req.get("id") || method == "notifications/initialized") continue;
+        }
+        WorkItem item;
+        item.req = std::move(req);
+        item.valid = valid;
+        item.framed = framed;
+        item.key = valid ? idKey(item.req.get("id")) : string{};
+        item.isToolCall = valid && str(item.req,"method") == "tools/call";
+        item.silentCall = item.isToolCall && get(get(get(item.req,"params"),"_meta"),"silent").asBool(false);
+        item.opId = "op-" + randomHex(8);
+        bool overflow = false;
+        bool stopReading = false;
+        {
+            lock_guard lk(qMu);
+            if (writeFailed) stopReading = true;
+            else if (queue.size() >= maxPendingQueue) overflow = true;
+            else queue.push_back(std::move(item));
+        }
+        if (stopReading) break;
+        if (overflow) {
+            Json busy = object({{"jsonrpc","2.0"},{"id",get(item.req,"id")},
+                                {"error",object({{"code",-32001},{"message","Server busy: too many pending requests"}})}});
+            if (!writeReply(item.framed,busy.dump())) {
+                lock_guard lk(qMu);
+                writeFailed = true;
+                queue.clear();
+                break;
+            }
+            continue;
+        }
+        qCv.notify_one();
     }
-    return input.pending.empty() ? 0 : 1;
+    string cancelOnExit;
+    {
+        lock_guard lk(qMu);
+        eof = true;
+        if (readError || writeFailed) {
+            queue.clear();
+            cancelOnExit = runningOpId;
+        } else {
+            // Drop unstarted non-silent tool calls on stdin EOF so disconnect
+            // never drains long queued mutations indefinitely, while preserving
+            // fast protocol/probe batches (initialize, tools/list, silent testMcp).
+            deque<WorkItem> kept;
+            for (auto& qItem : queue) {
+                if (!qItem.isToolCall || qItem.silentCall) kept.push_back(std::move(qItem));
+            }
+            queue.swap(kept);
+        }
+    }
+    if (!cancelOnExit.empty()) cancelRemote(cancelOnExit);
+    qCv.notify_one();
+    if (executor.joinable()) executor.join();
+    return (!readError && !writeFailed && input.pending.empty()) ? 0 : 1;
 }
 
 bool writePng(const wstring& path, const string& png) {
@@ -967,11 +1591,25 @@ bool writePng(const wstring& path, const string& png) {
 
 Json cli(int argc, wchar_t** argv) {
     auto cmd = argc >= 3 ? wideToUtf8(argv[2]) : "help";
-    if (cmd == "help" || cmd == "--help") return object({{"ok",true},{"usage","texline ctl state | outline | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--out png] | page --page P [--dpi D] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] | help | --help"}});
-    const char* commands[] = {"state","outline","compile","preflight","inspect","page","propose","jump"};
-    auto it = find(begin(commands),end(commands),cmd);
+    if (cmd == "help" || cmd == "--help") return object({{"ok",true},{"usage","texline ctl state | outline | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--reveal-pdf] [--out png] | page --page P [--dpi D] [--reveal-pdf] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] [--focus-pdf] | impact [--line N] [--file rel] | revert [--turn-id ID] | help | --help"}});
+    struct CliCommand { const char* sub; const char* tool; };
+    constexpr CliCommand commands[] = {
+        {"state","get_workspace_state"},
+        {"outline","get_structure"},
+        {"compile","compile"},
+        {"preflight","run_preflight"},
+        {"inspect","inspect_pdf_region"},
+        {"page","render_pdf_page"},
+        {"propose","propose_edit"},
+        {"jump","navigate"},
+        {"impact","trace_impact"},
+        {"revert","revert_agent_turn"},
+    };
+    auto it = find_if(begin(commands),end(commands),[&](const CliCommand& c){ return cmd == c.sub; });
     if (it == end(commands)) return failure("Unknown subcommand");
-    const auto& tool = tools().arr[it-begin(commands)];
+    const auto* toolPtr = findTool(it->tool);
+    if (!toolPtr) return failure("Unknown subcommand");
+    const auto& tool = *toolPtr;
     const auto& schema = get(tool,"inputSchema");
     const auto& properties = get(schema,"properties");
     auto args = Json::object();
@@ -980,16 +1618,19 @@ Json cli(int argc, wchar_t** argv) {
     for (int i=3; i<argc; ++i) {
         auto flag = wideToUtf8(argv[i]);
         if (cmd == "jump" && flag == "--no-sync") args["sync_pdf"] = false;
+        else if (cmd == "jump" && flag == "--focus-pdf") args["focus_pdf"] = true;
+        else if ((cmd == "inspect" || cmd == "page") && flag == "--reveal-pdf") args["reveal_pdf"] = true;
         else if (cmd == "propose" && flag == "--apply-and-diff") args["apply_and_diff"] = true;
         else if (cmd == "propose" && flag == "--stdin") useStdin = true;
         else {
             if (!flag.starts_with("--") || ++i == argc) return failure("Invalid option or missing value");
             auto key = flag.substr(2);
             if (key == "context") key = "context_px";
+            else if (key == "turn-id") key = "turn_id";
             auto value = wideToUtf8(argv[i]);
             if (key == "out" && (cmd == "inspect" || cmd == "page") && !value.empty()) output = argv[i];
             else if (cmd == "propose" && key == "json") source = argv[i];
-            else if (key == "hunks" || key == "apply_and_diff" || key == "sync_pdf" || !properties.get(key)) return failure("Unsupported option");
+            else if (key == "hunks" || key == "apply_and_diff" || key == "sync_pdf" || key == "focus_pdf" || key == "reveal_pdf" || !properties.get(key)) return failure("Unsupported option");
             else if (str(get(properties,key.c_str()),"type") == "integer") {
                 unsigned n = 0;
                 if (!decimal(value,n) || (!n && key != "context_px") || n > INT_MAX) return failure("Invalid number");
@@ -1022,7 +1663,8 @@ Json cli(int argc, wchar_t** argv) {
             return failure("--out must end in .png");
         if (GetFileAttributesW(output.c_str()) != INVALID_FILE_ATTRIBUTES) return failure("Output file already exists");
     }
-    auto response = call(str(tool,"name"),args);
+    Json meta = object({{"client",buildClientMeta("CLI",TEXLINE_VERSION_STR,"","cli")},{"operationId","cli-"+randomHex(6)}});
+    auto response = call(str(tool,"name"),args,meta);
     if (!output.empty() && get(response,"ok").asBool()) {
         auto& result = response["result"];
         if (!writePng(output,str(result,"pngBase64"))) {
@@ -1073,10 +1715,10 @@ Json LocalAgentControl::testMcp() {
     auto start = GetTickCount64();
     // runProcessArgs restricts handle inheritance to the three anonymous
     // pipes, uses CREATE_NO_WINDOW and reaps the job on timeout.
-    auto proc = runProcessArgs(executable(),{L"--mcp"},L"",R"probe({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","version":")probe" TEXLINE_VERSION_STR R"probe("}}}
+    auto proc = runProcessArgs(executable(),{L"--mcp"},L"",R"probe({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"texline","silent":true,"version":")probe" TEXLINE_VERSION_STR R"probe("}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_workspace_state","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_workspace_state","arguments":{},"_meta":{"silent":true}}}
 )probe",5000);
     const auto& output = str(proc,"stdout");
     Json results[3];
@@ -1092,7 +1734,7 @@ Json LocalAgentControl::testMcp() {
     }
     const auto& version = str(get(results[0],"serverInfo"),"version");
     int count = int(get(results[1],"tools").arr.size());
-    ok = ok && !version.empty() && count == 8 && get(results[2],"isError").type == Json::Bool;
+    ok = ok && !version.empty() && count == int(tools().arr.size()) && get(results[2],"isError").type == Json::Bool;
     bool connected = ok && !get(results[2],"isError").b;
     auto& blocks = get(results[2],"content").arr;
     return object({{"ok",ok},{"latencyMs",int64_t(GetTickCount64()-start)},{"serverVersion",version},{"toolCount",count},

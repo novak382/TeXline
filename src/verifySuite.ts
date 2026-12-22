@@ -2263,6 +2263,8 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string, chinese = 
 }
 
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const mcpTakeover = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'MCP_TAKEOVER_MODE.json') }).catch(() => null);
+  if (mcpTakeover?.content) return verifyMcpTakeover(app, verifyDir);
   const geoMarker = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GEOMETRY_INVARIANTS_MODE.json') }).catch(() => null);
   if (geoMarker?.content) return verifyGeometryInvariants(app, verifyDir);
   const v22Preview = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'V22_PREVIEW_MODE.json') }).catch(() => null);
@@ -3445,19 +3447,29 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
     const pubBtn = document.getElementById('status-publish-btn') as HTMLButtonElement | null;
     const publishStatusVisibleOk = Boolean(pubBtn && pubBtn.style.display !== 'none' && pubBtn.textContent?.trim() === '待发布');
 
-    // Switch to auto-writeback -> verify cloud play icon on #btn-compile-main & capture visual QA screenshot
+    // Switch to auto-writeback -> verify strictly 2-option cloud sync menu, cloud play icon on #btn-compile-main & capture visual QA screenshot
     document.getElementById('status-engine-btn')?.click();
     await sleep(120);
-    const wbMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item')).find((b) => (b.textContent || '').includes('写回同步目录'));
+    const syncModeBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item[data-sync-mode]'));
+    const engineMenuText = document.getElementById('popover-engine')?.textContent || '';
+    const cloudMenuTwoOptOk = Boolean(
+      syncModeBtns.length === 2
+      && syncModeBtns.some((b) => b.dataset.syncMode === 'local-only')
+      && syncModeBtns.some((b) => b.dataset.syncMode === 'auto-writeback')
+      && !engineMenuText.includes('立即发布')
+      && !engineMenuText.includes('同时写回')
+      && !engineMenuText.includes('对比上次发布')
+    );
+    const wbMenuBtn = document.querySelector<HTMLButtonElement>('#popover-engine .menu-item[data-sync-mode="auto-writeback"]');
     wbMenuBtn?.click();
     await sleep(120);
-    const cloudBadgeOk = Boolean(document.querySelector('#btn-compile-main .compile-glyph-cloud'));
+    const cloudBadgeOk = Boolean(cloudMenuTwoOptOk && document.querySelector('#btn-compile-main .compile-glyph-cloud'));
     await capture('v2_sync_cloud_badge.png', 'editor', 140);
 
     // Switch back to local-only and verify real Pre-Publish Guard + zero-recompile publish (PDF only, no .synctex.gz) + durable last-published snapshot survives Clean Cache!
     document.getElementById('status-engine-btn')?.click();
     await sleep(100);
-    const locMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item')).find((b) => (b.textContent || '').includes('仅本机预览'));
+    const locMenuBtn = document.querySelector<HTMLButtonElement>('#popover-engine .menu-item[data-sync-mode="local-only"]');
     locMenuBtn?.click();
     await sleep(100);
     // Edit buffer to trigger Pre-Publish Guard, then click "Publish Anyway"
@@ -4360,6 +4372,530 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
   } finally {
     await bridge.invoke('debug.writeText', {
       path: joinWinPath(verifyDir, 'geometry_invariants_report.json'),
+      text: JSON.stringify(results, null, 2),
+    });
+    await sleep(120);
+    await bridge.invoke('window.close');
+  }
+}
+
+async function verifyMcpTakeover(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  const results: Record<string, any> = {
+    dpi: window.devicePixelRatio,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    checks: {},
+    allPassed: false,
+  };
+  const capture = async (name: string, target: 'editor' | 'pdf' = 'editor', waitMs = 180) => {
+    if (waitMs > 0) await sleep(waitMs);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, name), target });
+  };
+  const isAiDomClean = () => {
+    const hasRootAttr = document.documentElement.hasAttribute('data-ai-pilot');
+    const capsule = document.getElementById('ai-pilot-capsule');
+    const scanLayer = document.getElementById('ai-scan-layer');
+    const reticle = document.querySelector('.pdf-ai-reticle');
+    const cmAi = document.querySelector('.cm-ai-pilot-gutter, .cm-ai-scope-line, .cm-ai-ghost-caret');
+    return !hasRootAttr && !capsule && !scanLayer && !reticle && !cmAi;
+  };
+  const isAiBtnNeutral = () => {
+    const btn = document.getElementById('btn-agent-top');
+    if (!btn) return false;
+    const cs = getComputedStyle(btn);
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent-cool').trim().toLowerCase();
+    const probe = document.createElement('span');
+    probe.style.color = accent || 'rgb(37, 99, 235)';
+    document.body.appendChild(probe);
+    const accentRgb = getComputedStyle(probe).color;
+    probe.remove();
+    return btn.dataset.aiState !== 'busy' && cs.color !== accentRgb;
+  };
+  const pinAnimations = (els: Array<Element | null>, timeMs: number) => {
+    const anims: Animation[] = [];
+    for (const el of els) {
+      if (!el) continue;
+      for (const a of el.getAnimations({ subtree: true })) {
+        try {
+          a.pause();
+          a.currentTime = timeMs;
+          anims.push(a);
+        } catch { /* ignore */ }
+      }
+    }
+    return anims;
+  };
+
+  let cfg: Record<string, any> = {};
+  try {
+    const modeFile = await bridge.invoke<any>('file.read', { path: joinWinPath(verifyDir, 'MCP_TAKEOVER_MODE.json') }).catch(() => null);
+    if (modeFile?.content) cfg = JSON.parse(modeFile.content);
+  } catch { /* ignore */ }
+
+  try {
+    // 0. Deterministic clean studio setup (Light Classic, zh, single-window, compiled PDF on line 137)
+    app.settings.language = 'zh';
+    app.settings.darkTheme = false;
+    app.settings.themePalette = 'light-classic';
+    app.settings.reduceMotion = false;
+    app.settings.showOutline = false;
+    app.applyLanguageUi();
+    app.applySettingsToDom();
+    await bridge.invoke('window.setBounds', { target: 'editor', x: 60, y: 40, width: 1440, height: 860, maximized: false, animate: false }).catch(() => {});
+    await app.setWindowLayoutMode('single', true);
+    (app as any).sidebarAutoHiddenBySingle = true;
+    (app as any).updateSidebarVisibility?.();
+    await sleep(260);
+
+    const compiled = await app.compileCurrentFile(false);
+    await sleep(500);
+    const embPane = await app.ensureEmbeddedPdfPane();
+    const pdfViewer = (embPane as any)?.viewer;
+    if (pdfViewer) {
+      await pdfViewer.setFitMode('fitContent');
+      await sleep(600);
+    }
+
+    const syncLine = 137;
+    app.editor.jumpToLine(syncLine, false);
+    await sleep(180);
+
+    const fwd = app.currentPdfPath
+      ? await bridge.invoke<any>('synctex.forward', {
+          texPath: app.currentFilePath,
+          pdfPath: app.currentPdfPath,
+          line: syncLine,
+          col: 1,
+        }).catch(() => null)
+      : null;
+
+    // 1. Idle 0px Delta + Neutral #btn-agent-top
+    const idleClean = isAiDomClean();
+    const idleBtnNeutral = isAiBtnNeutral();
+    await capture('mcp_01_idle.png', 'editor', 160);
+    results.checks.idleZeroDelta = {
+      ok: Boolean(compiled?.ok && idleClean && idleBtnNeutral),
+      compiledOk: Boolean(compiled?.ok),
+      idleClean,
+      idleBtnNeutral,
+    };
+
+    // 2. Cloud Sync 2-Option Right-Click Menu (strictly 2 modes, zero clutter)
+    const prevIsDropbox = (app as any).isDropboxDoc;
+    const prevWriteBack = (app as any).dropboxWriteBack;
+    (app as any).isDropboxDoc = true;
+    (app as any).dropboxWriteBack = false;
+    const compileBtn = document.getElementById('btn-compile-main');
+    compileBtn?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await sleep(180);
+    const popover = document.getElementById('popover-engine');
+    const syncBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#popover-engine .menu-item[data-sync-mode]'));
+    const popText = popover?.textContent || '';
+    const cloudMenuOk = Boolean(
+      popover?.classList.contains('visible')
+      && syncBtns.length === 2
+      && syncBtns.some((b) => b.dataset.syncMode === 'local-only')
+      && syncBtns.some((b) => b.dataset.syncMode === 'auto-writeback')
+      && popText.includes('本地预览')
+      && popText.includes('直接写入云端')
+      && !popText.includes('立即发布')
+      && !popText.includes('同时写回')
+      && !popText.includes('对比上次发布')
+      && !popText.includes('取消标记同步目录')
+    );
+    await capture('mcp_cloud_menu_2opt.png', 'editor', 120);
+    popover?.classList.remove('visible');
+    (app as any).isDropboxDoc = prevIsDropbox;
+    (app as any).dropboxWriteBack = prevWriteBack;
+    await sleep(100);
+    results.checks.cloudMenuTwoOpt = {
+      ok: cloudMenuOk,
+      syncModeCount: syncBtns.length,
+      modes: syncBtns.map((b) => b.dataset.syncMode),
+    };
+
+    // 3. Enable Isolated Native Local-Agent Listener & Run Real --mcp Stdio Probe
+    const enableRes = await bridge.invoke<any>('localAgent.setEnabled', { enabled: true, allowAutoWrite: false }).catch(() => null);
+    (app as any).localAgentBridge?.syncWorkspaceToNative?.(true);
+    await sleep(180);
+    const connectedIdleNeutral = isAiBtnNeutral() && isAiDomClean();
+
+    let probeResult: Record<string, any> = { ok: false, status: 'NOT_RUN', skipped: true };
+    if (!cfg.skipProbe) {
+      await bridge.invoke('debug.writeText', {
+        path: joinWinPath(verifyDir, 'MCP_READY.json'),
+        text: JSON.stringify({
+          ready: true,
+          texPath: app.currentFilePath,
+          pdfPath: app.currentPdfPath,
+          line: syncLine,
+          port: enableRes?.port || 0,
+        }),
+      });
+      const deadline = performance.now() + 45000;
+      let doneContent = '';
+      while (performance.now() < deadline) {
+        const doneFile = await bridge.invoke<any>('file.read', { path: joinWinPath(verifyDir, 'MCP_PROBE_DONE.json') }).catch(() => null);
+        if (doneFile?.content) {
+          doneContent = doneFile.content;
+          break;
+        }
+        await sleep(120);
+      }
+      if (doneContent) {
+        try {
+          probeResult = JSON.parse(doneContent);
+        } catch (err) {
+          probeResult = { ok: false, error: `Invalid MCP_PROBE_DONE.json: ${String(err)}` };
+        }
+      } else {
+        probeResult = { ok: false, error: 'Timed out waiting for MCP_PROBE_DONE.json' };
+      }
+      await sleep(240);
+    }
+    const reviewBarHiddenAfterRevert = !document.querySelector('.review-micro-bar:not([hidden])');
+    // Dismiss transient toast from live probe before clean visual choreography captures
+    document.getElementById('toast')?.classList.remove('show', 'visible');
+    results.checks.liveMcpProbe = {
+      ok: Boolean(enableRes?.enabled && connectedIdleNeutral && probeResult?.ok && reviewBarHiddenAfterRevert),
+      enabled: Boolean(enableRes?.enabled),
+      connectedIdleNeutral,
+      reviewBarHiddenAfterRevert,
+      probe: probeResult,
+    };
+
+    // Helper: read controlEpoch passively from localAgent.status (NEVER mutates epoch)
+    const getEpoch = async (): Promise<number> => {
+      const st = await bridge.invoke<any>('localAgent.status').catch(() => null);
+      return typeof st?.controlEpoch === 'number' ? st.controlEpoch : 1;
+    };
+    const emitActivity = async (activity: Record<string, unknown>) => {
+      const res = await bridge.invoke<any>('localAgent.control', { op: 'telemetry', activity }).catch(() => null);
+      if (!res?.ok) {
+        const hook = (window as any).__texlineVerifyMcp;
+        if (hook && typeof hook.emit === 'function') hook.emit(activity);
+      }
+    };
+
+    // Ensure clean idle after live probe before deterministic visual choreography
+    let epoch = await getEpoch();
+    const doc = app.editor.view.state.doc;
+    const lineObj = doc.line(Math.min(syncLine, doc.lines));
+    const caretPos = Math.min(lineObj.to, lineObj.from + 12);
+
+    // 4. Source Pilot Choreography (mcp_02_source_pilot.png)
+    await emitActivity({
+      reqId: 'verify-src-1',
+      operationId: 'verify-op-src',
+      controlEpoch: epoch,
+      stage: 'progress',
+      phase: 'editing',
+      tool: 'propose_edit',
+      client: { name: 'Antigravity', version: '1.0.0', transport: 'mcp' },
+      file: app.currentFilePath,
+      line: syncLine,
+      endLine: Math.min(doc.lines, syncLine + 3),
+      caretPos,
+      summary: 'Refine spectral bound',
+    });
+    await sleep(160);
+
+    const capsule = document.getElementById('ai-pilot-capsule');
+    const scanLayer = document.getElementById('ai-scan-layer');
+    const cmGutter = document.querySelector('#editor-host .cm-lineNumbers .cm-ai-pilot-gutter');
+    const cmScopeLines = document.querySelectorAll('#editor-host .cm-ai-scope-line');
+    const cmGhostCaret = document.querySelector<HTMLElement>('#editor-host .cm-ai-ghost-caret');
+    const aiBtn = document.getElementById('btn-agent-top');
+    const capsuleText = capsule?.textContent || '';
+    const sourcePilotOk = Boolean(
+      document.documentElement.dataset.aiPilot === 'editing'
+      && capsule && capsule.getBoundingClientRect().height >= 20
+      && capsuleText.includes('Antigravity')
+      && !/读取结构|定位文稿|修订文稿|编译检查|检视第|核验排版|光学检视|区域检视/.test(capsuleText)
+      && !capsuleText.includes('。')
+      && capsule.querySelectorAll('.kbd-cap').length === 0
+      && scanLayer && getComputedStyle(scanLayer).pointerEvents === 'none'
+      && cmGutter
+      && cmScopeLines.length >= 1
+      && cmGhostCaret && (cmGhostCaret.textContent || '').trim() === ''
+      && aiBtn?.dataset.aiState === 'busy'
+    );
+    const srcAnims = pinAnimations([capsule, scanLayer], 240);
+    await capture('mcp_02_source_pilot.png', 'editor', 60);
+    for (const a of srcAnims) { try { a.play(); } catch { /* ignore */ } }
+    results.checks.sourcePilot = {
+      ok: sourcePilotOk,
+      rootAttr: document.documentElement.dataset.aiPilot || '',
+      capsuleText: capsuleText.trim(),
+      hasScanLayer: Boolean(scanLayer),
+      hasCmGutter: Boolean(cmGutter),
+      scopeLineCount: cmScopeLines.length,
+      hasGhostCaret: Boolean(cmGhostCaret),
+      ghostCaretHasNoLabel: Boolean(cmGhostCaret && (cmGhostCaret.textContent || '').trim() === ''),
+      aiBtnState: aiBtn?.dataset.aiState || '',
+    };
+
+    // 5. PDF Optical Reticle + "The Paper Answers" Inverse Beam (mcp_03_pdf_reticle.png)
+    const eqFwd = app.currentPdfPath
+      ? await bridge.invoke<any>('synctex.forward', {
+          texPath: app.currentFilePath,
+          pdfPath: app.currentPdfPath,
+          line: 139,
+          col: 1,
+        }).catch(() => null)
+      : null;
+    const pdfTarget = eqFwd?.ok ? eqFwd : fwd;
+    const pdfPage = Number(pdfTarget?.page || 1);
+    const pdfX = Number(pdfTarget?.x || 72);
+    const pdfY = Number(pdfTarget?.y || 240);
+    const pdfW = Math.max(120, Number(pdfTarget?.w || 320));
+    const pdfH = Math.max(18, Number(pdfTarget?.h || 24));
+    await emitActivity({
+      reqId: 'verify-pdf-1',
+      operationId: 'verify-op-pdf',
+      controlEpoch: epoch,
+      stage: 'progress',
+      phase: 'inspecting_pdf',
+      tool: 'inspect_pdf_region',
+      client: { name: 'Antigravity', version: '1.0.0', transport: 'mcp' },
+      file: app.currentFilePath,
+      line: 139,
+      pdf: {
+        action: 'inspect',
+        page: pdfPage,
+        x: pdfX,
+        y: pdfY,
+        w: pdfW,
+        h: pdfH,
+        cropYFrac: 0.22,
+        cropHFrac: 0.28,
+        scroll: false,
+      },
+    });
+    await sleep(160);
+    // Follow with "The Paper Answers" inverse filament to source line 139
+    await emitActivity({
+      reqId: 'verify-ans-1',
+      operationId: 'verify-op-ans',
+      controlEpoch: epoch,
+      stage: 'progress',
+      phase: 'verifying',
+      tool: 'trace_impact',
+      client: { name: 'Antigravity', version: '1.0.0', transport: 'mcp' },
+      file: app.currentFilePath,
+      line: 139,
+      pdf: {
+        action: 'answer',
+        page: pdfPage,
+        x: pdfX,
+        y: pdfY,
+        w: pdfW,
+        h: pdfH,
+        cropYFrac: 0.22,
+        cropHFrac: 0.28,
+        scroll: false,
+      },
+    });
+    await sleep(80);
+
+    const reticle = document.querySelector<HTMLElement>('#emb-pdf-scroll .pdf-ai-reticle');
+    const corners = reticle ? reticle.querySelectorAll('.pdf-ai-reticle-corner') : [];
+    const filament = reticle?.querySelector<HTMLElement>('.pdf-ai-reticle-filament');
+    const sweep = reticle?.querySelector<HTMLElement>('.pdf-ai-reticle-sweep');
+    const ticks = document.querySelectorAll('#emb-pdf-scroll .pdf-ai-reticle-tick');
+    const embBadge = document.getElementById('emb-lt-badge');
+    const reticleCs = reticle ? getComputedStyle(reticle) : null;
+    const reticleText = (reticle?.textContent || '').trim();
+    const borderless = Boolean(reticleCs && parseFloat(reticleCs.borderTopWidth || '0') === 0 && parseFloat(reticleCs.borderLeftWidth || '0') === 0);
+    const embBadgeHidden = !embBadge || !embBadge.classList.contains('is-ai-pilot');
+    const pdfReticleOk = Boolean(
+      reticle
+      && corners.length === 0
+      && ticks.length === 0
+      && borderless
+      && reticleText === ''
+      && reticleCs?.pointerEvents === 'none'
+      && filament
+      && sweep
+      && embBadgeHidden
+    );
+    const pdfAnims = pinAnimations([reticle, ...Array.from(document.querySelectorAll('.sync-optics'))], 160);
+    await capture('mcp_03_pdf_reticle.png', 'editor', 60);
+    for (const a of pdfAnims) { try { a.play(); } catch { /* ignore */ } }
+    results.checks.pdfReticle = {
+      ok: pdfReticleOk,
+      hasReticle: Boolean(reticle),
+      borderless,
+      zeroCorners: corners.length === 0,
+      zeroTicks: ticks.length === 0,
+      wordlessReticle: reticleText === '',
+      hasFilament: Boolean(filament),
+      hasSweep: Boolean(sweep),
+      embBadgeWordless: embBadgeHidden,
+    };
+
+    // 6. Dark Obsidian Pilot Theme Contrast (mcp_04_obsidian_pilot.png)
+    const prevExt = { ...(app.settings.enabledExtensions || {}) };
+    app.settings.enabledExtensions = { ...prevExt, appearanceThemes: true };
+    app.settings.themePalette = 'dark-obsidian';
+    app.settings.darkTheme = true;
+    applyAppearanceToDocument(app.settings, document.getElementById('shell'));
+    await emitActivity({
+      reqId: 'verify-dark-1',
+      operationId: 'verify-op-dark',
+      controlEpoch: epoch,
+      stage: 'progress',
+      phase: 'editing',
+      tool: 'propose_edit',
+      client: { name: 'Antigravity', version: '1.0.0', transport: 'mcp' },
+      file: app.currentFilePath,
+      line: syncLine,
+      endLine: Math.min(doc.lines, syncLine + 3),
+      caretPos,
+      pdf: {
+        action: 'inspect',
+        page: pdfPage,
+        x: pdfX,
+        y: pdfY,
+        w: pdfW,
+        h: pdfH,
+        cropYFrac: 0.22,
+        cropHFrac: 0.28,
+        scroll: false,
+      },
+    });
+    await sleep(240);
+    const darkPilotOk = Boolean(
+      document.documentElement.classList.contains('theme-dark')
+      && document.getElementById('ai-pilot-capsule')
+      && document.querySelector('#emb-pdf-scroll .pdf-ai-reticle')
+    );
+    await capture('mcp_04_obsidian_pilot.png', 'editor', 80);
+    results.checks.darkObsidianPilot = { ok: darkPilotOk };
+
+    // Restore Light Classic
+    app.settings.enabledExtensions = prevExt;
+    app.settings.themePalette = 'light-classic';
+    app.settings.darkTheme = false;
+    applyAppearanceToDocument(app.settings, document.getElementById('shell'));
+    await sleep(160);
+
+    // 7. Reduced Motion (Curator #61: static capsule/filament only, zero moving layers) & Focus Mode (F11: 100% hidden)
+    const hiddenOrGone = (el: Element | null) => !el || getComputedStyle(el).display === 'none';
+    document.documentElement.classList.add('reduce-motion');
+    await emitActivity({
+      reqId: 'verify-rm-1',
+      operationId: 'verify-op-rm',
+      controlEpoch: epoch,
+      stage: 'progress',
+      phase: 'editing',
+      tool: 'inspect_pdf_region',
+      client: { name: 'Antigravity', version: '1.0.0', transport: 'mcp' },
+      file: app.currentFilePath,
+      line: syncLine,
+      pdf: {
+        action: 'capture',
+        page: pdfPage,
+        x: pdfX,
+        y: pdfY,
+        w: pdfW,
+        h: pdfH,
+        scroll: false,
+      },
+    });
+    await sleep(140);
+    const rmCapsule = document.getElementById('ai-pilot-capsule');
+    const rmReticle = document.querySelector<HTMLElement>('#emb-pdf-scroll .pdf-ai-reticle');
+    const rmFilament = rmReticle?.querySelector<HTMLElement>('.pdf-ai-reticle-filament') || null;
+    const rmNoScanLayer = hiddenOrGone(document.getElementById('ai-scan-layer'));
+    const rmNoSweep = hiddenOrGone(document.querySelector('#emb-pdf-scroll .pdf-ai-reticle-sweep'));
+    const rmNoCaptureSlit = hiddenOrGone(document.querySelector('#emb-pdf-scroll .pdf-ai-capture-slit'));
+    const rmStaticCapsuleOk = Boolean(rmCapsule && getComputedStyle(rmCapsule).display !== 'none' && getComputedStyle(rmCapsule).animationName === 'none');
+    const rmStaticReticleOk = Boolean(rmReticle && rmFilament && getComputedStyle(rmReticle).animationName === 'none' && getComputedStyle(rmFilament).animationName === 'none');
+    const reducedMotionOk = Boolean(rmNoScanLayer && rmNoSweep && rmNoCaptureSlit && rmStaticCapsuleOk && rmStaticReticleOk);
+    document.documentElement.classList.remove('reduce-motion');
+
+    app.setFocusMode(true);
+    app.setFocusBarVisible(false);
+    await sleep(160);
+    await emitActivity({
+      reqId: 'verify-focus-1',
+      operationId: 'verify-op-focus',
+      controlEpoch: epoch,
+      stage: 'progress',
+      phase: 'editing',
+      tool: 'propose_edit',
+      client: { name: 'Antigravity', version: '1.0.0', transport: 'mcp' },
+      file: app.currentFilePath,
+      line: syncLine,
+    });
+    await sleep(140);
+    const focusHiddenOk = Boolean(
+      hiddenOrGone(document.getElementById('ai-pilot-capsule'))
+      && hiddenOrGone(document.getElementById('ai-scan-layer'))
+      && hiddenOrGone(document.querySelector('.pdf-ai-reticle'))
+    );
+    const focusSuppressedOk = Boolean(reducedMotionOk && focusHiddenOk);
+    await capture('mcp_05_focus_suppressed.png', 'editor', 100);
+    app.setFocusMode(false);
+    await sleep(180);
+    results.checks.focusAndReducedMotion = {
+      ok: focusSuppressedOk,
+      reducedMotionOk,
+      rmNoScanLayer,
+      rmNoSweep,
+      rmNoCaptureSlit,
+      rmStaticCapsuleOk,
+      rmStaticReticleOk,
+      focusHiddenOk,
+    };
+
+    // 8. Instant Esc Human Takeover -> 0px Idle Dissolve (mcp_06_yielded_idle.png)
+    epoch = await getEpoch();
+    await emitActivity({
+      reqId: 'verify-yield-1',
+      operationId: 'verify-op-yield',
+      controlEpoch: epoch,
+      stage: 'progress',
+      phase: 'editing',
+      tool: 'propose_edit',
+      client: { name: 'Antigravity', version: '1.0.0', transport: 'mcp' },
+      file: app.currentFilePath,
+      line: syncLine,
+      caretPos,
+      pdf: {
+        action: 'inspect',
+        page: pdfPage,
+        x: pdfX,
+        y: pdfY,
+        w: pdfW,
+        h: pdfH,
+        scroll: false,
+      },
+    });
+    await sleep(160);
+    const activeBeforeEsc = Boolean(document.getElementById('ai-pilot-capsule'));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    await sleep(180);
+    const epochAfterEsc = await getEpoch();
+    const cleanAfterEsc = isAiDomClean();
+    const btnNeutralAfterEsc = isAiBtnNeutral();
+    await capture('mcp_06_yielded_idle.png', 'editor', 100);
+    results.checks.escYieldToIdle = {
+      ok: Boolean(activeBeforeEsc && cleanAfterEsc && btnNeutralAfterEsc && epochAfterEsc > epoch),
+      activeBeforeEsc,
+      cleanAfterEsc,
+      btnNeutralAfterEsc,
+      epochBefore: epoch,
+      epochAfter: epochAfterEsc,
+    };
+
+    results.allPassed = Object.values(results.checks).every((c: any) => Boolean(c?.ok));
+  } catch (err) {
+    results.error = String(err);
+  } finally {
+    await bridge.invoke<any>('localAgent.setEnabled', { enabled: false }).catch(() => {});
+    await bridge.invoke('debug.writeText', {
+      path: joinWinPath(verifyDir, 'mcp_takeover_report.json'),
       text: JSON.stringify(results, null, 2),
     });
     await sleep(120);

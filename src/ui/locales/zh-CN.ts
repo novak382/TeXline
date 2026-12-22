@@ -226,8 +226,8 @@ export const zhCN = {
   setLayoutDual: "双窗独立",
   setLayoutSingle: "单窗分栏",
   engDropboxTitle: "同步目录",
-  engDropboxCache: "仅本机预览",
-  engDropboxWriteBack: "编译并写回同步目录",
+  engDropboxCache: "本地预览",
+  engDropboxWriteBack: "直接写入云端",
   engDropboxPublishNow: "发布当前 PDF 到同步目录",
   engDropboxIncludeSync: "发布时连带 SyncTeX",
   engDropboxDiffLast: "对比上次发布生成修订稿",
@@ -1788,6 +1788,15 @@ export const zhCN = {
   "agent.selCheck": "检查",
   "agent.selCheckPrompt": "检查选中推导的逻辑缺口和符号一致性",
   "palette.searchFilesOrCommands": "搜索文件或命令",
+  "aiPilot.linked": "已连接",
+  "aiPilot.perceiving": "读取结构",
+  "aiPilot.navigating": "定位文稿",
+  "aiPilot.editing": "修订文稿",
+  "aiPilot.compiling": "编译检查",
+  "aiPilot.inspectingPdf": "检视第 {page} 页",
+  "aiPilot.verifying": "核验排版",
+  "aiPilot.takeover": "Esc 接管",
+  "aiPilot.paused": "已接管",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

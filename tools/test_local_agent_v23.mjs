@@ -347,6 +347,373 @@ async function runSuiteA() {
       assert.equal(routed, 1);
       ctrl.destroy();
     });
+
+    await test('Antigravity disabled: true is detected as non-connected and cleared cleanly on merge', () => {
+      const agyPath = path.join(sandboxDir, 'mcp_config.json');
+      const disabledCfg = JSON.stringify({
+        mcpServers: {
+          texline: { command: exeV1, args: ['--mcp'], disabled: true },
+          other: { command: 'npx', args: ['-y', 'other-mcp'], disabled: true },
+        },
+      }, null, 2) + '\n';
+      const inspDisabled = inspectClientConfig({
+        id: 'antigravity', format: 'json', configPath: agyPath, installed: true, configExists: true, content: disabledCfg,
+      }, exeV1);
+      assert.notEqual(inspDisabled.state, 'connected', 'disabled: true entry must not report connected');
+
+      const merged = mergeJsonConfig(disabledCfg, exeV1);
+      assert.equal(merged.ok, true);
+      assert.equal(merged.changed, true);
+      const parsed = JSON.parse(merged.content);
+      assert.ok(!parsed.mcpServers.texline.disabled, 'merge must clear disabled: true on texline entry');
+      assert.equal(parsed.mcpServers.other.disabled, true, 'merge must preserve unrelated server disabled flag');
+      const inspEnabled = inspectClientConfig({
+        id: 'antigravity', format: 'json', configPath: agyPath, installed: true, configExists: true, content: merged.content,
+      }, exeV1);
+      assert.equal(inspEnabled.state, 'connected');
+    });
+
+    await test('AgentActivityController enforces silent suppression, burst coalescing, and controlEpoch monotonicity', async () => {
+      const actMod = await import(loadTsModuleUrl(path.join(ROOT, 'src/features/agent/agentActivity.ts')));
+      const { AgentActivityController } = actMod;
+      const ctrl = new AgentActivityController();
+      const states = [];
+      const unsub = ctrl.subscribe((s) => states.push(s));
+
+      assert.equal(ctrl.getState().phase, 'idle');
+      assert.equal(ctrl.getState().active, false);
+
+      // Silent probes (testMcp) must trigger zero UI awakening
+      ctrl.onActivity({
+        reqId: 'probe-1', operationId: 'op-probe', controlEpoch: 1,
+        stage: 'start', phase: 'perceiving', tool: 'get_workspace_state', silent: true,
+      });
+      assert.equal(ctrl.getState().active, false);
+      assert.equal(states.length, 0);
+
+      // Active editing burst coalescing
+      for (let i = 0; i < 8; i++) {
+        ctrl.onActivity({
+          reqId: `r-${i}`, operationId: `op-${i}`, controlEpoch: 1,
+          stage: 'progress', phase: 'editing', tool: 'propose_edit',
+          client: { name: 'Antigravity' }, line: 100 + i,
+        });
+      }
+      assert.equal(ctrl.getState().active, true);
+      assert.equal(ctrl.getState().phase, 'editing');
+      assert.ok(states.length <= 8, 'Burst should coalesce visual emissions');
+
+      // Yield / clearImmediate advances epoch & rejects stale lower-epoch events
+      ctrl.yieldNow(2);
+      assert.equal(ctrl.getState().active, false);
+      assert.equal(ctrl.getState().phase, 'idle');
+
+      ctrl.onActivity({
+        reqId: 'stale-1', operationId: 'op-stale', controlEpoch: 1,
+        stage: 'progress', phase: 'editing', tool: 'propose_edit',
+        client: { name: 'Antigravity' }, line: 42,
+      });
+      assert.equal(ctrl.getState().active, false, 'Stale controlEpoch event must be ignored after yield');
+
+      unsub();
+      ctrl.dispose();
+    });
+
+    await test('opticalDiffModel classifies unchanged, local, and reflow deltas and summarizes honest coverage', async () => {
+      const optMod = await import(loadTsModuleUrl(path.join(ROOT, 'src/pdf/opticalDiffModel.ts')));
+      const { classifyOpticalDiff, summarizeOpticalImpact } = optMod;
+      assert.equal(classifyOpticalDiff(0), 'unchanged');
+      assert.equal(classifyOpticalDiff(0.02, 0.4), 'local');
+      assert.equal(classifyOpticalDiff(0.42, 0.1), 'reflow');
+      assert.equal(classifyOpticalDiff(0.12, 0.2, { totalBandHeightFrac: 0.45 }), 'reflow');
+
+      const targeted = summarizeOpticalImpact({
+        hasPrevBuild: true,
+        totalPages: 12,
+        pageDeltas: [{ page: 3, kind: 'local', changedRatio: 0.03, firstChangeYFrac: 0.5 }],
+        targetPages: [3],
+      });
+      assert.deepEqual(targeted.examinedPages, [3]);
+      assert.equal(targeted.coverage, 'targeted');
+      assert.equal(targeted.changedPages.length, 1);
+
+      const complete = summarizeOpticalImpact({
+        hasPrevBuild: true,
+        totalPages: 2,
+        pageDeltas: [
+          { page: 1, kind: 'unchanged', changedRatio: 0 },
+          { page: 2, kind: 'reflow', changedRatio: 0.5 },
+        ],
+      });
+      assert.equal(complete.coverage, 'complete');
+      assert.deepEqual(complete.examinedPages, [1, 2]);
+      assert.equal(complete.changedPages.length, 1);
+
+      // Item 14 regression: examinedPages=[1], targetPages=[3] -> 0 requested targets covered -> 'none'
+      const unexaminedTarget = summarizeOpticalImpact({
+        hasPrevBuild: true,
+        totalPages: 10,
+        pageDeltas: [{ page: 1, kind: 'local', changedRatio: 0.05 }],
+        targetPages: [3],
+      });
+      assert.equal(unexaminedTarget.coverage, 'none', 'Unexamined target page must report coverage=none, never targeted');
+    });
+
+    await test('P0 regression: parseOverfullBoxes excludes Underfull and extracts non-zero line numbers', async () => {
+      const wsDir = path.join(sandboxDir, 'overfull_ws');
+      const mainTex = path.join(wsDir, 'main.tex');
+      const compileLog = [
+        'Overfull \\hbox (14.2pt too wide) in paragraph at lines 42--43',
+        'Underfull \\hbox (badness 10000) in paragraph at line 19',
+        'Overfull \\vbox (3.1pt too high) has occurred while \\output is active at line 17',
+      ].join('\n');
+      const ctrl = new LocalAgentBridgeController({
+        getWorkspaceDir: () => wsDir,
+        getActiveFilePath: () => mainTex,
+        getRootTexPath: () => mainTex,
+        getActivePdfPath: () => '',
+        getOpenTabs: () => [{ path: mainTex, name: 'main.tex', dirty: false, active: true }],
+        getCursorPosition: () => ({ line: 1, col: 0 }),
+        getPreferredEngine: () => 'pdflatex',
+        isDirty: () => false,
+        isAutoWriteAllowed: () => false,
+        getEditorText: () => '\\section{Test}\nHello\n',
+        getCompileLog: () => compileLog,
+        getDiagnostics: () => [],
+        getOutlineHeadings: () => [],
+        getLabels: () => [],
+        getAuxLabels: () => new Map(),
+        getBibEntries: async () => [],
+        getProjectFigures: async () => [],
+        compileCurrent: async () => null,
+        openFileInWorkspace: async () => true,
+        jumpToLine: async () => true,
+        routePatchesToReview: async () => ({ ok: true, count: 0 }),
+        applyPatchesAndDiff: async () => ({ ok: false, error: 'disabled' }),
+        showToast: () => {},
+      });
+      const ws = await ctrl.dispatchTool('get_workspace_state', {});
+      assert.equal(ws.diagnosticsSummary.overfullCount, 2, 'Underfull must not inflate overfullCount');
+      const impact = await ctrl.dispatchTool('trace_impact', {});
+      assert.equal(impact.diagnostics.overfullCount, 2);
+      assert.deepEqual(impact.diagnostics.overfullHbox.map((o) => o.line), [42, 17], 'Overfull line numbers must be parsed (never 0)');
+      ctrl.destroy();
+    });
+
+    await test('P0 regression: revert_agent_turn resists ring-buffer index drift and rejects duplicate turn_id', async () => {
+      const wsDir = path.join(sandboxDir, 'revert_ring_ws');
+      const mainTex = path.join(wsDir, 'main.tex');
+      let sugSeq = 0;
+      const revertedIds = [];
+      let releaseFirstRevert;
+      let firstRevertStarted;
+      const firstStartedPromise = new Promise((r) => { firstRevertStarted = r; });
+      const firstGatePromise = new Promise((r) => { releaseFirstRevert = r; });
+      let holdFirst = true;
+
+      const ctrl = new LocalAgentBridgeController({
+        getWorkspaceDir: () => wsDir,
+        getActiveFilePath: () => mainTex,
+        getRootTexPath: () => mainTex,
+        getActivePdfPath: () => '',
+        getOpenTabs: () => [{ path: mainTex, name: 'main.tex', dirty: false, active: true }],
+        getCursorPosition: () => ({ line: 1, col: 0 }),
+        getPreferredEngine: () => 'pdflatex',
+        isDirty: () => false,
+        isAutoWriteAllowed: () => false,
+        getEditorText: () => 'alpha\nbeta\ngamma\ndelta\n',
+        getCompileLog: () => '',
+        getDiagnostics: () => [],
+        getOutlineHeadings: () => [],
+        getLabels: () => [],
+        getAuxLabels: () => new Map(),
+        getBibEntries: async () => [],
+        getProjectFigures: async () => [],
+        compileCurrent: async () => null,
+        openFileInWorkspace: async () => true,
+        jumpToLine: async () => true,
+        routePatchesToReview: async (patches) => ({
+          ok: true,
+          count: patches.length,
+          suggestionIds: patches.map(() => `sug-${++sugSeq}`),
+        }),
+        revertReviewSuggestions: async (_file, ids) => {
+          revertedIds.push(...ids);
+          if (holdFirst) {
+            holdFirst = false;
+            firstRevertStarted();
+            await firstGatePromise;
+          }
+          return { ok: true, revertedCount: ids.length };
+        },
+        applyPatchesAndDiff: async () => ({ ok: false, error: 'disabled' }),
+        showToast: () => {},
+      });
+
+      const t1 = await ctrl.dispatchTool('propose_edit', {
+        turn_id: 'turn-alpha',
+        hunks: [{ old_text: 'alpha', new_text: 'ALPHA' }],
+      });
+      assert.equal(t1.ok, true);
+
+      // Duplicate active turn_id must be rejected cleanly (400 or 409)
+      await assert.rejects(
+        () => ctrl.dispatchTool('propose_edit', {
+          turn_id: 'turn-alpha',
+          hunks: [{ old_text: 'beta', new_text: 'BETA' }],
+        }),
+        (err) => err && (err.code === 400 || err.code === 409),
+      );
+
+      // Start reverting turn-alpha while ring buffer mutates concurrently
+      const revAlphaPromise = ctrl.dispatchTool('revert_agent_turn', { turn_id: 'turn-alpha' });
+      await firstStartedPromise;
+
+      // Concurrent revert of same turn must reject with 409
+      await assert.rejects(
+        () => ctrl.dispatchTool('revert_agent_turn', { turn_id: 'turn-alpha' }),
+        (err) => err && err.code === 409,
+      );
+
+      // Push 22 new turns to shift & evict the ring buffer (MAX_AGENT_TURNS = 20) while revert awaits
+      for (let i = 0; i < 22; i++) {
+        await ctrl.dispatchTool('propose_edit', {
+          turn_id: `turn-extra-${i}`,
+          hunks: [{ old_text: 'beta', new_text: `BETA-${i}` }],
+        });
+      }
+      releaseFirstRevert();
+      const revAlpha = await revAlphaPromise;
+      assert.equal(revAlpha.ok, true);
+      assert.equal(revAlpha.turnId, 'turn-alpha');
+
+      // Newest turn must still exist intact (not mistakenly spliced by stale index!)
+      const revNewest = await ctrl.dispatchTool('revert_agent_turn', { turn_id: 'turn-extra-21' });
+      assert.equal(revNewest.ok, true);
+      assert.equal(revNewest.turnId, 'turn-extra-21');
+      assert.ok(revertedIds.includes('sug-1'));
+      ctrl.destroy();
+    });
+
+    await test('P0 regression: syncWorkspaceToNative rapid A -> B -> A does not drop return to A', async () => {
+      const nativeBridgeMod = await import(loadTsModuleUrl(path.join(ROOT, 'src/bridge/nativeBridge.ts')));
+      const { bridge } = nativeBridgeMod;
+      const wsDir = path.join(sandboxDir, 'ws_aba');
+      const fileA = path.join(wsDir, 'a.tex');
+      const fileB = path.join(wsDir, 'b.tex');
+      let activeFile = fileA;
+
+      const origIsNative = bridge.isNative;
+      const origTransport = bridge.transport;
+      const origInvoke = bridge.invoke;
+      const calls = [];
+      let releaseB;
+      const bGate = new Promise((r) => { releaseB = r; });
+
+      try {
+        bridge.isNative = true;
+        bridge.transport = 'webview2';
+        bridge.invoke = async (method, params) => {
+          if (method === 'localAgent.setWorkspace') {
+            calls.push(params.activeFile);
+            if (params.activeFile === fileB) await bGate;
+            return { ok: true };
+          }
+          return { ok: true };
+        };
+
+        const ctrl = new LocalAgentBridgeController({
+          getWorkspaceDir: () => wsDir,
+          getActiveFilePath: () => activeFile,
+          getRootTexPath: () => fileA,
+          getActivePdfPath: () => '',
+          getOpenTabs: () => [],
+          getCursorPosition: () => ({ line: 1, col: 0 }),
+          getPreferredEngine: () => 'pdflatex',
+          isDirty: () => false,
+          isAutoWriteAllowed: () => false,
+          getEditorText: () => '',
+          getCompileLog: () => '',
+          getDiagnostics: () => [],
+          getOutlineHeadings: () => [],
+          getLabels: () => [],
+          getAuxLabels: () => new Map(),
+          getBibEntries: async () => [],
+          getProjectFigures: async () => [],
+          compileCurrent: async () => null,
+          openFileInWorkspace: async () => true,
+          jumpToLine: async () => true,
+          routePatchesToReview: async () => ({ ok: true, count: 0 }),
+          applyPatchesAndDiff: async () => ({ ok: false, error: 'disabled' }),
+          showToast: () => {},
+        });
+
+        // 1. Sync A (acks A)
+        ctrl.syncWorkspaceToNative(true);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.deepEqual(calls, [fileA]);
+
+        // 2. Switch to B (held in-flight), then rapidly back to A before B resolves
+        activeFile = fileB;
+        ctrl.syncWorkspaceToNative();
+        activeFile = fileA;
+        ctrl.syncWorkspaceToNative();
+        releaseB();
+        await new Promise((r) => setTimeout(r, 25));
+
+        assert.equal(calls.at(-1), fileA, `Rapid A->B->A must end synced on A, got calls=${JSON.stringify(calls)}`);
+        ctrl.destroy();
+      } finally {
+        bridge.isNative = origIsNative;
+        bridge.transport = origTransport;
+        bridge.invoke = origInvoke;
+      }
+    });
+
+    await test('P0 regression: localAgentClients handles non-string args, non-boolean disabled, and TOML enabled = false', () => {
+      // Non-string args must not register as connected
+      const badArgs = JSON.stringify({ mcpServers: { texline: { command: exeV1, args: [0, '--mcp'] } } }, null, 2);
+      const inspBadArgs = inspectClientConfig({
+        id: 'cursor', format: 'json', configPath: 'cursor.json', installed: true, configExists: true, content: badArgs,
+      }, exeV1);
+      assert.notEqual(inspBadArgs.state, 'connected', 'Non-string args must not report connected');
+
+      // Non-boolean truthy disabled ("true", 1) must not report connected and must clear on merge
+      for (const badDisabled of ['true', 1]) {
+        const raw = JSON.stringify({ mcpServers: { texline: { command: exeV1, args: ['--mcp'], disabled: badDisabled } } }, null, 2);
+        const insp = inspectClientConfig({
+          id: 'antigravity', format: 'json', configPath: 'mcp_config.json', installed: true, configExists: true, content: raw,
+        }, exeV1);
+        assert.notEqual(insp.state, 'connected', `disabled=${JSON.stringify(badDisabled)} must not report connected`);
+        const merged = mergeJsonConfig(raw, exeV1);
+        assert.equal(merged.ok, true);
+        const parsed = JSON.parse(merged.content);
+        assert.ok(!parsed.mcpServers.texline.disabled, `merge must clear disabled=${JSON.stringify(badDisabled)}`);
+        const after = inspectClientConfig({
+          id: 'antigravity', format: 'json', configPath: 'mcp_config.json', installed: true, configExists: true, content: merged.content,
+        }, exeV1);
+        assert.equal(after.state, 'connected');
+      }
+
+      // TOML enabled = false must report disconnected and be enabled on merge
+      const disabledToml = [
+        '[mcp_servers.texline]',
+        `command = ${JSON.stringify(exeV1)}`,
+        'args = ["--mcp"]',
+        'enabled = false',
+        '',
+      ].join('\n');
+      const inspToml = inspectClientConfig({
+        id: 'codex', format: 'toml', configPath: 'config.toml', installed: true, configExists: true, content: disabledToml,
+      }, exeV1);
+      assert.notEqual(inspToml.state, 'connected', 'TOML enabled = false must not report connected');
+      const mergedToml = mergeTomlConfig(disabledToml, exeV1);
+      assert.equal(mergedToml.ok, true);
+      const afterToml = inspectClientConfig({
+        id: 'codex', format: 'toml', configPath: 'config.toml', installed: true, configExists: true, content: mergedToml.content,
+      }, exeV1);
+      assert.equal(afterToml.state, 'connected', 'Merged TOML must become connected');
+    });
   } finally {
     fs.rmSync(sandboxDir, { recursive: true, force: true });
   }

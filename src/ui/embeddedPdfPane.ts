@@ -1,7 +1,13 @@
 import { readingDock } from './pdfReadingDock';
 import { bridge, AppSettings, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { pdfSyncBeam } from './syncOptics';
-import { PdfViewerController } from '../pdf/pdfViewer';
+import { PdfViewerController, type AiInspectionReticleSpec, type OpticalImpactSummary } from '../pdf/pdfViewer';
+import {
+  inferPhaseFromTool,
+  sanitizeClientDisplayName,
+  type AiPilotActivityEvent,
+  type AiPilotPhase,
+} from '../features/agent/agentActivity';
 import type { PdfResolvedDest } from '../pdf/pdfLinkPreview';
 import {
   CiteClickRequest, PointToCitePayload, PointToCiteResult,
@@ -101,6 +107,15 @@ export class EmbeddedPdfPaneController {
   private blinkKeyHeld = false;
   private reflowWhisperActive = false;
   private reflowWhisperTimer: number | null = null;
+  private aiControlEpoch = 0;
+  private aiInspection: {
+    operationId: string;
+    clientName: string;
+    phase: AiPilotPhase;
+    page: number;
+    action: AiInspectionReticleSpec['action'];
+  } | null = null;
+  private aiInspectionTimer: number | null = null;
   private citeReqSeq = 0;
 
   private stageEl!: HTMLElement;
@@ -339,12 +354,14 @@ export class EmbeddedPdfPaneController {
       if (mod && ev.key === '-') { ev.preventDefault(); ev.stopPropagation(); this.viewer.zoomOut(); return; }
       if (mod && ev.key === '0') { ev.preventDefault(); ev.stopPropagation(); this.cb.onPatchSettings({ pdfFitMode: 'actual' }); void this.viewer.setFitMode('actual'); return; }
       if (ev.key === 'Escape') {
-        const hadPdfOverlay = this.marqueeArmed || Boolean(this.marqueeBoxEl) || this.loupePinned
+        const hadAiPilot = Boolean(this.aiInspection || this.viewer.hasAiInspectionReticle());
+        const hadPdfOverlay = hadAiPilot || this.marqueeArmed || Boolean(this.marqueeBoxEl) || this.loupePinned
           || this.findBarEl.classList.contains('visible') || Boolean(this.activePopover)
           || this.viewer.isPointToCiteArmed() || this.viewer.isBlinkActive()
           || this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive();
         if (hadPdfOverlay) {
           ev.preventDefault(); ev.stopPropagation();
+          if (hadAiPilot) this.yieldAiPilot('pdf-esc');
           this.cancelMarquee();
           if (this.loupePinned) { this.setLoupePinned(false); this.hideLoupe(); }
           if (this.findBarEl.classList.contains('visible')) this.toggleFindBar(false);
@@ -540,7 +557,8 @@ export class EmbeddedPdfPaneController {
         this.altHeld = true;
         this.updateLoupeAt(this.lastPointerX, this.lastPointerY);
       }
-      if (ev.key === 'Escape' && (this.marqueeArmed || this.marqueeBoxEl || this.loupePinned || this.activePopover || this.viewer.isPointToCiteArmed() || this.viewer.isBlinkActive() || this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive())) {
+      if (ev.key === 'Escape' && (this.aiInspection || this.viewer.hasAiInspectionReticle() || this.marqueeArmed || this.marqueeBoxEl || this.loupePinned || this.activePopover || this.viewer.isPointToCiteArmed() || this.viewer.isBlinkActive() || this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive())) {
+        if (this.aiInspection || this.viewer.hasAiInspectionReticle()) this.yieldAiPilot('pdf-esc');
         this.cancelMarquee();
         if (this.loupePinned) { this.setLoupePinned(false); this.hideLoupe(); }
         closeCiteCandidatePicker(this.stageEl);
@@ -637,6 +655,7 @@ export class EmbeddedPdfPaneController {
     this.cancelMarquee();
     closeCiteCandidatePicker(this.stageEl);
     this.clearReflowWhisper();
+    this.clearAiInspection();
     this.setPointToCiteArmed(false);
     this.blinkKeyHeld = false;
     this.viewer.setBlinkMode(false);
@@ -712,6 +731,123 @@ export class EmbeddedPdfPaneController {
   public hasPreviousBuild(): boolean { return this.viewer.hasPreviousBuild(); }
   public hasOpticalReflow(): boolean { return this.viewer.hasOpticalReflow(); }
   public getOpticalBuildDelta() { return this.viewer.getOpticalBuildDelta(); }
+  public getOpticalImpactSummary(targetPages?: number[]): OpticalImpactSummary {
+    return this.viewer.getOpticalImpactSummary(targetPages);
+  }
+  public getCurrentViewSummary(): { page: number; totalPages: number; zoom: number; stale: boolean } {
+    const base = this.viewer.getCurrentViewSummary();
+    return {
+      ...base,
+      stale: this.isStale || base.stale,
+    };
+  }
+  public clearAiInspection(): void {
+    if (this.aiInspectionTimer !== null) {
+      window.clearTimeout(this.aiInspectionTimer);
+      this.aiInspectionTimer = null;
+    }
+    this.aiInspection = null;
+    this.viewer?.clearAiInspectionReticle();
+  }
+  private armAiInspectionTimeout(ms: number): void {
+    if (this.aiInspectionTimer !== null) {
+      window.clearTimeout(this.aiInspectionTimer);
+      this.aiInspectionTimer = null;
+    }
+    this.aiInspectionTimer = window.setTimeout(() => {
+      this.aiInspectionTimer = null;
+      this.clearAiInspection();
+    }, ms);
+  }
+  private yieldAiPilot(reason = 'pdf-esc'): void {
+    this.clearAiInspection();
+    if (bridge.transport === 'webview2' || bridge.transport === 'webkit') {
+      bridge.invoke('localAgent.control', {
+        op: 'yield',
+        cooldownMs: 5000,
+        reason,
+      }).catch(() => {});
+    }
+  }
+  public handleAgentActivity(ev: AiPilotActivityEvent): void {
+    if (!ev || ev.silent) return;
+    if (this.hostEl.closest('.shell.focus-mode, .pdf-shell.sync-hidden')) {
+      this.clearAiInspection();
+      return;
+    }
+    if (typeof ev.controlEpoch === 'number' && Number.isFinite(ev.controlEpoch)) {
+      if (ev.controlEpoch < this.aiControlEpoch) return;
+      if (ev.controlEpoch > this.aiControlEpoch) this.aiControlEpoch = ev.controlEpoch;
+    }
+
+    const stage = ev.stage;
+    const pdfSignal = ev.pdf;
+    const opId = ev.operationId || ev.reqId || '';
+
+    if (
+      stage === 'cancelled' ||
+      stage === 'paused' ||
+      stage === 'error' ||
+      ev.phase === 'idle' ||
+      pdfSignal?.action === 'clear'
+    ) {
+      this.clearAiInspection();
+      return;
+    }
+
+    if (stage === 'end') {
+      if (pdfSignal && (pdfSignal.action === 'capture' || pdfSignal.action === 'answer')) {
+        const shown = this.viewer.showAiInspectionReticle(pdfSignal);
+        if (shown) {
+          this.aiInspection = {
+            operationId: opId,
+            clientName: sanitizeClientDisplayName(ev.client?.name),
+            phase: inferPhaseFromTool(ev.tool, ev.phase),
+            page: Number.isFinite(pdfSignal.page) && pdfSignal.page > 0 ? Math.trunc(pdfSignal.page) : (this.viewer.getCurrentPageNumber() || 1),
+            action: pdfSignal.action,
+          };
+          this.armAiInspectionTimeout(pdfSignal.action === 'capture' ? 1400 : 1200);
+          return;
+        }
+      }
+      if (
+        this.aiInspection &&
+        opId &&
+        this.aiInspection.operationId === opId &&
+        (this.aiInspection.action === 'capture' || this.aiInspection.action === 'answer')
+      ) {
+        this.armAiInspectionTimeout(900);
+        return;
+      }
+      this.clearAiInspection();
+      return;
+    }
+
+    const phase = inferPhaseFromTool(ev.tool, ev.phase);
+    const isPdfPhase = phase === 'inspecting_pdf' || phase === 'verifying' || (phase === 'navigating' && Boolean(pdfSignal));
+    if (!pdfSignal && !isPdfPhase) {
+      if (this.aiInspection || this.viewer.hasAiInspectionReticle()) {
+        this.clearAiInspection();
+      }
+      return;
+    }
+
+    if (pdfSignal) {
+      this.viewer.showAiInspectionReticle(pdfSignal);
+    }
+
+    const page = pdfSignal && Number.isFinite(pdfSignal.page) && pdfSignal.page > 0
+      ? Math.trunc(pdfSignal.page)
+      : (this.viewer.getCurrentPageNumber() || 1);
+    this.aiInspection = {
+      operationId: opId,
+      clientName: sanitizeClientDisplayName(ev.client?.name),
+      phase,
+      page,
+      action: pdfSignal?.action || 'inspect',
+    };
+    this.armAiInspectionTimeout(6000);
+  }
   public toggleOnionDiff(): void {
     this.clearReflowWhisper();
     if (this.viewer.isOnionDiffActive() || this.viewer.isSplitCompareActive()) {
@@ -853,6 +989,7 @@ export class EmbeddedPdfPaneController {
       this.cancelMarquee();
       closeCiteCandidatePicker(this.stageEl);
       this.clearReflowWhisper();
+      this.clearAiInspection();
       this.setPointToCiteArmed(false);
       this.blinkKeyHeld = false;
       this.hideSelectionPill();
@@ -919,6 +1056,7 @@ export class EmbeddedPdfPaneController {
     this.cancelMarquee();
     closeCiteCandidatePicker(this.stageEl);
     this.clearReflowWhisper();
+    this.clearAiInspection();
     this.setPointToCiteArmed(false);
     this.blinkKeyHeld = false;
     this.viewer.clear();
@@ -1349,6 +1487,7 @@ export class EmbeddedPdfPaneController {
   public destroy(): void {
     this.pauseWatching();
     this.clearReflowWhisper();
+    this.clearAiInspection();
     closeCiteCandidatePicker(this.stageEl);
     if (this.stateReportTimer) window.clearTimeout(this.stateReportTimer);
     if (this.deferredReloadTimer) window.clearTimeout(this.deferredReloadTimer);

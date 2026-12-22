@@ -230,6 +230,12 @@
   --ag-surface: rgba(250, 252, 255, 0.93);
   --ag-input: rgba(255, 255, 255, 0.88);
   --ag-edge: rgba(255, 255, 255, 0.94);
+  --ai-perimeter: rgba(37, 99, 235, 0.24);
+  --ai-scan-veil: rgba(37, 99, 235, 0.115);
+  --ai-reticle-corner: rgba(91, 97, 110, 0.56);
+  --ai-reticle-tick: rgba(91, 97, 110, 0.34);
+  --ai-scope-rail: rgba(37, 99, 235, 0.52);
+  --ai-caret: #2563eb;
 }
 :root:where(.palette-paper-sepia) {
   --bg-canvas: #f7f3ea;
@@ -296,6 +302,12 @@
   --ag-surface: rgba(250, 246, 238, 0.94);
   --ag-input: rgba(255, 253, 248, 0.90);
   --ag-edge: rgba(255, 253, 248, 0.92);
+  --ai-perimeter: rgba(49, 94, 208, 0.22);
+  --ai-scan-veil: rgba(49, 94, 208, 0.105);
+  --ai-reticle-corner: rgba(90, 80, 69, 0.54);
+  --ai-reticle-tick: rgba(90, 80, 69, 0.32);
+  --ai-scope-rail: rgba(49, 94, 208, 0.48);
+  --ai-caret: #315ed0;
 }
 :root:where(.theme-dark) {
   color-scheme: dark;
@@ -448,6 +460,12 @@
   --ag-surface: rgba(24, 28, 37, 0.91);
   --ag-input: rgba(44, 51, 63, 0.72);
   --ag-edge: rgba(255, 255, 255, 0.10);
+  --ai-perimeter: rgba(147, 197, 253, 0.34);
+  --ai-scan-veil: rgba(87, 157, 255, 0.13);
+  --ai-reticle-corner: rgba(161, 174, 194, 0.58);
+  --ai-reticle-tick: rgba(161, 174, 194, 0.34);
+  --ai-scope-rail: rgba(96, 165, 250, 0.64);
+  --ai-caret: #93c5fd;
 }
 :root:where(.theme-dark.palette-nord-frost) {
   --bg-canvas: #1b212c;
@@ -492,6 +510,12 @@
   --ag-surface: rgba(31, 38, 52, 0.92);
   --ag-input: rgba(46, 56, 74, 0.74);
   --ag-edge: rgba(255, 255, 255, 0.11);
+  --ai-perimeter: rgba(136, 192, 208, 0.34);
+  --ai-scan-veil: rgba(103, 181, 255, 0.12);
+  --ai-reticle-corner: rgba(180, 194, 216, 0.56);
+  --ai-reticle-tick: rgba(180, 194, 216, 0.32);
+  --ai-scope-rail: rgba(136, 192, 208, 0.60);
+  --ai-caret: #88c0d0;
 }
 :root:where(.theme-dark.palette-slate-ink) {
   --bg-canvas: #141923;
@@ -536,6 +560,12 @@
   --ag-surface: rgba(24, 30, 44, 0.92);
   --ag-input: rgba(39, 48, 68, 0.74);
   --ag-edge: rgba(255, 255, 255, 0.11);
+  --ai-perimeter: rgba(165, 180, 252, 0.34);
+  --ai-scan-veil: rgba(119, 157, 255, 0.125);
+  --ai-reticle-corner: rgba(168, 181, 206, 0.56);
+  --ai-reticle-tick: rgba(168, 181, 206, 0.32);
+  --ai-scope-rail: rgba(129, 140, 248, 0.62);
+  --ai-caret: #a5b4fc;
 }
 :root:where(.theme-dark.palette-forest-night) {
   --bg-canvas: #121917;
@@ -580,6 +610,12 @@
   --ag-surface: rgba(21, 30, 27, 0.92);
   --ag-input: rgba(34, 48, 43, 0.74);
   --ag-edge: rgba(255, 255, 255, 0.10);
+  --ai-perimeter: rgba(110, 231, 183, 0.30);
+  --ai-scan-veil: rgba(87, 180, 255, 0.115);
+  --ai-reticle-corner: rgba(156, 184, 174, 0.54);
+  --ai-reticle-tick: rgba(156, 184, 174, 0.30);
+  --ai-scope-rail: rgba(52, 211, 153, 0.56);
+  --ai-caret: #6ee7b7;
 }
 .shell.focus-mode.focus-warm {
   --bg-focus: #fcfaf6;
@@ -613,6 +649,12 @@
   --lg-menu-fill: linear-gradient( 180deg, rgba(255, 254, 251, 0.50) 0%, rgba(254, 251, 246, 0.36) 54%, rgba(251, 248, 242, 0.46) 100% );
   --lg-crystal-shadow: 0 10px 28px -6px rgba(42, 34, 24, 0.13), 0 2px 7px -2px rgba(42, 34, 24, 0.07), 0 0 0 0.5px rgba(58, 46, 32, 0.09), inset 0 1.5px 1.5px rgba(255, 255, 253, 0.97), inset 0 -2px 4px rgba(58, 46, 32, 0.07), inset 0 0 0 1px rgba(255, 254, 250, 0.46), inset 0 0 14px rgba(255, 254, 250, 0.18);
   --lg-rim-crystal: linear-gradient( 135deg, rgba(255, 255, 253, 0.98) 0%, rgba(255, 252, 246, 0.28) 28%, rgba(58, 46, 32, 0.11) 52%, rgba(255, 252, 246, 0.24) 76%, rgba(255, 254, 250, 0.88) 100% );
+  --ai-perimeter: transparent;
+  --ai-scan-veil: transparent;
+  --ai-reticle-corner: transparent;
+  --ai-reticle-tick: transparent;
+  --ai-scope-rail: transparent;
+  --ai-caret: transparent;
 }
 :root.theme-dark .shell.focus-mode.focus-warm {
   --bg-focus: #171411;
@@ -636,6 +678,12 @@
   --lg-menu-fill: linear-gradient(180deg, rgba(26, 31, 41, 0.90) 0%, rgba(19, 23, 31, 0.84) 100%);
   --lg-crystal-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
   --lg-rim-crystal: linear-gradient(135deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.06) 46%, rgba(255, 255, 255, 0.14) 100%);
+  --ai-perimeter: transparent;
+  --ai-scan-veil: transparent;
+  --ai-reticle-corner: transparent;
+  --ai-reticle-tick: transparent;
+  --ai-scope-rail: transparent;
+  --ai-caret: transparent;
 }
 /* @generated:themes-end */
 :root {
@@ -783,8 +831,7 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
 .chrome-top > .tb-btn { min-width: 0; height: 28px; padding: 0; font-size: 12.6px; border-radius: 7px; }
 #btn-sidebar, #btn-find { width: 28px; }
 .chrome-top > .tb-btn.icon-only, #btn-sidebar { flex: none; }
-#btn-agent-top:is([data-ai-state=connected],[data-ai-state=busy]) { color: var(--accent-cool); }
-#btn-agent-top[data-ai-state=busy] { background: color-mix(in srgb, var(--accent-cool) 8%, transparent); }
+#btn-agent-top[data-ai-state=busy] { color: var(--accent-cool); background: color-mix(in srgb, var(--accent-cool) 8%, transparent); }
 #btn-sidebar.active { background: rgba(15, 23, 42, 0.075); color: var(--ink-primary); box-shadow: none; }
 #btn-scope { width: 60px; padding-inline: 6px; gap: 3px; }
 #scope-label { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -5567,6 +5614,25 @@ body.focus-mode #editor-host .cm-lintRange-info {
   .pdf-zoom-hud {
     transform: translateX(-50%) !important;
   }
+  #ai-pilot-capsule,
+  .ai-pilot-needle,
+  .ai-pilot-yield,
+  .pdf-lt-ai-needle,
+  .cm-ai-ghost-caret,
+  .pdf-ai-reticle,
+  .pdf-ai-reticle::before,
+  .pdf-ai-reticle-filament,
+  #editor-pane::after,
+  #editor-host .cm-lineNumbers .cm-ai-pilot-gutter::before {
+    animation: none !important;
+    transition: none !important;
+  }
+  #ai-scan-layer,
+  .ai-scan-layer,
+  .pdf-ai-reticle-sweep,
+  .pdf-ai-capture-slit {
+    display: none !important;
+  }
 }
 
 .review-micro-bar {
@@ -5650,3 +5716,351 @@ body.focus-mode #editor-host .cm-lintRange-info {
   width: 4px; height: 4px; border-radius: 50%; background: var(--accent-cool);
 }
 .pdf-float-dock.can-read.is-stale:not(:hover,:focus-within) { opacity: .62; }
+
+/* === MCP AI PILOT PRECISION OPTICS (0px IDLE DELTA, 0 NEW backdrop-filter) === */
+:root[data-ai-pilot] .shell:not(.focus-mode) #editor-pane::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 35;
+  box-shadow:
+    inset 0 1px 0 var(--ai-perimeter),
+    inset 0 12px 24px -16px var(--ai-perimeter);
+  animation: aiBreath 2.4s ease-in-out infinite alternate;
+}
+
+#ai-pilot-capsule.ai-pilot-capsule {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  z-index: 64;
+  height: 30px;
+  padding: 0 12px 0 11px;
+  border-radius: 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 28px);
+  white-space: nowrap;
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0) scale(1);
+  will-change: transform, opacity;
+  background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
+  color: var(--ink-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1;
+  user-select: none;
+  animation: aiPilotEnter 210ms var(--tl-settle, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.shell.single-window-mode #ai-pilot-capsule.ai-pilot-capsule { top: 10px; }
+
+.ai-pilot-needle {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 2px;
+  border-radius: 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--optical-beam) 38%, transparent), var(--optical-beam) 48%, var(--optical-core) 84%, var(--optical-beam) 100%);
+  box-shadow: 0 0 8px var(--optical-glow), 0 0 2px var(--optical-beam);
+  transform-origin: left center;
+  animation: aiNeedlePulse 1.6s ease-in-out infinite alternate;
+}
+.ai-pilot-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+}
+.ai-pilot-sep {
+  flex: none;
+  width: 1px;
+  height: 11px;
+  background: var(--border-strong);
+}
+.ai-pilot-yield {
+  flex: none;
+  border: 0;
+  padding: 3px 5px;
+  margin: 0 -4px 0 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: 500 11.4px/1 var(--font-ui);
+  cursor: pointer;
+  transition: color 110ms ease, background-color 110ms ease;
+}
+.ai-pilot-yield:hover, .ai-pilot-yield:focus-visible {
+  color: var(--accent-cool);
+  background: var(--bg-hover);
+  outline: none;
+}
+
+#ai-scan-layer.ai-scan-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 16;
+  contain: strict;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ai-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 20px;
+  top: 0;
+  height: 2px;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    90deg,
+    var(--optical-beam) 0%,
+    var(--optical-core) 22%,
+    var(--optical-beam) 48%,
+    color-mix(in srgb, var(--optical-beam) 62%, transparent) 74%,
+    transparent 100%
+  );
+  box-shadow: 0 0 12px var(--optical-glow), 0 0 2px var(--optical-beam);
+}
+.ai-scan-beam::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 54px;
+  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--ai-scan-veil) 38%, transparent) 48%, var(--ai-scan-veil) 100%);
+  pointer-events: none;
+}
+
+/* Additive 137_ living telemetry modulation (leaves idle .cm-activeLineGutter::before untouched) */
+#editor-host .cm-lineNumbers .cm-ai-pilot-gutter {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+#editor-host .cm-lineNumbers .cm-ai-pilot-gutter::before {
+  content: '';
+  position: absolute;
+  left: calc(100% - 3px);
+  top: calc(var(--ms-row) * 0.5 + 4px);
+  width: 26px;
+  height: 2px;
+  border-radius: 0;
+  background: linear-gradient(90deg, var(--optical-beam) 0%, var(--optical-core) 82%, var(--optical-beam) 100%);
+  box-shadow: 0 0 10px var(--optical-glow), 0 0 2px var(--optical-beam);
+  transform-origin: left center;
+  pointer-events: none;
+  animation: aiNeedlePulse 1.4s ease-in-out infinite alternate;
+}
+#editor-host .has-ai-pilot .cm-lineNumbers .cm-activeLineGutter:not(.cm-ai-pilot-gutter)::before {
+  opacity: 0.24;
+}
+#editor-host .cm-gutters:hover .cm-lineNumbers .cm-ai-pilot-gutter::before {
+  opacity: 0;
+}
+#editor-host .cm-line.cm-ai-scope-line {
+  box-shadow: inset 2px 0 0 var(--ai-scope-rail);
+}
+#editor-host .cm-ai-ghost-caret {
+  display: inline-block;
+  position: relative;
+  width: 2px;
+  height: 1.18em;
+  vertical-align: -0.22em;
+  margin-inline: -1px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, var(--optical-core) 0%, var(--ai-caret) 56%, var(--optical-beam) 100%);
+  box-shadow: 0 0 10px var(--optical-glow), 0 0 2px var(--optical-beam);
+  pointer-events: none;
+  animation: aiCaretPulse 1.05s ease-in-out infinite alternate;
+}
+
+/* Borderless Postmodern Sculpted-Light PDF Optics (0 borders, 0 corners, 0 ticks, 0 words) */
+.pdf-ai-reticle {
+  position: absolute;
+  z-index: 16;
+  pointer-events: none;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  box-sizing: border-box;
+  animation: aiReticleVeil 360ms var(--tl-settle, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pdf-ai-reticle::before {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--ai-scan-veil) 0%,
+    color-mix(in srgb, var(--ai-scan-veil) 52%, transparent) 40%,
+    transparent 78%
+  );
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, black 22%, black 78%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, black 22%, black 78%, transparent 100%);
+}
+.pdf-ai-reticle-filament {
+  position: absolute;
+  left: 0;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  border-radius: 99px;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--optical-beam) 18%,
+    var(--optical-core) 50%,
+    var(--optical-beam) 82%,
+    transparent 100%
+  );
+  box-shadow: 0 0 10px var(--optical-glow), 0 0 2px var(--optical-beam);
+  transform-origin: center center;
+  animation: aiFilamentReveal 280ms var(--tl-settle, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pdf-ai-reticle[data-ai-action="answer"] .pdf-ai-reticle-filament {
+  box-shadow: 0 0 14px var(--optical-glow), 0 0 3px var(--optical-core);
+}
+.pdf-ai-reticle-sweep {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--optical-beam) 0%,
+    var(--optical-core) 18%,
+    var(--optical-beam) 46%,
+    color-mix(in srgb, var(--optical-beam) 42%, transparent) 74%,
+    transparent 100%
+  );
+  box-shadow: 0 0 12px var(--optical-glow), 0 0 2px var(--optical-beam);
+  transform-origin: left center;
+  will-change: transform, opacity;
+  animation: aiSweepGlide 560ms var(--tl-settle, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pdf-ai-reticle[data-ai-action="answer"] .pdf-ai-reticle-sweep {
+  transform-origin: right center;
+  animation: aiSweepAnswer 480ms var(--tl-settle, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pdf-ai-capture-slit {
+  position: absolute;
+  left: 0;
+  width: 2px;
+  z-index: 17;
+  pointer-events: none;
+  border-radius: 99px;
+  background: linear-gradient(180deg, transparent, var(--optical-beam) 24%, var(--optical-core) 50%, var(--optical-beam) 76%, transparent);
+  box-shadow: 0 0 10px var(--optical-glow);
+  transform-origin: center center;
+  animation: aiCaptureSlit 380ms var(--tl-settle, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+/* Reused #pdf-lt-badge AI Pilot Status Slot (independent PDF window: Client | Esc 接管) */
+.pdf-lt-badge.is-ai-pilot {
+  gap: 8px;
+}
+.pdf-lt-ai-needle {
+  flex: none;
+  width: 14px;
+  height: 2px;
+  border-radius: 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--optical-beam) 40%, transparent), var(--optical-beam) 52%, var(--optical-core) 86%, var(--optical-beam) 100%);
+  box-shadow: 0 0 7px var(--optical-glow);
+  animation: aiNeedlePulse 1.6s ease-in-out infinite alternate;
+}
+.pdf-lt-ai-sep {
+  flex: none;
+  width: 1px;
+  height: 11px;
+  background: var(--border-strong);
+}
+.pdf-lt-action.pdf-lt-ai-takeover {
+  color: var(--ink-secondary);
+}
+.pdf-lt-action.pdf-lt-ai-takeover:hover,
+.pdf-lt-action.pdf-lt-ai-takeover:focus-visible {
+  color: var(--accent-cool);
+}
+
+@keyframes aiPilotEnter {
+  from { opacity: 0; transform: translate3d(-50%, -6px, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
+}
+@keyframes aiNeedlePulse {
+  from { opacity: 0.72; transform: scaleX(0.84); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes aiBreath {
+  from { opacity: 0.62; }
+  to { opacity: 1; }
+}
+@keyframes aiCaretPulse {
+  from { opacity: 0.46; }
+  to { opacity: 1; }
+}
+@keyframes aiReticleVeil {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes aiFilamentReveal {
+  from { opacity: 0; transform: scaleY(0.36); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+@keyframes aiSweepGlide {
+  0% { opacity: 0; transform: translate3d(-6%, 0, 0) scaleX(0.28); }
+  24% { opacity: 1; transform: translate3d(0, 0, 0) scaleX(1); }
+  74% { opacity: 0.82; transform: translate3d(0, 0, 0) scaleX(1); }
+  100% { opacity: 0; transform: translate3d(4%, 0, 0) scaleX(0.92); }
+}
+@keyframes aiSweepAnswer {
+  0% { opacity: 0; transform: translate3d(6%, 0, 0) scaleX(0.32); }
+  26% { opacity: 1; transform: translate3d(0, 0, 0) scaleX(1); }
+  100% { opacity: 0; transform: translate3d(-8%, 0, 0) scaleX(0.75); }
+}
+@keyframes aiCaptureSlit {
+  0% { opacity: 0; transform: scaleY(0.45); }
+  30% { opacity: 1; transform: scaleY(1); }
+  100% { opacity: 0; transform: scaleY(1); }
+}
+
+/* Focus Mode (F11) & Sync-Hidden Total Silence */
+.shell.focus-mode #ai-pilot-capsule,
+.shell.focus-mode #ai-scan-layer,
+.shell.focus-mode .cm-ai-ghost-caret,
+.shell.focus-mode .pdf-ai-reticle,
+.shell.focus-mode .pdf-ai-capture-slit,
+.shell.focus-mode .pdf-lt-badge.is-ai-pilot,
+.shell.focus-mode #editor-pane::after,
+.shell.focus-mode #editor-host .cm-lineNumbers .cm-ai-pilot-gutter::before,
+.pdf-shell.sync-hidden .pdf-ai-reticle,
+.pdf-shell.sync-hidden .pdf-ai-capture-slit,
+.pdf-shell.sync-hidden .pdf-lt-badge.is-ai-pilot {
+  display: none !important;
+}
+.shell.focus-mode #editor-host .cm-line.cm-ai-scope-line {
+  box-shadow: none !important;
+}
+
+/* Reduced Motion Strict Guards (companion @media block sits in canonical block above) */
+:root.reduce-motion :is(#ai-pilot-capsule, .ai-pilot-needle, .ai-pilot-yield, .pdf-lt-ai-needle, .cm-ai-ghost-caret, .pdf-ai-reticle, .pdf-ai-reticle-filament),
+:root.reduce-motion .pdf-ai-reticle::before,
+:root.reduce-motion #editor-pane::after,
+:root.reduce-motion #editor-host .cm-lineNumbers .cm-ai-pilot-gutter::before,
+.shell.reduce-motion :is(#ai-pilot-capsule, .ai-pilot-needle, .ai-pilot-yield, .pdf-lt-ai-needle, .cm-ai-ghost-caret, .pdf-ai-reticle, .pdf-ai-reticle-filament),
+.shell.reduce-motion .pdf-ai-reticle::before,
+.shell.reduce-motion #editor-pane::after,
+.shell.reduce-motion #editor-host .cm-lineNumbers .cm-ai-pilot-gutter::before {
+  animation: none !important;
+  transition: none !important;
+}
+:root.reduce-motion :is(#ai-scan-layer, .ai-scan-layer, .pdf-ai-reticle-sweep, .pdf-ai-capture-slit),
+.shell.reduce-motion :is(#ai-scan-layer, .ai-scan-layer, .pdf-ai-reticle-sweep, .pdf-ai-capture-slit) {
+  display: none !important;
+}

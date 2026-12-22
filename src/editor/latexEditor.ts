@@ -37,10 +37,11 @@ import { envRenameSyncExtension } from './envRenameSync';
 import {
   applySmartMathSurround, applySmartUrlPaste, smartMathShiftEnter, smartTabJumpOut,
 } from './mathCraft';
+import { AiPilotDecorationState, aiPilotExtension, setAiPilotDecoration } from './aiPilotExtension';
 import type { Diagnostic } from '../bridge/nativeBridge';
 import type { Lang } from '../ui/i18n';
 
-export type { AuxLabelMapInput, GhostLabelEntry, GhostLabelKind, NormalizedGhostLabel };
+export type { AuxLabelMapInput, GhostLabelEntry, GhostLabelKind, NormalizedGhostLabel, AiPilotDecorationState };
 
 export interface OutlineHeading { title: string; level: 1 | 2 | 3; line: number; endLine: number; cmd?: string; starred?: boolean; isPreamble?: boolean; }
 export interface LabelAnchor { name: string; line: number; }
@@ -774,7 +775,7 @@ export class LatexEditorController {
       bracketMatching(), this.wrapComp.of(this.wrapExtension()),
       search({ createPanel: () => ({ dom: document.createElement('div'), top: true }) }),
       ...texlineSyntaxExtension, livingManuscriptExtension, liveMathExtension, ghostLabelsExtension(),
-      createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, citeFlashField, scopeField,
+      createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, aiPilotExtension, citeFlashField, scopeField,
       snippetHighlightField, selectionContrastPlugin, this.spotlightComp.of([]),
       wrapInputHandler, domHandlers, customKeymap, keymap.of([...defaultKeymap, ...historyKeymap]), updateListener,
     ];
@@ -895,6 +896,7 @@ export class LatexEditorController {
 
   captureBufferState(): EditorBufferSnapshot {
     if (this.pulseTimer !== null) this.highlightSyncLine(null);
+    if (typeof setAiPilotDecoration === 'function') setAiPilotDecoration(this.view, null);
     return {
       state: this.view.state, currentVersion: this.currentVersion, savedDoc: this.savedDoc,
       scrollTop: this.view.scrollDOM.scrollTop, scopeRange: this.currentScopeRange ? { ...this.currentScopeRange } : null,
@@ -908,6 +910,7 @@ export class LatexEditorController {
     this.currentVersion = snap.currentVersion; this.savedDoc = snap.savedDoc;
     this.currentScopeRange = snap.scopeRange ? { ...snap.scopeRange } : null;
     this.view.setState(snap.state);
+    if (typeof setAiPilotDecoration === 'function') setAiPilotDecoration(this.view, null);
     this.reapplyCompartments();
     this.refreshOutlineNow();
     window.requestAnimationFrame(() => { if (this.view.state.doc === snap.state.doc) this.setScrollTop(snap.scrollTop); });
@@ -987,7 +990,22 @@ export class LatexEditorController {
     this.view.dispatch({ changes: { from: 0, to: 0, insert: `${nextLine}\n` }, annotations: [Transaction.userEvent.of('input.magic'), isolateHistory.of('full')] });
   }
 
-  applyBatchEditsAtomic(edits: { from: number; to: number; replacement: string; expectedOriginal?: string }[], expectedVersion?: number): boolean {
+  applyBatchEditsAtomic(
+    edits: { from: number; to: number; replacement: string; expectedOriginal?: string }[],
+    expectedVersion?: number,
+    preserveFocus?: boolean,
+  ): boolean;
+  applyBatchEditsAtomic(
+    edits: { from: number; to: number; replacement: string; expectedOriginal?: string }[],
+    preserveFocus?: boolean,
+  ): boolean;
+  applyBatchEditsAtomic(
+    edits: { from: number; to: number; replacement: string; expectedOriginal?: string }[],
+    expectedVersionOrPreserveFocus?: number | boolean,
+    preserveFocusArg = false,
+  ): boolean {
+    const expectedVersion = typeof expectedVersionOrPreserveFocus === 'number' ? expectedVersionOrPreserveFocus : undefined;
+    const preserveFocus = typeof expectedVersionOrPreserveFocus === 'boolean' ? expectedVersionOrPreserveFocus : Boolean(preserveFocusArg);
     if (!edits.length || (expectedVersion !== undefined && this.currentVersion !== expectedVersion)) return false;
     const doc = this.view.state.doc;
     for (const e of edits) {
@@ -998,8 +1016,29 @@ export class LatexEditorController {
       changes: edits.map((e) => ({ from: e.from, to: e.to, insert: e.replacement })),
       annotations: [Transaction.userEvent.of('input.preflightFix'), isolateHistory.of('full')],
     });
-    this.view.focus();
+    if (!preserveFocus) this.view.focus();
     return true;
+  }
+
+  setAiPilotState(state: AiPilotDecorationState | null): void {
+    if (typeof setAiPilotDecoration === 'function') setAiPilotDecoration(this.view, state);
+  }
+
+  getLineVisualCoords(line: number): { top: number; bottom: number; left: number } | null {
+    const doc = this.view.state.doc;
+    if (!Number.isFinite(line) || doc.lines === 0) return null;
+    const clamped = Math.max(1, Math.min(Math.round(line), doc.lines));
+    const coords = this.view.coordsAtPos(doc.line(clamped).from);
+    if (!coords) return null;
+    const viewport = this.view.scrollDOM.getBoundingClientRect();
+    if (viewport.height > 0 && (coords.bottom < viewport.top || coords.top > viewport.bottom)) return null;
+    return { top: coords.top, bottom: coords.bottom, left: coords.left };
+  }
+
+  getScopeForLine(line: number): { startLine: number; endLine: number } | null {
+    const doc = this.view.state.doc;
+    if (!Number.isFinite(line) || doc.lines === 0) return null;
+    return computeActiveParagraphBlock(doc, Math.max(1, Math.min(Math.round(line), doc.lines)));
   }
 
   getScrollTop(): number { return this.view.scrollDOM.scrollTop; }
@@ -1022,7 +1061,7 @@ export class LatexEditorController {
     if (range) this.jumpToLine(range.fromLine, false);
   }
 
-  replaceRangeAtomic(from: number, to: number, insert: string, cursorPos?: number): void {
+  replaceRangeAtomic(from: number, to: number, insert: string, cursorPos?: number, preserveFocus = false): void {
     const insLen = this.view.state.toText(insert).length;
     const nextLen = this.view.state.doc.length - (to - from) + insLen;
     this.view.dispatch({
@@ -1030,7 +1069,11 @@ export class LatexEditorController {
       selection: EditorSelection.cursor(Math.max(0, Math.min(cursorPos ?? from + insLen, nextLen))),
       annotations: [Transaction.userEvent.of('input.apply'), isolateHistory.of('full')],
     });
-    this.view.focus();
+    if (!preserveFocus) this.view.focus();
+  }
+
+  restoreFileAtomic(content: string, preserveFocus = false): void {
+    this.replaceRangeAtomic(0, this.view.state.doc.length, content, undefined, preserveFocus);
   }
 
   getCursorContext(beforeChars = 180, afterChars = 40): { from: number; to: number; before: string; after: string } {

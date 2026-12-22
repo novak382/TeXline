@@ -25,7 +25,10 @@ public final class RpcDispatcher {
         }
 
         if req.method.hasPrefix("localAgent.") {
-            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+            let isEditor = (bridge === controller.editorSlot?.bridge)
+            guard isEditor || (req.method == "localAgent.control" && p.string("op") == "yield") else {
+                throw RpcError.unsupported("Editor only")
+            }
             #if TEXLINE_STORE
             throw RpcError.unsupported("Local Agent Control is unavailable in the App Store edition")
             #else
@@ -35,6 +38,7 @@ public final class RpcDispatcher {
             case "localAgent.setEnabled": return await local.setEnabled(p)
             case "localAgent.reply": return local.reply(p)
             case "localAgent.setWorkspace": return local.setWorkspace(p)
+            case "localAgent.control": return local.control(p, fromEditor: isEditor)
             case "localAgent.detectClients": return LocalAgentControl.detectClients()
             case "localAgent.writeClientConfig": return LocalAgentControl.writeClientConfig(p)
             case "localAgent.testMcp": return await Task.detached { LocalAgentControl.testMcp() }.value

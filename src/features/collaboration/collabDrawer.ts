@@ -307,8 +307,9 @@ export class CollabDrawerController {
   public async addBatchSuggestions(
     items: { from: number; to: number; oldText: string; replacement: string; note?: string }[],
     source: SuggestedEdit['source'],
-    actor: ReviewActor
-  ): Promise<{ ok: boolean; count: number; error?: string }> {
+    actor: ReviewActor,
+    opts?: { presentation?: 'auto' | 'quiet' },
+  ): Promise<{ ok: boolean; count: number; ids?: string[]; error?: string }> {
     const docText = this.host.getText();
     const rel = this.host.getDocRelPath();
     const now = new Date().toISOString();
@@ -321,30 +322,41 @@ export class CollabDrawerController {
         anchor: createTextAnchor(docText, it.from, it.to, rel), oldText: it.oldText, replacement: it.replacement, note: it.note, status: 'pending',
       });
     }
+    const createdIds = created.map((c) => c.id);
     for (let i = created.length - 1; i >= 0; i--) this.store.suggestions.unshift(created[i]);
-    const saved = await this.persistSuggestions(created.map((c) => c.id));
+    const saved = await this.persistSuggestions(createdIds);
     if (!saved.ok) return { ok: false, count: 0, error: saved.error };
     this.syncDecorations();
-    if (source === 'agent' && created[0] && created.length <= 8 && this.host.onScopedReview) {
+    if (opts?.presentation === 'quiet') {
+      if (this.visible) this.render();
+    } else if (source === 'agent' && created[0] && created.length <= 8 && this.host.onScopedReview) {
       this.close();
       this.host.onScopedReview(created[0].id);
-    } else this.open('changes');
-    return { ok: true, count: created.length };
+    } else {
+      this.open('changes');
+    }
+    return { ok: true, count: created.length, ids: createdIds };
   }
 
   public syncStatusTransitions(transitions: { id: string; status: 'pending' | 'accepted' | 'rejected' }[]): void {
-    if (!transitions.length) return;
+    void this.persistStatusTransitions(transitions);
+  }
+
+  public async persistStatusTransitions(
+    transitions: { id: string; status: 'pending' | 'accepted' | 'rejected' }[],
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!transitions.length) return { ok: true };
     let dirty = false;
     const now = new Date().toISOString();
     for (const tr of transitions) {
       const s = this.store.suggestions.find((x) => x.id === tr.id);
       if (s && s.status !== tr.status) { s.status = tr.status; s.updatedAt = now; dirty = true; }
     }
-    if (dirty) {
-      void this.persistSuggestions();
-      this.emitCounts();
-      if (this.visible) this.render();
-    }
+    if (!dirty) return { ok: true };
+    this.syncDecorations();
+    this.emitCounts();
+    if (this.visible) this.render();
+    return this.persistSuggestions();
   }
 
   private async finishSuggestionTransition(ids: string[], status: 'accepted' | 'rejected'): Promise<boolean> {

@@ -1,7 +1,13 @@
 import { readingDock } from './pdfReadingDock';
 import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { pdfSyncBeam } from './syncOptics';
-import { PdfViewerController } from '../pdf/pdfViewer';
+import { PdfViewerController, type AiInspectionReticleSpec } from '../pdf/pdfViewer';
+import {
+  inferPhaseFromTool,
+  sanitizeClientDisplayName,
+  type AiPilotActivityEvent,
+  type AiPilotPhase,
+} from '../features/agent/agentActivity';
 import {
   CiteClickRequest, PointToCitePayload, PointToCiteResult,
   showCiteTargetRipple, showCiteFeedbackPill, showCiteCandidatePicker, closeCiteCandidatePicker,
@@ -9,7 +15,7 @@ import {
 } from '../pdf/pointToCiteUi';
 import { monoIcon, playIcon, stopIcon, renderShortcutKeycaps } from './icons';
 import { PdfAnnotationManager } from '../features/annotations/annotationManager';
-import { Lang, tr, setCurrentLang, applyI18nToDom } from './i18n';
+import { Lang, type MessageKey, tr, setCurrentLang, applyI18nToDom } from './i18n';
 import { applyAppearanceToDocument, nativeMode } from './appearanceRuntime';
 
 const PDF_ICONS = {
@@ -60,6 +66,15 @@ export class PdfWindowApp {
   private blinkKeyHeld = false;
   private reflowWhisperActive = false;
   private reflowWhisperTimer: number | null = null;
+  private aiControlEpoch = 0;
+  private aiInspection: {
+    operationId: string;
+    clientName: string;
+    phase: AiPilotPhase;
+    page: number;
+    action: AiInspectionReticleSpec['action'];
+  } | null = null;
+  private aiInspectionTimer: number | null = null;
   private citeReqSeq = 0;
   private pendingCiteReqs = new Map<string, PointToCitePayload>();
 
@@ -154,7 +169,10 @@ export class PdfWindowApp {
     if (bridge.transport === 'webview2' && typeof BroadcastChannel !== 'undefined') {
       this.syncVisuals = new BroadcastChannel('texline.sync-visuals');
       this.syncVisuals.onmessage = ({ data }) => {
-        if (data === 'hide' || data === 'show') this.shellEl.classList.toggle('sync-hidden', data === 'hide');
+        if (data === 'hide' || data === 'show') {
+          this.shellEl.classList.toggle('sync-hidden', data === 'hide');
+          if (data === 'hide') this.clearAiInspection();
+        }
         if (data?.type === 'cancel') {
           this.cancelledForward = Math.max(this.cancelledForward, data.id);
           if (data.id !== this.syncId) return;
@@ -177,7 +195,10 @@ export class PdfWindowApp {
         this.shellEl.classList.toggle('fullscreen', st.fullscreen);
       }
     });
-    if (bridge.transport === 'webview2' || bridge.transport === 'webkit') bridge.on('ipad.miss', () => { this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData'); });
+    if (bridge.transport === 'webview2' || bridge.transport === 'webkit') {
+      bridge.on('ipad.miss', () => { this.statusLeftEl.textContent = tr(this.lang, 'pdfNoSyncData'); });
+      bridge.on('localAgent.activity', (ev) => this.handleAgentActivity(ev as unknown as AiPilotActivityEvent));
+    }
     bridge.on('pdf.load', async (ev: { pdfPath: string; title?: string; syncMeta?: PdfSyncMetaPayload }) => {
       if (ev?.pdfPath) {
         if (ev.syncMeta !== undefined) this.syncMeta = ev.syncMeta;
@@ -707,17 +728,170 @@ export class PdfWindowApp {
     }, 2200);
   }
 
+  private clearAiInspection(): void {
+    if (this.aiInspectionTimer !== null) {
+      window.clearTimeout(this.aiInspectionTimer);
+      this.aiInspectionTimer = null;
+    }
+    this.aiInspection = null;
+    this.viewer?.clearAiInspectionReticle();
+    this.syncLightTableBadge();
+  }
+
+  private armAiInspectionTimeout(ms: number): void {
+    if (this.aiInspectionTimer !== null) {
+      window.clearTimeout(this.aiInspectionTimer);
+      this.aiInspectionTimer = null;
+    }
+    this.aiInspectionTimer = window.setTimeout(() => {
+      this.aiInspectionTimer = null;
+      this.clearAiInspection();
+    }, ms);
+  }
+
+  private yieldAiPilot(reason = 'pdf-esc'): void {
+    this.clearAiInspection();
+    if (bridge.transport === 'webview2' || bridge.transport === 'webkit') {
+      bridge.invoke('localAgent.control', {
+        op: 'yield',
+        cooldownMs: 5000,
+        reason,
+      }).catch(() => {});
+    }
+  }
+
+  private handleAgentActivity(ev: AiPilotActivityEvent): void {
+    if (!ev || ev.silent) return;
+    if (this.shellEl.classList.contains('sync-hidden')) {
+      this.clearAiInspection();
+      return;
+    }
+    if (typeof ev.controlEpoch === 'number' && Number.isFinite(ev.controlEpoch)) {
+      if (ev.controlEpoch < this.aiControlEpoch) return;
+      if (ev.controlEpoch > this.aiControlEpoch) this.aiControlEpoch = ev.controlEpoch;
+    }
+
+    const stage = ev.stage;
+    const pdfSignal = ev.pdf;
+    const opId = ev.operationId || ev.reqId || '';
+
+    if (
+      stage === 'cancelled' ||
+      stage === 'paused' ||
+      stage === 'error' ||
+      ev.phase === 'idle' ||
+      pdfSignal?.action === 'clear'
+    ) {
+      this.clearAiInspection();
+      return;
+    }
+
+    if (stage === 'end') {
+      if (pdfSignal && (pdfSignal.action === 'capture' || pdfSignal.action === 'answer')) {
+        const shown = this.viewer.showAiInspectionReticle(pdfSignal);
+        if (shown) {
+          this.aiInspection = {
+            operationId: opId,
+            clientName: sanitizeClientDisplayName(ev.client?.name),
+            phase: inferPhaseFromTool(ev.tool, ev.phase),
+            page: Number.isFinite(pdfSignal.page) && pdfSignal.page > 0 ? Math.trunc(pdfSignal.page) : (this.viewer.getCurrentPageNumber() || 1),
+            action: pdfSignal.action,
+          };
+          this.syncLightTableBadge();
+          this.armAiInspectionTimeout(pdfSignal.action === 'capture' ? 1400 : 1200);
+          return;
+        }
+      }
+      if (
+        this.aiInspection &&
+        opId &&
+        this.aiInspection.operationId === opId &&
+        (this.aiInspection.action === 'capture' || this.aiInspection.action === 'answer')
+      ) {
+        this.armAiInspectionTimeout(900);
+        return;
+      }
+      this.clearAiInspection();
+      return;
+    }
+
+    const phase = inferPhaseFromTool(ev.tool, ev.phase);
+    const isPdfPhase = phase === 'inspecting_pdf' || phase === 'verifying' || (phase === 'navigating' && Boolean(pdfSignal));
+    if (!pdfSignal && !isPdfPhase) {
+      if (this.aiInspection || this.viewer.hasAiInspectionReticle()) {
+        this.clearAiInspection();
+      }
+      return;
+    }
+
+    if (pdfSignal) {
+      this.viewer.showAiInspectionReticle(pdfSignal);
+    }
+
+    const page = pdfSignal && Number.isFinite(pdfSignal.page) && pdfSignal.page > 0
+      ? Math.trunc(pdfSignal.page)
+      : (this.viewer.getCurrentPageNumber() || 1);
+    this.aiInspection = {
+      operationId: opId,
+      clientName: sanitizeClientDisplayName(ev.client?.name),
+      phase,
+      page,
+      action: pdfSignal?.action || 'inspect',
+    };
+    this.syncLightTableBadge();
+    this.armAiInspectionTimeout(6000);
+  }
+
+  private renderAiInspectionBadge(): void {
+    const info = this.aiInspection;
+    if (!info || !this.ltBadgeEl) return;
+    this.ltBadgeEl.classList.remove('visible', 'is-blink', 'is-onion', 'is-split', 'is-cite', 'is-whisper', 'is-ai-pilot');
+    this.ltBadgeEl.innerHTML = '';
+    this.ltBadgeEl.removeAttribute('title');
+    this.ltBadgeEl.classList.add('visible', 'is-ai-pilot');
+    this.ltBadgeEl.dataset.phase = info.phase;
+
+    const needle = document.createElement('span');
+    needle.className = 'pdf-lt-ai-needle';
+    needle.setAttribute('aria-hidden', 'true');
+
+    const label = document.createElement('span');
+    label.className = 'pdf-lt-meta pdf-lt-ai-label';
+    label.textContent = info.clientName;
+
+    const sep = document.createElement('span');
+    sep.className = 'pdf-lt-ai-sep';
+    sep.setAttribute('aria-hidden', 'true');
+
+    const takeoverBtn = document.createElement('button');
+    takeoverBtn.type = 'button';
+    takeoverBtn.className = 'pdf-lt-action pdf-lt-ai-takeover';
+    takeoverBtn.textContent = tr(this.lang, 'aiPilot.takeover' as MessageKey);
+    takeoverBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      this.yieldAiPilot('pdf-esc');
+    };
+
+    this.ltBadgeEl.append(needle, label, sep, takeoverBtn);
+  }
+
   private syncLightTableBadge(): void {
     if (!this.ltBadgeEl || !this.viewer) return;
+    this.ltBadgeEl.classList.remove('is-ai-pilot');
+    delete this.ltBadgeEl.dataset.phase;
     const delta = this.viewer.getOpticalBuildDelta();
     const mode = this.viewer.isBlinkActive() ? 'blink'
       : this.viewer.isSplitCompareActive() ? 'split'
       : this.viewer.isOnionDiffActive() ? 'onion'
       : this.viewer.isPointToCiteArmed() ? 'cite'
-      : this.reflowWhisperActive ? 'reflowWhisper'
       : 'none';
+    if (mode === 'none' && this.aiInspection && !this.shellEl.classList.contains('sync-hidden')) {
+      this.renderAiInspectionBadge();
+      return;
+    }
+    const finalMode = mode !== 'none' ? mode : (this.reflowWhisperActive ? 'reflowWhisper' : 'none');
     renderLightTableCapsule(this.ltBadgeEl, {
-      mode,
+      mode: finalMode,
       lang: this.lang,
       pageDelta: delta.pageDelta,
       changedPagesCount: delta.changedPages.length,
@@ -1070,6 +1244,10 @@ export class PdfWindowApp {
         return;
       }
       if (ev.key === 'Escape') {
+        if (this.aiInspection || this.viewer.hasAiInspectionReticle()) {
+          ev.preventDefault();
+          this.yieldAiPilot('pdf-esc');
+        }
         this.closePopovers(); this.annManager.closeComposerPopover(true); this.toggleFindBar(false);
         this.viewer.hideLinkPreview(); this.hideSelectionPill(); window.getSelection()?.removeAllRanges();
         closeCiteCandidatePicker(this.bodyEl);
@@ -1132,6 +1310,7 @@ export class PdfWindowApp {
       this.hideSelectionPill();
       closeCiteCandidatePicker(this.bodyEl);
       this.clearReflowWhisper();
+      this.clearAiInspection();
       this.setPointToCiteArmed(false);
       this.blinkKeyHeld = false;
       this.viewer.clear();

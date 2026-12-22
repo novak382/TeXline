@@ -4,7 +4,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 export const LIQUID_LENS_SELECTOR = [
   '.status-group', '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
-  '.emb-top-pill', '.focus-capsule', '.ambient-chip-btn',
+  '.emb-top-pill', '.focus-capsule', '.ai-pilot-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
   '.tl-diag-quickfix', '.pdf-lt-badge', '.pdf-cite-picker',
   '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast',
@@ -339,10 +339,12 @@ function syncElementLens(el: HTMLElement): void {
   const isFindBar = el.classList.contains('tl-find-bar') || el.classList.contains('pdf-find-bar');
   const isDock = el.classList.contains('status-group') || el.classList.contains('pdf-float-dock') || el.classList.contains('pdf-sel-pill') || el.classList.contains('emb-top-pill')
     || el.classList.contains('pdf-lt-badge') || el.classList.contains('tl-diag-quickfix');
+  const isPilot = el.classList.contains('ai-pilot-capsule');
   const isToast = el.classList.contains('toast');
   const isDark = isToast || (!window.__TEXLINE_APPEARANCE__ && Boolean(el.closest('.shell.pdf-night-mode, .pdf-window-body.tint-night, .emb-pdf-stage.pdf-night-mode'))) || document.documentElement.classList.contains('theme-dark');
   const [bezel, blurPx, spec] = isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]
     : isMenu ? [Math.min(20, h * 0.30), 2.4, 0.96] : isFindBar ? [Math.min(18, h * 0.36), 1.8, 0.98]
+    : isPilot ? [Math.min(14, h * 0.46), 1.4, 0.98]
     : isDock ? [Math.min(18, h * 0.46), 1.8, 0.98]
     : isToast ? [Math.min(14, h * 0.45), 1.5, 0.78] : [Math.min(15, h * 0.48), 1.2, 1.0];
   const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isDark);
@@ -359,10 +361,40 @@ function observeAndSyncElement(el: HTMLElement): void {
   syncElementLens(el);
 }
 
+function evictFilterIfUnused(filterId: string | undefined): void {
+  if (!filterId) return;
+  for (const item of trackedElements) {
+    if (!item.isConnected) {
+      trackedElements.delete(item);
+      continue;
+    }
+    if (elAppliedKey.get(item) === filterId) return;
+  }
+  for (const [k, bundle] of mapCache.entries()) {
+    if (bundle.filterId === filterId) {
+      bundle.filterEl.remove();
+      mapCache.delete(k);
+      break;
+    }
+  }
+}
+
 export function syncLiquidGlassElement(el: HTMLElement): void {
   if (typeof window === 'undefined' || !el?.isConnected) return;
   if (isWebKitEngine()) return;
   observeAndSyncElement(el);
+}
+
+export function detachLiquidGlassElement(el: HTMLElement | null | undefined): void {
+  if (!el) return;
+  sharedRo?.unobserve(el);
+  observedElements.delete(el);
+  trackedElements.delete(el);
+  const fid = elAppliedKey.get(el);
+  elAppliedKey.delete(el);
+  el.style?.removeProperty('--lg-lens-url');
+  el.classList?.remove('lg-active');
+  evictFilterIfUnused(fid);
 }
 
 export function destroyLiquidGlassRuntime(): void {
@@ -444,10 +476,16 @@ export function initLiquidGlassMotion(): void {
     const { toSync, removed } = collectLiquidGlassMutationTargets(records, trackedElements);
     for (const el of removed) {
       if (!el.isConnected) {
+        const isTransient = Boolean(el.classList?.contains('ai-pilot-capsule'));
+        const fid = isTransient ? elAppliedKey.get(el) : undefined;
         sharedRo?.unobserve(el);
         observedElements.delete(el);
         trackedElements.delete(el);
         pendingSync.delete(el);
+        if (isTransient) {
+          elAppliedKey.delete(el);
+          evictFilterIfUnused(fid);
+        }
       }
     }
     if (toSync.size === 0) return;

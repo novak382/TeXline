@@ -170,15 +170,9 @@ export interface EnginePopoverInput {
   docDir: string;
   isDropboxDoc: boolean;
   dropboxWriteBack: boolean;
-  syncProvider: string;
-  syncIncludeSynctex: boolean;
-  syncCustomDirs: readonly string[];
   remoteCompileEnabled: boolean;
   onSelectEngine: (id: AppSettings['preferredEngine']) => void;
-  onPublishNow: () => void;
   onSetSyncPolicy: (patch: Partial<SyncProjectPolicy>, toastKey?: MessageKey) => void;
-  onToggleIncludeSynctex: () => void;
-  onDiffLastPublished: () => void;
   onToggleCustomSyncDir: () => void;
   onRemoteCompile: () => void;
   onCleanRebuild: () => void;
@@ -194,17 +188,15 @@ export function renderEnginePopover(
 ): void {
   const l = input.lang;
   popover.innerHTML = '';
-  const dirKey = input.docDir.toLowerCase();
-  const isCustomMarked = input.syncCustomDirs.some((d) => d.toLowerCase() === dirKey);
   if (input.isDropboxDoc) {
+    const localBtn = ui.mkMenuBtn(tr(l, 'engDropboxCache'), '', () => input.onSetSyncPolicy({ mode: 'local-only' }), !input.dropboxWriteBack);
+    localBtn.dataset.syncMode = 'local-only';
+    const cloudBtn = ui.mkMenuBtn(tr(l, 'engDropboxWriteBack'), '', () => input.onSetSyncPolicy({ mode: 'auto-writeback' }), input.dropboxWriteBack);
+    cloudBtn.dataset.syncMode = 'auto-writeback';
     popover.append(
       ui.mkLabel(tr(l, 'engDropboxTitle')),
-      ui.mkMenuBtn(tr(l, 'engDropboxCache'), '', () => input.onSetSyncPolicy({ mode: 'local-only' }), !input.dropboxWriteBack),
-      ui.mkMenuBtn(tr(l, 'engDropboxWriteBack'), '', () => input.onSetSyncPolicy({ mode: 'auto-writeback' }), input.dropboxWriteBack),
-      ui.mkMenuBtn(tr(l, 'engDropboxPublishNow'), getCommandShortcut('sync-publish'), input.onPublishNow),
-      ui.mkMenuBtn(tr(l, 'engDropboxIncludeSync'), '', input.onToggleIncludeSynctex, input.syncIncludeSynctex),
-      ui.mkMenuBtn(tr(l, 'engDropboxDiffLast'), '', input.onDiffLastPublished),
-      ...(isCustomMarked ? [ui.mkMenuBtn(tr(l, 'engDropboxUnmarkCustom'), '', input.onToggleCustomSyncDir)] : []),
+      localBtn,
+      cloudBtn,
       ui.mkSep(),
     );
   } else if (input.currentFilePath) {

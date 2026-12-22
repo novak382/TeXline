@@ -7,8 +7,15 @@ import {
   type OpticalOnionWorkerOutMessage,
   type OpticalOnionWorkerRequest,
 } from './opticalDiffWorker';
+import {
+  classifyOpticalDiff,
+  summarizeOpticalImpact,
+  type OpticalImpactSummary,
+  type OpticalPageDelta,
+} from './opticalDiffModel';
 
-export { computeOnionDiff };
+export { computeOnionDiff, classifyOpticalDiff };
+export type { OpticalImpactSummary, OpticalPageDelta };
 
 export interface OpticalWorkerLike {
   postMessage(message: OpticalOnionWorkerRequest, transfer?: Transferable[]): void;
@@ -327,6 +334,7 @@ export class PdfOpticalStage {
 
   private readonly changed = new Set<number>();
   private readonly reflows = new Set<number>();
+  private readonly pageDeltas = new Map<number, OpticalPageDelta>();
   private readonly snapshots = new Map<number, HTMLCanvasElement>();
   private readonly onions = new Map<number, CachedOnion>();
   private readonly pendingOnions = new Map<number, PendingOnion>();
@@ -408,6 +416,10 @@ export class PdfOpticalStage {
       if (n > this.cur) this.reflows.delete(n);
     }
 
+    for (const n of this.pageDeltas.keys()) {
+      if (n > this.cur) this.pageDeltas.delete(n);
+    }
+
     for (const n of this.shown.keys()) {
       if (n > this.cur) this.hide(n);
     }
@@ -435,6 +447,19 @@ export class PdfOpticalStage {
     };
   }
 
+  getBuildGen(): number {
+    return this.buildGen;
+  }
+
+  getOpticalImpactSummary(targetPages?: number[]): OpticalImpactSummary {
+    return summarizeOpticalImpact({
+      hasPrevBuild: this.prev > 0,
+      totalPages: this.cur,
+      pageDeltas: this.pageDeltas.values(),
+      targetPages,
+    });
+  }
+
   hasReflow(): boolean {
     return this.reflows.size > 0;
   }
@@ -443,11 +468,15 @@ export class PdfOpticalStage {
     return this.reflows.has(pageNum);
   }
 
-  private static isReflowReport(report: PageDiffReport, pageDelta: number): boolean {
-    if (!report.hasChanges) return false;
-    let totalH = 0;
-    for (const b of report.changedBands) totalH += b.hFrac;
-    return totalH > 0.36 || report.changedRatio > 0.35 || (pageDelta !== 0 && totalH > 0.30);
+  private recordPageDelta(delta: OpticalPageDelta): void {
+    const cap = Math.max(1, this.limit || MAX_SNAPSHOTS);
+    this.pageDeltas.delete(delta.page);
+    this.pageDeltas.set(delta.page, delta);
+    while (this.pageDeltas.size > cap) {
+      const oldest = this.pageDeltas.keys().next().value;
+      if (oldest === undefined) break;
+      this.pageDeltas.delete(oldest);
+    }
   }
 
   hasSnapshotForPage(pageNum: number): boolean {
@@ -498,11 +527,24 @@ export class PdfOpticalStage {
 
         release(canvas);
 
-        if (report.hasChanges) this.changed.add(n);
+        const firstChangeYFrac = report.changedBands[0]?.yFrac;
+        const kind = classifyOpticalDiff(report.changedRatio, firstChangeYFrac, {
+          hasChanges: report.hasChanges,
+          changedBands: report.changedBands,
+          pageDelta: this.cur - this.prev,
+        });
+
+        if (kind !== 'unchanged') this.changed.add(n);
         else this.changed.delete(n);
 
-        if (PdfOpticalStage.isReflowReport(report, this.cur - this.prev)) this.reflows.add(n);
+        if (kind === 'reflow') this.reflows.add(n);
         else this.reflows.delete(n);
+
+        this.recordPageDelta(
+          firstChangeYFrac !== undefined
+            ? { page: n, kind, changedRatio: report.changedRatio, firstChangeYFrac }
+            : { page: n, kind, changedRatio: report.changedRatio }
+        );
 
         if (report.hasChanges && !this.blink && !this.split && !this.onion &&
             !this.opts.isReduceMotion?.() && distance(page.wrap) === 0) {
@@ -542,7 +584,11 @@ export class PdfOpticalStage {
     fade.onfinish = detach;
 
     const blooms: HTMLElement[] = [];
-    const isReflow = PdfOpticalStage.isReflowReport(report, this.cur - this.prev);
+    const isReflow = classifyOpticalDiff(report.changedRatio, report.changedBands[0]?.yFrac, {
+      hasChanges: report.hasChanges,
+      changedBands: report.changedBands,
+      pageDelta: this.cur - this.prev,
+    }) === 'reflow';
 
     if (report.hasChanges && !isReflow && report.changedRatio < 0.72) {
       for (const b of report.changedBands) {
@@ -1121,6 +1167,7 @@ export class PdfOpticalStage {
     this.snapshots.clear();
     this.changed.clear();
     this.reflows.clear();
+    this.pageDeltas.clear();
   }
 
   clear(): void {

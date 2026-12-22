@@ -2,7 +2,7 @@ import { ReviewMicroBar, isCurrentReviewRange, type ReviewTarget } from './edito
 import type { ConnectionHost, LocalAgentStatusPayload } from './features/agent/localAgentPanel';
 import { previewRpc, type PreviewDone } from './bridge/nativeBridge';
 import { draftFormula, estimateCounters, extractPreamble, extractPreviewBlock, FragmentCache } from './features/preview/liveTexPreview';
-import { sourceSyncBeam } from './ui/syncOptics';
+import { sourceSyncBeam, fireInverseAgentBeam } from './ui/syncOptics';
 import { PdfPreviewLens } from './pdf/pdfPreviewLens';
 import {
   bridge, AppInitPayload, AppSettings, ConflictCopyEntry, CustomCommandSpec, DEFAULT_SETTINGS, sanitizeSettings,
@@ -25,6 +25,7 @@ import { createModalShell, escHtml, mountModal, qs } from './ui/dom';
 import { applyAppearanceToDocument } from './ui/appearanceRuntime';
 import { monoIcon, playCloudIcon, playIcon, stopIcon, renderShortcutKeycaps } from './ui/icons';
 import { Lang, tr, explainTexDiagnostic, setCurrentLang, applyI18nToDom } from './ui/i18n';
+import type { MessageKey } from './ui/locales/zh-CN';
 import {
   DiagQuickFixController, computeDeterministicTexFix, buildDiagQuickFixPrompt, computeErrorContextRange,
   type TranslatedDiagnostic,
@@ -44,7 +45,10 @@ import {
   buildDroppedFiguresSnippet,
   fitFocusName,
 } from './core/editorDropHelpers';
-import { mountLocalAgentBridge } from './core/localAgentHost';
+import { controlLocalAgent, isLocalAgentDesktopTransport, mountLocalAgentBridge } from './core/localAgentHost';
+import { AgentActivityController, type AiPilotActivityEvent, type AiPilotState } from './features/agent/agentActivity';
+import { mountAgentOptics, type AgentOpticsHandle } from './features/agent/agentOptics';
+import type { OpticalImpactSummary } from './pdf/opticalDiffModel';
 export {
   DROPPABLE_IMAGE_EXTS,
   isDroppableImagePath,
@@ -158,8 +162,29 @@ class TeXEditorApp {
   public collabDrawer: CollabDrawerController | null = null;
   public agentDrawer: AgentDrawerController | null = null;
   public localAgentBridge: LocalAgentBridgeController | null = null;
+  public agentActivity: AgentActivityController | null = null;
+  public agentOptics: AgentOpticsHandle | null = null;
   public texlab: TexlabClient | null = null;
   public embeddedPdf: EmbeddedPdfPaneController | null = null;
+  private lastReportedPdfState: { pdfPath: string; open: boolean; page: number; totalPages: number; zoom: number; stale: boolean } = {
+    pdfPath: '',
+    open: false,
+    page: 0,
+    totalPages: 0,
+    zoom: 100,
+    stale: false,
+  };
+
+  private resetReportedPdfState(): void {
+    this.lastReportedPdfState = {
+      pdfPath: '',
+      open: false,
+      page: 0,
+      totalPages: 0,
+      zoom: 100,
+      stale: false,
+    };
+  }
 
   public currentFilePath = '';
   public currentPdfPath = '';
@@ -457,7 +482,10 @@ class TeXEditorApp {
         if (this.settings.contextChipsEnabled) this.contextChips.update(this.editor.view, this.focusMode);
         this.scheduleWorkspaceSnapshot();
       },
-      onUserKeystroke: () => { if (this.focusMode && this.focusBarVisible) this.setFocusBarVisible(false); },
+      onUserKeystroke: () => {
+        if (this.focusMode && this.focusBarVisible) this.setFocusBarVisible(false);
+        if (this.agentActivity?.getState().active) this.yieldActiveAiPilot(0, 'editor-input');
+      },
       onContextMenu: (x, y) => this.openContextMenu(x, y),
       onOpenFind: () => void this.openFindBar(false),
       onFormatDocument: () => void this.formatCurrentDocument(),
@@ -496,6 +524,61 @@ class TeXEditorApp {
       if (id) void this.inspectReviewTarget(id);
     });
     this.editor = new LatexEditorController(document.getElementById('editor-host')!, preloaded?.content ?? '', editorCallbacks);
+    this.agentActivity = new AgentActivityController({
+      onYieldRequest: ({ cooldownMs, reason }) => {
+        this.localAgentBridge?.noteLocalYield();
+        this.embeddedPdf?.clearAiInspection();
+        void controlLocalAgent('yield', { cooldownMs, reason });
+      },
+    });
+    this.agentOptics = mountAgentOptics({
+      container: editorPaneEl,
+      editor: this.editor,
+      onYield: () => { this.yieldActiveAiPilot(5000, 'capsule-click'); },
+      t: (key, params) => tr(this.lang, key as MessageKey, params),
+      isFocusMode: () => this.focusMode,
+    });
+    this.agentActivity.subscribe((st) => {
+      this.mcpBusy = st.active;
+      this.paintAgentState();
+      if (this.focusMode) {
+        this.agentOptics?.clearImmediate();
+        return;
+      }
+      let caretPos: number | undefined;
+      if (st.active && st.phase === 'editing' && typeof st.line === 'number') {
+        const doc = this.editor.view.state.doc;
+        const ln = Math.max(1, Math.min(doc.lines, Math.round(st.line)));
+        caretPos = doc.line(ln).to;
+      }
+      this.agentOptics?.update(caretPos !== undefined ? { ...st, caretPos } : st);
+    });
+    this.editor.view.dom.addEventListener('keydown', (ev) => {
+      if (!this.agentActivity?.getState().active) return;
+      if (ev.key === 'Escape' || ev.key === 'Shift' || ev.key === 'Control' || ev.key === 'Alt' || ev.key === 'Meta') return;
+      if (ev.key === 'Backspace' || ev.key === 'Delete' || ev.key === 'Enter' || ev.key === 'Tab') {
+        this.yieldActiveAiPilot(0, 'editor-input');
+      }
+    }, { passive: true });
+    this.editor.view.dom.addEventListener('compositionstart', () => {
+      if (this.agentActivity?.getState().active) this.yieldActiveAiPilot(0, 'editor-ime');
+    }, { passive: true });
+    document.getElementById('editor-host')?.addEventListener('mousedown', () => {
+      if (this.agentActivity?.getState().active) this.yieldActiveAiPilot(0, 'editor-pointer');
+    }, { passive: true });
+    if (init?.allowCapture) {
+      (window as any).__texlineVerifyMcp = {
+        emitActivity: (ev: AiPilotActivityEvent) => this.driveVerifyAgentActivity(ev),
+        yieldNow: (cooldownMs = 5000, reason = 'verify-esc') => this.yieldActiveAiPilot(cooldownMs, reason),
+        clearImmediate: () => {
+          this.agentOptics?.clearImmediate();
+          this.agentActivity?.clearImmediate();
+          this.embeddedPdf?.clearAiInspection();
+        },
+        getState: () => this.agentActivity?.getState() ?? null,
+        fireInverseBeam: (line: number) => this.fireInverseDefectBeamForLine(line),
+      };
+    }
     // The two local WebViews share only visual lifecycle events. All navigation uses the native bridge.
     if (bridge.transport === 'webview2' && typeof BroadcastChannel !== 'undefined') {
       this.syncVisuals = new BroadcastChannel('texline.sync-visuals');
@@ -704,9 +787,33 @@ class TeXEditorApp {
       if (ev?.path && this.currentFilePath && ev.path.toLowerCase() === this.currentFilePath.toLowerCase()) void this.handleExternalChange(ev.stat?.mtimeMs);
     });
     bridge.on('pdf.stateChanged', (st: Record<string, unknown>) => {
-      if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || !this.workspaceMemory) return;
       const repPdf = typeof st.pdfPath === 'string' ? st.pdfPath : '';
-      if (repPdf && (!this.currentPdfPath || repPdf.toLowerCase() !== this.currentPdfPath.toLowerCase())) return;
+      const activePdf = this.resolveApprovedActivePdfPath() || this.currentPdfPath;
+      const matchesPdf = !repPdf || (Boolean(activePdf) && repPdf.toLowerCase() === activePdf.toLowerCase());
+      if (matchesPdf) {
+        const nextTotalPages = typeof st.totalPages === 'number'
+          ? st.totalPages
+          : typeof st.pdfTotalPages === 'number'
+            ? st.pdfTotalPages
+            : this.lastReportedPdfState.totalPages;
+        const reportedOpen = typeof st.open === 'boolean' ? st.open : true;
+        this.lastReportedPdfState = {
+          pdfPath: reportedOpen ? (repPdf || activePdf) : '',
+          open: reportedOpen,
+          page: reportedOpen
+            ? (typeof st.pdfPage === 'number' ? st.pdfPage : this.lastReportedPdfState.page)
+            : 0,
+          totalPages: reportedOpen ? nextTotalPages : 0,
+          zoom: typeof st.pdfZoom === 'number'
+            ? st.pdfZoom
+            : typeof st.pdfScale === 'number'
+              ? Math.round(st.pdfScale * 100)
+              : this.lastReportedPdfState.zoom,
+          stale: this.dirtySinceCompile,
+        };
+      }
+      if (!this.currentFilePath || !this.settings.rememberWorkspaceLayout || !this.workspaceMemory) return;
+      if (!matchesPdf) return;
       this.workspaceMemory.patch(this.currentFilePath, {
         pdfOpen: true, pdfPage: typeof st.pdfPage === 'number' ? st.pdfPage : undefined,
         pdfScrollTop: typeof st.pdfScrollTop === 'number' ? st.pdfScrollTop : undefined,
@@ -1665,7 +1772,15 @@ class TeXEditorApp {
 
   public setFocusMode(enable: boolean): void {
     this.focusMode = enable; this.closePopovers();
-    if (enable) { this.reviewBar?.hide(); if (this.findBar?.isOpen()) this.findBar.close(); this.cancelSync(); }
+    if (enable) {
+      this.reviewBar?.hide();
+      if (this.findBar?.isOpen()) this.findBar.close();
+      this.cancelSync();
+      this.agentOptics?.clearImmediate();
+      this.embeddedPdf?.clearAiInspection();
+    } else if (this.agentActivity?.getState().active) {
+      this.agentOptics?.update(this.agentActivity.getState());
+    }
     this.syncVisuals?.postMessage(enable ? 'hide' : 'show');
     if (enable) this.dismissPreview(true);
     else this.scheduleLivePreview();
@@ -2255,6 +2370,7 @@ class TeXEditorApp {
     void this.recovery?.flush();
     if (this.currentFilePath) void this.captureWorkspaceStateNow(false);
     this.syncActiveBufferMeta(true);
+    this.resetReportedPdfState();
     await this.activateBufferWithoutStash(target);
   }
 
@@ -2477,6 +2593,9 @@ class TeXEditorApp {
     this.followSyncPdf = Boolean(policy.followSyncPdf);
     this.localBuiltPdfPath = '';
     this.syncedPdfPath = existingPdf || '';
+    if (!existingPdf || (this.lastReportedPdfState.pdfPath && this.lastReportedPdfState.pdfPath.toLowerCase() !== existingPdf.toLowerCase())) {
+      this.resetReportedPdfState();
+    }
     this.pendingPublish = false;
     this.conflictCopies = [];
     this.activeConflictBanner = null;
@@ -3583,6 +3702,7 @@ class TeXEditorApp {
     this.syncLayoutClasses();
     if (mode === 'single') {
       if (bridge.isNative) {
+        this.resetReportedPdfState();
         bridge.invoke('window.closePdf').catch(() => {});
         if (prev !== 'single' && !this.verifyMode) {
           const b = await bridge.invoke<WindowBounds>('window.getBounds', { target: 'editor' }).catch(() => null);
@@ -4369,7 +4489,14 @@ class TeXEditorApp {
     this.remoteSyncId = null;
   }
 
-  async triggerForwardSync(opts?: { line?: number; col?: number; silent?: boolean }): Promise<boolean> {
+  async triggerForwardSync(opts?: {
+    line?: number;
+    col?: number;
+    silent?: boolean;
+    focusPdf?: boolean;
+    source?: 'manual' | 'agent';
+    clientName?: string;
+  }): Promise<boolean> {
     this.cancelSync();
     if (!bridge.isNative || !this.currentFilePath || !this.currentPdfPath) {
       if (!opts?.silent) this.showToast(tr(this.lang, 'toastCompileFirst'));
@@ -4399,7 +4526,7 @@ class TeXEditorApp {
         if (!opts?.silent) this.showToast(tr(this.lang, 'app.openPdfScreenOn'));
         return false;
       }
-      await this.openSeparatePdfWindow(true);
+      await this.openSeparatePdfWindow(opts?.focusPdf !== false);
       if (jump !== this.forwardJump || snapGen !== this.docGeneration || snapFile !== this.currentFilePath || snapPdf !== this.currentPdfPath) return false;
       if (this.settings.windowLayoutMode === 'single') {
         if (!this.isSingleWindowSplitVisible()) return false;
@@ -4411,7 +4538,17 @@ class TeXEditorApp {
           this.remoteSyncId = jump;
           this.pendingForwardLine = line;
         }
-        await bridge.invoke('window.pdfForwardSync', { page: res.page, x: fx, y: fy, w: fw, h: fh, syncId: jump });
+        await bridge.invoke('window.pdfForwardSync', {
+          page: res.page,
+          x: fx,
+          y: fy,
+          w: fw,
+          h: fh,
+          syncId: jump,
+          ...(opts?.focusPdf !== undefined ? { focus: opts.focusPdf } : {}),
+          ...(opts?.source ? { source: opts.source } : {}),
+          ...(opts?.clientName ? { clientName: opts.clientName } : {}),
+        });
         if (this.syncVisuals) return jump === this.forwardJump;
       }
       if (!this.focusMode && jump === this.forwardJump && snapGen === this.docGeneration) this.editor.highlightSyncLine(line, 'forward');
@@ -4548,6 +4685,7 @@ class TeXEditorApp {
       },
       handleEscape: () => {
         if (document.querySelector('body > .modal-backdrop.visible')) return;
+        if (this.yieldActiveAiPilot(5000, 'editor-esc')) return;
         if (this.paletteBackdrop.classList.contains('visible')) return this.closeCommandPalette();
         if (this.settingsModal?.isOpen()) return this.settingsModal.close();
         if (this.reviewBar?.hide()) return;
@@ -4669,16 +4807,12 @@ class TeXEditorApp {
       docDir: this.getDocDir(),
       isDropboxDoc: this.isDropboxDoc,
       dropboxWriteBack: this.dropboxWriteBack,
-      syncProvider: this.syncProvider,
-      syncIncludeSynctex: this.syncIncludeSynctex,
-      syncCustomDirs: this.settings.syncCustomDirs || [],
       remoteCompileEnabled: this.isExtEnabled('remoteCompile'),
       onSelectEngine: (eng) => {
         this.settings.preferredEngine = eng;
         this.statusEngineBtn.textContent = formatEngineLabel(eng, l);
         this.saveSettings({ preferredEngine: eng });
       },
-      onPublishNow: () => void this.publishCurrentPdf(),
       onSetSyncPolicy: (patch) => {
         if (patch.mode) this.dropboxWriteBack = patch.mode === 'auto-writeback';
         this.saveSyncPolicyForCurrentDir(patch);
@@ -4686,12 +4820,6 @@ class TeXEditorApp {
         this.syncStatusChromeVisibility();
         this.syncActiveBufferMeta(false);
       },
-      onToggleIncludeSynctex: () => {
-        this.syncIncludeSynctex = !this.syncIncludeSynctex;
-        this.saveSyncPolicyForCurrentDir({ includeSynctex: this.syncIncludeSynctex });
-        this.syncActiveBufferMeta(false);
-      },
-      onDiffLastPublished: () => void this.openLatexDiff('published'),
       onToggleCustomSyncDir: () => void this.toggleCustomSyncDir(),
       onRemoteCompile: () => void this.compileViaRemoteSsh(),
       onCleanRebuild: () => void this.cleanCacheAndRebuild(),
@@ -4830,8 +4958,39 @@ class TeXEditorApp {
 
   private agentRunning = false;
   private aiBusy = false;
+  private mcpBusy = false;
   private paintAgentState(): void {
-    this.agentTopBtn.dataset.aiState = this.aiBusy ? 'busy' : this.agentRunning ? 'connected' : 'idle';
+    this.agentTopBtn.dataset.aiState = (this.aiBusy || this.mcpBusy) ? 'busy' : this.agentRunning ? 'connected' : 'idle';
+  }
+
+  public yieldActiveAiPilot(cooldownMs = 5000, reason = 'editor-esc'): boolean {
+    if (!this.agentActivity?.getState().active) return false;
+    this.agentOptics?.clearImmediate();
+    this.embeddedPdf?.clearAiInspection();
+    this.agentActivity.yieldNow({ cooldownMs, reason });
+    return true;
+  }
+
+  public fireInverseDefectBeamForLine(line: number): void {
+    if (this.focusMode || !this.editor) return;
+    const coords = this.editor.getLineVisualCoords(line);
+    if (!coords) return;
+    const editorHost = document.getElementById('editor-host');
+    if (!editorHost) return;
+    fireInverseAgentBeam({
+      editorHost,
+      splitResizer: document.getElementById('split-resizer'),
+      lineTop: (coords.top + coords.bottom) / 2,
+    });
+  }
+
+  public driveVerifyAgentActivity(ev: AiPilotActivityEvent): void {
+    this.localAgentBridge?.handleActivitySignal(ev);
+    this.agentActivity?.onActivity(ev);
+    this.embeddedPdf?.handleAgentActivity(ev);
+    if (ev.pdf?.action === 'answer' && typeof ev.line === 'number') {
+      this.fireInverseDefectBeamForLine(ev.line);
+    }
   }
 
   private readonly connectionHost: ConnectionHost = {
@@ -4842,9 +5001,16 @@ class TeXEditorApp {
       this.paintAgentState();
       this.settings.localAgentEnabled = !!status.enabled;
       this.settings.localAgentAllowAutoWrite = !!status.allowAutoWrite;
+      this.localAgentBridge?.syncControlState({ paused: status.paused, controlEpoch: status.controlEpoch });
+      if (status.paused === false && this.agentActivity?.getState().paused) {
+        this.agentActivity.onActivity({
+          controlEpoch: typeof status.controlEpoch === 'number' ? status.controlEpoch : 0,
+          stage: 'resumed',
+        });
+      }
     },
     apply: async options => {
-      if (!bridge.isNative || IS_IPADOS || window.__TEXLINE_STORE__) return null;
+      if (!isLocalAgentDesktopTransport() || IS_IPADOS || window.__TEXLINE_STORE__) return null;
       try {
         const status = await bridge.invoke<LocalAgentStatusPayload>('localAgent.setEnabled', {
           enabled: options.localAgentEnabled,
@@ -5919,7 +6085,9 @@ class TeXEditorApp {
   public async openEnvDiagnostics(): Promise<void> { (await import('./features/collaboration/envDiagModal')).openEnvDiagnosticsModal(); }
 
   private updateReviewStatusBadge(comments: number, changes: number): void {
-    this.lastReviewCounts = { comments, changes }; if (!this.statusReviewBtn) return;
+    this.lastReviewCounts = { comments, changes };
+    if (changes === 0) this.reviewBar?.hide();
+    if (!this.statusReviewBtn) return;
     const count = comments + changes;
     this.statusReviewBtn.textContent = tr(this.lang, 'agent.review') + (count ? ' (' + count + ')' : '');
     this.statusReviewBtn.classList.toggle('has-pending', count > 0);
@@ -6019,7 +6187,7 @@ class TeXEditorApp {
   }
 
   private async initLocalAgentBridge(): Promise<void> {
-    if (this.localAgentBridge || !bridge.isNative || IS_IPADOS || (window as any).__TEXLINE_STORE__) return;
+    if (this.localAgentBridge || !isLocalAgentDesktopTransport() || IS_IPADOS || (window as any).__TEXLINE_STORE__) return;
     const self = this;
     void bridge.invoke<LocalAgentStatusPayload>('localAgent.status').then(st => {
       if (st?.enabled !== undefined) this.connectionHost.onStatus(st);
@@ -6049,11 +6217,68 @@ class TeXEditorApp {
         active: b.id === this.activeBufferId,
       })),
       getCursorPosition: () => this.editor.getCurrentLineCol(),
+      getSelection: () => {
+        const view = this.editor.view;
+        const sel = view.state.selection.main;
+        const fromLine = view.state.doc.lineAt(sel.from);
+        const toLine = view.state.doc.lineAt(sel.to);
+        const raw = sel.empty ? '' : view.state.doc.sliceString(sel.from, Math.min(sel.to, sel.from + 4001));
+        const truncated = raw.length > 4000;
+        return {
+          fromLine: fromLine.number,
+          fromCol: sel.from - fromLine.from,
+          toLine: toLine.number,
+          toCol: sel.to - toLine.from,
+          text: truncated ? raw.slice(0, 4000) : raw,
+          truncated,
+        };
+      },
+      getViewportLines: () => {
+        const view = this.editor.view;
+        const vp = view.viewport;
+        const topLine = view.state.doc.lineAt(Math.max(0, Math.min(vp.from, view.state.doc.length))).number;
+        const bottomLine = view.state.doc.lineAt(Math.max(0, Math.min(vp.to, view.state.doc.length))).number;
+        return { topLine, bottomLine };
+      },
+      getPdfState: () => {
+        if (this.isSingleWindowSplitVisible() && this.embeddedPdf) {
+          const st = this.embeddedPdf.getCurrentViewSummary();
+          return { open: true, page: st.page, totalPages: st.totalPages, zoom: st.zoom, stale: st.stale };
+        }
+        const activePdf = this.resolveApprovedActivePdfPath() || this.currentPdfPath;
+        if (
+          !this.lastReportedPdfState.open ||
+          (this.lastReportedPdfState.pdfPath && activePdf && this.lastReportedPdfState.pdfPath.toLowerCase() !== activePdf.toLowerCase()) ||
+          !activePdf
+        ) {
+          return { open: false, page: 0, totalPages: 0, zoom: 100, stale: this.dirtySinceCompile };
+        }
+        return {
+          open: this.lastReportedPdfState.open,
+          page: this.lastReportedPdfState.page,
+          totalPages: this.lastReportedPdfState.totalPages,
+          zoom: this.lastReportedPdfState.zoom,
+          stale: this.dirtySinceCompile,
+        };
+      },
+      getPendingReviewCount: () => (this.collabDrawer ? this.collabDrawer.getPendingHunksForCurrentDoc().length : 0),
+      getOpticalImpactSummary: (targetPages): OpticalImpactSummary => {
+        if (this.embeddedPdf) {
+          return this.embeddedPdf.getOpticalImpactSummary(targetPages);
+        }
+        return { examinedPages: [], coverage: 'none', changedPages: [] };
+      },
       isEditorDirty: () => this.editor.isDirty(),
       getEditorText: () => this.editor.getText(),
       getDocVersion: () => this.editor.getDocVersion(),
       jumpEditorToLine: (line) => this.editor.jumpToLine(line, true),
-      applyBatchEditsAtomic: (edits, ver) => this.editor.applyBatchEditsAtomic(edits, ver),
+      applyBatchEditsAtomic: (edits, ver, preserveFocus) => this.editor.applyBatchEditsAtomic(edits, ver, preserveFocus),
+      restoreFileAtomic: (content, preserveFocus) => this.editor.restoreFileAtomic(content, preserveFocus),
+      rejectSuggestions: (ids) => {
+        const res = this.editor.rejectAllSuggestions(ids);
+        this.reviewBar?.hide();
+        return res;
+      },
       onAtomicWriteCommitted: (path, sha256, mtimeMs) => {
         this.lastKnownSha256 = sha256;
         this.lastKnownMtime = mtimeMs;
@@ -6066,9 +6291,25 @@ class TeXEditorApp {
       markExternalRecheckPending: () => { this.pendingExternalRecheck = true; },
       compileAgentSafe: (engineOverride, approvedWorkspaceDir) =>
         this.compileCurrentFile(false, engineOverride, { agentSafe: true, approvedWorkspaceDir }),
+      stopCompile: () => this.stopCompile(),
       openFileByPath: (p) => this.openFileByPath(p),
-      triggerForwardSyncSilent: (line) => this.triggerForwardSync({ line, col: 0, silent: true }),
+      triggerForwardSyncSilent: (line, opts) =>
+        this.triggerForwardSync({
+          line,
+          col: 0,
+          silent: true,
+          focusPdf: opts?.focusPdf ?? false,
+          source: opts?.source ?? 'agent',
+          clientName: opts?.clientName,
+        }),
       ensureCollabDrawer: () => this.ensureCollabDrawer(),
+      onAgentActivity: (ev) => {
+        this.agentActivity?.onActivity(ev);
+        this.embeddedPdf?.handleAgentActivity(ev);
+      },
+      onInverseDefectSignal: (sig) => {
+        this.fireInverseDefectBeamForLine(sig.line);
+      },
       showToast: (msg) => this.showToast(msg),
     });
   }

@@ -93,3 +93,67 @@ export function sourceSyncBeam(view: EditorView, line: number, dir: Direction) {
     prism?.remove();
   };
 }
+
+let activeInverseCleanup: (() => void) | null = null;
+
+export function clearInverseAgentBeam(): void {
+  const cleanup = activeInverseCleanup;
+  activeInverseCleanup = null;
+  cleanup?.();
+}
+
+// Single-beam inverse optical filament ("The Paper Answers"): PDF seam prism -> offending source line.
+export function fireInverseAgentBeam(opts: {
+  editorHost: HTMLElement;
+  splitResizer?: HTMLElement | null;
+  lineTop: number;
+}): void {
+  clearInverseAgentBeam();
+  const host = opts?.editorHost;
+  if (!host || !host.isConnected) return;
+  const pane = host.closest<HTMLElement>('.editor-pane') || host;
+  if (!motionAllowed(pane)) return;
+
+  const bounds = pane.getBoundingClientRect();
+  if (!Number.isFinite(opts.lineTop) || bounds.width <= 0 || bounds.height <= 0) return;
+  const y = opts.lineTop - bounds.top;
+  if (!Number.isFinite(y) || y < 0 || y > bounds.height) return;
+
+  const gutterEl = host.querySelector<HTMLElement>('.cm-lineNumbers');
+  const gutterRect = gutterEl?.getBoundingClientRect();
+  const targetX = gutterRect && gutterRect.width > 0
+    ? Math.max(0, Math.min(bounds.width - 8, gutterRect.right - 3 - bounds.left))
+    : Math.min(bounds.width - 8, 42);
+  if (targetX >= bounds.width) return;
+
+  const overlay = layer('source', 'inverse');
+  overlay.dataset.aiBeam = 'answer';
+  segment(overlay, 'entry', bounds.width, targetX, y);
+
+  let prism: HTMLElement | undefined;
+  const seam = opts.splitResizer;
+  if (seam && seam.isConnected) {
+    const rail = seam.getBoundingClientRect();
+    if (rail.width > 0 && opts.lineTop >= rail.top && opts.lineTop <= rail.bottom) {
+      prism = layer('prism', 'inverse');
+      prism.dataset.aiBeam = 'answer';
+      prism.style.top = (opts.lineTop - rail.top - 23) + 'px';
+      prism.style.setProperty('--travel-y', '0px');
+      seam.append(prism);
+    }
+  }
+
+  pane.append(overlay);
+  const timer = window.setTimeout(() => {
+    if (activeInverseCleanup === cleanup) activeInverseCleanup = null;
+    overlay.remove();
+    prism?.remove();
+  }, 560);
+
+  const cleanup = () => {
+    window.clearTimeout(timer);
+    overlay.remove();
+    prism?.remove();
+  };
+  activeInverseCleanup = cleanup;
+}

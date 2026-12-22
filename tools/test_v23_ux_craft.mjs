@@ -674,7 +674,7 @@ await clickClient('cursor', { enabled: true });
 await clickClient('claudeCode', { remove: true });
 assert.equal(prompts, beforeConnect);
 localBridge.isNative = false;
-console.log('PASS one-click MCP for all four clients, failed write, enabled, remove, no auto-write');
+console.log('PASS one-click MCP for all five clients, failed write, enabled, remove, no auto-write');
 
 const { WelcomeViewController, formatRelativeTime } = load('ui/welcomeView.ts', { './i18n': i18n, './dom': dom });
 const now = new Date(2026, 3, 3, 13).getTime();
@@ -693,4 +693,57 @@ welcome.show('en', recents, false);
 assert.doesNotMatch(welcome.el.innerHTML, /data-idx/);
 assert.match(welcome.el.innerHTML, /New document/);
 console.log('PASS resume, recent limits, safe labels, relative time and privacy');
+
+// MCP v2 visual purity, neutral idle AI button, 6-palette --ai-* tokens, i18n keys, and 2-option Cloud Sync menu.
+{
+  const aiTokens = ['--ai-perimeter', '--ai-scan-veil', '--ai-reticle-corner', '--ai-reticle-tick', '--ai-scope-rail', '--ai-caret'];
+  for (const palette of tokens) {
+    for (const tok of aiTokens) assert.ok(palette.tokens[tok], `Missing ${tok} in ${palette.id}`);
+  }
+  const aiKeys = ['aiPilot.perceiving', 'aiPilot.navigating', 'aiPilot.editing', 'aiPilot.compiling', 'aiPilot.inspectingPdf', 'aiPilot.verifying', 'aiPilot.takeover'];
+  for (const k of aiKeys) {
+    assert.ok(zh[k] && en[k], `Missing locale key ${k}`);
+    assert.equal(zh[k].includes('。'), false, `Chinese period in ${k}`);
+  }
+  assert.equal(zh.engDropboxCache, '本地预览');
+  assert.equal(zh.engDropboxWriteBack, '直接写入云端');
+  assert.equal(en.engDropboxCache, 'Local Preview');
+  assert.equal(en.engDropboxWriteBack, 'Write to Cloud');
+
+  // Idle connected #btn-agent-top must stay neutral monochrome (no accent-cool); cobalt reserved for active busy state.
+  const connMatch = css.match(/#btn-agent-top\[data-ai-state="connected"\][^{]*\{([^}]*)\}/);
+  if (connMatch) assert.doesNotMatch(connMatch[1], /accent-cool/);
+  assert.match(css, /\.shell\.focus-mode\s+#ai-pilot-capsule/);
+  assert.match(css, /\.pdf-ai-reticle/);
+
+  // Cloud Sync right-click popover shows strictly 2 mutually exclusive modes (no legacy publish/synctex/diff/unmark clutter).
+  const menuMod = load('core/menuBuilder.ts', {
+    './commandRegistry': { getCommandShortcut: () => '', getMenuSlotCommands: () => [] },
+    '../ui/i18n': i18n,
+  });
+  const nodes = [];
+  const popover = { innerHTML: '', append(...items) { nodes.push(...items); } };
+  const mkEl = (kind, text = '') => ({
+    kind, text, dataset: {},
+    setAttribute(k, v) { if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v; },
+  });
+  menuMod.renderEnginePopover(popover, {}, {
+    lang: 'zh', preferredEngine: 'auto', currentFilePath: 'D:/Dropbox/paper/main.tex', docDir: 'D:/Dropbox/paper',
+    isDropboxDoc: true, dropboxWriteBack: false, syncProvider: 'dropbox', syncIncludeSynctex: false,
+    syncCustomDirs: ['D:/Dropbox/paper'], remoteCompileEnabled: false,
+    onSelectEngine() {}, onSetSyncPolicy() {}, onToggleCustomSyncDir() {}, onRemoteCompile() {},
+    onCleanRebuild() {}, onShowLog() {}, onEnvDiag() {},
+  }, {
+    mkMenuBtn: (label) => mkEl('btn', label),
+    mkSep: () => mkEl('sep'),
+    mkLabel: (label) => mkEl('label', label),
+    placePopover() {},
+  });
+  const syncBtns = nodes.filter((n) => n.dataset.syncMode);
+  assert.equal(syncBtns.length, 2, 'Cloud Sync popover must expose strictly 2 mode items');
+  assert.deepEqual(syncBtns.map((b) => b.dataset.syncMode), ['local-only', 'auto-writeback']);
+  const allLabels = nodes.map((n) => n.text).join('\n');
+  assert.doesNotMatch(allLabels, /立即发布|同时写回|对比上次发布|取消标记/);
+  console.log('PASS MCP v2 tokens, i18n, neutral idle button, Focus guards and 2-option Cloud Sync menu');
+}
 

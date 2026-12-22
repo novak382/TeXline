@@ -5,7 +5,8 @@ import { buildPdfResourceUrl, getMaxHydratedPdfPages } from '../bridge/platform'
 import type { Lang } from '../ui/i18n';
 import { PdfLinkHoverPopover, PdfLinkPinRequest, PdfResolvedDest, mountPdfLinkLayer } from './pdfLinkPreview';
 export type { PdfLinkPinRequest, PdfResolvedDest };
-import { PdfOpticalStage, OpticalBuildDelta } from './pdfOpticalStage';
+import { PdfOpticalStage, type OpticalBuildDelta, type OpticalImpactSummary } from './pdfOpticalStage';
+export type { OpticalImpactSummary };
 import type { CiteClickRequest } from './pointToCiteUi';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -242,9 +243,23 @@ export interface PdfViewerCallbacks {
   isOverlaySuppressed?: () => boolean;
   isHoverPreviewEnabled?: () => boolean;
 }
+export interface AiInspectionReticleSpec {
+  action: 'aim' | 'inspect' | 'capture' | 'answer' | 'clear';
+  page: number;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  cropYFrac?: number;
+  cropHFrac?: number;
+  scroll?: boolean;
+  buildGen?: number;
+}
+
 export interface PageMeta {
   pageNum: number; wrap: HTMLDivElement; canvas: HTMLCanvasElement;
   widthPt: number; heightPt: number; scale: number;
+  viewport?: pdfjsLib.PageViewport;
   textLayer?: pdfjsLib.TextLayer | null;
   hydrated?: boolean;
   stale?: boolean;
@@ -399,6 +414,7 @@ export class PdfViewerController {
   destroy(): void {
     this.dropPageText();
     this.clearSyncBox();
+    this.clearAiInspectionReticle();
     this.destroyed = true; this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.cancelLoupe();
     this.cancelPendingZoomGesture(true, true);
     this.hideZoomHudNow(true);
@@ -419,8 +435,11 @@ export class PdfViewerController {
   }
 
   private isReduceMotion(): boolean {
-    return document.documentElement.classList.contains('reduce-motion') ||
-      (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    return Boolean(
+      document.documentElement?.classList?.contains('reduce-motion') ||
+      this.scrollEl?.closest?.('.reduce-motion') ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    );
   }
 
   private getPageOffsetTop(wrap: HTMLElement): number {
@@ -549,6 +568,7 @@ export class PdfViewerController {
 
     let g = this.zoomGesture;
     if (!g) {
+      this.clearAiInspectionReticle();
       const initialNext = clampPdfZoomScale(this.activeScale * factor);
       if (Math.abs(initialNext - this.activeScale) < 1e-4) return;
       if (this.resizeTimer !== null) {
@@ -767,6 +787,22 @@ export class PdfViewerController {
   isSplitCompareActive(): boolean { return this.splitCompareActive; }
   hasOpticalReflow(): boolean { return this.opticalStage.hasReflow(); }
   getOpticalBuildDelta(): OpticalBuildDelta { return this.opticalStage.getBuildDelta(); }
+  getOpticalImpactSummary(targetPages?: number[]): OpticalImpactSummary {
+    return this.opticalStage.getOpticalImpactSummary(targetPages);
+  }
+  getCurrentViewSummary(): { page: number; totalPages: number; zoom: number; stale: boolean } {
+    const totalPages = this.pages.length;
+    const page = totalPages > 0 ? this.getCurrentPageNumber() : 0;
+    const shownScale = this.zoomGesture ? this.zoomGesture.targetScale : this.activeScale;
+    const meta = page > 0 ? this.pages[page - 1] : undefined;
+    return {
+      page,
+      totalPages,
+      zoom: Math.round(shownScale * 100),
+      stale: Boolean(totalPages === 0 || !meta || meta.stale || !meta.hydrated),
+    };
+  }
+  hasAiInspectionReticle(): boolean { return Boolean(this.aiReticleNodes?.length); }
   hasPreviousBuild(): boolean { return this.opticalStage.getBuildDelta().hasPrevBuild; }
   getFitMode(): PdfFitMode { return this.fitMode; }
   getActiveScale(): number { return this.activeScale; }
@@ -792,6 +828,7 @@ export class PdfViewerController {
     return { totalPages: this.pages.length, hydratedPages, maxHydratedCap: PdfViewerController.MAX_HYDRATED_PAGES, activeCanvases };
   }
   async setFitMode(mode: PdfFitMode): Promise<void> {
+    this.clearAiInspectionReticle();
     if (this.zoomGesture) this.cancelPendingZoomGesture(true, true);
     if (mode === 'actual' && this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; }
     this.fitMode = mode;
@@ -803,7 +840,7 @@ export class PdfViewerController {
       await this.renderAllPages(true, false);
     }
   }
-  async setZoom(scale: number, anchor?: ZoomAnchorPoint): Promise<void> { if (this.zoomGesture) this.cancelPendingZoomGesture(true, true); if (this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = 'actual'; this.manualScale = clampPdfZoomScale(scale); if (this.doc) await this.renderAllPages(true, false, false, anchor); }
+  async setZoom(scale: number, anchor?: ZoomAnchorPoint): Promise<void> { this.clearAiInspectionReticle(); if (this.zoomGesture) this.cancelPendingZoomGesture(true, true); if (this.resizeTimer !== null) { window.clearTimeout(this.resizeTimer); this.resizeTimer = null; } this.fitMode = 'actual'; this.manualScale = clampPdfZoomScale(scale); if (this.doc) await this.renderAllPages(true, false, false, anchor); }
   zoomIn(): void { void this.setZoom(this.activeScale * 1.15); }
   zoomOut(): void { void this.setZoom(this.activeScale / 1.15); }
 
@@ -995,6 +1032,7 @@ export class PdfViewerController {
   clear(emptyMessage = ''): void {
     this.dropPageText();
     this.clearSyncBox();
+    this.clearAiInspectionReticle();
     this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.findGen++; this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
     this.cancelPendingZoomGesture(true, true);
     this.hideZoomHudNow(false);
@@ -1034,6 +1072,7 @@ export class PdfViewerController {
 
   async loadPdf(filePath: string, opts?: { opticalReveal?: boolean; logicalDocId?: string }): Promise<boolean> {
     this.clearSyncBox();
+    this.clearAiInspectionReticle();
     if (!filePath) { this.clear(); return false; }
     this.cancelPendingZoomGesture(true, true);
     const loadId = ++this.loadToken;
@@ -1131,6 +1170,7 @@ export class PdfViewerController {
           item.canvas.style.cssText = meta.canvas.style.cssText;
           meta.wrap.replaceChild(item.canvas, meta.canvas);
           meta.canvas = item.canvas;
+          meta.viewport = item.page.getViewport({ scale });
           meta.geometryVerified = meta.hydrated = true;
           meta.stale = false;
         }
@@ -1139,6 +1179,7 @@ export class PdfViewerController {
       }
       return optical => {
         const token = ++this.renderToken;
+        this.clearAiInspectionReticle();
         this.pendingOpticalToken = -1;
         this.cancelAllTextLayers();
         this.activeScale = scale;
@@ -1440,7 +1481,9 @@ export class PdfViewerController {
       }
       meta.wrap.querySelector('.pdf-link-layer')?.remove();
       meta.canvas.width = 0; meta.canvas.height = 0;
+      meta.viewport = undefined;
       meta.hydrated = false; meta.stale = true;
+      if (meta.pageNum === this.aiReticlePage) this.clearAiInspectionReticle();
       excess--;
     }
   }
@@ -1452,7 +1495,7 @@ export class PdfViewerController {
     const scale = this.activeScale, vp1 = page.getViewport({ scale: 1.0 });
     const cssW = Math.round(vp1.width * scale), cssH = Math.round(vp1.height * scale);
     const geomChanged = Math.abs(meta.widthPt - vp1.width) > 0.5 || Math.abs(meta.heightPt - vp1.height) > 0.5 || Math.abs(meta.scale - scale) > 0.001;
-    meta.widthPt = vp1.width; meta.heightPt = vp1.height; meta.scale = scale; meta.geometryVerified = true;
+    meta.widthPt = vp1.width; meta.heightPt = vp1.height; meta.scale = scale; meta.viewport = page.getViewport({ scale }); meta.geometryVerified = true;
     if (geomChanged) {
       meta.wrap.style.width = `${cssW}px`; meta.wrap.style.height = `${cssH}px`;
       meta.canvas.style.width = `${cssW}px`; meta.canvas.style.height = `${cssH}px`;
@@ -1477,7 +1520,7 @@ export class PdfViewerController {
     meta.canvas.style.width = `${cssW}px`; meta.canvas.style.height = `${cssH}px`;
     meta.canvas.getContext('2d', { alpha: false })?.drawImage(off, 0, 0);
     off.width = off.height = 0;
-    meta.widthPt = vp1.width; meta.heightPt = vp1.height; meta.scale = scale;
+    meta.widthPt = vp1.width; meta.heightPt = vp1.height; meta.scale = scale; meta.viewport = page.getViewport({ scale });
     meta.hydrated = true; meta.stale = false; meta.geometryVerified = true; meta.lastUsedSeq = ++this.pageUseSeq;
     const isCompileOptical = token === this.pendingOpticalToken;
     this.opticalStage.onPageReloaded(meta, meta.canvas, isCompileOptical);
@@ -1554,6 +1597,7 @@ export class PdfViewerController {
     zoomAnchor?: ZoomAnchorPoint
   ): Promise<void> {
     const doc = this.doc; if (!doc || this.destroyed) return;
+    this.clearAiInspectionReticle();
     if (this.zoomGesture) this.cancelPendingZoomGesture(true, true);
     const token = ++this.renderToken, prevTop = this.scrollEl.scrollTop, numPages = doc.numPages;
     this.pendingOpticalToken = opticalReveal ? token : -1;
@@ -1581,6 +1625,9 @@ export class PdfViewerController {
         meta.canvas.style.width = `${cssW}px`;
         meta.canvas.style.height = `${cssH}px`;
         meta.scale = scale;
+        meta.viewport = (meta.viewport && typeof meta.viewport.clone === 'function')
+          ? meta.viewport.clone({ scale })
+          : undefined;
         meta.stale = true;
         if (meta.textLayer) { try { meta.textLayer.cancel(); } catch { /* ignore */ } meta.textLayer = null; }
         meta.wrap.querySelector('.pdf-text-layer')?.remove();
@@ -1690,6 +1737,204 @@ export class PdfViewerController {
   private removeSyncBeam?: () => void;
   private syncTimer = 0;
   private syncJump = 0;
+  private aiReticleNodes: HTMLElement[] = [];
+  private aiReticlePage = 0;
+  private aiReticleTimer = 0;
+  private removeAiReticleBeam?: () => void;
+
+  clearAiInspectionReticle(): void {
+    if (this.aiReticleTimer) {
+      window.clearTimeout(this.aiReticleTimer);
+      this.aiReticleTimer = 0;
+    }
+    this.removeAiReticleBeam?.();
+    this.removeAiReticleBeam = undefined;
+    this.aiReticlePage = 0;
+    if (this.aiReticleNodes?.length) {
+      for (const node of this.aiReticleNodes) node.remove();
+      this.aiReticleNodes = [];
+    }
+  }
+
+  private resolvePageViewport(meta: PageMeta): pdfjsLib.PageViewport | null {
+    if (meta.viewport && Math.abs(meta.viewport.scale - meta.scale) < 1e-4) {
+      return meta.viewport;
+    }
+    const cached = this.pageCache?.get(meta.pageNum);
+    if (cached && typeof cached.getViewport === 'function') {
+      const vp = cached.getViewport({ scale: meta.scale });
+      meta.viewport = vp;
+      return vp;
+    }
+    if (meta.viewport && typeof meta.viewport.clone === 'function') {
+      const vp = meta.viewport.clone({ scale: meta.scale });
+      meta.viewport = vp;
+      return vp;
+    }
+    return null;
+  }
+
+  private synctexPointToViewport(
+    vp: pdfjsLib.PageViewport | null,
+    meta: PageMeta,
+    xPt: number,
+    yPt: number,
+  ): [number, number] {
+    if (vp && typeof vp.convertToViewportPoint === 'function' && Array.isArray(vp.viewBox) && vp.viewBox.length >= 4) {
+      const vx0 = vp.viewBox[0];
+      const vy1 = vp.viewBox[3];
+      const pt = vp.convertToViewportPoint(vx0 + xPt, vy1 - yPt);
+      if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+        return [pt[0], pt[1]];
+      }
+    }
+    return [xPt * meta.scale, yPt * meta.scale];
+  }
+
+  showAiInspectionReticle(spec: AiInspectionReticleSpec): boolean {
+    if (!spec || spec.action === 'clear') {
+      this.clearAiInspectionReticle();
+      return true;
+    }
+    this.clearAiInspectionReticle();
+    if (this.destroyed || !this.doc) return false;
+    if (this.scrollEl.closest('.shell.focus-mode, .pdf-shell.sync-hidden')) return false;
+
+    const pageNum = Number.isFinite(spec.page) ? Math.trunc(spec.page) : 0;
+    if (pageNum < 1) return false;
+    const meta = this.pages.find((p) => p.pageNum === pageNum);
+    if (!meta || !meta.wrap.isConnected || !meta.geometryVerified || !meta.hydrated || meta.stale) {
+      if (meta && meta.wrap.isConnected && spec.scroll === true) {
+        this.goToPage(pageNum, this.isReduceMotion());
+      }
+      return false;
+    }
+
+    const vp = this.resolvePageViewport(meta);
+    const pageW = Math.max(1, meta.wrap.clientWidth || Math.round(vp ? vp.width : meta.widthPt * meta.scale));
+    const pageH = Math.max(1, meta.wrap.clientHeight || Math.round(vp ? vp.height : meta.heightPt * meta.scale));
+    const margin = 4;
+
+    let rectLeft: number;
+    let rectTop: number;
+    let rectW: number;
+    let rectH: number;
+    let baselineY: number;
+
+    const hasSynctexCoords = typeof spec.x === 'number' && Number.isFinite(spec.x)
+      && typeof spec.y === 'number' && Number.isFinite(spec.y);
+
+    if (hasSynctexCoords) {
+      const sx = spec.x!;
+      const sy = spec.y!;
+      const sh = typeof spec.h === 'number' && Number.isFinite(spec.h) && spec.h > 0 ? spec.h : 16;
+      const sw = typeof spec.w === 'number' && Number.isFinite(spec.w) && spec.w > 0
+        ? spec.w
+        : Math.max(64, meta.widthPt * 0.34);
+
+      const [x1, y1] = this.synctexPointToViewport(vp, meta, sx, sy - sh);
+      const [x2, y2] = this.synctexPointToViewport(vp, meta, sx + sw, sy);
+      const [x3, y3] = this.synctexPointToViewport(vp, meta, sx + sw, sy - sh);
+      const [x4, y4] = this.synctexPointToViewport(vp, meta, sx, sy);
+
+      const rawLeft = Math.min(x1, x2, x3, x4);
+      const rawRight = Math.max(x1, x2, x3, x4);
+      const rawTop = Math.min(y1, y2, y3, y4);
+      const rawBottom = Math.max(y1, y2, y3, y4);
+
+      const padLeft = 10;
+      const padRight = 14;
+      const padY = 8;
+      const minW = Math.min(pageW - margin * 2, Math.max(96, Math.round(pageW * 0.28)));
+      const clampedLeft = Math.max(margin, Math.min(pageW - margin - 24, Math.round(rawLeft - padLeft)));
+      const clampedTop = Math.max(margin, Math.min(pageH - margin - 24, Math.round(rawTop - padY)));
+      const desiredRight = Math.min(pageW - margin, Math.max(clampedLeft + minW, Math.round(rawRight + padRight)));
+      const desiredBottom = Math.min(pageH - margin, Math.max(clampedTop + 26, Math.round(rawBottom + padY)));
+
+      rectLeft = clampedLeft;
+      rectTop = clampedTop;
+      rectW = Math.max(24, desiredRight - clampedLeft);
+      rectH = Math.max(24, desiredBottom - clampedTop);
+      baselineY = Math.max(rectTop, Math.min(rectTop + rectH - 2, Math.round(y4)));
+    } else if (typeof spec.cropYFrac === 'number' && Number.isFinite(spec.cropYFrac)) {
+      const cTop = Math.max(0, Math.min(0.95, spec.cropYFrac));
+      const cH = typeof spec.cropHFrac === 'number' && Number.isFinite(spec.cropHFrac) && spec.cropHFrac > 0
+        ? Math.min(1 - cTop, Math.max(0.04, spec.cropHFrac))
+        : Math.min(1 - cTop, 0.22);
+      rectLeft = Math.max(margin, Math.round(pageW * 0.08));
+      rectW = Math.max(24, Math.min(pageW - rectLeft - margin, Math.round(pageW * 0.84)));
+      rectTop = Math.max(margin, Math.min(pageH - margin - 24, Math.round(pageH * cTop)));
+      rectH = Math.max(24, Math.min(pageH - rectTop - margin, Math.round(pageH * cH)));
+      baselineY = Math.round(rectTop + rectH * 0.5);
+    } else {
+      rectLeft = Math.max(margin, Math.round(pageW * 0.07));
+      rectTop = Math.max(margin, Math.round(pageH * 0.07));
+      rectW = Math.max(24, pageW - rectLeft * 2);
+      rectH = Math.max(24, pageH - rectTop * 2);
+      baselineY = Math.round(rectTop + rectH * 0.5);
+    }
+
+    if (spec.scroll === true) {
+      const targetTop = Math.max(0, this.getPageOffsetTop(meta.wrap) + rectTop - this.scrollEl.clientHeight * 0.35);
+      this.scrollEl.scrollTo({ top: targetTop, behavior: this.scrollBehavior() });
+    }
+
+    const reducedMotion = this.isReduceMotion();
+    const nodes: HTMLElement[] = [];
+    const reticle = document.createElement('div');
+    reticle.className = 'pdf-ai-reticle';
+    reticle.dataset.aiAction = spec.action;
+    reticle.setAttribute('aria-hidden', 'true');
+    reticle.style.left = `${rectLeft}px`;
+    reticle.style.top = `${rectTop}px`;
+    reticle.style.width = `${rectW}px`;
+    reticle.style.height = `${rectH}px`;
+
+    const relBaselineY = Math.max(0, Math.min(rectH - 2, Math.round(baselineY - rectTop)));
+    reticle.style.setProperty?.('--ai-baseline-y', `${relBaselineY}px`);
+
+    const filament = document.createElement('span');
+    filament.className = 'pdf-ai-reticle-filament';
+    reticle.appendChild(filament);
+
+    if (!reducedMotion) {
+      const sweep = document.createElement('span');
+      sweep.className = 'pdf-ai-reticle-sweep';
+      sweep.style.top = `${relBaselineY}px`;
+      reticle.appendChild(sweep);
+    }
+
+    meta.wrap.appendChild(reticle);
+    nodes.push(reticle);
+
+    if (spec.action === 'capture' && !reducedMotion) {
+      const slit = document.createElement('span');
+      slit.className = 'pdf-ai-capture-slit';
+      slit.setAttribute('aria-hidden', 'true');
+      const hasCrop = typeof spec.cropYFrac === 'number' && Number.isFinite(spec.cropYFrac);
+      const slitTop = hasCrop
+        ? Math.max(0, Math.min(pageH - 2, Math.round(Math.max(0, Math.min(0.99, spec.cropYFrac!)) * pageH)))
+        : rectTop;
+      const slitH = hasCrop && typeof spec.cropHFrac === 'number' && Number.isFinite(spec.cropHFrac) && spec.cropHFrac > 0
+        ? Math.max(12, Math.min(pageH - slitTop, Math.round(Math.min(1, spec.cropHFrac) * pageH)))
+        : rectH;
+      slit.style.top = `${slitTop}px`;
+      slit.style.height = `${slitH}px`;
+      meta.wrap.appendChild(slit);
+      nodes.push(slit);
+    }
+
+    this.aiReticleNodes = nodes;
+    this.aiReticlePage = pageNum;
+
+    if (spec.action === 'answer' && !reducedMotion) {
+      this.removeAiReticleBeam = this.callbacks.onSyncBeam?.(this.scrollEl, filament, rectW, 'inverse', 6);
+    }
+
+    const ttlMs = spec.action === 'capture' ? 1600 : spec.action === 'answer' ? 1400 : 4500;
+    this.aiReticleTimer = window.setTimeout(() => this.clearAiInspectionReticle(), ttlMs);
+    return true;
+  }
 
   clearSyncBox(): void {
     ++this.syncJump;
@@ -1713,6 +1958,7 @@ export class PdfViewerController {
   async highlightSyncBox(pageNum: number, xPt: number, yPt: number, wPt: number, hPt: number,
     scroll = true, dir: 'forward' | 'inverse' = 'forward'): Promise<boolean> {
     this.clearSyncBox();
+    this.clearAiInspectionReticle();
     const jump = this.syncJump;
     const doc = this.doc;
     const meta = this.pages.find((p) => p.pageNum === pageNum);

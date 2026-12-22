@@ -67,6 +67,7 @@ export type RpcMethodName =
   | 'localAgent.setEnabled'
   | 'localAgent.reply'
   | 'localAgent.setWorkspace'
+  | 'localAgent.control'
   | 'localAgent.detectClients'
   | 'localAgent.writeClientConfig'
   | 'localAgent.testMcp'
@@ -149,6 +150,7 @@ export type LocalOnlyRpcMethod =
   | 'localAgent.setEnabled'
   | 'localAgent.reply'
   | 'localAgent.setWorkspace'
+  | 'localAgent.control'
   | 'localAgent.detectClients'
   | 'localAgent.writeClientConfig'
   | 'localAgent.testMcp'
@@ -294,10 +296,11 @@ export interface RpcRequestMap {
   'bib.http': { url: string; accept?: string; [key: string]: unknown };
   'localAgent.status': { [key: string]: unknown };
   'localAgent.setEnabled': { enabled?: boolean; allowAutoWrite?: boolean; [key: string]: unknown };
-  'localAgent.reply': { reqId: string; ok: boolean; result?: any; error?: string; [key: string]: unknown };
-  'localAgent.setWorkspace': { workspaceRoot?: string; activeFile?: string; [key: string]: unknown };
+  'localAgent.reply': { reqId: string; ok: boolean; result?: any; error?: string; code?: number; telemetry?: Record<string, unknown>; [key: string]: unknown };
+  'localAgent.setWorkspace': { workspaceDir?: string; workspaceRoot?: string; activeFile?: string; [key: string]: unknown };
+  'localAgent.control': { op: string; cooldownMs?: number; reason?: string; activity?: Record<string, unknown>; [key: string]: unknown };
   'localAgent.detectClients': { [key: string]: unknown };
-  'localAgent.writeClientConfig': { clientId: string; action: string; [key: string]: unknown };
+  'localAgent.writeClientConfig': { clientId: string; content: string; expectedSha256?: string; expectAbsent?: boolean; [key: string]: unknown };
   'localAgent.testMcp': { [key: string]: unknown };
   'localAgent.setCliPath': { enabled: boolean; [key: string]: unknown };
   'git.run': { workDir: string; args: unknown[]; [key: string]: unknown };
@@ -327,7 +330,7 @@ export interface RpcRequestMap {
   'window.startDrag': { [key: string]: unknown };
   'window.startResize': { edge: string; [key: string]: unknown };
   'window.focusEditor': { [key: string]: unknown };
-  'window.pdfForwardSync': { page?: number; x?: number; y?: number; w?: number; h?: number; armCite?: string; [key: string]: unknown };
+  'window.pdfForwardSync': { page?: number; x?: number; y?: number; w?: number; h?: number; armCite?: string; focus?: boolean; source?: string; clientName?: string; [key: string]: unknown };
   'window.editorInverseSync': { file?: string; line: number; col?: number; [key: string]: unknown };
   'window.editorPointToCite': { page?: number; x?: number; y?: number; text?: string; [key: string]: unknown };
   'window.pdfCiteResult': { ok?: boolean; candidates?: unknown[]; inserted?: string; [key: string]: unknown };
@@ -408,13 +411,14 @@ export interface RpcResponseMap {
   'agent.runCli': { ok?: boolean; error?: string; [key: string]: unknown };
   'agent.runHttp': { ok?: boolean; error?: string; [key: string]: unknown };
   'bib.http': { ok?: boolean; status?: number; body?: string; error?: string; [key: string]: unknown };
-  'localAgent.status': { enabled?: boolean; running?: boolean; port?: number; allowAutoWrite?: boolean; cliPathEnabled?: boolean; exePath?: string; [key: string]: unknown };
-  'localAgent.setEnabled': { enabled?: boolean; allowAutoWrite?: boolean; error?: string; [key: string]: unknown };
+  'localAgent.status': { enabled?: boolean; running?: boolean; port?: number; allowAutoWrite?: boolean; paused?: boolean; controlEpoch?: number; cliPathEnabled?: boolean; exePath?: string; [key: string]: unknown };
+  'localAgent.setEnabled': { enabled?: boolean; allowAutoWrite?: boolean; running?: boolean; port?: number; paused?: boolean; controlEpoch?: number; error?: string; [key: string]: unknown };
   'localAgent.reply': { ok?: boolean; [key: string]: unknown };
-  'localAgent.setWorkspace': { ok?: boolean; [key: string]: unknown };
+  'localAgent.setWorkspace': { ok?: boolean; workspaceGen?: number; [key: string]: unknown };
+  'localAgent.control': { ok?: boolean; controlEpoch?: number; paused?: boolean; cancelledCount?: number; error?: string; [key: string]: unknown };
   'localAgent.detectClients': { exePath?: string; clients?: unknown[]; [key: string]: unknown };
-  'localAgent.writeClientConfig': { ok?: boolean; error?: string; [key: string]: unknown };
-  'localAgent.testMcp': { ok?: boolean; elapsedMs?: number; toolCount?: number; error?: string; [key: string]: unknown };
+  'localAgent.writeClientConfig': { ok?: boolean; path?: string; backupPath?: string; sha256?: string; error?: string; [key: string]: unknown };
+  'localAgent.testMcp': { ok?: boolean; connected?: boolean; serverVersion?: string; latencyMs?: number; elapsedMs?: number; toolCount?: number; error?: string; [key: string]: unknown };
   'localAgent.setCliPath': { ok?: boolean; cliPathEnabled?: boolean; error?: string; [key: string]: unknown };
   'git.run': { ok?: boolean; exitCode?: number; stdout?: string; stderr?: string; [key: string]: unknown };
   'git.clone': { ok?: boolean; targetDir?: string; error?: string; [key: string]: unknown };
@@ -477,6 +481,7 @@ export type RpcEventName =
   | 'ipad.miss'
   | 'agent.event'
   | 'localAgent.request'
+  | 'localAgent.activity'
   | 'lsp.event'
   | 'app.openFile'
   | 'app.beforeClose'
@@ -517,7 +522,8 @@ export interface RpcEventMap {
   'ipad.review': { id?: string; path?: string; page?: number; [key: string]: unknown };
   'ipad.miss': { path?: string; [key: string]: unknown };
   'agent.event': { jobId?: string; kind?: string; text?: string; error?: string; [key: string]: unknown };
-  'localAgent.request': { reqId?: string; op?: string; params?: Record<string, unknown>; [key: string]: unknown };
+  'localAgent.request': { reqId?: string; operationId?: string; controlEpoch?: number; tool?: string; args?: Record<string, unknown>; client?: Record<string, unknown>; workspaceDir?: string; targetFile?: string; workspaceGen?: number; silent?: boolean; op?: string; params?: Record<string, unknown>; [key: string]: unknown };
+  'localAgent.activity': { reqId?: string; operationId?: string; controlEpoch?: number; stage?: string; phase?: string; tool?: string; client?: Record<string, unknown>; silent?: boolean; timedOut?: boolean; file?: string; line?: number; endLine?: number; summary?: string; hunkCount?: number; mode?: string; pdf?: Record<string, unknown>; error?: string; [key: string]: unknown };
   'lsp.event': { method?: string; params?: any; [key: string]: unknown };
   'app.openFile': { path?: string; [key: string]: unknown };
   'app.beforeClose': { [key: string]: unknown };

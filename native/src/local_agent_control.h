@@ -6,13 +6,14 @@ namespace texline {
 class LocalAgentControl {
 public:
     using Emit = void (*)(const Json&);
-    explicit LocalAgentControl(Emit);
+    explicit LocalAgentControl(Emit onRequest, Emit onActivity = nullptr);
     ~LocalAgentControl();
     void stop();
     Json status();
     Json setEnabled(const Json&);
     Json setWorkspace(const Json&);
     Json reply(const Json&);
+    Json control(const Json&, bool fromEditor);
 
     static Json detectClients();
     static Json writeClientConfig(const Json&);

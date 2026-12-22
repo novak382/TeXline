@@ -746,9 +746,10 @@ static void tileSideBySide() {
 
 #include "ipad_companion.h"
 
-static LocalAgentControl g_localAgent([](const Json& data) {
-    emitEvent(g_app.editorWin, "localAgent.request", data);
-});
+static LocalAgentControl g_localAgent(
+    [](const Json& data) { emitEvent(g_app.editorWin, "localAgent.request", data); },
+    [](const Json& data) { emitEventAll("localAgent.activity", data); }
+);
 
 static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     Json req; if (!Json::parse(rawJson, req) || req.type != Json::Object) return;
@@ -760,9 +761,14 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
 
     if (m == "ipad.control" && slot.role == "editor") return reply(g_ipad.control(p));
     if (m.starts_with("localAgent.")) {
-        if (slot.role != "editor") return sendError(slot, id, "Editor only");
         const Json empty;
         const auto& args = p ? *p : empty;
+        if (m == "localAgent.control") {
+            const bool fromEditor = (slot.role == "editor");
+            if (!fromEditor && sArg(p, "op") != "yield") return sendError(slot, id, "Editor only");
+            return reply(g_localAgent.control(args, fromEditor));
+        }
+        if (slot.role != "editor") return sendError(slot, id, "Editor only");
         if (m == "localAgent.status") return reply(g_localAgent.status());
         if (m == "localAgent.setEnabled") return reply(g_localAgent.setEnabled(args));
         if (m == "localAgent.reply") return reply(g_localAgent.reply(args));
@@ -872,7 +878,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.editorPointToCite") { if (p && g_app.editorWin.hwnd && g_app.editorWin.ready) emitEvent(g_app.editorWin, "editor.pointToCite", *p); return ok(); }
     if (m == "window.pdfCiteResult") { if (p && g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.citeResult", *p); return ok(); }
     if (m == "window.pdfForwardSync") {
-        ensurePdfWindowCreated(true);
+        ensurePdfWindowCreated(bArg(p, "focus", true));
         if (p) {
             if (g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.highlightSync", *p); g_app.hasPendingForwardSync = false; }
             else { g_app.pendingForwardSync = *p; g_app.hasPendingForwardSync = true; }
@@ -1506,7 +1512,7 @@ static HWND createNativeWindow(WindowSlot& slot, const wchar_t* title, int x, in
 
 static void ensurePdfWindowCreated(bool focusWindow) {
     if (g_app.pdfWin.hwnd) {
-        if (IsIconic(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, SW_RESTORE);
+        if (IsIconic(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, focusWindow ? SW_RESTORE : SW_SHOWNOACTIVATE);
         else if (!IsWindowVisible(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, focusWindow ? SW_SHOW : SW_SHOWNA);
         if (focusWindow && g_app.verifyDir.empty()) SetForegroundWindow(g_app.pdfWin.hwnd);
         return;

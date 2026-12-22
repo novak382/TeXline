@@ -370,6 +370,7 @@ function parseInlineTexlineEntry(line: string): {
   fields: InlineTomlField[];
   command?: string;
   args?: string[];
+  disabled?: boolean;
 } | null {
   const clean = stripTomlInlineComment(line).trim();
   const assign = parseTomlAssignment(clean);
@@ -380,14 +381,17 @@ function parseInlineTexlineEntry(line: string): {
   if (!fields) return null;
   let command: string | undefined;
   let args: string[] | undefined;
+  let disabled = false;
   for (const f of fields) {
     if (f.key === 'command') command = unescapeTomlString(f.valueRaw) ?? undefined;
     else if (f.key === 'args') args = parseTomlStringArray(f.valueRaw) ?? undefined;
+    else if (f.key === 'enabled' && f.valueRaw.trim().toLowerCase() === 'false') disabled = true;
+    else if (f.key === 'disabled' && f.valueRaw.trim().toLowerCase() === 'true') disabled = true;
   }
-  return { rawKey: assign.rawKey, fields, command, args };
+  return { rawKey: assign.rawKey, fields, command, args, disabled };
 }
 
-function inspectToml(content: string): { found: boolean; command?: string; args?: string[] } {
+function inspectToml(content: string): { found: boolean; command?: string; args?: string[]; disabled?: boolean } {
   const { body } = splitBom(content);
   if (!body.trim()) return { found: false };
   const lines = body.split(/\r?\n/);
@@ -397,6 +401,7 @@ function inspectToml(content: string): { found: boolean; command?: string; args?
   if (exact) {
     let command: string | undefined;
     let args: string[] | undefined;
+    let disabled = false;
     for (let i = exact.headerLine + 1; i < exact.endLine; i++) {
       const clean = stripTomlInlineComment(lines[i]).trim();
       if (!clean) continue;
@@ -410,16 +415,22 @@ function inspectToml(content: string): { found: boolean; command?: string; args?
       } else if (assign.key === 'args' && span.balanced) {
         const arr = parseTomlStringArray(span.combinedRaw);
         if (arr !== null) args = arr;
+      } else if (assign.key === 'enabled') {
+        const rawBool = span.combinedRaw.trim().toLowerCase();
+        if (rawBool === 'false') disabled = true;
+      } else if (assign.key === 'disabled') {
+        const rawBool = span.combinedRaw.trim().toLowerCase();
+        if (rawBool === 'true') disabled = true;
       }
     }
-    return { found: true, command, args };
+    return { found: true, command, args, disabled };
   }
 
   const parent = sections.find((s) => s.segments.length === 1 && s.segments[0] === 'mcp_servers');
   if (parent) {
     for (let i = parent.headerLine + 1; i < parent.endLine; i++) {
       const inline = parseInlineTexlineEntry(lines[i]);
-      if (inline) return { found: true, command: inline.command, args: inline.args };
+      if (inline) return { found: true, command: inline.command, args: inline.args, disabled: inline.disabled };
     }
   }
   return { found: false };
@@ -444,6 +455,7 @@ export function mergeTomlConfig(existingContent: string, exePath: string): Confi
     const check = inspectToml(candidate);
     if (
       !check.found ||
+      check.disabled === true ||
       !check.command ||
       normalizeExePathForCompare(check.command) !== normalizeExePathForCompare(exePath) ||
       !Array.isArray(check.args) ||
@@ -459,6 +471,8 @@ export function mergeTomlConfig(existingContent: string, exePath: string): Confi
   if (exact) {
     let cmdSpan: { start: number; end: number; rawKey: string } | null = null;
     let argsSpan: { start: number; end: number; rawKey: string } | null = null;
+    let enabledSpan: { start: number; end: number; rawKey: string } | null = null;
+    let disabledSpan: { start: number; end: number; rawKey: string } | null = null;
     let lastContentIdx = exact.headerLine;
 
     for (let i = exact.headerLine + 1; i < exact.endLine; i++) {
@@ -476,6 +490,11 @@ export function mergeTomlConfig(existingContent: string, exePath: string): Confi
       lastContentIdx = span.endLine;
       if (assign.key === 'command') cmdSpan = { start: i, end: span.endLine, rawKey: assign.rawKey };
       else if (assign.key === 'args') argsSpan = { start: i, end: span.endLine, rawKey: assign.rawKey };
+      else if (assign.key === 'enabled' && span.combinedRaw.trim().toLowerCase() === 'false') {
+        enabledSpan = { start: i, end: span.endLine, rawKey: assign.rawKey };
+      } else if (assign.key === 'disabled' && span.combinedRaw.trim().toLowerCase() === 'true') {
+        disabledSpan = { start: i, end: span.endLine, rawKey: assign.rawKey };
+      }
       i = span.endLine;
     }
 
@@ -489,6 +508,14 @@ export function mergeTomlConfig(existingContent: string, exePath: string): Confi
     if (argsSpan) {
       const comment = lines[argsSpan.end].slice(stripTomlInlineComment(lines[argsSpan.end]).length);
       replacements.push({ start: argsSpan.start, end: argsSpan.end, line: `${argsSpan.rawKey} = [${escapeTomlBasicString(MCP_ARG)}]${comment}` });
+    }
+    if (enabledSpan) {
+      const comment = lines[enabledSpan.end].slice(stripTomlInlineComment(lines[enabledSpan.end]).length);
+      replacements.push({ start: enabledSpan.start, end: enabledSpan.end, line: `${enabledSpan.rawKey} = true${comment}` });
+    }
+    if (disabledSpan) {
+      const comment = lines[disabledSpan.end].slice(stripTomlInlineComment(lines[disabledSpan.end]).length);
+      replacements.push({ start: disabledSpan.start, end: disabledSpan.end, line: `${disabledSpan.rawKey} = false${comment}` });
     }
     replacements.sort((a, b) => b.start - a.start);
     let shift = 0;
@@ -527,6 +554,10 @@ export function mergeTomlConfig(existingContent: string, exePath: string): Confi
           } else if (f.key === 'args') {
             updatedFields.push(argsLine);
             seenArgs = true;
+          } else if (f.key === 'enabled' && f.valueRaw.trim().toLowerCase() === 'false') {
+            updatedFields.push('enabled = true');
+          } else if (f.key === 'disabled' && f.valueRaw.trim().toLowerCase() === 'true') {
+            updatedFields.push('disabled = false');
           } else {
             updatedFields.push(f.raw);
           }
@@ -750,7 +781,17 @@ function spliceRemoveObjectProp(src: string, objSpan: JsonObjectSpan, propIdx: n
   return `${src.slice(0, prev.propEnd)}${src.slice(target.propEnd)}`;
 }
 
-function inspectJson(content: string): { ok: boolean; found: boolean; command?: string; args?: string[]; error?: string } {
+function isJsonEntryDisabled(val: unknown): boolean {
+  if (val === undefined || val === null || val === false) return false;
+  if (typeof val === 'string') {
+    const s = val.trim().toLowerCase();
+    return s !== '' && s !== 'false' && s !== '0';
+  }
+  if (typeof val === 'number') return val !== 0;
+  return Boolean(val);
+}
+
+function inspectJson(content: string): { ok: boolean; found: boolean; command?: string; args?: string[]; disabled?: boolean; error?: string } {
   const { body } = splitBom(content);
   if (!body.trim()) return { ok: true, found: false };
   try {
@@ -772,11 +813,16 @@ function inspectJson(content: string): { ok: boolean; found: boolean; command?: 
       return { ok: false, found: false, error: 'mcpServers.texline must be a JSON object' };
     }
     const obj = entry as Record<string, unknown>;
+    const strictArgs =
+      Array.isArray(obj.args) && obj.args.every((x): x is string => typeof x === 'string')
+        ? obj.args
+        : undefined;
     return {
       ok: true,
       found: true,
       command: typeof obj.command === 'string' ? obj.command : undefined,
-      args: Array.isArray(obj.args) ? obj.args.filter((x): x is string => typeof x === 'string') : undefined,
+      args: strictArgs,
+      disabled: isJsonEntryDisabled(obj.disabled),
     };
   } catch (e) {
     return { ok: false, found: false, error: String(e) };
@@ -833,10 +879,12 @@ export function mergeJsonConfig(existingContent: string, exePath: string): Confi
       if (texlineProp.valType !== 'object') {
         return { ok: false, content: existingContent, changed: false, error: 'mcpServers.texline must be a JSON object' };
       }
-      // Check idempotency first: if command & args already match, return exact original bytes!
+      // Check idempotency first: if command & args already match and entry is enabled, return exact original bytes!
       const curEntry = (rootObj.mcpServers as Record<string, Record<string, unknown>>)[MCP_SERVER_NAME];
+      const curDisabled = isJsonEntryDisabled(curEntry?.disabled);
       if (
         curEntry &&
+        !curDisabled &&
         curEntry.command === exePath &&
         Array.isArray(curEntry.args) &&
         curEntry.args.length === 1 &&
@@ -844,7 +892,7 @@ export function mergeJsonConfig(existingContent: string, exePath: string): Confi
       ) {
         return { ok: true, content: existingContent, changed: false };
       }
-      // Surgically update ONLY `command` and `args` inside mcpServers.texline, preserving extra keys & big integers!
+      // Surgically update `command`, `args`, and clear truthy `disabled` inside mcpServers.texline, preserving extra keys & big integers!
       const entrySpan = scanJsonObjectSpan(body, texlineProp.valStart);
       if (!entrySpan) {
         return { ok: false, content: existingContent, changed: false, error: 'Unsupported mcpServers.texline object' };
@@ -857,18 +905,26 @@ export function mergeJsonConfig(existingContent: string, exePath: string): Confi
       if (argsProp) updates.push({ start: argsProp.valStart, end: argsProp.valEnd, text: JSON.stringify([MCP_ARG]) });
       updates.sort((a, b) => b.start - a.start);
       for (const u of updates) edited = edited.slice(0, u.start) + u.text + edited.slice(u.end);
-      if (!cmdProp || !argsProp) {
-        const reRoot = scanJsonObjectSpan(edited, 0)!;
-        const reServers = scanJsonObjectSpan(edited, reRoot.props.find((p) => p.key === 'mcpServers')!.valStart)!;
-        let reEntry = scanJsonObjectSpan(edited, reServers.props.find((p) => p.key === MCP_SERVER_NAME)!.valStart)!;
+      if (!cmdProp || !argsProp || curDisabled) {
+        const rescanEntry = (src: string) => {
+          const r = scanJsonObjectSpan(src, 0)!;
+          const s = scanJsonObjectSpan(src, r.props.find((p) => p.key === 'mcpServers')!.valStart)!;
+          return scanJsonObjectSpan(src, s.props.find((p) => p.key === MCP_SERVER_NAME)!.valStart)!;
+        };
+        let reEntry = rescanEntry(edited);
         if (!cmdProp) {
           edited = spliceInsertObjectProp(edited, reEntry, 'command', JSON.stringify(exePath), unitIndent, eol);
-          const rr2 = scanJsonObjectSpan(edited, 0)!;
-          const rs2 = scanJsonObjectSpan(edited, rr2.props.find((p) => p.key === 'mcpServers')!.valStart)!;
-          reEntry = scanJsonObjectSpan(edited, rs2.props.find((p) => p.key === MCP_SERVER_NAME)!.valStart)!;
+          reEntry = rescanEntry(edited);
         }
         if (!argsProp) {
           edited = spliceInsertObjectProp(edited, reEntry, 'args', JSON.stringify([MCP_ARG]), unitIndent, eol);
+          reEntry = rescanEntry(edited);
+        }
+        if (curDisabled) {
+          const disabledIdx = reEntry.props.findIndex((p) => p.key === 'disabled');
+          if (disabledIdx >= 0) {
+            edited = spliceRemoveObjectProp(edited, reEntry, disabledIdx);
+          }
         }
       }
       nextBody = edited;
@@ -897,6 +953,7 @@ export function mergeJsonConfig(existingContent: string, exePath: string): Confi
   if (
     !check.ok ||
     !check.found ||
+    check.disabled === true ||
     check.command !== exePath ||
     !Array.isArray(check.args) ||
     check.args.length !== 1 ||
@@ -974,23 +1031,26 @@ export function inspectClientConfig(raw: DetectedClientRaw, currentExePath: stri
   let found = false;
   let command: string | undefined;
   let args: string[] | undefined;
+  let disabled = false;
 
   if (raw.format === 'toml') {
     const info = inspectToml(raw.content);
     found = info.found;
     command = info.command;
     args = info.args;
+    disabled = info.disabled === true;
   } else {
     const info = inspectJson(raw.content);
     if (!info.ok) return { ...base, state: 'invalid', error: info.error };
     found = info.found;
     command = info.command;
     args = info.args;
+    disabled = info.disabled === true;
   }
 
-  if (!found) return { ...base, state: 'disconnected' };
+  if (!found || disabled) return { ...base, state: 'disconnected', configuredCommand: command, configuredArgs: args };
 
-  const argsOk = Array.isArray(args) && args.includes(MCP_ARG);
+  const argsOk = Array.isArray(args) && args.length === 1 && args[0] === MCP_ARG;
   const pathMatches =
     Boolean(command) &&
     Boolean(currentExePath) &&

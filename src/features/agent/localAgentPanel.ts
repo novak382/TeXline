@@ -22,6 +22,8 @@ export interface LocalAgentStatusPayload {
   cliShimPath?: string;
   platform?: string;
   workspaceDir?: string;
+  paused?: boolean;
+  controlEpoch?: number;
   error?: string;
 }
 
@@ -55,6 +57,10 @@ export interface ConnectionHost {
   apply: (options: AgentOptions) => Promise<LocalAgentStatusPayload | null>;
   showToast: (text: string) => void;
 }
+
+const isDesktopLocalAgentTransport = () =>
+  Boolean(bridge.isNative) &&
+  (bridge.transport === 'webview2' || bridge.transport === 'webkit' || bridge.transport === undefined);
 
 export function confirmAutoWrite(current: boolean, next: boolean, lang: Lang): boolean {
   return !next || current || window.confirm(tr(lang, 'localAgent.confirm'));
@@ -141,7 +147,7 @@ export class LocalAgentPanel {
 
   private async refreshLocalAgentState(): Promise<void> {
     if (this.localAgentPreviewOverride || this.updating || !this.root) return;
-    if (!bridge.isNative || IS_IPADOS || (window as any).__TEXLINE_STORE__) {
+    if (!isDesktopLocalAgentTransport() || IS_IPADOS || (window as any).__TEXLINE_STORE__) {
       this.localAgentLoaded = true;
       return;
     }
@@ -273,7 +279,7 @@ export class LocalAgentPanel {
         if (action === 'none' || !clientReady) return;
         btn.addEventListener('click', async () => {
           if (this.localAgentBusy) return;
-          if (this.localAgentPreviewOverride || !bridge.isNative) return;
+          if (this.localAgentPreviewOverride || !isDesktopLocalAgentTransport()) return;
           this.localAgentBusy = true;
           this.renderPage();
           try {
@@ -362,7 +368,7 @@ export class LocalAgentPanel {
         if (this.root?.isConnected) this.renderPage();
       });
     });
-    laRow(extra, `mcp generic antigravity json snippet 复制配置 ${tr(l, 'localAgent.clientGeneric')}`, (r) => {
+    laRow(extra, `mcp generic json snippet 复制配置 ${tr(l, 'localAgent.clientGeneric')}`, (r) => {
       const btnText = this.localAgentCopied ? tr(l, 'localAgent.copied') : tr(l, 'localAgent.btnCopy');
       r.innerHTML = `<div class="la-client-row"><span class="settings-field-label">${escHtml(tr(l, 'localAgent.clientGeneric'))}</span><div class="la-row-right"><button type="button" class="la-action-btn" data-la-copy>${escHtml(btnText)}</button></div></div>`;
       r.querySelector<HTMLButtonElement>('[data-la-copy]')!.addEventListener('click', async () => {
@@ -387,7 +393,7 @@ export class LocalAgentPanel {
           if (this.localAgentStatus) this.localAgentStatus.cliPathEnabled = nextVal;
           return;
         }
-        if (!bridge.isNative) return;
+        if (!isDesktopLocalAgentTransport()) return;
         inp.disabled = true;
         const res = await bridge.invoke<{ ok: boolean; cliPathEnabled?: boolean; error?: string }>('localAgent.setCliPath', { enabled: nextVal })
           .catch((e: any) => ({ ok: false, cliPathEnabled: !nextVal, error: String(e?.message || e || 'RPC error') }));
