@@ -83,8 +83,14 @@ struct MacSmoke {
         throw RpcError.runtime(label + " timed out")
     }
     static func capture(_ web: WKWebView, _ name: String) async throws {
+        // Both hidden build variants need the same WebKit paint boundary
+        // before checking the foreground/background or taking a screenshot.
         #if TEXLINE_DIRECT
-        guard let output = ProcessInfo.processInfo.environment["TEXLINE_SHOTS"] else { return }
+        let output = ProcessInfo.processInfo.environment["TEXLINE_SHOTS"]
+        #else
+        let output: String? = nil
+        #endif
+        guard output != nil || name.hasPrefix("Editor-") else { return }
         try await Task.sleep(for: .milliseconds(600))
         // Hidden windows do not advance the CSS animation timeline.
         _ = try await web.evaluateJavaScript("""
@@ -95,10 +101,10 @@ struct MacSmoke {
             """)
         try await Task.sleep(for: .milliseconds(150))
         let shot = try await web.takeSnapshot(configuration: nil)
+        guard let output else { return }
         guard let data = shot.tiffRepresentation, let image = NSBitmapImageRep(data: data),
               let png = image.representation(using: .png, properties: [:]) else { throw RpcError.runtime(name) }
         try png.write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
-        #endif
     }
 
     static func run(_ host: TeXlineMacController) async throws {
@@ -475,6 +481,11 @@ struct MacSmoke {
               return (fg>bg)===\(dark) && (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05)>=4.5;
             })()
             """
+            let ink = try await w.evaluateJavaScript("""
+                [getComputedStyle(document.querySelector('#editor-host .cm-content .cm-line')).color,
+                 getComputedStyle(document.querySelector('#editor-pane')).backgroundColor].join(' on ')
+                """)
+            record("Editor colors: \(ink ?? "unavailable")")
             try await expect("editor prose contrast, dark=\(dark)") {
                 try await w.evaluateJavaScript(js) as? Bool == true
             }
