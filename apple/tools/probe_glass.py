@@ -41,6 +41,8 @@ def capture(folder, device=None):
         if movie:
             movie.send_signal(signal.SIGINT)
             movie.wait(timeout=60)
+    display=(folder/'display').read_text()
+    print(display)
     backend=(folder/'backend').read_text()
     print('backend',backend, 'PASS hit testing and release')
     def region(name):
@@ -61,7 +63,7 @@ def capture(folder, device=None):
     web = [region(name+'-web') for name in ['control','red','blue','closed']]
     values['recapture'] = max(diff(web[0],web[1]),diff(web[2],web[3]))
     print('unmodified WebKit ink delta',values['recapture'])
-    (out/'probe.json').write_text(json.dumps(dict(backend=backend,**values)))
+    (out/'probe.json').write_text(json.dumps(dict(backend=backend,display=display,**values)))
     assert values['recapture'] < 1, 'native host leaked into WebKit foreground'
     assert backend=='glassEffect' and min(values[k] for k in ['effect','live','removed'])>4 and values['redBias']>0>values['blueBias'], 'check the compositor captures'
 

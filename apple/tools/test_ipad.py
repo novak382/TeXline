@@ -119,6 +119,8 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                             args.screenshot.resolve().with_name("bounds.txt").write_text(status.read_text()[:1500])
                     assert status.read_text()==label, status.read_text()
                 expect("Send")
+                if args.screenshot:
+                    shutil.copyfile(docs/"display.txt",args.screenshot.resolve().with_name("display.txt"))
                 assert not (sample/"TeXline Reviews").exists()
                 (root/"requestCompile").touch()
                 (docs/"Send").touch()

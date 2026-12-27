@@ -10,6 +10,8 @@ def simlist():
 
 
 def main():
+    if len(sys.argv)>2 and sys.argv[2] not in ("iPad","iPhone"):
+        raise SystemExit("Unknown simulator family")
     output = Path(sys.argv[1]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     listing = simlist()
@@ -22,6 +24,8 @@ def main():
         ("iPad", "test_ipad.py", "--screenshot", output / "iPad.png"),
         ("iPhone", "test_phone.py", "--screenshots", output),
     ):
+        if len(sys.argv) > 2 and sys.argv[2] != family:
+            continue
         for runtime in runtimes:
             choices = [d for d in runtime.get("supportedDeviceTypes", [])
                        if d["name"].startswith(family)]

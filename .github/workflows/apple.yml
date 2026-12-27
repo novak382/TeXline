@@ -97,12 +97,30 @@ jobs:
             evidence/mac/matrix.json
           if-no-files-found: error
           retention-days: 14
-      - name: Exercise iPhone and iPad in disposable simulators
+      - name: Exercise iPad in disposable simulators
         timeout-minutes: 24
         if: ${{ !cancelled() && steps.tex.outcome == 'success' && steps.editor.outcome == 'success' }}
         run: |
           xcrun simctl list runtimes
-          python3 apple/tools/simulators.py evidence/mobile
+          python3 apple/tools/simulators.py evidence/mobile iPad
+      - name: Save simulator screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPad-screens
+          path: |
+            evidence/mobile/**/*.png
+            evidence/mobile/**/*.mov
+            evidence/mobile/bounds.txt
+            evidence/mobile/display.txt
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Exercise iPhone in disposable simulators
+        timeout-minutes: 24
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' && steps.editor.outcome == 'success' }}
+        run: |
+          xcrun simctl list runtimes
+          python3 apple/tools/simulators.py evidence/mobile iPhone
       - name: Save simulator screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -112,6 +130,7 @@ jobs:
             evidence/mobile/**/*.png
             evidence/mobile/**/*.mov
             evidence/mobile/bounds.txt
+            evidence/mobile/display.txt
           if-no-files-found: ignore
           retention-days: 7
       - name: Isolated Mac test_mac.py services

@@ -106,7 +106,16 @@ struct PaperMotion: View, Animatable {
                         .glassEffectID("paper", in: identity)
                 } else {
                     let paper = ink?.dark == true ? Color.black : Color.white
-                    shape.fill(paper.opacity(0.77))
+                    // Leave the refractive edges clear. Keep a quiet band
+                    // behind glyphs when the lens floats above dense code.
+                    let center = ink?.strokes.isEmpty == false ? 0.38 : 0.65
+                    let tint = LinearGradient(stops: [
+                        .init(color:paper.opacity(0.12), location:0),
+                        .init(color:paper.opacity(center), location:0.16),
+                        .init(color:paper.opacity(center), location:0.84),
+                        .init(color:paper.opacity(0.12), location:1)
+                    ], startPoint:.top, endPoint:.bottom)
+                    shape.fill(tint)
                         .frame(width: rect.width, height: rect.height)
                         .glassEffect(.clear, in: shape)
                         .glassEffectID("paper", in: identity)

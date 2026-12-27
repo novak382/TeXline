@@ -7,6 +7,7 @@ extension MacSmoke {
         guard let slot = host.editorSlot else { throw RpcError.runtime("editor missing") }
         let matrix = ProcessInfo.processInfo.environment["TEXLINE_PROBE_MATRIX"] == "1"
         let prefix = matrix ? "137-" : ""
+        record("macOS reduce transparency \(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency), reduce motion \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)")
         let w = slot.webView
         let win = slot.window
         win.setContentSize(NSSize(width:1080,height:740))

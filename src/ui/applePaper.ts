@@ -3,9 +3,11 @@ import './paperSurface.css';
 
 type PaperRoot = Window & {
   __TEXLINE_PAPER__?: boolean;
+  __TEXLINE_PLATFORM__?: string;
   webkit?: { messageHandlers?: { texline?: { postMessage(message: unknown): void } } };
 };
 export const nativePaper = typeof window !== 'undefined' && !!(window as PaperRoot).__TEXLINE_PAPER__;
+const tablet = nativePaper && (window as PaperRoot).__TEXLINE_PLATFORM__ === 'ipados';
 const channel = nativePaper ? (window as PaperRoot).webkit?.messageHandlers?.texline : undefined;
 const send = (data: object) => channel?.postMessage({ paperSurface: data });
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches ||
@@ -39,7 +41,10 @@ function stop() {
   current = undefined;
 }
 
-function drop() {
+function drop(reason = 'closed') {
+  if (current && tablet && reason !== 'closed') {
+    window.dispatchEvent(new CustomEvent('texline-ink-fallback',{detail:{reason,revision}}));
+  }
   const fallback = current?.fallback;
   stop();
   prior = undefined;
@@ -79,8 +84,8 @@ function raster(invalidate = false) {
   paint = requestAnimationFrame(() => {
     paint = 0;
     const f = current;
-    if (!f || !f.el.isConnected || f.el.hidden || f.el.inert) return drop();
-    if (document.querySelector('.pm-panel[data-find],.pm-actions')) return reconcile();
+    if (!f || !f.el.isConnected || f.el.hidden || f.el.inert) return drop('inactive');
+    if ((tablet && document.hidden) || document.querySelector('.pm-panel[data-find],.pm-actions')) return reconcile();
     const el = f.el, r = el.getBoundingClientRect();
     const key = [r.left,r.top,r.width,r.height,innerWidth,innerHeight].join('/');
     const extent = [r.width,r.height,innerWidth,innerHeight].join('/');
@@ -90,7 +95,7 @@ function raster(invalidate = false) {
     if (!r.width || !r.height || r.width*r.height > 525000 ||
         r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ||
         (body && (body.scrollWidth > body.clientWidth+1 || body.scrollHeight > body.clientHeight+1)) ||
-        document.hidden || document.querySelector('.modal-backdrop.visible,.popover.visible,.pm-actions')) return drop();
+        document.hidden || document.querySelector('.modal-backdrop.visible,.popover.visible,.pm-actions')) return drop('bounds');
     const rect = { x:r.left, y:r.top, w:r.width, h:r.height, viewport:innerWidth, height:innerHeight };
     if (!needsInk && last === key) return;
     if (!needsInk && !pending && !f.map && last && el.dataset.paperInk === 'live') {
@@ -102,13 +107,13 @@ function raster(invalidate = false) {
     needsInk = false;
     const svg = pathFor(f);
     const lines = svg ? paperStrokes(svg) : [];
-    if (!lines) return drop();
+    if (!lines) return drop('geometry');
     pending = true;
     clearTimeout(guard);
     const anchor = f.anchor?.();
     const dark = f.map ? document.documentElement.classList.contains('theme-dark') : el.dataset.paper === 'night';
     el.dataset.paperInk = dark ? 'night' : 'day';
-    if (svg) svg.dataset.paperWires = 'capture';
+    if (svg && !tablet) svg.dataset.paperWires = 'capture';
     const rev = ++revision;
     const pictures = Array.from(el.querySelectorAll('.pm-media img,.pm-media canvas'), image => {
       const b = image.getBoundingClientRect();
@@ -117,7 +122,7 @@ function raster(invalidate = false) {
     send({action:'show',revision:rev, ...rect, map:f.map, lines, pictures, ...(travel ? {travel} : {}), dark, reduce: reduced(),
       ax:anchor?.left ?? r.left+r.width/2, ay:anchor?.bottom ?? r.top+r.height/2});
     travel = undefined;
-    guard = window.setTimeout(() => { if (revision===rev && pending) drop(); }, 850);
+    guard = window.setTimeout(() => { if (revision===rev && pending) drop('timeout'); }, tablet ? 2400 : 850);
   });
 }
 
@@ -154,7 +159,7 @@ function use(f?: Frame) {
       }, ++retries === 1 ? 100 : 320);
       return;
     }
-    if (!data.ok) return drop();
+    if (!data.ok) return drop(data.reason ?? 'rejected');
     retries = 0;
     clearTimeout(guard); pending = false;
     el.dataset.paperInk = 'live';
@@ -169,7 +174,7 @@ function use(f?: Frame) {
   signal.addEventListener('abort', () => theme.disconnect(),{once:true});
   window.addEventListener('texline-appearance', () => raster(true), { signal });
   window.addEventListener('resize', () => raster(true), { signal });
-  window.addEventListener('pagehide', drop, { signal });
+  window.addEventListener('pagehide', () => drop(), { signal });
   document.addEventListener('visibilitychange', reconcile, { signal });
   const panel = document.querySelector('.pm-panel');
   if (panel) {
@@ -181,9 +186,10 @@ function use(f?: Frame) {
   resize.observe(el);
   if (f.map) {
     const wires = pathFor(f);
-    // Exclude the SVG before WebKit commits the first layer tree.
-    if (wires) wires.dataset.paperWires = 'capture';
+    // The native foreground clears the outgoing line gutter. Keep the SVG
+    // live while UIKit reflows the editor after keyboard dismissal.
     if (wires) {
+      if (!tablet) wires.dataset.paperWires = 'capture';
       const highlights = new MutationObserver(() => trace(wires));
       highlights.observe(wires, {subtree:true,attributes:true,attributeFilter:['class']});
       signal.addEventListener('abort', () => highlights.disconnect(),{once:true});

@@ -136,6 +136,8 @@ enum PadSmoke {
 
     static func run(_ web: WKWebView, transport: RemoteRpcTransport) async {
         do {
+            try "reduce transparency \(UIAccessibility.isReduceTransparencyEnabled), reduce motion \(UIAccessibility.isReduceMotionEnabled)".write(
+                to:folder.appendingPathComponent("display.txt"),atomically:true,encoding:.utf8)
             func wait(_ label: String, _ predicate: String) async throws {
                 record(label)
                 for _ in 0..<180 {
@@ -180,6 +182,7 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("""
                 (() => {
                   window.inkReplies = [];
+                  window.addEventListener('texline-ink-fallback', e=>window.inkReplies.push(e.detail));
                   window.addEventListener('texline-ink', e => {
                     window.inkReplies.push(e.detail);
                     if (window.inkReplies.length>8) window.inkReplies.shift();
