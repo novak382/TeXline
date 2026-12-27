@@ -38,7 +38,16 @@ extension MacSmoke {
             AppleInteractions.gesture(w,kind:"end",point:point)
         }
         if matrix {
-            try await check("matrix fixture", "document.querySelector('.cm-content')?.innerText.includes('The spectrum of a cycle')")
+            // CodeMirror may restore line 137 before the test starts. The
+            // title at line 12 is then outside the virtualized DOM.
+            try await check("matrix fixture", """
+              (() => {
+                const scroller = document.querySelector('#editor-host .cm-scroller');
+                if (!scroller) return false;
+                if (scroller.scrollTop > 0) scroller.scrollTop = 0;
+                return scroller.querySelector('.cm-content')?.innerText.includes('The spectrum of a cycle') === true;
+              })()
+              """)
         } else {
             try await check("cycle fixture", "document.querySelector('.cm-content')?.innerText.includes('(Pf)')")
         }
