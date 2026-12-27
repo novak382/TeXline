@@ -172,11 +172,6 @@ enum PadSmoke {
             try await checkpoint("Code")
             _ = try await web.evaluateJavaScript("""
                 (() => {
-                  const text=document.querySelector('.cm-content');
-                  const line=[...text.querySelectorAll('.cm-line')].find(el=>el.textContent.includes('(Pf)'));
-                  if(!line) throw new Error('fixture equation not visible');
-                  text.focus(); window.getSelection().collapse(line,line.childNodes.length);
-                  document.dispatchEvent(new Event('selectionchange'));
                   window.paperStep = delta => {
                     const el=document.querySelector('.tex-preview-lens[data-paper-ink=live],.pm-focus[data-paper-ink=live]');
                     const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
@@ -190,7 +185,10 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
             try await wait("Map overview", "!!document.querySelector('.paper-map-open [data-pm-node]')")
             let projected = "document.querySelectorAll('[data-paper-ink=live]').length===1 && !!document.querySelector('.pm-focus[data-kind=equation][data-paper-ink=live]') && !!document.querySelector('.pm-connections[data-paper-wires=live]')"
-            try await wait("Projected overview", projected)
+            _ = try await web.evaluateJavaScript("document.querySelector('.pm-node[data-kind=equation]:not(.pm-focus)').click()")
+            try await wait("Picked equation", projected + " && !!document.querySelector('.paper-map[data-level=relations]')")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-pm-depth=overview]').click()")
+            try await wait("Projected overview", projected + " && !!document.querySelector('.paper-map[data-level=overview]')")
             try await checkpoint("Overview")
             _ = try await web.evaluateJavaScript("window.paperStep(1)")
             try await wait("Map relations", "!!document.querySelector('.paper-map[data-level=relations] [data-pm-node]')")
@@ -206,7 +204,7 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("window.paperStep(-1)")
             try await wait("Reverse overview", projected + " && !!document.querySelector('.paper-map[data-level=overview]')")
             try await Task.sleep(for:.milliseconds(420))
-            _ = try await web.evaluateJavaScript("document.querySelector('.pm-node:not(.pm-focus)').click()")
+            _ = try await web.evaluateJavaScript("document.querySelector('.pm-node:not(.pm-focus):not([data-kind=equation])').click()")
             try await wait("Node changed", "!!document.querySelector('.pm-focus:not([data-kind=equation])[data-paper-ink=live]')")
             try await checkpoint("ChangedNode")
             _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")

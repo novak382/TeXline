@@ -28,7 +28,7 @@ import WebKit
     }
 }
 
-struct PaperSurface: View {
+struct ProjectedPaperPane: View {
     @ObservedObject var model: PaperSurfaceModel
     @Namespace private var identity
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -45,7 +45,7 @@ struct PaperSurface: View {
 }
 
 #if os(macOS)
-private final class PaperHosting: NSHostingView<PaperSurface> {
+private final class PaperHosting: NSHostingView<ProjectedPaperPane> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var acceptsFirstResponder: Bool { false }
 }
@@ -56,10 +56,10 @@ private final class PaperHosting: NSHostingView<PaperSurface> {
     #if os(macOS)
     private let host: PaperHosting
     #else
-    private let host: UIHostingController<PaperSurface>
+    private let host: UIHostingController<ProjectedPaperPane>
     #endif
     init(_ web: WKWebView) {
-        let glass = PaperSurface(model: model)
+        let glass = ProjectedPaperPane(model: model)
         #if os(macOS)
         host = PaperHosting(rootView: glass)
         host.sizingOptions = []

@@ -26,7 +26,7 @@ concurrency:
 jobs:
   preview:
     name: Mac, iPhone and iPad
-    runs-on: ${{ inputs.runner || (github.ref_name == 'apple/glass' && 'macos-26-intel') || 'macos-15' }}
+    runs-on: ${{ inputs.runner || (github.ref_name == 'apple/glass' && 'macos-26') || 'macos-15' }}
     timeout-minutes: 50
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -66,11 +66,6 @@ jobs:
           npm ci --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit
           npm run build
           python3 apple/tools/sync_dist_to_apple.py
-      - name: Verify composited AppKit window
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          mkdir -p evidence/mac
-          TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py paper 2>&1 | tee evidence/mac/paper.log
       - name: Install LaTeX for isolated test documents
         id: tex
         if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
@@ -80,6 +75,23 @@ jobs:
           sudo /Library/TeX/texbin/tlmgr update --self
           sudo /Library/TeX/texbin/tlmgr install latexmk xcolor geometry amsfonts amsmath hyperref
           /Library/TeX/texbin/pdflatex --version
+      - name: Verify composited AppKit window
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence/mac
+          TEXLINE_PROBE_TEX=1 TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py paper 2>&1 | tee evidence/mac/paper.log
+      - name: Save native projection evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Paper-Mac
+          path: |
+            evidence/mac/paper.log
+            evidence/mac/Paper-*.png
+          if-no-files-found: error
+          retention-days: 14
       - name: Isolated Mac test_mac.py services
         if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
         run: python3 apple/tools/test_mac.py services

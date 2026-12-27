@@ -118,6 +118,8 @@ struct PaperMotion: View, Animatable {
         let shape = RoundedRectangle(cornerRadius:min(30,rect.height*0.32),style:.continuous)
         ZStack(alignment:.topLeading) {
             material(shape,rect)
+                .overlay(shape.strokeBorder(Color(red:0.49,green:0.61,blue:0.84).opacity(0.28), lineWidth:0.8))
+                .shadow(color:Color(red:0.11,green:0.18,blue:0.33).opacity(0.09),radius:10,y:4)
                 .overlay {
                     if let ink {
                         Image(decorative:ink.image,scale:1)

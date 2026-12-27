@@ -37,19 +37,14 @@ extension MacSmoke {
         try await check("cycle fixture", "document.querySelector('.cm-content')?.innerText.includes('(Pf)')")
         let count = w.subviews.count
         do {
-            _ = try await w.evaluateJavaScript("""
-              (() => {
-                const text=document.querySelector('.cm-content');
-                const line=[...text.querySelectorAll('.cm-line')].find(el=>el.textContent.includes('(Pf)'));
-                text.focus(); window.getSelection().collapse(line,line.childNodes.length);
-                document.dispatchEvent(new Event('selectionchange'));
-              })()
-              """)
-            try await Task.sleep(for:.milliseconds(500))
             _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
             let single = "document.querySelectorAll('[data-paper-ink=live]').length===1"
             let eq = single+" && !!document.querySelector('.pm-focus[data-kind=equation][data-paper-ink=live]') && !!document.querySelector('.pm-connections[data-paper-wires=live]')"
-            try await check("native overview",eq)
+            try await check("visible formula branch","!!document.querySelector('.pm-node[data-kind=equation]')")
+            _ = try await w.evaluateJavaScript("document.querySelector('.pm-node[data-kind=equation]:not(.pm-focus)').click()")
+            try await check("picked equation",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
+            _ = try await w.evaluateJavaScript("document.querySelector('[data-pm-depth=overview]').click()")
+            try await check("native overview",eq+" && !!document.querySelector('.paper-map[data-level=overview]')")
             try await captureWindow("Paper-Overview")
             try await step(1.25)
             try await check("native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
@@ -58,13 +53,18 @@ extension MacSmoke {
             let live = single+" && !!document.querySelector('.tex-preview-lens[data-paper-ink=live]')"
             try await check("native formula",live)
             try await captureWindow("Paper-Equation")
+            if ProcessInfo.processInfo.environment["TEXLINE_PROBE_TEX"] == "1" {
+                _ = try await w.evaluateJavaScript("document.querySelector('.tex-preview-lens').click()")
+                try await check("true TeX in same surface",live+" && !!document.querySelector('.tex-preview-lens[data-mode=tex] canvas')")
+                try await captureWindow("Paper-TeX")
+            }
             try await step(0.8)
             try await check("reverse to native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
             win.setContentSize(NSSize(width:780,height:650))
             try await Task.sleep(for:.milliseconds(420))
             try await check("live resize",eq)
             try await captureWindow("Paper-Narrow")
-            _ = try await w.evaluateJavaScript("document.querySelector('.pm-node:not(.pm-focus)').click()")
+            _ = try await w.evaluateJavaScript("document.querySelector('.pm-node:not(.pm-focus):not([data-kind=equation])').click()")
             try await check("change selection",single+" && !!document.querySelector('.pm-focus:not([data-kind=equation])[data-paper-ink=live]')")
             try await captureWindow("Paper-Select")
             _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
