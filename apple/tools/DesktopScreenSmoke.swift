@@ -34,6 +34,16 @@ struct DesktopScreenSmoke {
                     ("displayLoaded", "!!document.querySelector('#pdf-scroll canvas') && document.querySelector('#pdf-scroll')?.textContent.includes('cycle')"),
                     ("displayUpdated", "document.querySelector('#pdf-scroll')?.textContent.includes('Revised')")
                 ] {
+                    // Charge the rendering deadline only once the test host initiates
+                    // this operation. simctl screenshots on the host can take minutes.
+                    if label != "displayReady" {
+                        let signal = folder.appending(path: label == "displayLoaded" ? "requestCompile" : "requestUpdate")
+                        let until = ContinuousClock.now + .seconds(300)
+                        while !FileManager.default.fileExists(atPath: signal.path) {
+                            if ContinuousClock.now > until { print("FAIL fixture", label); exit(1) }
+                            try await Task.sleep(for: .milliseconds(180))
+                        }
+                    }
                     let deadline = ContinuousClock.now + .seconds(75)
                     while (try? await web.evaluateJavaScript(predicate)) as? Bool != true {
                         if ContinuousClock.now > deadline { print("FAIL",label); exit(1) }

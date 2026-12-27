@@ -94,7 +94,9 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
         print("PASS offline first launch without server, local PDF, PencilKit, read copy, unchanged file")
         with subprocess.Popen(server_command,cwd=root) as server:
             try:
-                wait(lambda:(root/"fixture.json").exists(),10)
+                # A cold hosted simulator can delay even starting the Node fixture.
+                wait(lambda:(root/"fixture.json").exists() or server.poll() is not None, 60)
+                assert server.poll() is None, "Companion fixture failed to start"
                 for name in ["home","tmp"]: (root/name).mkdir()
                 env=dict(os.environ,HOME=str(root/"home"),CFFIXED_USER_HOME=str(root/"home"),TMPDIR=str(root/"tmp"))
                 screen = subprocess.Popen([root/"Screen"],cwd=root,env=env)
@@ -114,6 +116,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                     assert status.read_text()==label, status.read_text()
                 expect("Send")
                 assert not (sample/"TeXline Reviews").exists()
+                (root/"requestCompile").touch()
                 (docs/"Send").touch()
                 expect("Code")
                 wait(lambda:(sample/"cycle.pdf").exists())
@@ -142,6 +145,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                         (root/"revision.tex").write_text((sample/"cycle.tex").read_text().replace("Fourier modes","Revised modes"))
                         for _ in range(2):
                             subprocess.run(["pdflatex","-no-shell-escape","-interaction=batchmode","revision.tex"],cwd=root,check=True)
+                        (root/"requestUpdate").touch()
                         os.replace(root/"revision.pdf",sample/"cycle.pdf")
                         assert screen.wait(18)==0
                     (docs/label).touch()

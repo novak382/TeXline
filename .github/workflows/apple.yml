@@ -5,7 +5,7 @@ on:
       runner:
         type: choice
         description: Apple host
-        default: macos-26
+        default: macos-15
         options:
           - macos-26
           - macos-15
@@ -14,12 +14,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-verification-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
+  group: apple-verification-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: false
 jobs:
   preview:
     name: Mac, iPhone and iPad
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 50
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
