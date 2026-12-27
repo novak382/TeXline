@@ -42,7 +42,10 @@ import SwiftUI
             let point = CGPoint(x: web.bounds.midX, y: web.bounds.midY)
             let rect = CGRect(x: point.x-188, y: point.y-58, width: 376, height: 116)
             #if os(macOS)
+            print("macOS reduce transparency", NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
             try mark("window", String(web.window!.windowNumber))
+            #else
+            print("iPadOS reduce transparency", UIAccessibility.isReduceTransparencyEnabled)
             #endif
             try mark("backend", AnyView.supportsNativeAppleLiquidGlass ? "glassEffect" : "material")
             try await step("control", web)

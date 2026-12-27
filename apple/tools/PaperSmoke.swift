@@ -47,7 +47,19 @@ extension MacSmoke {
             let single = "document.querySelectorAll('[data-paper-ink=live]').length===1"
             let eq = single+" && !!document.querySelector('.pm-focus[data-kind=equation][data-paper-ink=live]') && !!document.querySelector('.pm-connections[data-paper-wires=live]')"
             try await check("visible formula branch","!!document.querySelector('.pm-node[data-kind=equation]')")
-            _ = try await w.evaluateJavaScript("document.querySelector('.pm-focus[data-kind=equation]') ? document.querySelector('[data-pm-depth=relations]').click() : document.querySelector('.pm-node[data-kind=equation]').click()")
+            // A compile may invalidate the graph between two JS round trips.
+            // Resolve and click once, in the same live scene.
+            try await check("pick live branch", """
+            (() => {
+              const equation = document.querySelector('.pm-node[data-kind=equation]');
+              if (!equation || !equation.getClientRects().length) return false;
+              const target = equation.classList.contains('pm-focus')
+                ? document.querySelector('[data-pm-depth=relations]') : equation;
+              if (!target) return false;
+              target.click();
+              return true;
+            })()
+            """)
             try await check("picked equation",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
             _ = try await w.evaluateJavaScript("document.querySelector('[data-pm-depth=overview]').click()")
             try await check("native overview",eq+" && !!document.querySelector('.paper-map[data-level=overview]')")

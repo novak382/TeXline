@@ -92,31 +92,29 @@ struct PaperMotion: View, Animatable {
     }
 
     @ViewBuilder private func material(_ shape: RoundedRectangle, _ rect: CGRect) -> some View {
-        let pane = (ink?.dark == true ? Color.black : Color.white).opacity(0.62)
+        let fallback = (ink?.dark == true ? Color.black : Color.white).opacity(0.62)
             .frame(width: rect.width, height: rect.height).clipShape(shape)
             .texlineLiquidGlass(in: shape, interactive: false)
         #if compiler(>=6.2)
         if #available(macOS 26.0, iOS 26.0, *) {
             GlassEffectContainer(spacing: 0) {
                 if opaque {
-                    pane.glassEffectID("paper", in: identity)
+                    // In reduced transparency mode let the system supply
+                    // its own accessible tint, without a second paper layer.
+                    Color.clear.frame(width: rect.width,height: rect.height)
+                        .texlineLiquidGlass(in: shape,interactive:false)
+                        .glassEffectID("paper", in: identity)
                 } else {
                     let paper = ink?.dark == true ? Color.black : Color.white
-                    #if os(macOS)
-                    // The desktop compositor attenuates the backdrop more than UIKit.
-                    let tint = 0.56
-                    #else
-                    let tint = 0.77
-                    #endif
-                    shape.fill(paper.opacity(tint))
+                    shape.fill(paper.opacity(0.77))
                         .frame(width: rect.width, height: rect.height)
                         .glassEffect(.clear, in: shape)
                         .glassEffectID("paper", in: identity)
                 }
             }
-        } else { pane }
+        } else { fallback }
         #else
-        pane
+        fallback
         #endif
     }
 
