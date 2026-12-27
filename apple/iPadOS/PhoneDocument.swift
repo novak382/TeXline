@@ -126,16 +126,18 @@ final class PhoneDocument: ObservableObject, Identifiable {
     @Published private(set) var trail = ReadingTrail<Place>()
     private var place: Place {
         let destination = view.currentDestination
-        let index = destination?.page.map { document.index(for: $0) } ?? page
-        let point = destination?.point
+        let current = view.currentPage
+        let index = current.map { document.index(for: $0) } ?? page
+        // A partially visible adjacent page can own the viewport's top left.
+        let point = destination?.page === current ? destination?.point : nil
         return Place(page: (0..<document.pageCount).contains(index) ? index : page,
                      point: point, scale: view.autoScales ? nil : view.scaleFactor)
     }
 
     func jump(_ move: () -> Void) {
-        let origin = place
+        // PDFKit can defer the actual scroll until the following layout pass.
+        trail.leave(place)
         move()
-        if place != origin { trail.leave(origin) }
     }
 
     func travel(forward: Bool) {
@@ -155,7 +157,7 @@ final class PhoneDocument: ObservableObject, Identifiable {
 
     func go(_ index: Int, recording: Bool = true) {
         guard (0..<document.pageCount).contains(index), let target = document.page(at: index) else { return }
-        if recording { jump { view.go(to: target) } }
+        if recording && target !== view.currentPage { jump { view.go(to: target) } }
         else { view.go(to: target) }
     }
 

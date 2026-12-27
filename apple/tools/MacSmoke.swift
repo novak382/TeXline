@@ -197,10 +197,13 @@ struct MacSmoke {
             "docDir": .string(reviewDir.path), "relPath": .string("图 1/a.png"),
             "bytesBase64": .string(bytes.base64EncodedString()), "expectedSha256": .string("__ABSENT__")
         ]
-        guard service.collabWriteFileBase64(params: media)["ok"] == .bool(true),
-              service.collabReadFileBase64(params: media)["bytesBase64"] == media["bytesBase64"],
-              service.collabListProjectFiles(params: media)["files"]?.arrayValue?.contains(where: { $0["relPath"] == media["relPath"] }) == true
-        else { throw RpcError.runtime("Project asset round trip") }
+        let written = service.collabWriteFileBase64(params: media)
+        guard written["ok"] == .bool(true) else { throw RpcError.runtime("Project asset write: \(written)") }
+        let read = service.collabReadFileBase64(params: media)
+        guard read["bytesBase64"] == media["bytesBase64"] else { throw RpcError.runtime("Project asset read: \(read)") }
+        let listed = service.collabListProjectFiles(params: media)
+        guard listed["files"]?.arrayValue?.contains(where: { $0["relPath"] == media["relPath"] }) == true
+        else { throw RpcError.runtime("Project asset enumeration: \(listed)") }
         media["bytesBase64"] = .string("YQ==")
         guard service.collabWriteFileBase64(params: media)["conflict"] == .bool(true),
               service.collabReadFileBase64(params: media)["bytesBase64"] == .string(bytes.base64EncodedString())
@@ -386,7 +389,8 @@ struct MacSmoke {
         replacement.window.close()
         try invokeMenu("scopeMenu")
         try await expect("section menu reflects full document selection") {
-            menus.menu?.items.first?.state == .on
+            let checked = menus.menu?.items.filter { $0.state == .on } ?? []
+            return checked.count == 1 && ["Full", "全文"].contains(checked[0].title)
         }
         menus.finish(0)
         try invokeMenu("mainMenu")

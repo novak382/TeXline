@@ -20,7 +20,12 @@ import SwiftUI
     static func shot(_ name: String) async throws {
         try await Task.sleep(for: .milliseconds(750))
         record(name)
-        try await wait(name) { FileManager.default.fileExists(atPath: dir.appending(path: name).path) }
+        // This includes the host's simctl startup and PNG capture on a cold simulator.
+        for _ in 0..<800 {
+            if FileManager.default.fileExists(atPath: dir.appending(path: name).path) { return }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        throw RpcError.runtime("missing screenshot " + name)
     }
 
     static func check(_ value: Bool, _ label: String) throws {
@@ -75,6 +80,7 @@ import SwiftUI
             try check(!model.trail.canGoBack, "cold trail")
             model.jump { model.view.go(to: model.headings[2].destination) }
             try await wait("jump") { model.page == 2 }
+            try check(model.trail.canGoBack, "missing origin after outline navigation")
             model.travel(forward: false)
             try await wait("return to first page") { model.page == 0 && model.trail.canGoForward }
             model.travel(forward: true)

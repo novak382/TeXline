@@ -388,7 +388,7 @@ public final class KeychainAndAgentService: @unchecked Sendable {
             }
             let ext = url.pathExtension.lowercased()
             if !allowed.contains(ext) || (ext == "pdf" && fm.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("tex").path)) { continue }
-            let relative = url.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
+            let relative = url.pathComponents.suffix(walker.level).joined(separator: "/")
             guard let file = projectFile(directory, relative),
                   let data = assetBytes(file, limit: 6 * 1024 * 1024) else { skipped += 1; continue }
             files.append(.object(["relPath": .string(relative), "size": .number(Double(data.count)),

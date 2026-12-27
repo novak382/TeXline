@@ -38,7 +38,9 @@ enum PadSmoke {
     }
     static func checkpoint(_ name: String) async throws {
         record(name)
-        for _ in 0..<150 {
+        // The host also waits for the desktop PDF, then invokes simctl.
+        // Keep the external capture handshake independent from app deadlines.
+        for _ in 0..<800 {
             if FileManager.default.fileExists(atPath: folder.appending(path: name).path) { return }
             try await Task.sleep(for: .milliseconds(150))
         }

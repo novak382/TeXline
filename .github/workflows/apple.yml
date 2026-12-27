@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-preview-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
+  group: apple-verification-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: false
 jobs:
   preview:
@@ -125,18 +125,23 @@ jobs:
         run: python3 apple/tools/test_native.py
       - name: Isolated Mac test_mac.py sandbox
         if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
-        run: python3 apple/tools/test_mac.py sandbox
-      - name: Isolated Mac test_mac.py direct
-        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        shell: bash
         run: |
           mkdir -p evidence/mac
-          TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py direct
+          python3 apple/tools/test_mac.py sandbox 2>&1 | tee evidence/mac/sandbox.log
+      - name: Isolated Mac test_mac.py direct
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p evidence/mac
+          TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py direct 2>&1 | tee evidence/mac/direct.log
       - name: Save Mac WebKit captures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: Mac-screens
           path: |
+            evidence/mac/*.log
             evidence/mac/Paper-Map.png
             evidence/mac/Editor-*.png
             evidence/mac/PDF-*.png
