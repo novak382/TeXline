@@ -197,6 +197,14 @@ enum PadSmoke {
             try await checkpoint("Map")
             _ = try await web.evaluateJavaScript("window.paperStep(1)")
             try await wait("Native formula", "document.querySelectorAll('[data-paper-ink=live]').length===1 && !!document.querySelector('.paper-map-near .tex-preview-lens[data-paper-ink=live], body:has(.paper-map-near) .tex-preview-lens[data-paper-ink=live]')")
+            try await wait("Unfilled source outline", """
+              (() => {
+                const n = document.querySelector('.pm-focus[data-paper-bare]');
+                if (!n) return false;
+                const s = getComputedStyle(n);
+                return s.outlineWidth==='1px' && s.outlineStyle==='solid' && s.boxShadow==='none' && s.backgroundColor==='rgba(0, 0, 0, 0)';
+              })()
+              """)
             try await checkpoint("Equation")
             _ = try await web.evaluateJavaScript("window.paperStep(-1)")
             try await wait("Reverse handoff", projected + " && !!document.querySelector('.paper-map[data-level=relations]')")

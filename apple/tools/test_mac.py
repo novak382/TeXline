@@ -76,6 +76,26 @@ def run(root, mode, cli=None):
             exercise(binary, root, env, main, cli.resolve())
         else:
             subprocess.run([binary], cwd=root, env=env, check=True, timeout=150)
+            if mode == "paper":
+                # A second invocation reuses only the disposable executable.
+                # Both inputs are isolated fixture copies. Never touch the repo sample.
+                print((root / "smoke.log").read_text())
+                original = (SAMPLE / "cycle.tex").read_text()
+                assert main.read_text() == original
+                extra = original.replace(r"\section{A walk on a ring}",
+                    "\n"*116 + "% 转移矩阵 · Transition matrix\n" + r"\section{A walk on a ring}",1)
+                extra = extra.replace(r" (Pf)(j)=\frac{f(j-1)+f(j+1)}{2}.",
+                    r""" P=\tfrac12
+ \begin{pmatrix}
+   0 & 1 & 0 & 1 \\[2pt]
+   1 & 0 & 1 & 0 \\
+   0 & 1 & 0 & 1 \\
+   1 & 0 & 1 & 0
+ \end{pmatrix}.""",1)
+                assert extra.splitlines()[136] == r"\begin{equation}\label{eq:walk}" and "pmatrix" in extra
+                main.write_text(extra)
+                subprocess.run([binary], cwd=root, env=dict(env,TEXLINE_PROBE_MATRIX="1"), check=True,timeout=150)
+                assert main.read_text() == extra
     finally:
         if (root / "smoke.log").exists():
             print((root / "smoke.log").read_text())

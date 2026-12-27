@@ -90,6 +90,7 @@ jobs:
           path: |
             evidence/mac/paper.log
             evidence/mac/Paper-*.png
+            evidence/mac/137-Paper-*.png
           if-no-files-found: error
           retention-days: 14
       - name: Isolated Mac test_mac.py services

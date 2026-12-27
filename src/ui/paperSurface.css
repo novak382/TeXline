@@ -16,6 +16,17 @@
 .tex-preview-lens[data-paper-ink]::after { display: none !important; }
 [data-paper-ink=live], [data-paper-wires] { opacity: 0 !important; }
 
+/* Retain the semantic boundary when the material moves into the editor.
+   An outline leaves the three connection points and glyph positions intact. */
+.paper-map[data-level=source] .pm-scene .pm-node.pm-focus[data-paper-bare] {
+  outline: 1px solid rgb(112 143 190 / 36%);
+  outline-offset: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.theme-dark .paper-map[data-level=source] .pm-scene .pm-node.pm-focus[data-paper-bare] {
+  outline-color: rgb(154 187 231 / 40%);
+}
 .pm-focus[data-paper-bare] .pm-media[data-source-key] > * { visibility: hidden; }
 .pm-focus[data-paper-bare] .pm-media[data-source-key]::after {
   content: attr(data-source-key);

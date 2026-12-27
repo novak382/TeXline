@@ -5,6 +5,8 @@ import AppKit
 extension MacSmoke {
     static func nativePaper(_ host: TeXlineMacController, output: String) async throws {
         guard let slot = host.editorSlot else { throw RpcError.runtime("editor missing") }
+        let matrix = ProcessInfo.processInfo.environment["TEXLINE_PROBE_MATRIX"] == "1"
+        let prefix = matrix ? "137-" : ""
         let w = slot.webView
         let win = slot.window
         win.setContentSize(NSSize(width:1080,height:740))
@@ -18,7 +20,7 @@ extension MacSmoke {
             try await Task.sleep(for:.milliseconds(520))
             let process = Process()
             process.executableURL = URL(fileURLWithPath:"/usr/sbin/screencapture")
-            process.arguments = ["-x","-o","-l",String(win.windowNumber), output + "/" + name + ".png"]
+            process.arguments = ["-x","-o","-l",String(win.windowNumber), output + "/" + prefix + name + ".png"]
             try process.run()
             process.waitUntilExit()
             if process.terminationStatus != 0 { throw RpcError.runtime("window capture") }
@@ -34,24 +36,46 @@ extension MacSmoke {
             AppleInteractions.gesture(w,kind:"change",point:point,scale:value)
             AppleInteractions.gesture(w,kind:"end",point:point)
         }
-        try await check("cycle fixture", "document.querySelector('.cm-content')?.innerText.includes('(Pf)')")
+        if matrix {
+            try await check("matrix fixture", "document.querySelector('.cm-content')?.innerText.includes('The spectrum of a cycle')")
+        } else {
+            try await check("cycle fixture", "document.querySelector('.cm-content')?.innerText.includes('(Pf)')")
+        }
         let count = w.subviews.count
         do {
             _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
             let single = "document.querySelectorAll('[data-paper-ink=live]').length===1"
             let eq = single+" && !!document.querySelector('.pm-focus[data-kind=equation][data-paper-ink=live]') && !!document.querySelector('.pm-connections[data-paper-wires=live]')"
             try await check("visible formula branch","!!document.querySelector('.pm-node[data-kind=equation]')")
-            _ = try await w.evaluateJavaScript("document.querySelector('.pm-node[data-kind=equation]:not(.pm-focus)').click()")
+            _ = try await w.evaluateJavaScript("document.querySelector('.pm-focus[data-kind=equation]') ? document.querySelector('[data-pm-depth=relations]').click() : document.querySelector('.pm-node[data-kind=equation]').click()")
             try await check("picked equation",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
             _ = try await w.evaluateJavaScript("document.querySelector('[data-pm-depth=overview]').click()")
             try await check("native overview",eq+" && !!document.querySelector('.paper-map[data-level=overview]')")
             try await captureWindow("Paper-Overview")
             try await step(1.25)
             try await check("native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
+            if matrix {
+                try await check("137 underline", "document.querySelector('.pm-focus .pm-number').textContent==='137' && document.querySelector('path[data-pm-link]').getAttribute('d').includes('h13')")
+            }
             try await captureWindow("Paper-Relations")
             try await step(1.25)
             let live = single+" && !!document.querySelector('.tex-preview-lens[data-paper-ink=live]')"
             try await check("native formula",live)
+            try await check("single unfilled outlined source node", """
+            (() => {
+              const card = document.querySelector('.pm-focus[data-paper-bare]');
+              if (!card) return false;
+              const css = getComputedStyle(card);
+              const bounds = () => [card, card.querySelector('.pm-number'),card.querySelector('.pm-port')].map(n=>n.getBoundingClientRect().toJSON());
+              if (css.outlineWidth !== '1px' || css.outlineStyle !== 'solid' ||
+                  css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.boxShadow !== 'none') return false;
+              const rects=JSON.stringify(bounds());
+              card.style.outline='none';
+              const same=rects===JSON.stringify(bounds());
+              card.style.removeProperty('outline');
+              return same && document.querySelectorAll('[data-paper-bare]').length===1;
+            })()
+            """)
             try await captureWindow("Paper-Equation")
             if ProcessInfo.processInfo.environment["TEXLINE_PROBE_TEX"] == "1" {
                 _ = try await w.evaluateJavaScript("document.querySelector('.tex-preview-lens').click()")
