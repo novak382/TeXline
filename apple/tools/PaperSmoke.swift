@@ -148,6 +148,7 @@ extension MacSmoke {
         } catch {
             let state = try? await w.evaluateJavaScript("""
               JSON.stringify({hidden:document.hidden,viewport:[innerWidth,innerHeight],depth:document.querySelector('.paper-map')?.dataset.level,
+              math:[...document.querySelectorAll('.pm-focus .po-display,.pm-focus .po-math,.pm-focus .katex,.pm-focus .katex-html')].map(n=>[n.className,n.style.cssText,getComputedStyle(n).fontSize,n.getBoundingClientRect()]),
               nodes:[...document.querySelectorAll('.pm-node,.tex-preview-lens')].map(n=>[n.className,n.dataset,n.getBoundingClientRect()]),
               menus:document.querySelectorAll('.modal-backdrop.visible,.popover.visible,.pm-actions').length,errors:window.testErrors})
               """)

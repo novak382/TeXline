@@ -47,22 +47,29 @@ function compose(signal: AbortSignal) {
       });
       if (displayMode) {
         if (nativePaper && host.closest('.pm-focus')) {
-          // On older macOS, WKWebView snapshots may omit the transform
-          // of a composited KaTeX layer. Fit in layout coordinates instead.
+          // Fit the KaTeX run itself. An intrinsic grid track can report the
+          // clipped size, and older WebKit snapshots can miss a translation.
           host.style.position = 'relative';
           host.style.height = 'var(--po-h)';
-          // Exclude the grid track from intrinsic measurements. The track
-          // can be 94px high even when the four matrix rows need 130px.
-          Object.assign(span.style, {position:'absolute', left:'0', top:'0', height:'max-content'});
+          const run = span.querySelector<HTMLElement>('.katex');
+          if (!run) return;
+          Object.assign(span.style, {position:'absolute', left:'0', top:'0', transformOrigin:'center'});
           const fit = () => {
             if (signal.aborted || !span.isConnected) return;
-            const before = span.style.cssText;
-            span.style.fontSize = '';
-            const k = Math.min(1, (host.clientWidth-4)/span.offsetWidth, (host.clientHeight-6)/span.offsetHeight);
-            if (k > 0 && k < 1) span.style.fontSize = (100*k) + '%';
-            span.style.left = (host.clientWidth - span.offsetWidth) / 2 + 'px';
-            span.style.top = (host.clientHeight - span.offsetHeight) / 2 + 'px';
-            if (before !== span.style.cssText && host.closest('[data-paper-ink]')) {
+            const before = span.style.cssText + run.style.fontSize;
+            run.style.removeProperty('font-size');
+            span.style.transform = 'none';
+            const ratio = () => Math.min(1, (host.clientWidth-6)/span.offsetWidth, (host.clientHeight-8)/span.offsetHeight);
+            const k = ratio();
+            if (k > 0 && k < 1) {
+              const size = parseFloat(getComputedStyle(run).fontSize);
+              run.style.fontSize = Math.floor(size*k*10)/10 + 'px';
+              const residual = ratio();
+              if (residual > 0 && residual < 1) span.style.transform = 'scale(' + residual + ')';
+            }
+            span.style.left = (host.clientWidth-span.offsetWidth)/2 + 'px';
+            span.style.top = (host.clientHeight-span.offsetHeight)/2 + 'px';
+            if (before !== span.style.cssText + run.style.fontSize && host.closest('[data-paper-ink]')) {
               host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
             }
           };
