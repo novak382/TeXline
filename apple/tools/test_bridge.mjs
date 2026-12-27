@@ -33,7 +33,9 @@ globalThis.window = {
   clearTimeout: () => {},
 };
 const platform = moduleUrl('platform.ts');
-const { joinPlatformPath, buildPdfResourceUrl, formatShortcutForPlatform } = await import(platform);
+const { normalizePathForCompare, joinPlatformPath, buildPdfResourceUrl, formatShortcutForPlatform } = await import(platform);
+assert.notEqual(normalizePathForCompare('/文稿/A.tex'), normalizePathForCompare('/文稿/a.tex'));
+assert.equal(normalizePathForCompare('D:\\Doc\\A.tex'), normalizePathForCompare('D:/doc/a.tex'));
 assert.equal(joinPlatformPath('/', 'dir', 'paper.tex'), '/dir/paper.tex');
 assert.equal(joinPlatformPath('/Users/test', 'a\\b.tex'), '/Users/test/a/b.tex');
 assert.equal(joinPlatformPath('C:\\test', 'a/b.tex'), 'C:\\test\\a\\b.tex');

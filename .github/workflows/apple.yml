@@ -1,17 +1,25 @@
 name: Apple preview
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        description: Apple host
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15
   push:
     branches: ['apple/2.3.1']
 permissions:
   contents: read
 concurrency:
-  group: apple-preview-${{ github.ref }}
+  group: apple-preview-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: true
 jobs:
   preview:
     name: Mac, iPhone and iPad
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 50
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -26,6 +34,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Select the latest installed stable Xcode 26
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, re
+          apps = [a for a in Path('/Applications').glob('Xcode_26*.app') if re.fullmatch(r'Xcode_26(?:\.\d+)*\.app', a.name)]
+          if apps:
+              app = max(apps, key=lambda a: tuple(map(int, a.stem.split('_')[1].split('.'))))
+              with open(os.environ['GITHUB_ENV'], 'a') as env:
+                  print(f'DEVELOPER_DIR={app}/Contents/Developer', file=env)
+          PY
       - name: Prepare tools
         run: |
           xcodebuild -version
@@ -45,6 +64,7 @@ jobs:
       - name: Run bridge and native service tests
         if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
         run: |
+          node tools/test_compiled_figure.mjs
           node apple/tools/test_bridge.mjs
           node apple/tools/test_apple_v21.mjs
           python3 apple/tools/test_agent.py
@@ -99,7 +119,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Simulator-screens
-          path: evidence/*.png
+          path: evidence/**/*.png
           if-no-files-found: ignore
           retention-days: 7
       - name: Isolated Mac test_mac.py services

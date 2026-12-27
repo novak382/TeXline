@@ -254,11 +254,11 @@ public final class RpcDispatcher {
         case "lsp.shutdown":
             return agent.lspShutdown()
         case "collab.listProjectFiles":
-            return agent.collabListProjectFiles(params: p)
+            return await Task.detached(priority: .userInitiated) { agent.collabListProjectFiles(params: p) }.value
         case "collab.readFileBase64":
-            return agent.collabReadFileBase64(params: p)
+            return await Task.detached(priority: .userInitiated) { agent.collabReadFileBase64(params: p) }.value
         case "collab.writeFileBase64":
-            return agent.collabWriteFileBase64(params: p)
+            return await Task.detached(priority: .userInitiated) { agent.collabWriteFileBase64(params: p) }.value
         case "collab.readJson":
             return agent.collabReadJson(params: p)
         case "collab.writeJson":

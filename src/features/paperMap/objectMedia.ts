@@ -1,5 +1,5 @@
 import { bridge } from '../../bridge/nativeBridge';
-import { dirnamePath } from '../../bridge/platform';
+import { dirnamePath, IS_MACOS, normalizePathForCompare as key } from '../../bridge/platform';
 import { tr } from '../../ui/i18n';
 import type { ContentOptions, PaperNode } from './types';
 import { bitmapInfo, imageChoices } from './objectImages';
@@ -45,12 +45,13 @@ export function enqueue(signal: AbortSignal, run: () => Promise<void>): boolean 
 }
 
 async function readAsset(node: PaperNode, opts: ContentOptions, name: string, signal: AbortSignal) {
-  if (bridge.transport !== 'webview2') return;
+  const mac = IS_MACOS && bridge.transport === 'webkit';
+  if (!mac && bridge.transport !== 'webview2') return;
   const root = dirnamePath(opts.rootPath || node.filePath).replace(/\\/g, '/');
-  if (!/^[a-z]:\//i.test(root) || root.split('/').includes('..')) return;
+  if (!(mac ? /^\/[^/]/.test(root) : /^[a-z]:\//i.test(root)) || root.split('/').includes('..')) return;
   const base = root.endsWith('/') ? root : root + '/';
   const dir = dirnamePath(node.filePath).replace(/\\/g, '/');
-  const rel = dir.toLowerCase().startsWith(base.toLowerCase()) ? dir.slice(base.length) : '';
+  const rel = key(dir).startsWith(key(base)) ? dir.slice(base.length) : '';
   let choices = imageChoices(name, opts.graphicsPaths || [], rel);
   if (choices.length > 1 && (!/\.[^./]+$/.test(name) || opts.graphicsPaths?.length)) {
     signal.throwIfAborted();

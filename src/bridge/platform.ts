@@ -132,6 +132,8 @@ export function basenamePath(filePath: string): string {
 }
 
 export function normalizePathForCompare(filePath: string): string {
+  // A POSIX project can live on case-sensitive APFS, including a paired Mac.
+  if (filePath.startsWith('/') && !filePath.startsWith('//')) return filePath;
   return filePath.replace(/\\/g, '/').toLowerCase();
 }
 

@@ -16,7 +16,7 @@ interface Box extends TypesetBox { line: number; vertical: boolean }
 const sp = 72 / 72.27 / 65536;
 
 function inputPath(filename: string, root: string): string {
-  let path = normalizePathForCompare(filename);
+  let path = root.startsWith('/') ? filename : normalizePathForCompare(filename);
   if (!/^(?:[a-z]:\/|\/)/.test(path)) path = normalizePathForCompare(dirnamePath(root)) + '/' + path;
   const parts: string[] = [];
   for (const part of path.split('/')) {
@@ -115,7 +115,7 @@ export async function locateTypesetBox(
   // compare a path containing a decoder replacement character.
   function decodeLines(chunk: Uint8Array) {
     const text = decoder.decode(chunk);
-    if (!text.includes('\ufffd')) return text;
+    if (!text.includes('\ufffd') || root.startsWith('/')) return text;
     const utf8 = new TextDecoder('utf-8', { fatal: true });
     let out = '', start = 0;
     for (let at = chunk.indexOf(73); at !== -1; at = chunk.indexOf(73, at + 1)) {

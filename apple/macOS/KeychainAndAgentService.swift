@@ -336,57 +336,85 @@ public final class KeychainAndAgentService: @unchecked Sendable {
 
     // MARK: - Collaboration Utilities (6 RPCs)
 
-    public func collabListProjectFiles(params: [String: JSONValue]) -> JSONValue {
-        let rootDir = params.string("rootDir")
-        guard !rootDir.isEmpty else { return rpcOk(["files": .array([])]) }
-        let rootUrl = URL(fileURLWithPath: rootDir).standardizedFileURL
-        let prefix = rootUrl.path.hasSuffix("/") ? rootUrl.path : rootUrl.path + "/"
-        var files: [JSONValue] = []
-        if let enumerator = FileManager.default.enumerator(at: rootUrl, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-            for case let url as URL in enumerator {
-                if files.count >= 400 { break }
-                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if isDir { continue }
-                let rel = url.path.hasPrefix(prefix) ? String(url.path.dropFirst(prefix.count)) : url.lastPathComponent
-                if rel.contains(".texline-cache/") || rel.contains(".git/") { continue }
-                if let data = try? Data(contentsOf: url), data.count <= 20 * 1024 * 1024 {
-                    files.append(.object([
-                        "relPath": .string(rel),
-                        "size": .number(Double(data.count)),
-                        "sha256": .string(FileAndWatchService.sha256Hex(data)),
-                    ]))
-                }
-            }
+    // Only walk explicit descendants. A dangling link also counts as a link.
+    private func projectFile(_ root: String, _ relative: String) -> URL? {
+        guard root.hasPrefix("/"), root != "/", !root.contains("\0"),
+              !relative.isEmpty, !relative.contains("\0"), !relative.contains("\\"),
+              relative.utf8.count <= 4096 else { return nil }
+        var url = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
+        let fm = FileManager.default
+        guard url.path != "/", (try? fm.destinationOfSymbolicLink(atPath: url.path)) == nil,
+              (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
+        url = url.resolvingSymlinksInPath()
+        for part in relative.components(separatedBy: "/") {
+            guard !part.isEmpty, part != ".", part != "..", ![".git", ".texline-collab"].contains(part) else { return nil }
+            url.appendPathComponent(part)
+            if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil { return nil }
         }
-        return rpcOk(["files": .array(files)])
+        return url
+    }
+
+    private func assetBytes(_ file: URL, limit: Int) -> Data? {
+        guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              info.isRegularFile == true, let size = info.fileSize, size <= limit else { return nil }
+        let fd = Darwin.open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard let bytes = try? handle.read(upToCount: limit + 1) ?? Data(), bytes.count == size else { return nil }
+        return bytes
+    }
+
+    public func collabListProjectFiles(params: [String: JSONValue]) -> JSONValue {
+        let directory = params.string("docDir")
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL
+        guard directory.hasPrefix("/"), root.path != "/", !directory.contains("\0"),
+              (try? fm.destinationOfSymbolicLink(atPath: root.path)) == nil,
+              let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                         options: [.skipsHiddenFiles]) else {
+            return .object(["ok": .bool(false), "error": .string("Cannot list project")])
+        }
+        let allowed = Set(["tex","bib","cls","sty","bst","png","jpg","jpeg","svg","webp","dat","csv","txt","pdf"])
+        var files: [JSONValue] = []
+        var skipped = 0
+        for case let url as URL in walker {
+            if files.count >= 300 { skipped += 1; break }
+            guard let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  info.isSymbolicLink != true else { walker.skipDescendants(); skipped += 1; continue }
+            if info.isDirectory == true {
+                if walker.level > 4 || ["out", "node_modules"].contains(url.lastPathComponent) { walker.skipDescendants() }
+                continue
+            }
+            let ext = url.pathExtension.lowercased()
+            if !allowed.contains(ext) || (ext == "pdf" && fm.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("tex").path)) { continue }
+            let relative = url.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
+            guard let file = projectFile(directory, relative),
+                  let data = assetBytes(file, limit: 6 * 1024 * 1024) else { skipped += 1; continue }
+            files.append(.object(["relPath": .string(relative), "size": .number(Double(data.count)),
+                                  "sha256": .string(FileAndWatchService.sha256Hex(data))]))
+        }
+        return rpcOk(["files": .array(files), "skippedCount": .number(Double(skipped))])
     }
 
     public func collabReadFileBase64(params: [String: JSONValue]) -> JSONValue {
-        let path = params.string("path")
-        guard !path.isEmpty, let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
-            return .object(["ok": .bool(false), "error": .string("cannot read file")])
+        guard let file = projectFile(params.string("docDir"), params.string("relPath")),
+              let data = assetBytes(file, limit: 8 * 1024 * 1024) else {
+            return .object(["ok": .bool(false), "error": .string("Cannot read project file")])
         }
-        return rpcOk([
-            "base64": .string(data.base64EncodedString()),
-            "sha256": .string(FileAndWatchService.sha256Hex(data)),
-            "size": .number(Double(data.count)),
-        ])
+        return rpcOk(["bytesBase64": .string(data.base64EncodedString()),
+                      "sha256": .string(FileAndWatchService.sha256Hex(data)), "size": .number(Double(data.count))])
     }
 
     public func collabWriteFileBase64(params: [String: JSONValue]) -> JSONValue {
-        let path = params.string("path")
-        let b64 = params.string("base64")
-        guard !path.isEmpty, let data = Data(base64Encoded: b64) else {
-            return .object(["ok": .bool(false), "error": .string("invalid path or base64")])
+        let expected = params.string("expectedSha256")
+        guard let file = projectFile(params.string("docDir"), params.string("relPath")),
+              expected == "__ABSENT__" || expected.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+              let encoded = params["bytesBase64"]?.stringValue, encoded.utf8.count <= 11_184_812,
+              let data = Data(base64Encoded: encoded), data.count <= 8 * 1024 * 1024 else {
+            return .object(["ok": .bool(false), "error": .string("Invalid project write")])
         }
-        do {
-            let url = URL(fileURLWithPath: path)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
-            return rpcOk(["sha256": .string(FileAndWatchService.sha256Hex(data)), "size": .number(Double(data.count))])
-        } catch {
-            return .object(["ok": .bool(false), "error": .string(error.localizedDescription)])
-        }
+        return fileService.writeBytes(data, to: file, expectedSha: expected)
     }
 
     // ReviewStore addresses UTF-8 ledgers relative to the document directory.

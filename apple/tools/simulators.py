@@ -36,6 +36,9 @@ def main():
             continue
         device = next((d for d in choices if "Pro Max" in d["name"] or "Pro 13" in d["name"]), choices[0])
         print("Testing", device["name"], runtime["version"], flush=True)
+        if family == "iPhone":
+            dest = output / family
+            dest.mkdir(exist_ok=True)
         result = subprocess.run([sys.executable, Path(__file__).with_name(script), "--runtime",
                                  runtime["identifier"], "--device", device["identifier"], opt, dest])
         if result.returncode:

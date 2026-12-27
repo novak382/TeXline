@@ -19,10 +19,10 @@ function load(file, imports = {}) {
 const platform = load('bridge/platform');
 const boxes = load('features/paperMap/compiledBox', { '../../bridge/platform': platform });
 let provider;
-function installTestProvider(bridge, openAuthenticPdfTask, resolve) {
+function installTestProvider(bridge, openAuthenticPdfTask, resolve, host = platform) {
   const compiled = load('features/paperMap/compiledFigure', {
     '../../bridge/nativeBridge': { bridge },
-    '../../bridge/platform': platform,
+    '../../bridge/platform': host,
     './compiledBox': boxes,
     './objectImages': load('features/paperMap/objectImages'),
     './objectContent': { setCompiledFigureProvider(p) { provider = p; return () => { provider = undefined; }; } },
@@ -173,4 +173,35 @@ assert.equal(created.at(-1).height, 0);
 assert.equal(closes, opens);
 uninstall();
 assert.equal(provider, undefined);
+// POSIX paths must stay case-sensitive even when the paired volume is on a Mac.
+const macRoot = '/Users/测试/论文 + 1/Main.tex';
+const macPdf = '/Users/测试/论文 + 1/.texline-cache/Main.pdf';
+const macData = gzipSync(index.replace('C:/lab/./main.tex', './Main.tex').replace('C:/lab/chapter/main.tex', './main.tex'));
+const apple = {
+  transport: 'webkit',
+  async invoke(method, { paths, docDir, relPath }) {
+    if (method === 'file.statMany') {
+      assert.equal(paths[2], macPdf);
+      assert.equal(paths[5], '/Users/测试/论文 + 1/图1.png');
+      return paths.map((_, i) => ({ exists: i !== 4, mtimeMs: i === 2 || i === 3 ? 200 : 100,
+        size: i === 2 ? 1024 : macData.length }));
+    }
+    assert.equal(method, 'collab.readFileBase64');
+    assert.equal(docDir, '/Users/测试/论文 + 1/.texline-cache');
+    assert.equal(relPath, 'Main.synctex.gz');
+    return { ok: true, bytesBase64: macData.toString('base64'), size: macData.length };
+  },
+};
+const closeMac = installTestProvider(apple, open, () => ({rootPath: macRoot, pdfPath: macPdf}),
+  { ...platform, IS_MACOS: true });
+onRender = () => {};
+const macOptions = { ...opts, rootPath: macRoot, signal: new AbortController().signal };
+const macNode = { ...node, filePath: macRoot, images: ['图1.png'] };
+const crop = await provider(macNode, macOptions);
+assert.equal(crop?.dataset.compiled, 'synctex');
+assert.equal(Math.round(+crop.dataset.bounds.split(',')[2]), 115);
+assert.equal(await provider({...macNode, filePath: macRoot.replace('Main', 'MAIN')}, macOptions), undefined);
+closeMac();
+assert.equal(opens, closes);
+console.log('PASS: Mac WebKit asset paths, case-sensitive SyncTeX targets and PDF disposal');
 console.log('Compiled artwork: exact tagged SyncTeX boxes, gzip, stale builds, bounds, two shared consumers, cancellation and disposal passed');

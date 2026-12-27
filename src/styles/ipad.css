@@ -2,10 +2,17 @@
 .platform-ipados #shell #btn-pdf-window,
 .platform-ipados #shell:is(.beamer-active, .welcome-open, .focus-mode) :is(#pad-modes,#pad-ink),
 .platform-ipados #shell:not(.single-pdf-open) #pad-ink,
-.platform-ipados #shell.pad-reading :is(#editor-pane,#split-resizer,.statusbar),
+.platform-ipados #shell.pad-reading:not(.paper-map-open) :is(#editor-pane,#split-resizer,.statusbar),
 .platform-ipados #shell:not(.pad-sidebar) #pad-shade { display:none }
 .platform-ipados #shell.pad-reading #embedded-pdf-pane { flex:1 1 100%; border-radius:0; box-shadow:none }
 .platform-ipados #shell.pad-reading #split-stage { padding:0 }
+/* Keep the underlying choice, including PDF-only, while the map is in front. */
+.platform-ipados #shell.paper-map-open :is(#pad-ink,#pad-shade,#pad-modes) { display:none }
+.platform-ipados #shell.paper-map-open:not(.paper-map-near) #pad-keys { display:none !important }
+.platform-ipados .pm-nav button[data-pm-action] { width:44px; height:44px }
+.platform-ipados :is(.pm-scale,.pm-actions,.pm-results) button { min-height:44px }
+.platform-ipados .pm-board { inset-block:clamp(58px, 9vh, 78px) clamp(60px, 10vh, 88px) }
+.platform-ipados .pm-scale { bottom:max(8px, env(safe-area-inset-bottom, 0px)) }
 .platform-ipados #shell #chrome-top { gap:3px }
 .platform-ipados #shell #chrome-top > .tb-btn { min-width:44px; min-height:44px; flex-shrink:0 }
 .platform-ipados #shell #pad-modes {

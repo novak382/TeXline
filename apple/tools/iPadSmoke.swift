@@ -187,6 +187,12 @@ enum PadSmoke {
             }
             _ = try await web.evaluateJavaScript("document.querySelector('[data-pad=read]').click()")
             try await wait("Read", "document.querySelector('#editor-pane').offsetWidth===0 && document.querySelector('#embedded-pdf-pane').offsetWidth>innerWidth*0.9")
+            _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
+            try await wait("Map from PDF", "document.querySelector('.paper-map-open .pm-board')?.offsetWidth > 0")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-pm-depth=source]').click()")
+            try await wait("Map near", "document.querySelector('.paper-map-near #editor-host')?.offsetWidth > 0")
+            _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
+            try await wait("Return to PDF", "!document.querySelector('.paper-map-open') && document.querySelector('#embedded-pdf-pane').offsetWidth > 0")
             guard AppleAppearance.current == .system, PadPaper.current == .white else { throw RpcError.runtime("iPad defaults") }
             // Let the code-to-reader transition finish before testing a separate appearance change.
             try await Task.sleep(for: .milliseconds(1500))

@@ -4098,6 +4098,11 @@ class TeXEditorApp {
   }
 
   public async openPaperMap(nodeId?: string, level: PaperLevel = nodeId ? 'relations' : 'overview'): Promise<void> {
+    if (IS_IPADOS) {
+      if (this.padSidebar) this.toggleSidebar();
+      this.shellEl.classList.remove('pad-immersive');
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
     if (this.mapCompanion && !this.focusMode) {
       await this.separatePaperMap(nodeId, nodeId ? level : undefined);
       return;
@@ -4305,6 +4310,7 @@ class TeXEditorApp {
     }
     if (this.scopedHeading) this.setSectionScope(null);
     const source = mode === 'source';
+    if (IS_IPADOS && this.padReading() && source) void this.setPadMode('source');
     this.editor.jumpToLine(node.startLine, source, source);
     if (col) this.editor.setCursorPosition(node.startLine, col);
     if (external && mode === 'near') await this.openPaperMap(node.id, 'source');
@@ -4470,6 +4476,7 @@ class TeXEditorApp {
   }
 
   private async setPadMode(mode: 'source' | 'split' | 'read'): Promise<void> {
+    if (this.paperMap || this.mapRequest) this.resetPaperMap();
     if (this.padSidebar) this.toggleSidebar();
     if (mode === 'split' && !this.padWide()) mode = 'read';
     const shown = this.shellEl.classList.contains('single-pdf-open');

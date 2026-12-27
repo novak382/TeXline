@@ -192,6 +192,27 @@ struct MacSmoke {
               invalid["ok"] == .bool(false) else { throw RpcError.runtime("SSH path or validation") }
         record("PASS SSH executable and invalid port rejection without a connection")
         #endif
+        let bytes = Data([0, 255, 13, 10, 42])
+        var media: [String: JSONValue] = [
+            "docDir": .string(reviewDir.path), "relPath": .string("图 1/a.png"),
+            "bytesBase64": .string(bytes.base64EncodedString()), "expectedSha256": .string("__ABSENT__")
+        ]
+        guard service.collabWriteFileBase64(params: media)["ok"] == .bool(true),
+              service.collabReadFileBase64(params: media)["bytesBase64"] == media["bytesBase64"],
+              service.collabListProjectFiles(params: media)["files"]?.arrayValue?.contains(where: { $0["relPath"] == media["relPath"] }) == true
+        else { throw RpcError.runtime("Project asset round trip") }
+        media["bytesBase64"] = .string("YQ==")
+        guard service.collabWriteFileBase64(params: media)["conflict"] == .bool(true),
+              service.collabReadFileBase64(params: media)["bytesBase64"] == .string(bytes.base64EncodedString())
+        else { throw RpcError.runtime("Overwrote a concurrent figure") }
+        try FileManager.default.createSymbolicLink(at: reviewDir.appendingPathComponent("outside"), withDestinationURL: root)
+        for invalid in ["../main.tex", "outside/main.tex", "/file", "图 1//a.png"] {
+            media["relPath"] = .string(invalid)
+            guard service.collabReadFileBase64(params: media)["ok"] == .bool(false),
+                  service.collabWriteFileBase64(params: media)["ok"] == .bool(false) else {
+                throw RpcError.runtime("Invalid project path")
+            }
+        }
         let saved = service.collabWriteJson(params: ledger)
         let loaded = service.collabReadJson(params: ledger)
         guard saved["ok"] == .bool(true), saved["sha256"] != nil, saved["sha256"] == loaded["sha256"],

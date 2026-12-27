@@ -77,14 +77,17 @@ public final class FileAndWatchService: @unchecked Sendable {
         guard !path.isEmpty, let content = params["content"]?.stringValue else {
             return .object(["ok": .bool(false), "error": .string("missing path or content")])
         }
-        let fm = FileManager.default
-        let targetUrl = URL(fileURLWithPath: path)
-        let expectedSha = params.string("expectedSha256")
-        let exclusive = expectedSha == "__ABSENT__" || (expectedSha.isEmpty && targetUrl.pathExtension.lowercased() == "tex")
         let hasBom = params.bool("preserveBom", default: params.bool("hasBom"))
         var payload = Data()
         if hasBom { payload.append(contentsOf: [0xEF, 0xBB, 0xBF]) }
         payload.append(Data(content.utf8))
+        return writeBytes(payload, to: URL(fileURLWithPath: path), expectedSha: params.string("expectedSha256"))
+    }
+
+    func writeBytes(_ payload: Data, to targetUrl: URL, expectedSha: String) -> JSONValue {
+        let fm = FileManager.default
+        let path = targetUrl.path
+        let exclusive = expectedSha == "__ABSENT__" || (expectedSha.isEmpty && targetUrl.pathExtension.lowercased() == "tex")
 
         do {
             let dir = targetUrl.deletingLastPathComponent()
