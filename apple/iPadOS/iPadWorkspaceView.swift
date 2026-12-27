@@ -236,6 +236,9 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
         cfg.allowsInlineMediaPlayback = true
 
         let wv = PadWebView(frame: .zero, configuration: cfg)
+        // The outer SwiftUI stage handles the safe area. A second UIKit
+        // inset would give CSS and the native pane different origins.
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
         wv.isOpaque = false
         wv.backgroundColor = .systemBackground

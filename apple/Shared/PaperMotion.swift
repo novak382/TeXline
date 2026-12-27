@@ -102,7 +102,13 @@ struct PaperMotion: View, Animatable {
                     pane.glassEffectID("paper", in: identity)
                 } else {
                     let paper = ink?.dark == true ? Color.black : Color.white
-                    shape.fill(paper.opacity(0.77))
+                    #if os(macOS)
+                    // The desktop compositor attenuates the backdrop more than UIKit.
+                    let tint = 0.56
+                    #else
+                    let tint = 0.77
+                    #endif
+                    shape.fill(paper.opacity(tint))
                         .frame(width: rect.width, height: rect.height)
                         .glassEffect(.clear, in: shape)
                         .glassEffectID("paper", in: identity)

@@ -113,6 +113,8 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                         print("status:",status.read_text() if status.exists() else "no status")
                         if args.screenshot: sim("io",device,"screenshot",args.screenshot.resolve().with_name("failed.png"))
                         raise
+                    if status.read_text()!=label and args.screenshot:
+                        sim("io",device,"screenshot",args.screenshot.resolve().with_name("failed.png"))
                     assert status.read_text()==label, status.read_text()
                 expect("Send")
                 assert not (sample/"TeXline Reviews").exists()

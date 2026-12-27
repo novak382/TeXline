@@ -19,8 +19,8 @@ def main():
                       key=lambda r: tuple(map(int, r["version"].split("."))), reverse=True)
     failures = []
     for family, script, opt, dest in (
-        ("iPhone", "test_phone.py", "--screenshots", output),
         ("iPad", "test_ipad.py", "--screenshot", output / "iPad.png"),
+        ("iPhone", "test_phone.py", "--screenshots", output),
     ):
         for runtime in runtimes:
             choices = [d for d in runtime.get("supportedDeviceTypes", [])

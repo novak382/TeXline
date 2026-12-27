@@ -142,7 +142,14 @@ enum PadSmoke {
                     if (try? await web.evaluateJavaScript(predicate)) as? Bool == true { return }
                     try await Task.sleep(for: .milliseconds(250))
                 }
-                throw RpcError.runtime(label)
+                let state = try? await web.evaluateJavaScript("""
+                    JSON.stringify([innerWidth,innerHeight,visualViewport?.height,document.hidden,window.__TEXLINE_PAPER__,
+                      document.querySelector('.paper-map')?.dataset.level,document.querySelector('.pm-focus')?.dataset,
+                      document.querySelector('.pm-focus')?.getBoundingClientRect(),window.inkReplies,
+                      !!document.querySelector('.modal-backdrop.visible,.popover.visible,.pm-actions,.pm-panel[data-find]'),
+                      Array.from(document.querySelectorAll('[data-paper-ink],[data-paper-wires]'),e=>[e.className.baseVal||e.className,e.dataset])])
+                    """)
+                throw RpcError.runtime("\(label) \(web.bounds) \(web.scrollView.adjustedContentInset) \(state as? String ?? "-")")
             }
             let restoredLibrary = LocalLibrary()
             guard let pendingItem = restoredLibrary.pending.first, let target = DesktopTarget(transport), let liveID = transport.workspaceID else {
@@ -172,6 +179,11 @@ enum PadSmoke {
             try await checkpoint("Code")
             _ = try await web.evaluateJavaScript("""
                 (() => {
+                  window.inkReplies = [];
+                  window.addEventListener('texline-ink', e => {
+                    window.inkReplies.push(e.detail);
+                    if (window.inkReplies.length>8) window.inkReplies.shift();
+                  });
                   window.paperStep = delta => {
                     const el=document.querySelector('.tex-preview-lens[data-paper-ink=live],.pm-focus[data-paper-ink=live]');
                     const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
