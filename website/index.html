@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="styles/studio.css">
   <script defer src="scripts/showcase.js"></script>
   <script defer src="scripts/studio.js"></script>
+  <script defer src="scripts/table-core.js"></script>
   <script defer src="scripts/atlas.js"></script>
 </head>
 <body data-page="home">
@@ -95,24 +96,60 @@
           </picture>
         </div>
       </section>
-      <section class="precision">
-        <h2 data-zh="只改一个数，保留整张表">One cell changes. The rest stays.</h2>
+      <section class="precision" id="table-editor">
+        <h2 data-zh="把 LaTeX 源码变回表格">Turn LaTeX into an editable table.</h2>
+        <p class="lead" data-zh="改内容，保留排版、标签和注释">Edit cells in place. Keep your layout, labels and comments.</p>
         <div class="cell-demo">
-          <table aria-label="Samples" data-label-zh="样本"><tbody>
-            <tr><td>A</td><td><button type="button" aria-label="Change A between 12 and 14" data-label-zh="在 12 和 14 间切换 A 的值" id="edit-cell" aria-pressed="false">12</button></td></tr>
-            <tr><td>B</td><td>13</td></tr>
-          </tbody></table>
-          <pre><code><span class="env">\begin{table*}[t]</span>
-  <span class="cmd">\caption</span>{Two samples}
-  <span class="cmd">\label</span>{tab:main}
-  <span class="env">\begin{tabular}</span>{lr}
-    A &amp; <strong id="cell-value">12</strong> \\[4pt]
-    B &amp; 13 \\
-  <span class="env">\end{tabular}</span>
-<span class="env">\end{table*}</span></code></pre>
+          <div class="grid-side">
+            <div class="cell-head">
+              <h3 data-zh="编辑单元格">Edit cells</h3>
+              <button id="load-table" data-zh="试试自己的表格">Try your own</button>
+              <button id="sample-table" hidden data-zh="返回示例">Use example</button>
+            </div>
+            <div class="grid-scroll" id="table-grid"></div>
+            <div class="cell-foot">
+              <button id="undo-table" data-zh="撤销修改">Undo edits</button>
+              <button id="redo-table" hidden data-zh="恢复修改">Redo edits</button>
+              <span id="cell-warning" role="status" hidden data-zh="无法安全写回，请检查单元格">Check the cell before applying</span>
+            </div>
+          </div>
+          <div class="tex-side">
+            <div class="cell-head">
+              <h3>LaTeX</h3>
+              <button id="copy-table" data-zh="复制源码">Copy LaTeX</button>
+              <span id="table-copied" role="status" hidden data-zh="已复制">Copied</span>
+            </div>
+            <pre><code id="table-code">\begin{table*}[t]
+  \centering
+  \caption{Canopy cover (\%)}
+  \label{tab:forest}
+  \begin{tabular}{lrr}
+    \toprule
+    Site &amp; \multicolumn{2}{c}{Cover} \\
+         &amp; 2024 &amp; 2025 \\
+    \midrule
+    Ridge  &amp; 81.2 &amp; 87.4 \\[4pt]
+    Valley &amp; 79.1 &amp; 84.9 \\ % plot B
+    Stream &amp; 72.6 &amp; 76.8 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}</code></pre>
+          </div>
+          <form id="table-import" hidden>
+            <div class="cell-head">
+              <h3 data-zh="粘贴一张 LaTeX 表格">Paste a LaTeX table</h3>
+              <button type="button" id="cancel-table" data-zh="取消">Cancel</button>
+            </div>
+            <textarea id="table-input" aria-label="LaTeX" autocomplete="off" spellcheck="false" placeholder="\begin{tabular}…" autocapitalize="off"></textarea>
+            <div class="cell-foot">
+              <span id="local-table" data-zh="仅在此页面解析">Processed locally</span>
+              <span id="table-error" hidden role="alert" data-zh="请使用单张简单表格">Try one simple table</span>
+              <button data-zh="打开表格">Open table</button>
+            </div>
+          </form>
         </div>
       </section>
-      <section class="panes">
+      <section class="three-up">
         <h2 data-zh="源码、PDF、地图，各有一窗">Source, PDF and map. Side by side.</h2>
         <div><img src="assets/map/triple-editor.png" loading="lazy" width="915" height="1372" alt="LaTeX"><img src="assets/map/triple-pdf.png" loading="lazy" width="860" height="1372" alt="PDF"><img src="assets/map/triple-map.png" loading="lazy" width="732" height="1372" alt="Paper Map"></div>
       </section>

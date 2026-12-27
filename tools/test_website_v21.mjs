@@ -27,7 +27,7 @@ const SITE_DIR = path.join(ROOT, 'website');
 
 const HTML_FILES = ['index.html', 'release.html', 'media.html'];
 const CSS_FILES = ['styles/site.css', 'styles/studio.css'];
-const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/showcase.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js', 'scripts/atlas.js'];
+const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/showcase.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js', 'scripts/table-core.js', 'scripts/atlas.js'];
 
 const htmlMap = new Map(
   HTML_FILES.map((name) => [name, fs.readFileSync(path.join(SITE_DIR, name), 'utf8')])
@@ -506,7 +506,20 @@ test('Paper Map pairs wide and narrow views and keeps source edits local', () =>
   assert.equal(new Set(assets).size, 9);
   for (const asset of assets) assert.ok(fs.statSync(path.join(SITE_DIR,asset)).size > 1000);
   assert.ok(html.includes('\\\\[4pt]') && html.includes('\\begin{table*}[t]'));
-  assert.ok(jsMap.get('scripts/atlas.js').includes("getElementById('cell-value')"));
+  const context = {};
+  vm.runInNewContext(jsMap.get('scripts/table-core.js'), context);
+  const { parseTableSource, patchTableSource, canEditTable } = context.TeXlineTable;
+  const raw = html.split('id="table-code">')[1].split('</code>')[0].replaceAll('&amp;', '&');
+  const model = parseTableSource(raw);
+  assert.ok(canEditTable(model));
+  assert.equal(model.rows[0].cells[1].colspan, 2);
+  assert.equal(patchTableSource(model, []).latex, raw);
+  const changes = [ [model.rows[2].cells[1], '82.6'], [model.rows[3].cells[2], '85.7'] ]
+    .map(([{from,to},insert]) => ({from,to,insert}));
+  assert.equal(patchTableSource(model, changes).latex, raw.replace('81.2','82.6').replace('84.9','85.7'));
+  assert.equal(patchTableSource(model, [{...changes[0], insert:'X & Y'}]), null);
+  assert.ok(!canEditTable(parseTableSource(raw + raw)));
+  assert.ok(jsMap.get('scripts/atlas.js').includes('patchTableSource(model, edits)'));
 });
 
 console.log(`\nAll ${passed} TeXline v2.1 website QA tests PASSED.`);
