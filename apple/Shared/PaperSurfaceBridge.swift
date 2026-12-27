@@ -113,8 +113,18 @@ import WebKit
             let f = item.objectValue ?? [:]
             return CGRect(x:f.double("x"),y:f.double("y"),width:f.double("w"),height:f.double("h"))
         }
+        // WebKit may return the preceding composited frame even with
+        // afterScreenUpdates. The empty gutter to the right of the digits
+        // belongs exclusively to the vector stroke, never the snapshot.
+        let lead = lines.first(where: { $0.primary })?.points.first
+        let exit = lead.map { point in
+            CGRect(x:(point.x-rect.minX-0.7*scale)/rect.width,
+                   y:(point.y-rect.minY-10*scale)/rect.height,
+                   width:(rect.maxX-point.x+2*scale)/rect.width,
+                   height:22*scale/rect.height)
+        }
         let ink = await Task.detached(priority:.userInitiated) {
-            Self.foreground(bitmap,dark,protected)
+            Self.foreground(bitmap,dark,protected,exit)
         }.value
         guard n == latest, let ink, viewport(p,web)?.0 == rect else { return false }
         #if os(iOS)
@@ -140,7 +150,7 @@ import WebKit
 
     // Remove only the known neutral matte. Keep pixels inside photographs and
     // charts opaque. This runs off the main actor and never touches a TeX file.
-    nonisolated private static func foreground(_ source: CGImage, _ dark: Bool, _ protected: [CGRect]) -> CGImage? {
+    nonisolated private static func foreground(_ source: CGImage, _ dark: Bool, _ protected: [CGRect], _ exit: CGRect?) -> CGImage? {
         let w = source.width, h = source.height
         let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         guard let ctx = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:4*w,
@@ -163,6 +173,11 @@ import WebKit
                     ptr[3] = 255 - paper
                 }
             }
+        }
+        if let exit {
+            // CSS uses a top-left origin, bitmap drawing uses bottom-left.
+            let area = CGRect(x:exit.minX, y:1-exit.maxY, width:exit.width,height:exit.height)
+            ctx.clear(area.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral)
         }
         return ctx.makeImage()
     }

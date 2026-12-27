@@ -14,7 +14,8 @@
 .tex-preview-lens[data-paper-ink] .preview-glass,
 .tex-preview-lens[data-paper-ink]::before,
 .tex-preview-lens[data-paper-ink]::after { display: none !important; }
-[data-paper-ink=live], [data-paper-wires] { opacity: 0 !important; }
+[data-paper-ink=live] { opacity: 0 !important; }
+.pm-scene .pm-connections[data-paper-wires] { visibility: hidden !important; }
 
 /* Retain the semantic boundary when the material moves into the editor.
    An outline leaves the three connection points and glyph positions intact. */

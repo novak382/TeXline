@@ -164,6 +164,8 @@ function use(f?: Frame) {
   resize.observe(el);
   if (f.map) {
     const wires = pathFor(f);
+    // Exclude the SVG before WebKit commits the first layer tree.
+    if (wires) wires.dataset.paperWires = 'capture';
     if (wires) {
       const highlights = new MutationObserver(() => trace(wires));
       highlights.observe(wires, {subtree:true,attributes:true,attributeFilter:['class']});

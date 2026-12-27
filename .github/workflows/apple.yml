@@ -81,7 +81,9 @@ jobs:
         run: |
           set -eo pipefail
           mkdir -p evidence/mac
+          python3 -m pip install Pillow
           TEXLINE_PROBE_TEX=1 TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py paper 2>&1 | tee evidence/mac/paper.log
+          python3 apple/tools/check_stroke.py evidence/mac | tee -a evidence/mac/paper.log
       - name: Save native projection evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -91,6 +93,7 @@ jobs:
             evidence/mac/paper.log
             evidence/mac/Paper-*.png
             evidence/mac/137-Paper-*.png
+            evidence/mac/*line.json
           if-no-files-found: error
           retention-days: 14
       - name: Isolated Mac test_mac.py services

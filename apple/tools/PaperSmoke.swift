@@ -58,6 +58,12 @@ extension MacSmoke {
                 try await check("137 underline", "document.querySelector('.pm-focus .pm-number').textContent==='137' && document.querySelector('path[data-pm-link]').getAttribute('d').includes('h13')")
             }
             try await captureWindow("Paper-Relations")
+            let metrics = try await w.evaluateJavaScript("""
+              (()=>{const f=document.querySelector('.pm-focus'), mark=f.querySelector('.pm-mark').getBoundingClientRect();
+                return [mark.right,mark.top+mark.height/2,f.getBoundingClientRect().right,innerWidth,innerHeight]})()
+              """)
+            guard let numbers = metrics as? [Double],numbers.count==5 else { throw RpcError.runtime("line measurements") }
+            try JSONEncoder().encode(numbers).write(to: URL(fileURLWithPath:output).appendingPathComponent(prefix+"line.json"))
             try await step(1.25)
             let live = single+" && !!document.querySelector('.tex-preview-lens[data-paper-ink=live]')"
             try await check("native formula",live)
