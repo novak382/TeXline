@@ -36,7 +36,7 @@ After a web build, run `python3 apple/tools/sync_dist_to_apple.py` and regenerat
 
 ## Appearance
 
-Choose System, Light or Dark on each device. The two Mac windows share one preference. On iPad the library, pairing guide and connected workspace share the iPad preference. Set paper color independently. Night mode affects PDF display only.
+Choose System, Light or Dark on each device. The editor, PDF and map windows share one Mac preference. On iPad the library, pairing guide and connected workspace share the iPad preference. Set paper color independently. Night mode affects PDF display only.
 
 ## Try the local sandbox build
 
@@ -48,7 +48,7 @@ The sandboxed Release configuration disables CLI assistants, custom shell comman
 
 ## Build the sandbox version from the repository root
 
-Use a clean checkout of the release tag with full Xcode, Python 3.9+, XcodeGen, Node.js 24 and npm. Tested with Xcode 27.2 and XcodeGen 2.49.1. Use a different output directory for each build.
+Use a clean checkout of the workflow commit with full Xcode 26, Python 3.11+, XcodeGen, Node.js 24 and npm. Use a different output directory for each build.
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -87,12 +87,12 @@ PDF 默认显示原色。Mac 在「设置 → PDF」中选择纸色。iPad 本�
 
 **TeXline Remote 2.3.1 (11)** · [Swift source](iPadOS) · [Pairing instructions](../docs/IPAD_REMOTE.md) · [Privacy and support](SUPPORT.md)
 
-The iPhone and iPad share one target. Open a PDF offline or connect to a computer. On iPhone, use the page control for bookmarks, the outline and notes. Select text before highlighting it. On iPad, use Pencil to mark up the page or choose which device shows the source. The screenshots below use an example project in the simulator.
+The iPhone and iPad share one target. Open a PDF offline or connect to a computer. On iPhone, use the page control for bookmarks, the outline and notes. Select text before highlighting it. On iPad, use Pencil to mark up the page or choose which device shows the source. The screenshots below show an earlier preview with an example project in the simulator.
 
 <p><img src="../docs/media/remote/iphone-home.png" width="23%" alt="Open a PDF or connect" /> <img src="../docs/media/remote/iphone-pair.png" width="28%" alt="Pairing instructions" /> <img src="../docs/media/remote/iphone-reader.png" width="28%" alt="Highlight and note on iPhone" /></p>
 <p><img src="../docs/media/remote/ipad-source.png" width="44%" alt="Editing on iPad" /> <img src="../docs/media/remote/ipad-reading.png" width="44%" alt="Dark controls with white paper on iPad" /></p>
 
-构建 10 使用同一个 App、应用标识和 Xcode 方案。iPhone 使用原生 PDFKit，iPad 保留完整工作区和手写功能，分屏不会切换设备模式。两端均可在「… → PDF 显示」中独立设置纸色。
+构建 11 使用同一个 App、应用标识和 Xcode 方案。iPhone 使用原生 PDFKit，iPad 保留完整工作区和手写功能，分屏不会切换设备模式。两端均可在「… → PDF 显示」中独立设置纸色。
 
 - iPhone 首页点「打开 PDF」，也可从「文件」打开 PDF。导入后保留本机副本，左滑可移除。
 - 长按选中文字，再点荧光笔高亮。点气泡为选文或当前页写备注。点左下角页码进入目录、书签和批注，点铅笔可编辑备注，左滑可删除。没有内嵌目录的 PDF 显示页码列表。搜索和选文高亮需要 PDF 自带文字层。

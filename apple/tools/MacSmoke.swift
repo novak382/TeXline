@@ -145,7 +145,7 @@ struct MacSmoke {
                     try FileManager.default.copyItem(at: path.appendingPathExtension("bak"), to: root.appendingPathComponent("\(client)-\(install).bak"))
                 }
             }
-            _ = try await w.evaluateJavaScript("document.querySelector('.la-row input').click();document.querySelector('#settings-save').click()")
+            _ = try await w.evaluateJavaScript("document.querySelector('.la-row input').click();document.querySelector('#settings-done').click()")
             try await expect("local control running") { host.localAgent.status()["running"] == .bool(true) }
             for _ in 0..<900 {
                 if FileManager.default.fileExists(atPath: root.appendingPathComponent("finish").path) {
@@ -395,7 +395,9 @@ struct MacSmoke {
         menus.finish(0)
         try invokeMenu("mainMenu")
         try await expect("native main menu includes nested file commands") {
-            menus.menu?.items.first?.submenu?.items.contains(where: { $0.keyEquivalent == "s" }) == true
+            menus.menu?.items.contains(where: { section in
+                section.submenu?.items.contains(where: { $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == .command }) == true
+            }) == true
         }
         guard let edit = menus.menu?.items.compactMap({ $0.submenu }).first(where: {
             $0.items.contains { $0.keyEquivalent == "a" && $0.keyEquivalentModifierMask == .command }
@@ -575,7 +577,15 @@ struct MacSmoke {
             try await pdf.evaluateJavaScript("beforeZoom === document.getElementById('pdf-zoom-label').textContent") as? Bool == true
         }
         if ProcessInfo.processInfo.environment["TEXLINE_SHOTS"] != nil {
-            _ = try await pdf.evaluateJavaScript("document.querySelector('#btn-view-menu').click();[...document.querySelectorAll('.menu-item')].find(e=>e.textContent.includes('适合内容')).click()")
+            try invokeMenu("viewMenu")
+            try await expect("native fit content action") {
+                host.pdfSlot?.bridge.menuPresenter.menu?.items.contains { ["适合内容", "Fit Content"].contains($0.title) } == true
+            }
+            guard let views = host.pdfSlot?.bridge.menuPresenter.menu,
+                  let fit = views.items.firstIndex(where: { ["适合内容", "Fit Content"].contains($0.title) }) else {
+                throw RpcError.runtime("missing native fit content action")
+            }
+            views.performActionForItem(at: fit)
             try await expect("fit content") {
                 try await pdf.evaluateJavaScript("!!document.querySelector('.pdf-fit-content')") as? Bool == true
             }
@@ -591,7 +601,7 @@ struct MacSmoke {
             editor.window.standardWindowButton(.closeButton)?.isHidden == false
         }
         #if TEXLINE_DIRECT
-        _ = try await w.evaluateJavaScript("document.querySelector('#status-agent-btn').click()")
+        _ = try await w.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}))")
         try await expect("assistant drawer") {
             try await w.evaluateJavaScript("!!document.querySelector('#ag-prompt-in')") as? Bool == true
         }
