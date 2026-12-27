@@ -4,7 +4,7 @@ import WebKit
 struct PaperStroke {
     let points: [CGPoint]
     let tone: Int
-    let primary, dashed: Bool
+    let primary, dashed, spine: Bool
     let radius: CGFloat
 
     init?(_ fields: [String: JSONValue], scale: CGFloat) {
@@ -20,6 +20,7 @@ struct PaperStroke {
               (points.count >= 4 && points.count % 3 == 1 && r == 0) else { return nil }
         self.points = points
         tone = fields.int("tone")
+        spine = fields.bool("spine")
         primary = fields.bool("primary")
         dashed = fields.bool("dashed")
         radius = r*scale
@@ -64,6 +65,7 @@ struct PaperMotion: View, Animatable {
     nonisolated var box: CGRect
     nonisolated var progress: CGFloat
     let ink: PaperProjection?
+    let traced: Set<Int>
     let identity: Namespace.ID
     @Environment(\.accessibilityReduceTransparency) private var opaque
     typealias Pair = AnimatablePair<CGFloat, CGFloat>
@@ -131,9 +133,12 @@ struct PaperMotion: View, Animatable {
                     let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
                     let blue = ink.dark ? Color(red:0.39,green:0.67,blue:1) : Color(red:0.145,green:0.388,blue:0.922)
                     let fraction = min(1,max(0,1 + progress - ink.end))
-                    for line in ink.strokes {
+                    for (index,line) in ink.strokes.enumerated() {
                         let path = line.path(movement)
-                        let color = line.tone == 0 ? blue : Color.secondary.opacity(line.tone == 1 ? 0.62 : 0.35)
+                        let lit = traced.contains(index)
+                        let dim = !traced.isEmpty && !lit && !line.primary && !line.spine && line.radius == 0
+                        let base = line.tone == 0 || lit ? blue : Color.secondary.opacity(line.tone == 1 ? 0.62 : 0.35)
+                        let color = dim ? base.opacity(0.3) : base
                         if line.radius > 0 {
                             ctx.fill(path,with:.color(color))
                         } else {

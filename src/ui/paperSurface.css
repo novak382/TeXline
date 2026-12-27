@@ -7,7 +7,7 @@
   outline-color: transparent;
   box-shadow: none;
   background: transparent;
-  transition: none;
+  transition: none !important;
 }
 [data-paper-ink=day] { background: white !important; }
 [data-paper-ink=night] { background: black !important; }

@@ -46,6 +46,11 @@ import SwiftUI
             #endif
             try mark("backend", AnyView.supportsNativeAppleLiquidGlass ? "glassEffect" : "material")
             try await step("control", web)
+            #if os(macOS)
+            let underneath = web.hitTest(web.convert(point, to:web.superview))
+            #else
+            let underneath = web.hitTest(point,with:nil)
+            #endif
             var layer: PaperSurfaceHost? = PaperSurfaceHost(web)
             weak var released = layer?.model
             layer?.model.show(rect, anchor: point)
@@ -55,7 +60,7 @@ import SwiftUI
             #else
             let hit = web.hitTest(point, with: nil)
             #endif
-            guard let hit, hit === web || hit.isDescendant(of: web) else { throw CocoaError(.fileReadCorruptFile) }
+            guard let hit, hit === underneath, hit === web || hit.isDescendant(of: web) else { throw CocoaError(.fileReadCorruptFile) }
             _ = try await web.evaluateJavaScript("document.getElementById('under').style.transform='translate(-50%,-50%) rotate(180deg)';true")
             try await step("blue", web)
             for i in 0..<5 {

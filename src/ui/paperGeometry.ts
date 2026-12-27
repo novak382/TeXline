@@ -29,6 +29,7 @@ export function cubicPath(path: string, left: number, top: number): number[] | u
 export interface Stroke {
   points: number[];
   primary: boolean;
+  spine?: boolean;
   tone: number;
   dashed: boolean;
   radius?: number;
@@ -45,7 +46,7 @@ export function paperStrokes(svg: SVGSVGElement) {
     if (el instanceof SVGPathElement) {
       const points = cubicPath(el.getAttribute('d') || '', left, top);
       if (!points) return;
-      lines.push({ points, tone, primary: el.hasAttribute('data-pm-link'), dashed: el.hasAttribute('stroke-dasharray') });
+      lines.push({ points, tone, spine: el.hasAttribute('data-pm-spine'), primary: el.hasAttribute('data-pm-link'), dashed: el.hasAttribute('stroke-dasharray') });
     } else if (el instanceof SVGCircleElement) {
       lines.push({ points: [left + el.cx.baseVal.value, top + el.cy.baseVal.value], tone,
         primary: false, dashed: false, radius: el.r.baseVal.value });

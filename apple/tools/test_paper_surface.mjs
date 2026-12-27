@@ -1,0 +1,138 @@
+// Run the actual bridge module against a deterministic event loop. No WebKit,
+// native graphics or wall-clock timing is simulated by the assertions here.
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import ts from 'typescript';
+
+const events = [], frames = new Map(), timers = new Map(), observing = new Set();
+let seq = 0, reduced = false;
+const enqueue = queue => fn => {queue.set(++seq,fn);return seq;};
+function drain(queue) {
+  for(const [id,fn] of [...queue]) if(queue.delete(id)) fn();
+}
+class Observer {
+  constructor(fn) { this.fn=fn; }
+  observe() { observing.add(this); }
+  disconnect() { observing.delete(this); }
+}
+const doc = Object.assign(new EventTarget(), {
+  documentElement:{classList:{contains:()=>false}},
+  querySelector:()=>null,
+  hidden:false
+});
+const win = Object.assign(new EventTarget(),{
+  __TEXLINE_PAPER__:true,
+  webkit:{messageHandlers:{texline:{postMessage(p){events.push(structuredClone(p.paperSurface));}}}},
+  setTimeout:enqueue(timers)
+});
+const runtime = {
+  window:win,document:doc,innerWidth:1440,innerHeight:900,matchMedia:()=>({matches:reduced}),
+  ResizeObserver:Observer,MutationObserver:Observer,
+  requestAnimationFrame:enqueue(frames),cancelAnimationFrame:id=>frames.delete(id),
+  clearTimeout:id=>timers.delete(id),
+  require:()=>({})
+};
+const code = ts.transpileModule(readFileSync(new URL('../../src/ui/applePaper.ts',import.meta.url),'utf8'),
+  {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+function load() {
+  const exports={};
+  Function('exports',...Object.keys(runtime),code)(exports,...Object.values(runtime));
+  return exports;
+}
+win.__TEXLINE_PAPER__=false;
+assert.equal(load().nativePaper,false);
+assert.equal(observing.size,0);
+win.__TEXLINE_PAPER__=true;
+const {projectFormula,projectMap,nativePaper} = load();
+assert.ok(nativePaper);
+const el = () => Object.assign(new EventTarget(),{
+  isConnected:true, dataset:{paper:'white'}, top:200,width:180,
+  getBoundingClientRect() {return {top:this.top,left:110,right:110+this.width,bottom:this.top+60,width:this.width,height:60};},
+  removeAttribute(name){if(name==='data-paper-ink') delete this.dataset.paperInk;},
+  closest:()=>null,querySelector:()=>null,querySelectorAll:()=>[]
+});
+const ack=(revision,ok=true)=>win.dispatchEvent(Object.assign(new Event('texline-ink'),{detail:{revision,ok}}));
+function change() { for(const o of observing) o.fn(); drain(frames); }
+function checkEmpty() {
+  assert.deepEqual([observing.size,frames.size,timers.size],[0,0,0]);
+}
+let first=el(), second=el();
+let release=projectFormula(first,()=>({left:12,bottom:25,top:17}));
+drain(frames);
+const a=events.at(-1);
+assert.equal(a.ax,12);
+assert.equal(a.ay,25);
+release();
+release=projectFormula(second);
+drain(frames);
+const b=events.at(-1);
+ack(a.revision);
+assert.notEqual(second.dataset.paperInk,'live');
+ack(b.revision);
+assert.equal(second.dataset.paperInk,'live');
+assert.equal(events.filter(e=>e.action==='hide').length,0);
+const before=events.length;
+for(let i=0;i<30;i++){
+  second.top++;
+  for(const o of [...observing].slice(-1)) o.fn();
+}
+drain(frames);
+assert.equal(events.length,before+1);
+assert.equal(events.at(-1).action,'track');
+assert.equal(events.at(-1).revision,b.revision);
+assert.equal('lines' in events.at(-1),false);
+second.width=270;
+change();
+assert.equal(events.at(-1).action,'show');
+ack(events.at(-1).revision,false);
+assert.equal(second.dataset.paperInk,undefined);
+release();
+drain(timers);
+checkEmpty();
+let page=el(), fallback=0;
+const map=projectMap(page,()=>{fallback++;return ()=>fallback--;});
+drain(frames);ack(events.at(-1).revision);
+assert.equal(page.dataset.paperInk,'live');
+doc.hidden=true;
+doc.dispatchEvent(new Event('visibilitychange'));
+assert.equal(events.at(-1).action,'hide');
+assert.equal(page.dataset.paperInk,undefined);
+doc.hidden=false;
+doc.dispatchEvent(new Event('visibilitychange'));
+drain(frames);ack(events.at(-1).revision);
+assert.equal(page.dataset.paperInk,'live');
+const handoff = projectFormula(first);
+drain(frames);ack(events.at(-1).revision);
+assert.equal(page.dataset.paperBare,'');
+assert.equal(page.dataset.paperInk,undefined);
+assert.equal(first.dataset.paperInk,'live');
+handoff();
+drain(frames);ack(events.at(-1).revision);
+assert.equal(page.dataset.paperBare,undefined);
+assert.equal(page.dataset.paperInk,'live');
+map();drain(timers);
+checkEmpty();
+for(const invalid of ['oversize','offscreen','timeout','hidden']) {
+  page=el();
+  if(invalid==='oversize') page.width=1600;
+  if(invalid==='offscreen') page.top=-10;
+  if(invalid==='hidden') doc.hidden=true;
+  const leave=projectMap(page,()=>{fallback++;return ()=>fallback--;});
+  drain(frames);drain(timers);
+  assert.equal(page.dataset.paperInk,undefined);
+  assert.equal(fallback,1);
+  doc.hidden=false;
+  leave();drain(timers);
+  assert.equal(fallback,0);
+  checkEmpty();
+}
+reduced=true;
+const done=projectFormula(first);
+drain(frames);
+assert.equal(events.at(-1).reduce,true);
+done();drain(timers);
+ack(events.at(-2).revision);
+assert.equal(first.dataset.paperInk,undefined);
+checkEmpty();
+assert.ok(events.every(e=>!('source' in e || 'formula' in e || 'graph' in e)));
+console.log('PASS projection ownership, stale replies, scroll coalescing, size invalidation, timeout, fallback and cleanup');

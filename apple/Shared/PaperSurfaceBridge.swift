@@ -29,6 +29,12 @@ import WebKit
     func receive(_ p: [String:JSONValue]) {
         let n = p.int("revision")
         guard n > 0, n <= 9007199254740991, let web else { return }
+        if p.string("action") == "trace" {
+            guard n == latest, let model = host?.model, model.ink?.revision == n,
+                  let items = p["selected"]?.arrayValue, items.count <= 128 else { return }
+            model.traced = Set(items.compactMap { $0.intValue })
+            return
+        }
         if p.string("action") == "track" {
             guard n == latest, let model = host?.model, model.ink?.revision == n,
                   let (rect,_) = viewport(p,web) else { return }
@@ -123,6 +129,7 @@ import WebKit
             await Task.yield()
             guard n == latest else { return false }
         }
+        if !model.traced.isEmpty { model.traced.removeAll() }
         model.ink = PaperProjection(rect:rect,image:ink,strokes:lines,scale:scale,dark:dark,travel:travel,end:model.phase+1,revision:n)
         model.show(rect,anchor:anchor)
         return true

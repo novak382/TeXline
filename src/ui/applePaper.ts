@@ -49,6 +49,30 @@ function drop() {
   send({ action:'hide', revision: ++revision, reduce: reduced() });
 }
 
+// A search sheet or a contextual menu belongs above the selected item.
+// Relinquish the native plane until WebKit removes it, retaining no pixels.
+function reconcile() {
+  if (!current) return;
+  if (document.hidden || document.querySelector('.pm-panel[data-find],.pm-actions')) {
+    cancelAnimationFrame(paint);
+    clearTimeout(guard);
+    paint = guard = 0;
+    pending = false;
+    last = '';
+    restore(current);
+    send({action:'hide',revision:++revision,reduce:true});
+  } else raster(true);
+}
+
+function trace(svg: SVGSVGElement) {
+  if (svg.dataset.paperWires !== 'live') return;
+  const selected: number[] = [];
+  for (let i=0; i<svg.children.length; i++) {
+    if (svg.children[i].classList.contains('pm-traced')) selected.push(i);
+  }
+  send({action:'trace',revision,selected});
+}
+
 function raster(invalidate = false) {
   needsInk ||= invalidate;
   if (paint || !current) return;
@@ -56,6 +80,7 @@ function raster(invalidate = false) {
     paint = 0;
     const f = current;
     if (!f || !f.el.isConnected || f.el.hidden || f.el.inert) return drop();
+    if (document.querySelector('.pm-panel[data-find],.pm-actions')) return reconcile();
     const el = f.el, r = el.getBoundingClientRect();
     const key = [r.left,r.top,r.width,r.height,innerWidth,innerHeight].join('/');
     const extent = [r.width,r.height,innerWidth,innerHeight].join('/');
@@ -117,7 +142,10 @@ function use(f?: Frame) {
     clearTimeout(guard); pending = false;
     el.dataset.paperInk = 'live';
     const svg = pathFor(f);
-    if (svg) svg.dataset.paperWires = 'live';
+    if (svg) {
+      svg.dataset.paperWires = 'live';
+      if (svg.querySelector('.pm-traced')) trace(svg);
+    }
   }, { signal });
   const theme = new MutationObserver(() => raster(true));
   theme.observe(document.documentElement,{attributes:true,attributeFilter:['class']});
@@ -125,10 +153,22 @@ function use(f?: Frame) {
   window.addEventListener('texline-appearance', () => raster(true), { signal });
   window.addEventListener('resize', () => raster(true), { signal });
   window.addEventListener('pagehide', drop, { signal });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) drop(); }, { signal });
+  document.addEventListener('visibilitychange', reconcile, { signal });
+  const panel = document.querySelector('.pm-panel');
+  if (panel) {
+    const sheets = new MutationObserver(reconcile);
+    sheets.observe(panel,{attributes:true,attributeFilter:['data-find'],childList:true});
+    signal.addEventListener('abort', () => sheets.disconnect(), {once:true});
+  }
   resize = new ResizeObserver(() => raster());
   resize.observe(el);
   if (f.map) {
+    const wires = pathFor(f);
+    if (wires) {
+      const highlights = new MutationObserver(() => trace(wires));
+      highlights.observe(wires, {subtree:true,attributes:true,attributeFilter:['class']});
+      signal.addEventListener('abort', () => highlights.disconnect(),{once:true});
+    }
     media = new MutationObserver(() => raster(true));
     media.observe(el,{ childList:true, subtree:true, characterData:true });
     el.addEventListener('load', () => raster(true), {signal,capture:true});
