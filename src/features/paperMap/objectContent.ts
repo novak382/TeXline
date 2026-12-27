@@ -1,4 +1,5 @@
 import './objectContent.css';
+import { nativePaper } from '../../ui/applePaper';
 import { tr } from '../../ui/i18n';
 import type { ContentOptions, MountContent, PaperNode } from './types';
 import { nodeLabel } from './nodeLabel';
@@ -45,6 +46,26 @@ function compose(signal: AbortSignal) {
         macros: getMergedKatexMacros(),
       });
       if (displayMode) {
+        if (nativePaper && host.closest('.pm-focus')) {
+          // WebKit's grid alignment can crop an oversized KaTeX grid item
+          // before its scale transform. Centre its unscaled box explicitly.
+          host.style.position = 'relative';
+          host.style.height = 'var(--po-h)';
+          Object.assign(span.style, {position:'absolute',top:'50%',left:'50%',transformOrigin:'center'});
+          const fit = () => {
+            if (signal.aborted || !span.isConnected) return;
+            const k = Math.min(1, (host.clientWidth-4)/span.offsetWidth, (host.clientHeight-6)/span.offsetHeight);
+            if (!(k > 0)) return;
+            const next = 'translate(-50%, -50%) scale(' + k + ')';
+            if (span.style.transform !== next) {
+              span.style.transform = next;
+              if (host.closest('[data-paper-ink]')) host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
+            }
+          };
+          fit();
+          if (document.fonts.status === 'loading') void document.fonts.ready.then(fit);
+          return;
+        }
         const scale = Math.min(1, host.clientWidth / span.offsetWidth, host.clientHeight / span.offsetHeight);
         if (scale > 0 && scale < 1) span.style.transform = 'scale(' + scale + ')';
       }

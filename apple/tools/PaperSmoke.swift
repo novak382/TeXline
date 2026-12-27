@@ -69,6 +69,19 @@ extension MacSmoke {
             if matrix {
                 try await check("137 underline", "document.querySelector('.pm-focus .pm-number').textContent==='137' && document.querySelector('path[data-pm-link]').getAttribute('d').includes('h13')")
             }
+            if matrix {
+                try await check("whole matrix within the selected node", """
+                  (() => {
+                    const m=document.querySelector('.pm-focus .po-display'), math=m?.querySelector('.katex-html');
+                    if(!math) return false;
+                    const r=m.getBoundingClientRect(), digits=[...math.querySelectorAll('.mtable .mord')].filter(n=>!n.children.length && /[01]/.test(n.textContent));
+                    return digits.length===16 && digits.every(n=>{
+                      const b=n.getBoundingClientRect();
+                      return b.left>=r.left && b.right<=r.right && b.top>=r.top && b.bottom<=r.bottom;
+                    });
+                  })()
+                """)
+            }
             try await captureWindow("Paper-Relations")
             let metrics = try await w.evaluateJavaScript("""
               (()=>{const f=document.querySelector('.pm-focus'), mark=f.querySelector('.pm-mark').getBoundingClientRect();
@@ -93,6 +106,15 @@ extension MacSmoke {
               card.style.removeProperty('outline');
               return same && document.querySelectorAll('[data-paper-bare]').length===1;
             })()
+            """)
+            try await check("visible source and anchored glass", """
+              (() => {
+                const lens = document.querySelector('.tex-preview-lens[data-paper-ink=live]');
+                const pane = document.querySelector('#editor-pane')?.getBoundingClientRect();
+                const top = [...document.querySelectorAll('.cm-line')].find(l=>l.textContent.includes('eq:walk'))?.getBoundingClientRect();
+                return !!(lens && top && pane && top.top>=pane.top && top.bottom<=pane.bottom &&
+                    lens.getBoundingClientRect().left < pane.right);
+              })()
             """)
             try await captureWindow("Paper-Equation")
             if ProcessInfo.processInfo.environment["TEXLINE_PROBE_TEX"] == "1" {

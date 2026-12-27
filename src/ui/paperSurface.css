@@ -1,3 +1,5 @@
+.platform-apple .paper-map-open .research-resume { visibility: hidden; }
+
 /* Keep original buttons, text and pointer targets in WebKit. Only the
    composited foreground changes ownership after native acknowledgement. */
 .pm-scene .pm-focus[data-paper-ink],

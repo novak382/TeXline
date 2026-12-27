@@ -1,3 +1,4 @@
+import { EditorView } from '@codemirror/view';
 import { ReviewMicroBar, isCurrentReviewRange, type ReviewTarget } from './editor/reviewMicroBar';
 import { reviewStateField } from './editor/reviewExtension';
 import type { ConnectionHost, LocalAgentStatusPayload } from './features/agent/localAgentPanel';
@@ -4170,7 +4171,13 @@ class TeXEditorApp {
         reveal: (node, mode, root) => this.revealPaperNode(node, mode, root),
         dismissPreview: () => this.dismissPreview(true),
         previewEquation: () => {
-          const pos = this.editor.view.state.selection.main.head;
+          const view = this.editor.view, pos = view.state.selection.main.head;
+          // The restored selection can already be inside this equation while
+          // its line is outside the newly narrowed CodeMirror viewport.
+          const caret = view.coordsAtPos(pos), pane = view.scrollDOM.getBoundingClientRect();
+          if (!caret || caret.top < pane.top || caret.bottom > pane.bottom) {
+            view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
+          }
           this.scheduleLivePreview({ from: pos, to: pos, manual: true, navigation: true });
         },
       });

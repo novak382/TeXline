@@ -174,6 +174,7 @@ function use(f?: Frame) {
     media = new MutationObserver(() => raster(true));
     media.observe(el,{ childList:true, subtree:true, characterData:true });
     el.addEventListener('load', () => raster(true), {signal,capture:true});
+    el.addEventListener('texline-math-fit', () => raster(true), {signal});
     el.closest('.pm-scene')?.addEventListener('click', e => {
       const node = (e.target as HTMLElement).closest<HTMLElement>('[data-pm-node]');
       if (!node || node === el || reduced()) return;
