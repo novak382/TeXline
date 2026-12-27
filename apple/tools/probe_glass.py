@@ -63,7 +63,8 @@ with tempfile.TemporaryDirectory() as tmp:
     binary=app/'Probe'
     args=['xcrun','--sdk',sdk,'swiftc','-swift-version','6','-parse-as-library','-target',target,'-sdk',
           sp.check_output(['xcrun','--sdk',sdk,'--show-sdk-path'],text=True).strip()]
-    sp.run([*args,root/'Shared/LiquidGlassSurface.swift',root/'Shared/PaperSurface.swift',root/'tools/GlassProbe.swift','-o',binary],check=True)
+    sp.run([*args,root/'Shared/LiquidGlassSurface.swift',root/'Shared/RpcProtocol.swift',root/'Shared/PaperMotion.swift',
+            root/'Shared/PaperSurface.swift',root/'Shared/PaperSurfaceBridge.swift',root/'tools/GlassProbe.swift','-o',binary],check=True)
     if mobile:
         (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=ident,CFBundleName='Probe',
             CFBundleExecutable='Probe',CFBundleShortVersionString='1.0',CFBundleVersion='1',CFBundlePackageType='APPL',

@@ -1,0 +1,144 @@
+import SwiftUI
+import WebKit
+
+struct PaperStroke {
+    let points: [CGPoint]
+    let tone: Int
+    let primary, dashed: Bool
+    let radius: CGFloat
+
+    init?(_ fields: [String: JSONValue], scale: CGFloat) {
+        guard let raw = fields["points"]?.arrayValue, raw.count <= 92, raw.count % 2 == 0 else { return nil }
+        var points = [CGPoint]()
+        for i in stride(from: 0,to: raw.count,by: 2) {
+            guard case let .number(x) = raw[i], case let .number(y) = raw[i+1],
+                  abs(x) < 32769, abs(y) < 32769 else { return nil }
+            points.append(CGPoint(x: x*scale,y: y*scale))
+        }
+        let r = fields.double("radius")
+        guard (points.count == 1 && r > 0 && r <= 6) ||
+              (points.count >= 4 && points.count % 3 == 1 && r == 0) else { return nil }
+        self.points = points
+        tone = fields.int("tone")
+        primary = fields.bool("primary")
+        dashed = fields.bool("dashed")
+        radius = r*scale
+    }
+
+    func path(_ offset: CGSize = .zero) -> Path {
+        var p = Path()
+        if radius > 0 {
+            let c = points[0]
+            p.addEllipse(in: CGRect(x: c.x-radius, y: c.y-radius, width: 2*radius, height: 2*radius))
+            return p
+        }
+        // The lead, its two control points and the outgoing tangent translate
+        // together. There is never a second line cap at the join after 137.
+        func pt(_ i: Int) -> CGPoint {
+            let point = points[i]
+            if primary && i <= 4 { return CGPoint(x:point.x+offset.width, y:point.y+offset.height) }
+            return point
+        }
+        p.move(to: pt(0))
+        for i in stride(from: 1, to: points.count, by: 3) {
+            p.addCurve(to: pt(i+2), control1: pt(i), control2: pt(i+1))
+        }
+        return p
+    }
+}
+
+struct PaperProjection {
+    let rect: CGRect
+    let image: CGImage
+    let strokes: [PaperStroke]
+    let scale: CGFloat
+    let dark: Bool
+    let travel: Path?
+    let end: CGFloat
+    let revision: Int
+}
+
+// Keep the glyph run at final resolution. Animate only the material and the
+// path origin. The hidden HTML button still handles focus, keyboard and clicks.
+struct PaperMotion: View, Animatable {
+    var box: CGRect
+    var progress: CGFloat
+    let ink: PaperProjection?
+    let identity: Namespace.ID
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    typealias Pair = AnimatablePair<CGFloat, CGFloat>
+    var animatableData: AnimatablePair<AnimatablePair<Pair, Pair>, CGFloat> {
+        get { .init(.init(.init(box.minX,box.minY), .init(box.width,box.height)), progress) }
+        set {
+            let v = newValue.first
+            box = CGRect(x:v.first.first,y:v.first.second,width:max(1,v.second.first),height:max(1,v.second.second))
+            progress = newValue.second
+        }
+    }
+
+    private var frame: CGRect {
+        guard let ink, let curve = ink.travel, let start = curve.currentPoint else { return box }
+        let t = min(1,max(0,ink.end-progress))
+        guard t > 0 && t < 1, let tip = curve.trimmedPath(from: 0,to: 1-t).currentPoint else { return box }
+        let weight = sin(.pi*t)
+        return box.insetBy(dx: box.width * 0.036 * weight,dy: box.height * 0.04 * weight)
+            .offsetBy(dx: (tip.x-start.x)*weight*0.35,dy: (tip.y-start.y)*weight*0.35)
+    }
+
+    @ViewBuilder private func material(_ shape: RoundedRectangle, _ rect: CGRect) -> some View {
+        let pane = Color.clear.frame(width: rect.width, height: rect.height)
+            .texlineLiquidGlass(in: shape, interactive: false)
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, iOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) {
+                if opaque {
+                    pane.glassEffectID("paper", in: identity)
+                } else {
+                    let paper = ink?.dark == true ? Color.black : Color.white
+                    shape.fill(paper.opacity(0.77))
+                        .frame(width: rect.width, height: rect.height)
+                        .glassEffect(.clear, in: shape)
+                        .glassEffectID("paper", in: identity)
+                }
+            }
+        } else { pane }
+        #else
+        pane
+        #endif
+    }
+
+    var body: some View {
+        let rect = frame
+        let shape = RoundedRectangle(cornerRadius:min(30,rect.height*0.32),style:.continuous)
+        ZStack(alignment:.topLeading) {
+            material(shape,rect)
+                .overlay {
+                    if let ink {
+                        Image(decorative:ink.image,scale:1)
+                            .resizable().interpolation(.high)
+                            .frame(width:ink.rect.width,height:ink.rect.height)
+                            .frame(width:rect.width,height:rect.height,alignment:.center)
+                            .clipShape(shape)
+                    }
+                }
+                .position(x:rect.midX,y:rect.midY)
+            if let ink, !ink.strokes.isEmpty {
+                Canvas { ctx,_ in
+                    let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
+                    let blue = ink.dark ? Color(red:0.39,green:0.67,blue:1) : Color(red:0.145,green:0.388,blue:0.922)
+                    for line in ink.strokes {
+                        let path = line.path(movement)
+                        let color = line.tone == 0 ? blue : Color.secondary.opacity(line.tone == 1 ? 0.62 : 0.35)
+                        if line.radius > 0 {
+                            ctx.fill(path,with:.color(color))
+                        } else {
+                            let width: CGFloat = line.primary ? 1.45 : (line.tone == 2 ? 0.9 : 1.13)
+                            ctx.stroke(path,with:.color(color),style:StrokeStyle(lineWidth:width*ink.scale,lineCap:.round,lineJoin:.round,dash:line.dashed ? [3,5] : []))
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}

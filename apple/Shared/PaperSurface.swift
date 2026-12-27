@@ -6,11 +6,14 @@ import WebKit
     @Published var frame = CGRect.zero
     @Published var visible = false
     var reduce = false
+    var ink: PaperProjection?
+    @Published var phase: CGFloat = 0
 
     func show(_ frame: CGRect, anchor: CGPoint, tracking: Bool = false) {
         let start = !visible
         if start && !reduce { self.frame = CGRect(x: anchor.x - 6, y: anchor.y - 2, width: 12, height: 4) }
         withAnimation(reduce || tracking ? nil : .spring(duration: start ? 0.30 : 0.26, bounce: 0.09)) {
+            if !tracking { phase += 1 }
             self.visible = true
             self.frame = frame
         }
@@ -29,28 +32,12 @@ struct PaperSurface: View {
     @Namespace private var identity
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private var pane: some View {
-        Color.clear.frame(width: model.frame.width, height: model.frame.height)
-            .texlineLiquidGlass(in: RoundedRectangle(cornerRadius: min(28, model.frame.height * 0.32), style: .continuous), interactive: false)
-    }
-
-    @ViewBuilder private var glass: some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, iOS 26.0, *) {
-            GlassEffectContainer(spacing: 0) {
-                pane.glassEffectID("paper", in: identity)
-            }
-        } else { pane }
-        #else
-        pane
-        #endif
-    }
-
     var body: some View {
         GeometryReader { _ in
-            glass.position(x: model.frame.midX, y: model.frame.midY)
+            PaperMotion(box: model.frame, progress: model.phase, ink: model.ink, identity: identity)
                 .opacity(model.visible ? 1 : 0)
         }
+        .ignoresSafeArea()
         .allowsHitTesting(false).accessibilityHidden(true)
         .transaction { if reduced || model.reduce { $0.animation = nil } }
     }
@@ -84,6 +71,7 @@ private final class PaperHosting: NSHostingView<PaperSurface> {
         while let next = responder, !(next is UIViewController) { responder = next.next }
         let parent = responder as? UIViewController
         parent?.addChild(host)
+        host.safeAreaRegions = []
         host.view.backgroundColor = .clear
         host.view.isOpaque = false
         host.view.isUserInteractionEnabled = false

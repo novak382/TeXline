@@ -1,0 +1,159 @@
+import SwiftUI
+import WebKit
+
+// WebKit owns glyph layout, selection and hit testing. Snapshot just the
+// selected ink on content changes. Only a rect crosses on a caret scroll.
+@MainActor final class PaperSurfaceBridge {
+    private weak var web: WKWebView?
+    private var host: PaperSurfaceHost?
+    private var latest = 0
+    private var anchor = CGPoint.zero
+    private var pending: [String:JSONValue]?
+    private var capturing = false
+    private var removal: Task<Void,Never>?
+    init(_ view: WKWebView) { web = view }
+
+    func reset() {
+        removal?.cancel()
+        removal = nil
+        pending = nil
+        latest = 0
+        host?.detach()
+        host = nil
+    }
+
+    private func reply(_ id: Int, _ ok: Bool) {
+        web?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('texline-ink',{detail:{revision:\(id),ok:\(ok)}}))", completionHandler: nil)
+    }
+
+    func receive(_ p: [String:JSONValue]) {
+        let n = p.int("revision")
+        guard n > 0, n <= 9007199254740991, let web else { return }
+        if p.string("action") == "track" {
+            guard n == latest, let model = host?.model, model.ink?.revision == n,
+                  let (rect,_) = viewport(p,web) else { return }
+            if abs(model.frame.width - rect.width) > 0.5 || abs(model.frame.height - rect.height) > 0.5 {
+                reply(n,false)
+                return
+            }
+            anchor.x += rect.minX - model.frame.minX
+            anchor.y += rect.minY - model.frame.minY
+            model.show(rect,anchor:anchor,tracking:true)
+            return
+        }
+        guard n > latest else { return }
+        latest = n
+        pending = nil
+        removal?.cancel()
+        removal = nil
+        if p.string("action") == "hide" {
+            guard let host else { return }
+            host.model.reduce = p.bool("reduce")
+            host.model.retract(to: anchor)
+            removal = Task { [weak self] in
+                if !p.bool("reduce") { try? await Task.sleep(for:.milliseconds(180)) }
+                guard !Task.isCancelled, let self, latest == n else { return }
+                self.host?.detach()
+                self.host = nil
+                self.removal = nil
+            }
+        } else if p.string("action") == "show" {
+            pending = p
+            pump()
+        }
+    }
+
+    private func viewport(_ p: [String:JSONValue], _ web: WKWebView) -> (CGRect,CGFloat)? {
+        let scale = web.bounds.width / p.double("viewport")
+        let r = CGRect(x:p.double("x")*scale,y:p.double("y")*scale,
+                       width:p.double("w")*scale,height:p.double("h")*scale)
+        guard (0.25...4).contains(scale), r.width >= 2, r.height >= 2,
+              r.width*r.height <= 600_000, web.bounds.insetBy(dx:-1,dy:-1).contains(r),
+              abs(web.bounds.height-p.double("height")*scale) <= 2 else { return nil }
+        return (r,scale)
+    }
+
+    private func pump() {
+        guard !capturing, let info = pending else { return }
+        pending = nil
+        capturing = true
+        Task { [weak self] in
+            guard let self else { return }
+            let id = info.int("revision")
+            let ok = await capture(info,id)
+            if id == latest { reply(id,ok) }
+            capturing = false
+            pump()
+        }
+    }
+
+    private func capture(_ p: [String:JSONValue], _ n: Int) async -> Bool {
+        guard let web, n == latest, let (rect,scale) = viewport(p,web),
+              let raw = p["lines"]?.arrayValue, raw.count <= 128 else { return false }
+        let lines = raw.compactMap { PaperStroke($0.objectValue ?? [:],scale:scale) }
+        guard lines.count == raw.count else { return false }
+        let cfg = WKSnapshotConfiguration()
+        cfg.rect = rect
+        cfg.afterScreenUpdates = true
+        guard let snapshot = try? await web.takeSnapshot(configuration:cfg), n == latest else { return false }
+        #if os(macOS)
+        let bitmap = snapshot.cgImage(forProposedRect:nil,context:nil,hints:nil)
+        #else
+        let bitmap = snapshot.cgImage
+        #endif
+        let dark = p.bool("dark")
+        guard let bitmap, bitmap.height * bitmap.width <= 2_500_000 else { return false }
+        let protected = (p["pictures"]?.arrayValue ?? []).prefix(12).map { item -> CGRect in
+            let f = item.objectValue ?? [:]
+            return CGRect(x:f.double("x"),y:f.double("y"),width:f.double("w"),height:f.double("h"))
+        }
+        let ink = await Task.detached(priority:.userInitiated) {
+            Self.foreground(bitmap,dark,protected)
+        }.value
+        guard n == latest, let ink, viewport(p,web)?.0 == rect else { return false }
+        let layer = host ?? PaperSurfaceHost(web)
+        let new = host == nil
+        host = layer
+        let model = layer.model
+        anchor = CGPoint(x:p.double("ax")*scale,y:p.double("ay")*scale)
+        model.reduce = p.bool("reduce")
+        let travel = p["travel"].flatMap { PaperStroke(["points":$0],scale:scale) }?.path()
+        if new && !model.reduce {
+            model.frame = CGRect(x:anchor.x-6,y:anchor.y-2,width:12,height:4)
+            await Task.yield()
+            guard n == latest else { return false }
+        }
+        model.ink = PaperProjection(rect:rect,image:ink,strokes:lines,scale:scale,dark:dark,travel:travel,end:model.phase+1,revision:n)
+        model.show(rect,anchor:anchor)
+        return true
+    }
+
+    // Remove only the known neutral matte. Keep pixels inside photographs and
+    // charts opaque. This runs off the main actor and never touches a TeX file.
+    nonisolated private static func foreground(_ source: CGImage, _ dark: Bool, _ protected: [CGRect]) -> CGImage? {
+        let w = source.width, h = source.height
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:4*w,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:info), let bytes = ctx.data else { return nil }
+        ctx.draw(source,in:CGRect(x:0,y:0,width:w,height:h))
+        let pixels = bytes.assumingMemoryBound(to:UInt8.self)
+        let keep = protected.map { $0.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral }
+        for y in 0..<h {
+            let row = keep.filter { $0.minY <= CGFloat(y) && CGFloat(y) < $0.maxY }
+            for x in 0..<w {
+                if !row.isEmpty && row.contains(where:{ $0.minX <= CGFloat(x) && CGFloat(x) < $0.maxX }) { continue }
+                let ptr = pixels.advanced(by:4*(y*w+x))
+                if dark {
+                    ptr[3] = max(ptr[0],ptr[1],ptr[2])
+                } else {
+                    let paper = min(ptr[0],ptr[1],ptr[2])
+                    ptr[0] -= paper
+                    ptr[1] -= paper
+                    ptr[2] -= paper
+                    ptr[3] = 255 - paper
+                }
+            }
+        }
+        return ctx.makeImage()
+    }
+}
