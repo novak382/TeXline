@@ -76,9 +76,10 @@ private final class PaperHosting: NSHostingView<ProjectedPaperPane> {
         host.view.backgroundColor = .clear
         host.view.isOpaque = false
         host.view.isUserInteractionEnabled = false
-        host.view.frame = web.bounds
+        // Never put the pane in the snapshot subtree on iPadOS.
+        host.view.frame = web.frame
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        web.addSubview(host.view)
+        web.superview?.insertSubview(host.view, aboveSubview:web)
         if let parent { host.didMove(toParent: parent) }
         #endif
     }

@@ -117,6 +117,9 @@ import WebKit
             Self.foreground(bitmap,dark,protected)
         }.value
         guard n == latest, let ink, viewport(p,web)?.0 == rect else { return false }
+        #if os(iOS)
+        guard web.superview != nil else { return false }
+        #endif
         let layer = host ?? PaperSurfaceHost(web)
         let new = host == nil
         host = layer

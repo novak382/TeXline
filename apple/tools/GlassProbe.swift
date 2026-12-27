@@ -49,7 +49,7 @@ import SwiftUI
             #if os(macOS)
             let underneath = web.hitTest(web.convert(point, to:web.superview))
             #else
-            let underneath = web.hitTest(point,with:nil)
+            let underneath = web.superview?.hitTest(web.convert(point,to:web.superview),with:nil)
             #endif
             var layer: PaperSurfaceHost? = PaperSurfaceHost(web)
             weak var released = layer?.model
@@ -58,7 +58,7 @@ import SwiftUI
             #if os(macOS)
             let hit = web.hitTest(web.convert(point, to: web.superview))
             #else
-            let hit = web.hitTest(point, with: nil)
+            let hit = web.superview?.hitTest(web.convert(point,to:web.superview),with:nil)
             #endif
             guard let hit, hit === underneath, hit === web || hit.isDescendant(of: web) else { throw CocoaError(.fileReadCorruptFile) }
             _ = try await web.evaluateJavaScript("document.getElementById('under').style.transform='translate(-50%,-50%) rotate(180deg)';true")

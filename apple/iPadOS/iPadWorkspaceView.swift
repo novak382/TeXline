@@ -197,7 +197,7 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
         Coordinator(transport: transport, workspaceID: workspaceID)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> UIView {
         let coord = context.coordinator
         let distDir = Bundle.main.resourceURL?.appendingPathComponent("dist")
         let bridge = TeXlineWebViewBridge(role: "editor", generation: 1) { req, _ in
@@ -259,22 +259,29 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
         if let url = URL(string: "texline-app://app/index.html") {
             wv.load(URLRequest(url: url))
         }
-        return wv
+        // WKWebView.takeSnapshot on iPadOS includes native descendants.
+        // The single compositor view therefore has to be a sibling.
+        let stage = UIView(frame:.zero)
+        stage.clipsToBounds = true
+        wv.frame = stage.bounds
+        wv.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        stage.addSubview(wv)
+        return stage
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
+    func updateUIView(_ uiView: UIView, context: Context) {
         let coord = context.coordinator
         guard coord.isCurrent, paper != coord.lastPaper else { return }
         coord.lastPaper = paper
         coord.bridge?.emit(event: "settings.updated", data: .object(["pdfPaperColor": .string(paper.rawValue)]))
     }
 
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+    static func dismantleUIView(_ stage: UIView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
         coordinator.bridge?.releasePaperSurface()
         coordinator.bridge?.menuPresenter.dismiss()
-        view.stopLoading()
-        view.configuration.userContentController.removeScriptMessageHandler(forName: "texline")
+        coordinator.bridge?.webView?.stopLoading()
+        coordinator.bridge?.webView?.configuration.userContentController.removeScriptMessageHandler(forName: "texline")
     }
 
     @MainActor

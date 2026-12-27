@@ -185,7 +185,7 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
             try await wait("Map overview", "!!document.querySelector('.paper-map-open [data-pm-node]')")
             let projected = "document.querySelectorAll('[data-paper-ink=live]').length===1 && !!document.querySelector('.pm-focus[data-kind=equation][data-paper-ink=live]') && !!document.querySelector('.pm-connections[data-paper-wires=live]')"
-            _ = try await web.evaluateJavaScript("document.querySelector('.pm-node[data-kind=equation]:not(.pm-focus)').click()")
+            _ = try await web.evaluateJavaScript("document.querySelector('.pm-focus[data-kind=equation]') ? document.querySelector('[data-pm-depth=relations]').click() : document.querySelector('.pm-node[data-kind=equation]').click()")
             try await wait("Picked equation", projected + " && !!document.querySelector('.paper-map[data-level=relations]')")
             _ = try await web.evaluateJavaScript("document.querySelector('[data-pm-depth=overview]').click()")
             try await wait("Projected overview", projected + " && !!document.querySelector('.paper-map[data-level=overview]')")

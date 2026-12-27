@@ -58,7 +58,11 @@ def capture(folder, device=None):
         return r-b
     values.update(redBias=warmth(red), blueBias=warmth(blue))
     print('live background red-blue channel differences', values['redBias'], values['blueBias'])
+    web = [region(name+'-web') for name in ['control','red','blue','closed']]
+    values['recapture'] = max(diff(web[0],web[1]),diff(web[2],web[3]))
+    print('unmodified WebKit ink delta',values['recapture'])
     (out/'probe.json').write_text(json.dumps(dict(backend=backend,**values)))
+    assert values['recapture'] < 1, 'native host leaked into WebKit foreground'
     assert backend=='glassEffect' and min(values[k] for k in ['effect','live','removed'])>4 and values['redBias']>0>values['blueBias'], 'check the compositor captures'
 
 with tempfile.TemporaryDirectory() as tmp:
