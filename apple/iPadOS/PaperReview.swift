@@ -72,6 +72,7 @@ final class PaperReview: ObservableObject, Identifiable {
     @Published var changed = false
     @Published var hasInk = false
     @Published var older: [URL] = []
+    @Published private(set) var trail = ReadingTrail<Int>()
     private var drawings: [Int: Data] = [:]
     private var needsRetry = false
     private var saveTask: Task<Void, Never>?
@@ -126,6 +127,19 @@ final class PaperReview: ObservableObject, Identifiable {
         if action == .switchEraser { choose(tool == .eraser ? previousTool : .eraser) }
         else if action == .switchPrevious { choose(tool == previousTool ? .marker : previousTool) }
         else { choose(tool == .marker ? .pen : .marker) }
+    }
+
+    func jump(to page: Int) {
+        let origin = index
+        seek(page)
+        if origin != index { trail.leave(origin) }
+    }
+
+    func travel(forward: Bool) {
+        var update = trail
+        guard let target = update.travel(from: index, forward: forward) else { return }
+        seek(target)
+        if index == target { trail = update }
     }
 
     func turn(_ delta: Int) {

@@ -179,8 +179,16 @@ public final class RpcDispatcher {
         case "tex.cleanCache":
             return tex.cleanCache(params: p)
         case "tex.historyPreview":
-            throw RpcError.unsupported("History preview is unavailable on macOS")
+            #if TEXLINE_STORE
+            throw RpcError.unsupported("History preview requires the direct edition")
+            #else
+            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+            _ = await previews.cancel(release: true)
+            return await tex.historyPreview(p)
+            #endif
         case "tex.historyCancel":
+            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+            tex.cancelHistory(p.string("ticket"))
             return rpcOk()
         case "tex.compileSnippet":
             return await tex.compileSnippet(params: p)

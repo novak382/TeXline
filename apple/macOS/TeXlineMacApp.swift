@@ -38,6 +38,7 @@ public final class TeXlineMacDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        controller.texService.cancelHistory()
         controller.localAgent.stop()
         controller.ipadSharing.stop()
     }
@@ -282,6 +283,7 @@ public final class TeXlineMacController: NSObject {
             guard let self, self.editorSlot?.generation == closedGen else { return }
             self.localAgent.stop()
             self.ipadSharing.stop()
+            self.texService.cancelHistory()
             self.editorSlot = nil
             self.pdfSlot?.window.close()
         }

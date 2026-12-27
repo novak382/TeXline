@@ -72,7 +72,7 @@ struct PhoneLibrary: View {
     @ObservedObject var transport: RemoteRpcTransport
     @StateObject private var library = LocalLibrary()
     @StateObject private var feed = PhoneFeed()
-    @State private var reading: PhoneDocument?
+    @State private var reading: PhoneSession?
     @State private var pairing = false
     @State private var importing = false
     @State private var removal: LocalPaper?
@@ -115,7 +115,7 @@ struct PhoneLibrary: View {
             PairingSheetView(transport: transport, isPresented: $pairing, onConnect: {})
         }
         .fullScreenCover(item: $reading, onDismiss: { library.reload() }) { model in
-            PhoneReader(model: model, feed: feed, transport: transport, library: library)
+            PhoneReader(session: model, feed: feed, transport: transport, library: library)
         }
         .alert("文稿", isPresented: Binding(get: { !library.message.isEmpty }, set: { if !$0 { library.message = "" } })) {
             Button("好") {}
@@ -214,7 +214,7 @@ struct PhoneLibrary: View {
     }
 
     private func open(_ paper: LocalPaper) {
-        do { reading = try PhoneDocument(paper) }
+        do { reading = PhoneSession(try PhoneDocument(paper)) }
         catch { library.message = error.localizedDescription }
     }
 
@@ -230,7 +230,7 @@ struct PhoneLibrary: View {
         Task {
             do { open(try await library.importPaper(url)) }
             catch {
-                if let reading { reading.message = error.localizedDescription }
+                if let reading { reading.document.message = error.localizedDescription }
                 else { library.message = error.localizedDescription }
             }
         }

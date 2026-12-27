@@ -7,8 +7,18 @@ private struct PhonePageView: UIViewRepresentable {
     func updateUIView(_ view: PDFView, context: Context) {}
 }
 
+private struct PhoneTravel: View {
+    @ObservedObject var model: PhoneDocument
+    var body: some View {
+        if model.trail.canGoBack || model.trail.canGoForward {
+            ReadingActions(trail: model.trail, move: model.travel)
+            Divider()
+        }
+    }
+}
+
 struct PhoneReader: View {
-    @StateObject private var model: PhoneDocument
+    @ObservedObject var session: PhoneSession
     @ObservedObject var feed: PhoneFeed
     @ObservedObject var transport: RemoteRpcTransport
     let library: LocalLibrary
@@ -18,16 +28,7 @@ struct PhoneReader: View {
     @State private var browsing = false
     @State private var editing: PhoneMark?
     @State private var share: ReviewShare?
-    @State private var replacement: PhoneDocument?
-
-    init(model: PhoneDocument, feed: PhoneFeed, transport: RemoteRpcTransport, library: LocalLibrary) {
-        _model = StateObject(wrappedValue: model)
-        self.feed = feed
-        self.transport = transport
-        self.library = library
-    }
-
-    private var current: PhoneDocument { replacement ?? model }
+    private var current: PhoneDocument { session.document }
     private var sameProject: Bool {
         transport.connectionState == .connected && !feed.path.isEmpty &&
         current.paper.originalPath == feed.path && current.paper.origin == DesktopTarget(transport)
@@ -49,6 +50,7 @@ struct PhoneReader: View {
                                 .disabled(feed.loading)
                         }
                         Menu {
+                            PhoneTravel(model: current)
                             if sameProject {
                                 Button(action: refresh) { Label("查看最新 PDF", systemImage: "arrow.clockwise") }
                                     .disabled(feed.loading)
@@ -86,7 +88,7 @@ struct PhoneReader: View {
                 let next = try await feed.download(transport, library: library, page: previous.page + 1)
                 guard previous.id == current.id else { return }
                 if next.id == previous.paper.id { previous.message = "已是最新版本" }
-                else { replacement = try PhoneDocument(next) }
+                else { session.document = try PhoneDocument(next) }
             } catch { previous.message = error.localizedDescription }
         }
     }
@@ -117,7 +119,7 @@ struct PhoneSurface: View {
                 let index = model.page
                 await Task.yield()
                 model.view.layoutIfNeeded()
-                if index > 0 { model.go(index) }
+                if index > 0 { model.go(index, recording: false) }
                 ready = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: model.view)) { _ in
@@ -244,61 +246,52 @@ struct PhoneIndex: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                switch tab {
-                case 0:
-                    if model.headings.isEmpty {
-                        ForEach(0..<model.document.pageCount, id: \.self) { page in
-                            pageLink(page)
-                        }
-                    } else {
-                        ForEach(model.headings) { entry in
-                            Button {
-                                model.view.go(to: entry.destination)
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    Text(entry.title).lineLimit(2).padding(.leading, CGFloat(min(entry.depth, 5)) * 10)
-                                    Spacer()
-                                    Text("\(entry.page + 1)").foregroundStyle(.secondary)
-                                }
-                            }.foregroundStyle(.primary)
-                        }
+            Group {
+                if tab == 0 {
+                    ReadingOutline(headings: model.headings, count: model.document.pageCount, page: model.page) { index, dest in
+                        if let dest { model.jump { model.view.go(to: dest) } }
+                        else { model.go(index) }
+                        dismiss()
                     }
-                case 1:
-                    ForEach(model.notes.bookmarks.sorted(), id: \.self) { page in
-                        pageLink(page).swipeActions {
-                            Button("移除", role: .destructive) { model.bookmark(page) }
-                        }
-                    }
-                default:
-                    ForEach(model.notes.marks) { mark in
-                        HStack {
-                            Button {
-                                if let part = mark.fragments.first, let page = model.document.page(at: mark.page) {
-                                    model.view.go(to: part.bounds, on: page)
+                } else {
+                    List {
+                        switch tab {
+                        case 1:
+                            ForEach(model.notes.bookmarks.sorted(), id: \.self) { page in
+                                pageLink(page).swipeActions {
+                                    Button("移除", role: .destructive) { model.bookmark(page) }
                                 }
-                                dismiss()
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label("第 \(mark.page + 1) 页", systemImage: mark.note == nil ? "highlighter" : "text.bubble")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    Text(mark.note ?? mark.quote).lineLimit(3)
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.buttonStyle(.plain)
-                            if mark.note != nil {
-                                Button { dismiss(); edit(mark) } label: { Label("编辑", systemImage: "pencil").labelStyle(.iconOnly) }
-                                    .buttonStyle(.borderless)
                             }
-                        }.swipeActions {
-                            Button("删除", role: .destructive) { model.remove(mark) }
+                        default:
+                            ForEach(model.notes.marks) { mark in
+                                HStack {
+                                    Button {
+                                        if let part = mark.fragments.first, let page = model.document.page(at: mark.page) {
+                                            model.jump { model.view.go(to: part.bounds, on: page) }
+                                        }
+                                        dismiss()
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Label("第 \(mark.page + 1) 页", systemImage: mark.note == nil ? "highlighter" : "text.bubble")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                            Text(mark.note ?? mark.quote).lineLimit(3)
+                                        }.frame(maxWidth: .infinity, alignment: .leading)
+                                    }.buttonStyle(.plain)
+                                    if mark.note != nil {
+                                        Button { dismiss(); edit(mark) } label: { Label("编辑", systemImage: "pencil").labelStyle(.iconOnly) }
+                                            .buttonStyle(.borderless)
+                                    }
+                                }.swipeActions {
+                                    Button("删除", role: .destructive) { model.remove(mark) }
+                                }
+                            }
                         }
+                    }
+                    .overlay {
+                        if tab == 1 && model.notes.bookmarks.isEmpty { ContentUnavailableView("暂无书签", systemImage: "bookmark") }
+                        if tab == 2 && model.notes.marks.isEmpty { ContentUnavailableView("暂无批注", systemImage: "highlighter") }
                     }
                 }
-            }
-            .overlay {
-                if tab == 1 && model.notes.bookmarks.isEmpty { ContentUnavailableView("暂无书签", systemImage: "bookmark") }
-                if tab == 2 && model.notes.marks.isEmpty { ContentUnavailableView("暂无批注", systemImage: "highlighter") }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

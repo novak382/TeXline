@@ -10,13 +10,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   preview:
-    name: ${{ matrix.platform }}
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [Mac, Remote, WebKit]
+    name: Mac, iPhone and iPad
     runs-on: macos-26
-    timeout-minutes: 38
+    timeout-minutes: 50
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       PYTHONUNBUFFERED: '1'
@@ -38,69 +34,83 @@ jobs:
           python3 -m pip install PyYAML==6.0.2 dmgbuild==1.6.5 websockets==13.1
           mkdir -p preview evidence
       - name: Check bridge and build offline editor
+        id: editor
         run: |
           python3 apple/tools/verify_rpc_parity.py
           npm ci --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit
           npm run build
           python3 apple/tools/sync_dist_to_apple.py
-      - name: Archive universal Mac app
-        if: matrix.platform == 'Mac'
+      - name: Validate unsigned debug apps and offline resources
+        run: python3 apple/tools/check_apple.py
+      - name: Run bridge and native service tests
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
         run: |
-          python3 apple/build.py --direct --arch universal --output "$RUNNER_TEMP/mac"
-          python3 apple/tools/make_dmg.py "$RUNNER_TEMP/mac/TeXline.app" preview/mac --arch universal
-          (cd preview/mac && shasum -a 256 *.dmg *.zip > SHA256SUMS)
+          node apple/tools/test_bridge.mjs
+          node apple/tools/test_apple_v21.mjs
+          python3 apple/tools/test_agent.py
       - name: Verify standalone iOS and iPadOS source
-        if: matrix.platform == 'Remote'
+        id: mobile
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
         run: |
           python3 apple/tools/package_mobile.py preview/remote
           cd apple
           xcodegen generate
           xcodebuild -quiet -scheme TeXlineiPad -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO build
-      - name: Validate unsigned debug apps and offline resources
-        if: matrix.platform == 'WebKit'
-        run: python3 apple/tools/check_apple.py
-      - name: Run bridge and native service tests
-        if: matrix.platform == 'WebKit'
+      - name: Archive universal Mac app
+        id: mac
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
         run: |
-          node apple/tools/test_bridge.mjs
-          node apple/tools/test_apple_v21.mjs
-          python3 apple/tools/test_agent.py
+          python3 apple/build.py --direct --arch universal --output "$RUNNER_TEMP/mac"
+          python3 apple/tools/make_dmg.py "$RUNNER_TEMP/mac/TeXline.app" preview/mac --arch universal
+          (cd preview/mac && shasum -a 256 *.dmg *.zip > SHA256SUMS)
+          python3 apple/tools/test_loopback_tls.py "$RUNNER_TEMP/mac/TeXline.app"
+      - name: Save mobile build
+        if: ${{ !cancelled() && steps.mobile.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeXline-Remote-preview
+          path: preview/remote
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save mac build
+        if: ${{ !cancelled() && steps.mac.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeXline-Mac-preview
+          path: preview/mac
+          if-no-files-found: error
+          retention-days: 14
       - name: Install LaTeX for isolated test documents
-        if: matrix.platform != 'Mac'
+        id: tex
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
         run: |
           brew install --cask basictex
           echo /Library/TeX/texbin >> "$GITHUB_PATH"
           sudo /Library/TeX/texbin/tlmgr update --self
-          sudo /Library/TeX/texbin/tlmgr install latexmk xcolor geometry amsfonts amsmath
+          sudo /Library/TeX/texbin/tlmgr install latexmk xcolor geometry amsfonts amsmath hyperref
           /Library/TeX/texbin/pdflatex --version
-      - name: Run isolated Mac tests
-        if: matrix.platform == 'WebKit'
-        run: |
-          python3 apple/tools/test_mac.py services
-          python3 apple/tools/test_native.py
-          python3 apple/tools/test_mac.py sandbox
-          python3 apple/tools/test_mac.py direct
-      - name: Check packaged loopback
-        if: matrix.platform == 'Mac'
-        run: python3 apple/tools/test_loopback_tls.py "$RUNNER_TEMP/mac/TeXline.app"
       - name: Exercise iPhone and iPad in disposable simulators
-        if: matrix.platform == 'Remote'
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' && steps.mobile.outcome == 'success' }}
         run: |
           xcrun simctl list runtimes
           python3 apple/tools/simulators.py evidence
       - name: Save simulator screenshots
-        if: always() && matrix.platform == 'Remote'
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: Simulator-screens
           path: evidence/*.png
           if-no-files-found: ignore
           retention-days: 7
-      - name: Save verified preview
-        if: success() && matrix.platform != 'WebKit'
-        uses: actions/upload-artifact@v4
-        with:
-          name: TeXline-${{ matrix.platform }}-preview
-          path: preview/
-          if-no-files-found: error
-          retention-days: 14
+      - name: Isolated Mac test_mac.py services
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        run: python3 apple/tools/test_mac.py services
+      - name: Isolated Mac test_native.py
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        run: python3 apple/tools/test_native.py
+      - name: Isolated Mac test_mac.py sandbox
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        run: python3 apple/tools/test_mac.py sandbox
+      - name: Isolated Mac test_mac.py direct
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        run: python3 apple/tools/test_mac.py direct

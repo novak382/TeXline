@@ -28,7 +28,7 @@ import SwiftUI
     }
 
     static func run(_ library: LocalLibrary, _ feed: PhoneFeed, _ transport: RemoteRpcTransport,
-                    _ reading: Binding<PhoneDocument?>, _ pairing: Binding<Bool>) async {
+                    _ reading: Binding<PhoneSession?>, _ pairing: Binding<Bool>) async {
         guard !ran else { return }
         ran = true
         do {
@@ -36,7 +36,7 @@ import SwiftUI
             if !library.papers.isEmpty {
                 let model = try PhoneDocument(library.papers.first { $0.origin == nil }!)
                 try check(model.notes.marks.count == 2 && model.isBookmarked && model.page == 2, "reopen")
-                reading.wrappedValue = model
+                reading.wrappedValue = PhoneSession(model)
                 try await shot("Reopened")
                 try check(model.view.currentPage == model.document.page(at: 2), "page restored")
                 record("PASS restart")
@@ -50,7 +50,7 @@ import SwiftUI
             let data = try Data(contentsOf: url)
             let paper = try await library.importPaper(url)
             let model = try PhoneDocument(paper)
-            reading.wrappedValue = model
+            reading.wrappedValue = PhoneSession(model)
             try await wait("PDF view") { model.view.window != nil }
             try await Task.sleep(for: .milliseconds(600))
             try check(model.headings.count == 3, "outline \(model.headings.count) root \(model.document.outlineRoot?.numberOfChildren ?? -1)")
@@ -72,8 +72,13 @@ import SwiftUI
             try check(try Data(contentsOf: url) == data && Data(contentsOf: paper.original) == data, "unchanged PDF")
             model.remove(note)
             try check(model.notes.marks.count == 1 && model.save(note), "delete")
-            model.view.go(to: model.headings[2].destination)
+            try check(!model.trail.canGoBack, "cold trail")
+            model.jump { model.view.go(to: model.headings[2].destination) }
             try await wait("jump") { model.page == 2 }
+            model.travel(forward: false)
+            try await wait("return to first page") { model.page == 0 && model.trail.canGoForward }
+            model.travel(forward: true)
+            try await wait("return to outline destination") { model.page == 2 }
             model.searching = true
             model.query = "spectrum"
             try await wait("search matches") { model.results.count == 2 && !model.finding }

@@ -1,5 +1,6 @@
 import { EditorState, Text } from '@codemirror/state';
 import { Decoration, EditorView, lineNumbers } from '@codemirror/view';
+import { IS_MACOS } from '../../bridge/platform';
 import { bridge } from '../../bridge/nativeBridge';
 import type { LatexEditorController } from '../../editor/latexEditor';
 import { texlineSyntaxExtension } from '../../editor/latexLanguage';
@@ -155,7 +156,7 @@ export function openPaperTimeline(host: PaperTimelineHost): () => void {
   const content = get('content'), menu = get('menu'), ask = get('ask');
   get('file').textContent = path.split(/[\\/]/).pop() || '';
   get('file').title = path;
-  get('mode').hidden = bridge.transport !== 'webview2' || !/\.tex$/i.test(path);
+  get('mode').hidden = (bridge.transport !== 'webview2' && !(IS_MACOS && bridge.transport === 'webkit' && !window.__TEXLINE_STORE__)) || !/\.tex$/i.test(path);
   button('more').setAttribute('aria-expanded', 'false');
   button('close').onclick = close;
   button('close').focus({ preventScroll: true });

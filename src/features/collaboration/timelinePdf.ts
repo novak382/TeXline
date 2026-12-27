@@ -1,3 +1,4 @@
+import { IS_MACOS } from '../../bridge/platform';
 import { bridge } from '../../bridge/nativeBridge';
 import { openAuthenticPdfTask, renderPdfPageToCanvas } from '../../pdf/pdfViewer';
 import { CORE_ICON_BODY, renderMonoSvg } from '../../ui/icons';
@@ -54,7 +55,7 @@ export function showTimelinePdf(host: HTMLElement, opts: TimelinePdfOptions): ()
   panel.append(status);
   host.replaceChildren(panel);
   const engine = engineFor(opts.text, opts.engine);
-  if (!engine || bridge.transport !== 'webview2' || !/\.tex$/i.test(opts.path)) {
+  if (!engine || (bridge.transport !== 'webview2' && !(IS_MACOS && bridge.transport === 'webkit' && !window.__TEXLINE_STORE__)) || !/\.tex$/i.test(opts.path)) {
     status.textContent = t('timeline.pdfEngine');
     const remove = () => { signal.removeEventListener('abort', remove); panel.remove(); };
     signal.addEventListener('abort', remove, {once: true});

@@ -150,6 +150,138 @@ public final class TexEngineService: @unchecked Sendable {
         return docUrl.deletingLastPathComponent().appendingPathComponent(".texline-cache", isDirectory: true)
     }
 
+    // A historical build owns only its private working directory. Project files
+    // are inputs, never output destinations. Cancellation is scoped to a ticket.
+    private final class SnapshotJob: @unchecked Sendable {
+        let ticket: String
+        let directory: URL
+        private let state = NSLock()
+        private var stopped = false
+        private var active: Process?
+        var cancelled: Bool { state.withLock { stopped } }
+
+        init(_ ticket: String) {
+            self.ticket = ticket
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "texline-history-\(UUID().uuidString)", isDirectory: true)
+        }
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func cancel() {
+            state.withLock {
+                stopped = true
+                if let active, active.isRunning { active.terminate() }
+            }
+        }
+
+        func render(source: String, parent: String, executable: String, environment: [String: String]) -> JSONValue {
+            func failure() -> JSONValue {
+                .object(["ok": .bool(false), "error": .string(cancelled ? "cancelled" : "compile_failed")])
+            }
+            let fm = FileManager.default
+            let pdf = directory.appendingPathComponent("snapshot.pdf")
+            var env = environment
+            env["openout_any"] = "p"
+            env["openin_any"] = "p"
+            env["TEXINPUTS"] = ".:\(parent):"
+            env.removeValue(forKey: "TEXMFOUTPUT")
+            env.removeValue(forKey: "TEXMF_OUTPUT_DIRECTORY")
+            do {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                try Data(source.utf8).write(to: directory.appendingPathComponent("snapshot.tex"), options: .withoutOverwriting)
+                var unresolved = true
+                for _ in 0..<3 {
+                    let proc = Process()
+                    proc.currentDirectoryURL = directory
+                    proc.executableURL = URL(fileURLWithPath: executable)
+                    proc.arguments = ["-no-shell-escape", "-no-parse-first-line", "-halt-on-error",
+                                      "-interaction=nonstopmode", "-synctex=0", "snapshot.tex"]
+                    proc.standardInput = FileHandle.nullDevice
+                    proc.standardError = FileHandle.nullDevice
+                    proc.standardOutput = FileHandle.nullDevice
+                    proc.environment = env
+                    try state.withLock {
+                        if stopped { throw CancellationError() }
+                        try proc.run()
+                        active = proc
+                    }
+                    let deadline = DispatchWorkItem { [weak self, weak proc] in
+                        guard let self, let proc else { return }
+                        self.state.withLock {
+                            if self.active === proc && proc.isRunning {
+                                self.stopped = true
+                                proc.terminate()
+                            }
+                        }
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: deadline)
+                    proc.waitUntilExit()
+                    deadline.cancel()
+                    state.withLock { active = nil }
+                    guard !cancelled, proc.terminationStatus == 0 else { return failure() }
+                    let log = directory.appendingPathComponent("snapshot.log")
+                    let attrs = try log.resourceValues(forKeys: [.fileSizeKey])
+                    guard (attrs.fileSize ?? Int.max) <= 8 * 1024 * 1024 else { return failure() }
+                    let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+                    let rerun = text.contains("Rerun to get") || text.contains("Label(s) may have changed") || text.contains("Rerun LaTeX")
+                    unresolved = rerun || text.contains("undefined references") || text.contains("undefined citations")
+                        || text.contains("Please (re)run Biber") || text.contains("No file snapshot.bbl")
+                    if !rerun { break }
+                }
+                let attrs = try pdf.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                guard !cancelled, attrs.isRegularFile == true, attrs.isSymbolicLink != true,
+                      (attrs.fileSize ?? 0) > 5 else { return failure() }
+                let handle = try FileHandle(forReadingFrom: pdf)
+                defer { try? handle.close() }
+                guard try handle.read(upToCount: 5) == Data("%PDF-".utf8) else { return failure() }
+                return rpcOk(["pdfPath": .string(pdf.path), "unresolved": .bool(unresolved)])
+            } catch { return failure() }
+        }
+    }
+    private var history: SnapshotJob?
+
+    func cancelHistory(_ ticket: String? = nil) {
+        let old = lock.withLock { () -> SnapshotJob? in
+            guard ticket == nil || ticket == history?.ticket else { return nil }
+            defer { history = nil }
+            return history
+        }
+        old?.cancel()
+    }
+
+    @MainActor func historyPreview(_ p: [String: JSONValue]) async -> JSONValue {
+        let ticket = p.string("ticket"), path = p.string("filePath")
+        let engine = p.string("engine"), source = p.string("texSource")
+        let unavailable: JSONValue = .object(["ok": .bool(false), "error": .string("unavailable")])
+        guard companionRoot == nil, UUID(uuidString: ticket) != nil, !source.isEmpty,
+              source.utf8.count <= 8 * 1024 * 1024, path.hasPrefix("/"), path.lowercased().hasSuffix(".tex"),
+              path.rangeOfCharacter(from: CharacterSet(charactersIn: ":$!{}~\0\n\r")) == nil,
+              ["pdflatex", "xelatex"].contains(engine), let executable = resolveExecutable(engine) else { return unavailable }
+        let file = URL(fileURLWithPath: path)
+        guard let attrs = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              attrs.isRegularFile == true, attrs.isSymbolicLink != true else { return unavailable }
+        let job = SnapshotJob(ticket)
+        let accepted = lock.withLock {
+            guard !compiling else { return false }
+            history?.cancel()
+            history = job
+            return true
+        }
+        guard accepted else { return unavailable }
+        let env = processEnv(), parent = file.deletingLastPathComponent().path
+        let result = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: job.render(source: source, parent: parent,
+                                                         executable: executable, environment: env))
+            }
+        }
+        return lock.withLock {
+            guard history === job else { return .object(["ok": .bool(false), "error": .string("cancelled")]) }
+            if result["ok"] != .bool(true) { history = nil }
+            return result
+        }
+    }
+
     public func stop() -> JSONValue {
         lock.lock()
         activeCancelled = true
@@ -368,6 +500,7 @@ public final class TexEngineService: @unchecked Sendable {
         }
         guard accepted else { return .object(["started": .bool(false)]) }
         defer { lock.withLock { compiling = false } }
+        cancelHistory()
 
         let startTime = Date()
         let docUrl = URL(fileURLWithPath: rootPath)

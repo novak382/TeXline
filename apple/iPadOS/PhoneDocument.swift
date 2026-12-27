@@ -19,12 +19,11 @@ struct PhoneNotes: Codable {
     var marks = [PhoneMark]()
 }
 
-struct PhoneHeading: Identifiable {
-    let id: Int
-    let title: String
-    let depth: Int
-    let page: Int
-    let destination: PDFDestination
+@MainActor
+final class PhoneSession: ObservableObject, Identifiable {
+    let id = UUID()
+    @Published var document: PhoneDocument
+    init(_ document: PhoneDocument) { self.document = document }
 }
 
 @MainActor
@@ -106,7 +105,7 @@ final class PhoneDocument: ObservableObject, Identifiable {
         guard !results.isEmpty else { return }
         resultIndex = (resultIndex + delta + results.count) % results.count
         let result = results[resultIndex]
-        view.go(to: result)
+        jump { view.go(to: result) }
         view.setCurrentSelection(result, animate: false)
     }
 
@@ -119,31 +118,48 @@ final class PhoneDocument: ObservableObject, Identifiable {
         do { try paper.save() } catch { message = "未能保存阅读位置" }
     }
 
-    func go(_ index: Int) {
-        guard let target = document.page(at: index) else { return }
-        view.go(to: target)
+    struct Place: Equatable {
+        let page: Int
+        let point: CGPoint?
+        let scale: CGFloat?
+    }
+    @Published private(set) var trail = ReadingTrail<Place>()
+    private var place: Place {
+        let destination = view.currentDestination
+        let index = destination?.page.map { document.index(for: $0) } ?? page
+        let point = destination?.point
+        return Place(page: (0..<document.pageCount).contains(index) ? index : page,
+                     point: point, scale: view.autoScales ? nil : view.scaleFactor)
     }
 
-    lazy var headings: [PhoneHeading] = {
-        var entries = [PhoneHeading]()
-        @MainActor func visit(_ root: PDFOutline, depth: Int) {
-            guard depth < 32 else { return }
-            for i in 0..<root.numberOfChildren {
-                guard let child = root.child(at: i) else { continue }
-                let destination = child.destination ?? (child.action as? PDFActionGoTo)?.destination
-                if let destination, let target = destination.page, let title = child.label, !title.isEmpty {
-                    let index = document.index(for: target)
-                    if index < document.pageCount {
-                        entries.append(PhoneHeading(id: entries.count, title: title, depth: depth,
-                                                    page: index, destination: destination))
-                    }
-                }
-                visit(child, depth: depth + 1)
-            }
-        }
-        if let root = document.outlineRoot { visit(root, depth: 0) }
-        return entries
-    }()
+    func jump(_ move: () -> Void) {
+        let origin = place
+        move()
+        if place != origin { trail.leave(origin) }
+    }
+
+    func travel(forward: Bool) {
+        let origin = place
+        var update = trail
+        guard let target = update.travel(from: origin, forward: forward),
+              let page = document.page(at: target.page) else { return }
+        trail = update
+        if let scale = target.scale {
+            view.autoScales = false
+            view.scaleFactor = min(view.maxScaleFactor, max(view.minScaleFactor, scale))
+        } else if !view.autoScales { view.autoScales = true }
+        if let point = target.point {
+            view.go(to: PDFDestination(page: page, at: point))
+        } else { view.go(to: page) }
+    }
+
+    func go(_ index: Int, recording: Bool = true) {
+        guard (0..<document.pageCount).contains(index), let target = document.page(at: index) else { return }
+        if recording { jump { view.go(to: target) } }
+        else { view.go(to: target) }
+    }
+
+    lazy var headings = PDFHeading.read(document)
 
     @discardableResult
     private func commit(_ next: PhoneNotes) -> Bool {

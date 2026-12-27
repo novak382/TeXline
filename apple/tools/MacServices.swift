@@ -54,6 +54,18 @@ struct MacServices {
         try Data(("\u{feff}" + content).utf8).write(to: doc)
         let read = files.read(params: ["path": path])
         try check(read["hasBom"] == .bool(true) && read["content"] == .string(content), "read BOM and Unicode + path")
+        let ticket = UUID().uuidString
+        let snapshot: [String: JSONValue] = ["filePath": path, "engine": .string("pdflatex"),
+            "texSource": .string(content), "ticket": .string(ticket)]
+        let historical = await tex.historyPreview(snapshot)
+        let oldPath = historical["pdfPath"]?.stringValue ?? ""
+        try check(historical["ok"] == .bool(true) && historical["unresolved"] == .bool(true)
+            && fm.fileExists(atPath: oldPath) && !fm.fileExists(atPath: pdf.path), "isolated history PDF with current part and unresolved bibliography")
+        tex.cancelHistory(UUID().uuidString)
+        try check(fm.fileExists(atPath: oldPath), "stale cancel cannot release another ticket")
+        tex.cancelHistory(ticket)
+        try check(!fm.fileExists(atPath: oldPath) && (try Data(contentsOf: doc)) == Data(("\u{feff}" + content).utf8),
+                  "releasing history drops output without changing project")
         let edited = content + "% edit\n"
         let write = files.write(params: ["path": path, "expectedSha256": read["sha256"]!, "content": .string(edited), "preserveBom": .bool(true)])
         try check(write["ok"] == .bool(true) && (try Data(contentsOf: doc)) == Data(("\u{feff}" + edited).utf8), "SHA-256 guarded save preserves BOM")

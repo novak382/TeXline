@@ -52,7 +52,19 @@ enum PadSmoke {
         let model = try PaperReview(file: test)
         model.canvas.drawing = review.canvas.drawing
         model.markChanged()
-        model.turn(1)
+        model.jump(to: 1)
+        model.travel(forward: false)
+        guard model.index == 0, !model.canvas.drawing.strokes.isEmpty else { throw RpcError.runtime("back lost ink") }
+        model.travel(forward: true)
+        guard model.index == 1, model.canvas.drawing.strokes.isEmpty else { throw RpcError.runtime("ink crossed pages") }
+        var history = ReadingTrail<Int>()
+        for page in 0..<80 { history.leave(page) }
+        for page in (16..<80).reversed() {
+            guard history.travel(from: page + 1, forward: false) == page else { throw RpcError.runtime("trail order") }
+        }
+        guard !history.canGoBack && history.canGoForward else { throw RpcError.runtime("trail bounds") }
+        history.leave(16)
+        guard !history.canGoForward else { throw RpcError.runtime("stale forward path") }
         var oldBytes = test.bytes
         oldBytes.append(10)
         let updated = try PaperReview(file: ReviewFile(path: test.path, bytes: oldBytes, page: 1, workspace: test.workspace, host: "page-test") { _ in })

@@ -107,6 +107,24 @@ struct ReviewShare: UIViewControllerRepresentable, Identifiable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+private struct PadOutline: View {
+    @ObservedObject var review: PaperReview
+    let jump: (Int) -> Void
+    @State private var headings = [PDFHeading]()
+
+    var body: some View {
+        NavigationStack {
+            ReadingOutline(headings: headings, count: review.document.pageCount, page: review.index) { index, _ in
+                jump(index)
+            }
+            .navigationTitle("reader.outline")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .frame(idealWidth: 360, idealHeight: 490)
+        .task { headings = PDFHeading.read(review.document) }
+    }
+}
+
 struct ReviewView: View {
     @ObservedObject var review: PaperReview
     @AppStorage(PadPaper.key) private var paper = PadPaper.white
@@ -114,6 +132,7 @@ struct ReviewView: View {
     let library: LocalLibrary
     @SwiftUI.State private var reading: PDFDocument?
     @SwiftUI.State private var immersive = false
+    @SwiftUI.State private var showOutline = false
     @SwiftUI.State private var request: DeliveryRequest?
     @SwiftUI.State private var pairing = false
     @Environment(\.dismiss) private var dismiss
@@ -197,7 +216,17 @@ struct ReviewView: View {
         HStack(spacing: 0) {
             Button { review.turn(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .disabled(review.index == 0).accessibilityLabel("上一页").keyboardShortcut(.leftArrow, modifiers: [])
-            Text("\(review.index + 1) / \(review.document.pageCount)").monospacedDigit().font(.subheadline)
+            Button { showOutline = true } label: {
+                Text("\(review.index + 1) / \(review.document.pageCount)")
+                    .monospacedDigit().font(.subheadline).frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityHint("reader.outline")
+            .popover(isPresented: $showOutline) {
+                PadOutline(review: review) { index in
+                    review.jump(to: index)
+                    showOutline = false
+                }
+            }
             Button { review.turn(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .disabled(review.index + 1 >= review.document.pageCount).accessibilityLabel("下一页").keyboardShortcut(.rightArrow, modifiers: [])
         }
@@ -247,6 +276,11 @@ struct ReviewView: View {
                         Label("发送副本到电脑", systemImage: "desktopcomputer.and.arrow.down")
                     }.disabled(!review.hasInk || review.sending).keyboardShortcut(.return, modifiers: [.command])
                     Menu {
+                        if review.trail.canGoBack || review.trail.canGoForward {
+                            ReadingActions(trail: review.trail, move: review.travel)
+                                .disabled(review.sending)
+                            Divider()
+                        }
                         Picker("PDF 显示", selection: $paper) {
                             ForEach(PadPaper.allCases, id: \.self) { Text($0.title).tag($0) }
                         }.pickerStyle(.menu)
