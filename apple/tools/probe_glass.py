@@ -10,7 +10,7 @@ out.mkdir(exist_ok=True, parents=True)
 out = out.resolve()
 ident = 'dev.texline.disposable.glass'
 def sim(*args):
-    return sp.check_output(['xcrun', 'simctl', *args], text=True, timeout=180).strip()
+    return sp.check_output(['xcrun', 'simctl', *args], text=True, timeout=330 if args[0]=='bootstatus' else 180).strip()
 
 def wait(flag):
     end = time.monotonic()+135
@@ -30,7 +30,7 @@ def capture(folder, device=None):
             shutil.copy2(folder/(name+'-web.png'),out)
             if device:
                 sim('io',device,'screenshot',dst)
-                if name=='blue':
+                if name=='control':
                     movie=sp.Popen(['xcrun','simctl','io',device,'recordVideo','--codec=h264',out/'probe.mov'])
                     time.sleep(1.6)
             else:
@@ -51,8 +51,15 @@ def capture(folder, device=None):
     control,red,blue,closed=map(region,['control','red','blue','closed'])
     values=dict(effect=diff(control,red),live=diff(red,blue),removed=diff(blue,closed))
     print(values)
+    # Require that swapping the red and blue halves also reverses the colour
+    # bias inside the pane. An arbitrary change in luminance cannot pass.
+    def warmth(region):
+        r, _, b = ImageStat.Stat(region).mean
+        return r-b
+    values.update(redBias=warmth(red), blueBias=warmth(blue))
+    print('live background red-blue channel differences', values['redBias'], values['blueBias'])
     (out/'probe.json').write_text(json.dumps(dict(backend=backend,**values)))
-    assert backend=='glassEffect' and min(values.values())>4, 'check the compositor captures'
+    assert backend=='glassEffect' and min(values[k] for k in ['effect','live','removed'])>4 and values['redBias']>0>values['blueBias'], 'check the compositor captures'
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp=Path(tmp)
@@ -72,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
         sp.run(['codesign','--sign','-','--force',app],check=True)
         data=json.loads(sim('list','-j'))
         rt=next(r for r in reversed(data['runtimes']) if r['isAvailable'] and r['name'].startswith('iOS 26'))
-        i=next(d for d in rt['supportedDeviceTypes'] if d['name'].startswith('iPad Pro'))
+        i=next(d for d in rt['supportedDeviceTypes'] if d['name'].startswith('iPad Pro 13'))
         device=sim('create','TeXline-Glass-Probe',i['identifier'],rt['identifier'])
         try:
             sim('boot',device)
@@ -82,8 +89,8 @@ with tempfile.TemporaryDirectory() as tmp:
             sim('launch',device,ident)
             capture(folder,device)
         finally:
-            sim('shutdown',device)
-            sim('delete',device)
+            try: sim('shutdown',device)
+            finally: sim('delete',device)
     else:
         with sp.Popen([binary],cwd=tmp) as proc:
             try: capture(tmp)
