@@ -64,7 +64,7 @@ import WebKit
     }
 
     private func viewport(_ p: [String:JSONValue], _ web: WKWebView) -> (CGRect,CGFloat)? {
-        let scale = web.bounds.width / p.double("viewport")
+        let scale = web.bounds.width / CGFloat(p.double("viewport"))
         let r = CGRect(x:p.double("x")*scale,y:p.double("y")*scale,
                        width:p.double("w")*scale,height:p.double("h")*scale)
         guard (0.25...4).contains(scale), r.width >= 2, r.height >= 2,

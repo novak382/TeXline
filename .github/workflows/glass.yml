@@ -11,13 +11,7 @@ permissions:
   contents: read
 jobs:
   probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { host: macos-26, platform: mac }
-          - { host: macos-26, platform: ipad }
-    runs-on: ${{ matrix.host }}
+    runs-on: macos-26
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
@@ -40,10 +34,15 @@ jobs:
       - name: Capture the disposable test surface
         run: |
           xcodebuild -version
-          python3 -u apple/tools/probe_glass.py ${{ matrix.platform }}
+          python3 -u apple/tools/probe_glass.py mac
+      - name: Verify on iPadOS
+        if: ${{ !cancelled() }}
+        run: |
+          xcrun simctl list runtimes
+          python3 -u apple/tools/probe_glass.py ipad
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: Glass-probe-${{ matrix.platform }}
+          name: Glass-probe
           path: evidence
           retention-days: 7
