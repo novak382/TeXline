@@ -4,6 +4,7 @@ on:
   push:
     branches: ['apple/glass']
     paths:
+      - 'apple/Shared/Paper*.swift'
       - 'apple/tools/GlassProbe.swift'
       - 'apple/tools/probe_glass.py'
       - '.github/workflows/glass.yml'

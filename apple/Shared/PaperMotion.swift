@@ -92,7 +92,8 @@ struct PaperMotion: View, Animatable {
     }
 
     @ViewBuilder private func material(_ shape: RoundedRectangle, _ rect: CGRect) -> some View {
-        let pane = Color.clear.frame(width: rect.width, height: rect.height)
+        let pane = (ink?.dark == true ? Color.black : Color.white).opacity(0.62)
+            .frame(width: rect.width, height: rect.height).clipShape(shape)
             .texlineLiquidGlass(in: shape, interactive: false)
         #if compiler(>=6.2)
         if #available(macOS 26.0, iOS 26.0, *) {
@@ -113,6 +114,20 @@ struct PaperMotion: View, Animatable {
         #endif
     }
 
+    private func stroke(_ ink: PaperProjection, _ i: Int, _ movement: CGSize, _ fraction: CGFloat)
+        -> (path:Path, color:Color, style:StrokeStyle) {
+        let blue = ink.dark ? Color(red:0.39,green:0.67,blue:1) : Color(red:0.145,green:0.388,blue:0.922)
+        let line = ink.strokes[i]
+        let path = line.path(movement)
+        let lit = traced.contains(i)
+        let dim = !traced.isEmpty && !lit && !line.primary && !line.spine && line.radius == 0
+        let base = line.tone == 0 || lit ? blue : Color.secondary.opacity(line.tone == 1 ? 0.62 : 0.35)
+        let width: CGFloat = line.primary ? 1.45 : (line.tone == 2 ? 0.9 : 1.13)
+        let visible = line.primary && fraction < 1 ? path.trimmedPath(from:0,to:max(0.15,fraction)) : path
+        let style = StrokeStyle(lineWidth:width*ink.scale,lineCap:.round,lineJoin:.round,dash:line.dashed ? [3,5] : [])
+        return (visible,dim ? base.opacity(0.3) : base,style)
+    }
+
     var body: some View {
         let rect = frame
         let shape = RoundedRectangle(cornerRadius:min(30,rect.height*0.32),style:.continuous)
@@ -131,26 +146,31 @@ struct PaperMotion: View, Animatable {
                 }
                 .position(x:rect.midX,y:rect.midY)
             if let ink, !ink.strokes.isEmpty {
+                let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
+                let fraction = min(1,max(0,1 + progress - ink.end))
+                #if os(macOS) && arch(x86_64)
+                // Canvas can abort in MTLLoader on Intel Macs without a GPU.
+                // Use the same paths with SwiftUI's retained shape renderer.
+                ForEach(ink.strokes.indices, id: \.self) { i in
+                    let item = stroke(ink,i,movement,fraction)
+                    if ink.strokes[i].radius > 0 {
+                        item.path.fill(item.color)
+                    } else {
+                        item.path.stroke(item.color,style:item.style)
+                    }
+                }
+                #else
                 Canvas { ctx,_ in
-                    let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
-                    let blue = ink.dark ? Color(red:0.39,green:0.67,blue:1) : Color(red:0.145,green:0.388,blue:0.922)
-                    let fraction = min(1,max(0,1 + progress - ink.end))
-                    for (index,line) in ink.strokes.enumerated() {
-                        let path = line.path(movement)
-                        let lit = traced.contains(index)
-                        let dim = !traced.isEmpty && !lit && !line.primary && !line.spine && line.radius == 0
-                        let base = line.tone == 0 || lit ? blue : Color.secondary.opacity(line.tone == 1 ? 0.62 : 0.35)
-                        let color = dim ? base.opacity(0.3) : base
-                        if line.radius > 0 {
-                            ctx.fill(path,with:.color(color))
+                    for i in ink.strokes.indices {
+                        let item = stroke(ink,i,movement,fraction)
+                        if ink.strokes[i].radius > 0 {
+                            ctx.fill(item.path,with:.color(item.color))
                         } else {
-                            let width: CGFloat = line.primary ? 1.45 : (line.tone == 2 ? 0.9 : 1.13)
-                            let visible = line.primary && fraction < 1
-                                ? path.trimmedPath(from:0,to:max(0.15,fraction)) : path
-                            ctx.stroke(visible,with:.color(color),style:StrokeStyle(lineWidth:width*ink.scale,lineCap:.round,lineJoin:.round,dash:line.dashed ? [3,5] : []))
+                            ctx.stroke(item.path,with:.color(item.color),style:item.style)
                         }
                     }
                 }
+                #endif
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

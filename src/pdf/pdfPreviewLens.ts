@@ -56,12 +56,15 @@ export class PdfPreviewLens {
   private readonly status = document.createElement('span');
   private readonly slip = document.createElement('aside');
   private anchor?: () => { top: number; bottom: number; left: number; right: number } | null;
+  private blockBounds?: () => { top: number; bottom: number } | undefined;
   private dragged = false;
   private range = '';
   private firstLine?: number;
   private numbered = false;
 
-  context(first: number, last: number, anchor: NonNullable<PdfPreviewLens['anchor']>, numbered = false): void {
+  context(first: number, last: number, anchor: NonNullable<PdfPreviewLens['anchor']>, numbered = false,
+          blockBounds?: PdfPreviewLens['blockBounds']): void {
+    this.blockBounds = blockBounds;
     if (first !== this.firstLine) this.previousX = undefined;
     this.firstLine = first;
     this.range = 'L' + first + (first === last ? '' : '–' + last);
@@ -211,10 +214,13 @@ export class PdfPreviewLens {
       this.dragged = false;
     }
     // Hold the horizontal anchor during typing. Flip vertically before covering the caret.
-    const above = cursor.bottom + height + 50 > window.innerHeight && cursor.top > window.innerHeight - cursor.bottom;
+    const block = nativePaper && !this.dragged ? this.blockBounds?.() : undefined;
+    const bounds = block && block.top <= cursor.top && block.bottom >= cursor.bottom &&
+      (block.bottom + height + 50 <= innerHeight || block.top > height + 22) ? block : cursor;
+    const above = bounds.bottom + height + 50 > window.innerHeight && bounds.top > window.innerHeight - bounds.bottom;
     // Keep the preferred position, not the temporary viewport clamp.
     const x = this.previousX ??= cursor.left - Math.min(width * .32, 130);
-    const y = above ? cursor.top - height - 14 : cursor.bottom + 14;
+    const y = above ? bounds.top - height - 14 : bounds.bottom + 14;
     this.place(x, y);
     slip.dataset.side = above ? 'above' : 'below';
   }
@@ -260,6 +266,7 @@ export class PdfPreviewLens {
     this.painted.clear();
     this.pixels = 0;
     this.anchor = undefined;
+    this.blockBounds = undefined;
     this.dragged = false;
     this.slip.removeAttribute('style');
     this.stopMotion();

@@ -3502,6 +3502,16 @@ class TeXEditorApp {
     if (release) this.previewPrepared = false;
   }
 
+  private paperBlockBounds(view: typeof this.editor.view, from: number, to: number) {
+    // Retain offsets only, never a document snapshot or the entire TeX block.
+    const generation = this.docGeneration;
+    return () => {
+      if (generation !== this.docGeneration || to > view.state.doc.length) return;
+      const first = view.coordsAtPos(from), last = view.coordsAtPos(to);
+      return first && last ? { top:first.top, bottom:last.bottom } : undefined;
+    };
+  }
+
   private typesetPreview(): void {
     if (!this.previewAllowed()) return;
     const pos = this.editor.view.state.selection.main.head;
@@ -3567,7 +3577,9 @@ class TeXEditorApp {
       this.previewLens ??= new PdfPreviewLens(() => this.dismissPreview(false), () => this.typesetPreview());
       const view = this.editor.view;
       this.previewLens.context(view.state.doc.lineAt(block.from).number, view.state.doc.lineAt(block.to).number,
-        () => view.coordsAtPos(view.state.selection.main.head), block.environment === 'equation');
+        () => view.coordsAtPos(view.state.selection.main.head), block.environment === 'equation',
+        (IS_MACOS || IS_IPADOS) && this.paperMap?.level === 'source' ?
+          this.paperBlockBounds(view, block.from, block.to) : undefined);
       const formula = draftFormula(block);
       if (formula) {
         const shown = await this.previewLens.draft(formula, block.environment !== '$' && block.environment !== '\\(', this.lang, this.settings.pdfPaperColor, edit.manual);

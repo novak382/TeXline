@@ -160,6 +160,10 @@ export function mountScene(host: HTMLElement, opts: SceneOptions) {
     }
     if (item.media) {
       const media = span(button, 'pm-media');
+      if (nativePaper && active && level === 'source' && node.kind === 'equation') {
+        const identity = node.label ?? node.labels?.[0] ?? node.tag;
+        if (identity) media.dataset.sourceKey = identity;
+      }
       const inset = active ? node.kind === 'reference' ? 18 : 14 : 0;
       const mediaWidth = Math.floor(w - 2 * inset);
       Object.assign(media.style, {

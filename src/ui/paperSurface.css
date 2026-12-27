@@ -15,3 +15,15 @@
 .tex-preview-lens[data-paper-ink]::before,
 .tex-preview-lens[data-paper-ink]::after { display: none !important; }
 [data-paper-ink=live], [data-paper-wires] { opacity: 0 !important; }
+
+.pm-focus[data-paper-bare] .pm-media[data-source-key] > * { visibility: hidden; }
+.pm-focus[data-paper-bare] .pm-media[data-source-key]::after {
+  content: attr(data-source-key);
+  position: absolute;
+  max-width: 92%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-primary);
+  font: 500 16px/1.5 var(--font-mono-geist);
+}
