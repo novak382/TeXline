@@ -3,6 +3,8 @@
 .pm-window .titlebar-drag { display:flex; justify-content:flex-start; align-items:center; padding-inline:16px; gap:14px; min-width:0; flex:1 }
 .pm-window .titlebar-drag strong { color:var(--ink-primary); font-size:14px; white-space:nowrap }
 .pm-window .titlebar-drag span { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--ink-secondary) }
+:root.platform-macos .pm-window > .chrome-top { padding-inline-start:76px }
+:root.platform-macos .pm-window #top-resize-strip { display:none }
 .pm-window > main { flex:1; position:relative; min-height:0 }
 .pm-window .pm-notice { position:absolute; z-index:50; left:50%; transform:translateX(-50%); bottom:54px; padding:5px 12px; text-align:center; font-size:13px; background:var(--bg-canvas); color:var(--ink-secondary) }
 .pm-window .pm-notice:empty { display:none }

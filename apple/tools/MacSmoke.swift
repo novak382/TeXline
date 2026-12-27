@@ -353,10 +353,37 @@ struct MacSmoke {
         try await expect("Paper Map relations") {
             try await w.evaluateJavaScript("!!document.querySelector('.paper-map[data-level=relations] [data-pm-node]')") as? Bool == true
         }
+        _ = try await w.evaluateJavaScript("document.querySelector('[data-pm-action=detach]').click()")
+        try await expect("independent Paper Map receives graph") {
+            guard let map = host.mapSlot else { return false }
+            return try await map.webView.evaluateJavaScript("!!document.querySelector('.pm-window [data-pm-node]')") as? Bool == true
+        }
+        guard let detached = host.mapSlot else { throw RpcError.runtime("missing map window") }
+        try await capture(detached.webView, "Paper-Map")
+        let mapDispatcher = RpcDispatcher(controller: host)
+        do {
+            _ = try await mapDispatcher.dispatch(RpcRequest(id: 77, method: "file.write", params: [:]), from: detached.bridge)
+            throw RpcError.runtime("map has write access")
+        } catch RpcError.unsupported(_) {}
+        let obsolete: [String: JSONValue] = ["generation": .number(Double(detached.generation + 1)), "payload": .string("{}")]
+        guard host.routeMap(obsolete, from: editor.bridge, close: true)["ok"] == .bool(false) else {
+            throw RpcError.runtime("stale map close")
+        }
+        _ = try await detached.webView.evaluateJavaScript("document.querySelector('[data-pm-action=dock]').click()")
+        try await expect("dock and dispose third window") {
+            guard host.mapSlot == nil else { return false }
+            return try await w.evaluateJavaScript("!!document.querySelector('.paper-map-open [data-pm-node]')") as? Bool == true
+        }
         try invokeMenu("paperMap")
         try await expect("Paper Map returns to source") {
             try await w.evaluateJavaScript("!document.querySelector('.paper-map-open') && !document.querySelector('.cm-content').closest('[inert]')") as? Bool == true
         }
+        let reopened = host.openMap(focus: false)
+        guard let replacement = host.mapSlot, reopened["ok"] == .bool(true),
+              replacement.generation != detached.generation,
+              host.routeMap([:], from: detached.bridge, close: true)["ok"] == .bool(false)
+        else { throw RpcError.runtime("map generation reused") }
+        replacement.window.close()
         try invokeMenu("scopeMenu")
         try await expect("section menu reflects full document selection") {
             menus.menu?.items.first?.state == .on

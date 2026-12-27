@@ -6,7 +6,9 @@
 
 TeXline is an open-source, local-first LaTeX editor for Windows and macOS (preview), paired with an iPad and iPhone companion. Write in plain local `.tex` files, review AI suggestions inline in the source, and keep the typeset PDF beside it.
 
-**2.3.1 source preview** · Build from source to try the new features below. The stable Windows installer is still 2.3.0.
+**2.3.1 source preview** · [Mac build 12 and iPhone / iPad build 11](apple/README.md) · [Apple checks](https://github.com/novak382/TeXline/actions/workflows/apple.yml)
+
+The download links above still point to Windows 2.3.0 and Apple 2.2.0.
 
 [Paper Map](docs/PAPER_MAP.md) follows references from sections to equation rows, figures and citations. Open it beside the source and PDF. For a supported table, edit a cell without rebuilding the float. [Editing limits](docs/SCIENTIFIC_RELIABILITY.md) · [MCP](docs/MCP_PAPER_MAP.md)
 

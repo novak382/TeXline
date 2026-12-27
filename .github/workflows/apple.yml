@@ -15,7 +15,7 @@ permissions:
   contents: read
 concurrency:
   group: apple-preview-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   preview:
     name: Mac, iPhone and iPad
@@ -73,6 +73,8 @@ jobs:
         if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
         run: |
           python3 apple/tools/package_mobile.py preview/remote
+          (cd preview/remote && shasum -a 256 -c SHA256SUMS)
+          cat preview/remote/SHA256SUMS
           cd apple
           xcodegen generate
           xcodebuild -quiet -scheme TeXlineiPad -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO build
@@ -82,14 +84,19 @@ jobs:
         run: |
           python3 apple/build.py --direct --arch universal --output "$RUNNER_TEMP/mac"
           python3 apple/tools/make_dmg.py "$RUNNER_TEMP/mac/TeXline.app" preview/mac --arch universal
-          (cd preview/mac && shasum -a 256 *.dmg *.zip > SHA256SUMS)
+          (cd preview/mac && shasum -a 256 *.dmg *.zip > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+          cat preview/mac/SHA256SUMS
           python3 apple/tools/test_loopback_tls.py "$RUNNER_TEMP/mac/TeXline.app"
+      - name: Compare desktop and tablet payloads
+        if: ${{ !cancelled() && steps.mac.outcome == 'success' && steps.mobile.outcome == 'success' }}
+        run: python3 apple/tools/verify_preview.py preview
       - name: Save mobile build
         if: ${{ !cancelled() && steps.mobile.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: TeXline-Remote-preview
           path: preview/remote
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14
       - name: Save mac build
@@ -98,6 +105,7 @@ jobs:
         with:
           name: TeXline-Mac-preview
           path: preview/mac
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14
       - name: Install LaTeX for isolated test documents
@@ -109,19 +117,6 @@ jobs:
           sudo /Library/TeX/texbin/tlmgr update --self
           sudo /Library/TeX/texbin/tlmgr install latexmk xcolor geometry amsfonts amsmath hyperref
           /Library/TeX/texbin/pdflatex --version
-      - name: Exercise iPhone and iPad in disposable simulators
-        if: ${{ !cancelled() && steps.tex.outcome == 'success' && steps.mobile.outcome == 'success' }}
-        run: |
-          xcrun simctl list runtimes
-          python3 apple/tools/simulators.py evidence
-      - name: Save simulator screenshots
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: Simulator-screens
-          path: evidence/**/*.png
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Isolated Mac test_mac.py services
         if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
         run: python3 apple/tools/test_mac.py services
@@ -133,4 +128,31 @@ jobs:
         run: python3 apple/tools/test_mac.py sandbox
       - name: Isolated Mac test_mac.py direct
         if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
-        run: python3 apple/tools/test_mac.py direct
+        run: |
+          mkdir -p evidence/mac
+          TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py direct
+      - name: Save Mac WebKit captures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mac-screens
+          path: |
+            evidence/mac/Paper-Map.png
+            evidence/mac/Editor-*.png
+            evidence/mac/PDF-*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Exercise iPhone and iPad in disposable simulators
+        timeout-minutes: 24
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' && steps.mobile.outcome == 'success' }}
+        run: |
+          xcrun simctl list runtimes
+          python3 apple/tools/simulators.py evidence/mobile
+      - name: Save simulator screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Simulator-screens
+          path: evidence/mobile/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7

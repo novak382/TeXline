@@ -93,6 +93,18 @@ struct MacServices {
             try check(events.all.count == step && events.all.last?.0 == watch.path, "file notification \(step)")
         }
         files.watchFile(path: "") { _ in }
+        let changed = Events()
+        files.watchFile(path: doc.path, dependencyRoot: root.path, dependencies: [watch.path, watch.path]) {
+            changed.add($0, .null)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        try Data("updated".utf8).write(to: watch, options: .atomic)
+        for _ in 0..<40 where changed.all.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try check(changed.all.count == 1 && changed.all.first?.0 == watch.path, "Paper Map detects atomic chapter replacements")
+        files.watchFile(path: "") { _ in }
+        try Data("closed".utf8).write(to: watch, options: .atomic)
+        try await Task.sleep(for: .milliseconds(300))
+        try check(changed.all.count == 1, "Paper Map releases chapter watches")
         let initial = files.read(params: ["path": wp])["sha256"]!
         let results = Events()
         DispatchQueue.concurrentPerform(iterations: 12) { i in

@@ -11,6 +11,7 @@ public final class FileAndWatchService: @unchecked Sendable {
     // All service instances, including the companion's private support directory, share these locks.
     private static let writeLocks = (0..<64).map { _ in NSLock() }
     private var fileWatcher: DirectoryFileWatcher?
+    private var paperWatch: PaperWatch?
     private var pdfWatcher: DirectoryFileWatcher?
     private let appSupportDir: URL
 
@@ -604,8 +605,12 @@ public final class FileAndWatchService: @unchecked Sendable {
 
     // MARK: - Zero-Polling Watchers
 
-    public func watchFile(path: String, onChanged: @escaping @Sendable (String) -> Void) {
+    public func watchFile(path: String, dependencyRoot: String = "", dependencies: [String] = [],
+                          onChanged: @escaping @Sendable (String) -> Void) {
         lock.lock()
+        paperWatch?.stop()
+        paperWatch = path.isEmpty || dependencies.isEmpty ? nil : PaperWatch(root: dependencyRoot,
+            paths: dependencies.filter { $0 != path }, notify: onChanged)
         fileWatcher?.stop()
         fileWatcher = path.isEmpty ? nil : DirectoryFileWatcher(targetPath: path, onChanged: onChanged)
         lock.unlock()
@@ -685,11 +690,83 @@ final class DirectoryFileWatcher: @unchecked Sendable {
         }
     }
 
-    private static func signature(for path: String) -> String {
+    fileprivate static func signature(for path: String) -> String {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return "" }
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
         return "\(inode)-\(mtime)-\(size)"
     }
+}
+
+/// One queue per visible graph. In-place saves signal the file, atomic
+/// replacements signal its parent. Siblings share the directory descriptor.
+private final class PaperWatch: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "dev.texline.paper-watch", qos: .utility)
+    private let notify: @Sendable (String) -> Void
+    private var signatures: [String: String] = [:]
+    private var sources: [String: DispatchSourceFileSystemObject] = [:]
+    private var pending = Set<String>()
+    private var scheduled = false
+    private var stopped = false
+
+    init(root: String, paths: [String], notify: @escaping @Sendable (String) -> Void) {
+        self.notify = notify
+        queue.async { [weak self] in self?.start(root, paths) }
+    }
+
+    private func start(_ root: String, _ paths: [String]) {
+        guard root.hasPrefix("/"), root != "/", !root.contains("\0") else { return }
+        var folders: [String: Set<String>] = [:]
+        for path in Set(paths.prefix(192)) {
+            guard path.hasPrefix("/"), !path.contains("\0"),
+                  ["tex", "ltx", "latex", "bib"].contains(URL(fileURLWithPath: path).pathExtension.lowercased()),
+                  FileAndWatchService.isPathInsideRoot(path, root: root) else { continue }
+            signatures[path] = DirectoryFileWatcher.signature(for: path)
+            folders[URL(fileURLWithPath: path).deletingLastPathComponent().path, default: []].insert(path)
+            watch(path, affected: [path])
+        }
+        for (parent, children) in folders { watch(parent, affected: children) }
+    }
+
+    private func watch(_ path: String, affected: Set<String>) {
+        let fd = Darwin.open(path, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
+            eventMask: [.write, .rename, .attrib, .extend, .delete, .revoke], queue: queue)
+        src.setCancelHandler { Darwin.close(fd) }
+        src.setEventHandler { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.pending.formUnion(affected)
+            if self.scheduled { return }
+            self.scheduled = true
+            self.queue.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in self?.check() }
+        }
+        sources[path] = src
+        src.resume()
+    }
+
+    private func check() {
+        guard !stopped else { return }
+        scheduled = false
+        let paths = pending
+        pending.removeAll(keepingCapacity: true)
+        for path in paths {
+            let next = DirectoryFileWatcher.signature(for: path)
+            if signatures[path] == next { continue }
+            signatures[path] = next
+            sources.removeValue(forKey: path)?.cancel()
+            if !next.isEmpty { watch(path, affected: [path]) }
+            notify(path)
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            stopped = true
+            for source in sources.values { source.cancel() }
+            sources.removeAll()
+        }
+    }
+    deinit { for source in sources.values { source.cancel() } }
 }

@@ -24,6 +24,15 @@ public final class RpcDispatcher {
             Task { @MainActor in controller?.emitToPdf(event: ev, data: data) }
         }
 
+        if bridge.role == "map" {
+            guard bridge === controller.mapSlot?.bridge,
+                  ["app.init", "window.mapMessage", "window.closeMap", "window.startDrag", "window.startResize",
+                   "window.close", "window.minimize", "window.toggleMaximize", "file.statMany", "file.stat",
+                   "collab.readFileBase64", "synctex.forward"].contains(req.method) else {
+                throw RpcError.unsupported("Unavailable in Paper Map")
+            }
+        }
+
         if req.method.hasPrefix("localAgent.") {
             let isEditor = (bridge === controller.editorSlot?.bridge)
             guard isEditor || (req.method == "localAgent.control" && p.string("op") == "yield") else {
@@ -125,8 +134,10 @@ public final class RpcDispatcher {
             return files.archiveConflictCopy(params: p)
         case "file.watch":
             let path = p.string("path")
-            files.watchFile(path: path) { changedPath in
-                emitEditor("file.externalChanged", .object(["path": .string(changedPath)]))
+            files.watchFile(path: path, dependencyRoot: p.string("dependencyRoot"),
+                            dependencies: p.stringArray("dependencies")) { changedPath in
+                emitEditor("file.externalChanged", .object(["path": .string(changedPath), "owner": .string(path),
+                                                            "dependency": .bool(path != changedPath)]))
             }
             return rpcOk()
 
@@ -270,13 +281,15 @@ public final class RpcDispatcher {
 
         // MARK: - Window management and inter-window messages
         case "window.openMap":
-            return .object(["ok": .bool(false), "ready": .bool(false), "generation": .number(0)])
+            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+            return controller.openMap(focus: p.bool("focus", default: true))
         case "window.closeMap":
-            return .object(["ok": .bool(false)])
+            return controller.routeMap(p, from: bridge, close: true)
         case "window.mapMessage":
-            return .object(["ok": .bool(false)])
+            return controller.routeMap(p, from: bridge, close: false)
         case "window.tilePaper":
-            return .object(["ok": .bool(false), "reason": .string("unsupported")])
+            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+            return controller.tilePaper()
         case "window.openPdf":
             return controller.openPdfWindow(params: p)
         case "window.closePdf":

@@ -6,7 +6,9 @@
 
 TeXline 是一款开源、轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
-**2.3.1 源码预览** · Windows 安装包仍为 2.3.0，下列新功能需要从源码构建。
+**2.3.1 源码预览** · [Mac 构建 12 与 iPhone / iPad 构建 11](apple/README.md) · [Apple 构建与验证](https://github.com/novak382/TeXline/actions/workflows/apple.yml)
+
+上方下载链接仍指向 Windows 2.3.0 和 Apple 2.2.0。
 
 [Paper Map](docs/PAPER_MAP.md) 从章节展开到公式行、图表和文献。源码、PDF 与地图可独立开窗。已有表格只改动能准确定位的单元格。[编辑边界](docs/SCIENTIFIC_RELIABILITY.md) · [MCP](docs/MCP_PAPER_MAP.md)
 

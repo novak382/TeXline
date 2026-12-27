@@ -95,7 +95,8 @@ import type { AgentDrawerController, AgentBackendId } from './features/agent/age
 import type { LocalAgentBridgeController } from './features/agent/localAgentBridge';
 import type { TexlabClient } from './features/lsp/texlabClient';
 
-const supportsIpadSharing = bridge.transport === 'webview2' || (IS_MACOS && bridge.transport === 'webkit');
+const desktopHost = bridge.transport === 'webview2' || (IS_MACOS && bridge.transport === 'webkit');
+const supportsIpadSharing = desktopHost;
 const formatEngineLabel = (eng: string, l: Lang): string =>
   ({ auto: tr(l, 'engineAuto'), xelatex: 'XeLaTeX', pdflatex: 'pdfLaTeX', lualatex: 'LuaLaTeX', latexmk: 'Latexmk' }[eng.toLowerCase()] || eng);
 
@@ -3793,7 +3794,7 @@ class TeXEditorApp {
           this.editor.view.compositionStarted || this.beamerCtrl?.isActive() || this.focusMode),
         verifyDisk: async () => {
           if (stale()) return false;
-          if (!originalHash) return bridge.transport !== 'webview2';
+          if (!originalHash) return !desktopHost;
           if (this.lastKnownSha256 !== originalHash) return false;
           const disk = await bridge.invoke('file.read', { path: file }).catch(() => null);
           if (stale()) return false;
@@ -3893,7 +3894,7 @@ class TeXEditorApp {
   private paperChangeTimer?: number;
 
   private watchPaper(graph?: PaperGraph) {
-    if (bridge.transport !== 'webview2' || !this.currentFilePath) return;
+    if (!desktopHost || !this.currentFilePath) return;
     const path = this.currentFilePath;
     const dependencyRoot = graph?.rootPath.replace(/[\\/][^\\/]+$/, '') ?? '';
     const files = new Set(graph?.coverage?.files ?? []);
@@ -4047,7 +4048,7 @@ class TeXEditorApp {
   }
 
   public async separatePaperMap(id?: string, level?: PaperLevel) {
-    if (bridge.transport !== 'webview2' || this.focusMode || this.shellEl.classList.contains('welcome-open')) return;
+    if (!desktopHost || this.focusMode || this.shellEl.classList.contains('welcome-open')) return;
     const { Companion } = await import('./features/paperMap/companion');
     if (!this.mapCompanion) {
       const peer = this.mapCompanion = new Companion({
@@ -4141,7 +4142,7 @@ class TeXEditorApp {
       if (request.signal.aborted) return;
       const release = installCompiledFigures(() => this.mapBuild());
       const map = this.paperMap = new PaperMapController(graph, {
-        transfer: bridge.transport === 'webview2' ? (node, depth) => void this.separatePaperMap(node.id, depth) : undefined,
+        transfer: desktopHost ? (node, depth) => void this.separatePaperMap(node.id, depth) : undefined,
         lang: this.lang,
         cursor,
         measure: () => this.editor.view.requestMeasure(),
@@ -5840,7 +5841,7 @@ class TeXEditorApp {
   private openScopePopover(anchor: HTMLElement): void {
     const l = this.lang; this.scopePopover.innerHTML = '';
     this.scopePopover.append(this.mkMenuBtn(tr(l, 'map.open'), IS_MACOS ? '⌥⌘G' : 'Ctrl+Alt+G', () => void this.openPaperMap()));
-    if (bridge.transport === 'webview2') this.scopePopover.append(this.mkMenuBtn(tr(l, 'map.flow.separate'), '', () => void this.separatePaperMap()));
+    if (desktopHost) this.scopePopover.append(this.mkMenuBtn(tr(l, 'map.flow.separate'), '', () => void this.separatePaperMap()));
     this.scopePopover.append(this.mkSep());
     this.scopePopover.append(this.mkMenuBtn(tr(l, 'fullDoc'), '', () => this.setSectionScope(null), !this.scopedHeading));
     const secs = this.cachedHeadings.filter((h) => !h.isPreamble);

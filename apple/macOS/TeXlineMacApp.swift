@@ -284,6 +284,8 @@ public final class TeXlineMacController: NSObject {
             self.localAgent.stop()
             self.ipadSharing.stop()
             self.texService.cancelHistory()
+            self.fileService.watchFile(path: "") { _ in }
+            self.mapSlot?.window.close()
             self.editorSlot = nil
             self.pdfSlot?.window.close()
         }
@@ -447,12 +449,21 @@ public final class TeXlineMacController: NSObject {
             "texTools": texService.detectTools(),
             "settings": .object(settings),
         ]
+        if bridge.role == "map" {
+            return .object(["role": .string("map"), "version": .string(TeXlineVersion.current),
+                            "maximized": .bool(win?.isZoomed ?? false), "settings": mapSettings])
+        }
         if bridge.role == "pdf" {
             if let r = pendingPdfRestore { out["pendingPdfRestore"] = r; pendingPdfRestore = nil }
             if let f = pendingForwardSync { out["pendingForwardSync"] = f; pendingForwardSync = nil }
             if let m = pendingPdfSyncMeta { out["pendingPdfSyncMeta"] = m; pendingPdfSyncMeta = nil }
         }
         return .object(out)
+    }
+
+    private var mapSettings: JSONValue {
+        let keys: Set<String> = ["language", "themePalette", "darkTheme", "reduceMotion", "fontSize", "uiScale"]
+        return .object(settings.filter { keys.contains($0.key) })
     }
 
     public func saveSettings(params: [String: JSONValue]) -> JSONValue {
@@ -464,6 +475,101 @@ public final class TeXlineMacController: NSObject {
         let payload = JSONValue.object(settings)
         editorSlot?.bridge.emit(event: "settings.updated", data: payload)
         pdfSlot?.bridge.emit(event: "settings.updated", data: payload)
+        mapSlot?.bridge.emit(event: "settings.updated", data: mapSettings)
+        return rpcOk()
+    }
+
+    // Only the editor owns source state. The reader window receives the
+    // editor's graph and can request navigation, never write or compile.
+    private var mapReady = false
+    private(set) var mapSlot: TeXlineWindowSlot?
+
+    func openMap(focus: Bool) -> JSONValue {
+        if let existing = mapSlot {
+            if existing.window.isMiniaturized { existing.window.deminiaturize(nil) }
+            existing.present(focus: focus)
+            return rpcOk(["generation": .number(Double(existing.generation)), "ready": .bool(mapReady)])
+        }
+        guard let editorSlot, let screen = editorSlot.window.screen ?? NSScreen.main else {
+            return .object(["ok": .bool(false)])
+        }
+        let generation = nextGeneration
+        nextGeneration += 1
+        let visible = screen.visibleFrame
+        let width = min(visible.width, max(540, floor(visible.width * 0.48)))
+        let height = min(visible.height, max(460, floor(visible.height * 0.84)))
+        let frame = NSRect(x: visible.maxX - width, y: visible.midY - height / 2, width: width, height: height)
+        let slot = TeXlineWindowSlot(role: "map", generation: generation, frame: frame, title: "Paper Map",
+                                      distDir: distDirectory, nativeGlass: false) { [weak self] req, bridge in
+            guard let self else { throw RpcError.runtime("controller released") }
+            return try await self.dispatcher.dispatch(req, from: bridge)
+        }
+        slot.window.minSize = NSSize(width: 380, height: 340)
+        slot.onClosed = { [weak self] closed in
+            guard let self, let slot = self.mapSlot, closed == slot.generation else { return }
+            self.mapReady = false
+            self.mapSlot = nil
+            slot.webView.stopLoading()
+            slot.webView.configuration.userContentController.removeScriptMessageHandler(forName: "texline")
+            self.emitToEditor(event: "map.closed", data: .object(["generation": .number(Double(closed))]))
+        }
+        slot.onStateChanged = { [weak self] _, zoomed, full in
+            guard let slot = self?.mapSlot, slot.generation == generation else { return }
+            slot.bridge.emit(event: "window.state", data: .object(["maximized": .bool(zoomed), "fullscreen": .bool(full)]))
+        }
+        mapSlot = slot
+        mapReady = false
+        slot.loadApp()
+        slot.present(focus: focus)
+        return rpcOk(["generation": .number(Double(generation)), "ready": .bool(false)])
+    }
+
+    func routeMap(_ params: [String: JSONValue], from sender: TeXlineWebViewBridge, close: Bool) -> JSONValue {
+        let denied = JSONValue.object(["ok": .bool(false)])
+        guard let slot = mapSlot, let editor = editorSlot?.bridge else { return denied }
+        let generation = Double(slot.generation)
+        let fromEditor = sender === editor
+        guard fromEditor || sender === slot.bridge else { return denied }
+        if let supplied = params["generation"] {
+            guard supplied == .number(generation) else { return denied }
+        } else if fromEditor && !close { return denied }
+        if close {
+            slot.window.close()
+            return rpcOk()
+        }
+        guard let body = params["payload"]?.stringValue, body.utf8.count <= 24 * 1024 * 1024,
+              editor.isReady, slot.bridge.isReady else { return denied }
+        if !fromEditor {
+            guard body.utf8.count <= 65536, let type = JSONValue.parse(string: body)?["type"]?.stringValue,
+                  ["ready", "dock", "source", "pdf", "near", "state", "tile"].contains(type) else { return denied }
+            if type == "ready" { mapReady = true }
+        }
+        guard mapReady else { return denied }
+        let dest = fromEditor ? slot.bridge : editor
+        dest.emit(event: "map.message", data: .object(["generation": .number(generation), "payload": .string(body)]))
+        return rpcOk()
+    }
+
+    func tilePaper() -> JSONValue {
+        func fail(_ reason: String) -> JSONValue { .object(["ok": .bool(false), "reason": .string(reason)]) }
+        guard let editor = editorSlot?.window, let pdf = pdfSlot?.window, let map = mapSlot?.window,
+              let screen = editor.screen ?? NSScreen.main else { return fail("missing") }
+        let windows = [editor, pdf, map]
+        guard windows.allSatisfy({ !$0.styleMask.contains(.fullScreen) && ($0.screen == nil || $0.screen === screen) })
+        else { return fail("display") }
+        let frame = screen.visibleFrame, gap: CGFloat = 8
+        let usable = frame.width - 2 * gap
+        let sourceWidth = floor(usable * 0.36), pdfWidth = floor(usable * 0.32)
+        let widths = [sourceWidth, pdfWidth, usable - sourceWidth - pdfWidth]
+        guard frame.height >= 460, sourceWidth >= 450, pdfWidth >= 400,
+              zip(windows, widths).allSatisfy({ $0.0.minSize.width <= $0.1 && $0.0.minSize.height <= frame.height })
+        else { return fail("space") }
+        var x = frame.minX
+        for (window, width) in zip(windows, widths) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.setFrame(NSRect(x: x, y: frame.minY, width: width, height: frame.height), display: true, animate: false)
+            x += width + gap
+        }
         return rpcOk()
     }
 
@@ -704,7 +810,7 @@ public final class TeXlineMacController: NSObject {
     private func slot(for bridge: TeXlineWebViewBridge) -> TeXlineWindowSlot? {
         if editorSlot?.generation == bridge.generation { return editorSlot }
         if pdfSlot?.generation == bridge.generation { return pdfSlot }
-        return bridge.role == "pdf" ? pdfSlot : editorSlot
+        return bridge === mapSlot?.bridge ? mapSlot : nil
     }
 
     private func loadSettingsFromDisk() {
@@ -716,7 +822,7 @@ public final class TeXlineMacController: NSObject {
     private func rescueOffscreenWindows() {
         let screens = NSScreen.screens
         guard let primary = NSScreen.main?.visibleFrame else { return }
-        for slot in [editorSlot, pdfSlot].compactMap({ $0 }) {
+        for slot in [editorSlot, pdfSlot, mapSlot].compactMap({ $0 }) {
             let visible = screens.contains { $0.visibleFrame.intersects(slot.window.frame) }
             if !visible {
                 slot.window.setFrameOrigin(NSPoint(x: primary.minX + 60, y: primary.minY + 60))
@@ -728,6 +834,7 @@ public final class TeXlineMacController: NSObject {
         guard let name = sender.representedObject as? String else { return }
         let currentPDF = pdfSlot?.window.isKeyWindow == true
         if name == "close" {
+            if mapSlot?.window.isKeyWindow == true { mapSlot?.window.performClose(nil); return }
             if currentPDF { pdfSlot?.window.performClose(nil); return }
             guard let editor = editorSlot else { return }
             editor.webView.evaluateJavaScript("!!document.querySelector('#buffer-tabs .buffer-tab')") { [weak editor] value, _ in
@@ -736,6 +843,11 @@ public final class TeXlineMacController: NSObject {
                     editor.webView.evaluateJavaScript("window.__texlineCommand?.('closeTab')", completionHandler: nil)
                 } else { editor.window.performClose(nil) }
             }
+            return
+        }
+        if name == "paperMap", let mapSlot {
+            if mapSlot.window.isKeyWindow { mapSlot.window.performClose(nil) }
+            else { mapSlot.present(focus: true) }
             return
         }
         if name == "switchPane", let pdfSlot {

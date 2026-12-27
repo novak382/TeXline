@@ -1,4 +1,26 @@
-# TeXline 2.2.0 · Mac 11 · iOS 10
+# TeXline 2.3.1 · Mac 12 · iPhone and iPad 11
+
+[Apple preview workflow](../.github/workflows/apple.yml) · [Builds and checks](https://github.com/novak382/TeXline/actions/workflows/apple.yml)
+
+The download links for 2.2.0 refer to the previous builds. The 2.3.1 workflow produces a universal, ad hoc signed Mac preview and a mobile source ZIP. The Mac preview has no Developer ID or notarization. Keep Gatekeeper enabled. Installation on an iPhone or iPad requires a development team in Xcode.
+
+Download both build artifacts from one workflow run and unpack them into separate subfolders under one directory. Run `python3 apple/tools/verify_preview.py /path/to/directory` with Python 3.11 or later in the matching checkout. The check compares the SHA-256 manifests, versions and every shared editor asset.
+
+## What's in this source preview
+
+- **Mac** · Press ⌥⌘G to open Paper Map. Detach it to keep the editor, PDF and map visible together. Use the tile action on a sufficiently wide screen. Close the map with ⌘W. It reads the editor's current graph. Edits remain in the source window.
+- **Mac Direct** · Select PDF in the version timeline to typeset a past source revision with pdfLaTeX or XeLaTeX. The build reads **current** dependencies. It cannot reproduce a past project in which figures, fonts, chapters or bibliography files have changed. Closing the comparison releases its temporary output.
+- **iPad** · Use ⌥⌘G in the connected workspace or choose Paper Map from the View menu. Source and PDF modes share one inline map. In the offline reader, tap the page number to search PDF headings or jump to a page. The reading history returns to a page without moving ink between pages.
+- **iPhone** · Open the contents from the page counter. Search headings or enter a physical page number. Use the More menu to revisit a jump from the contents, a search, a bookmark or a note. The trail stays in memory for this revision only, up to 64 positions.
+- The mobile reader uses the PDF outline. The source graph requires a connected iPad or desktop. The iPhone does not run a TeX engine.
+
+## 使用 2.3.1 源码预览
+
+Mac 和联动中的 iPad 可按 ⌥⌘G 打开 Paper Map。Mac 可以分离地图，并排查看源码、PDF 和地图。直装版的时间轴可按需排版历史源码，图表、子文件和文献仍取自当前项目。
+
+iPhone 和 iPad 在离线阅读时点页码可查目录，也能输入页码直达。通过更多菜单返回上个位置，最多保留 64 步。目录取自 PDF，离线时不推断源码关系。
+
+GitHub Actions 提供测试构建。Mac 包使用临时签名，未经 Apple 公证。移动端提供可由 Xcode 构建的源码，安装到真机需要开发签名。
 
 [Direct DMG preview and build instructions](DIRECT.md)
 
@@ -63,7 +85,7 @@ PDF 默认显示原色。Mac 在「设置 → PDF」中选择纸色。iPad 本�
 
 ## iPhone 与 iPad
 
-**TeXline Remote 2.2.0 (10)** · [Swift source](iPadOS) · [Pairing instructions](../docs/IPAD_REMOTE.md) · [Privacy and support](SUPPORT.md)
+**TeXline Remote 2.3.1 (11)** · [Swift source](iPadOS) · [Pairing instructions](../docs/IPAD_REMOTE.md) · [Privacy and support](SUPPORT.md)
 
 The iPhone and iPad share one target. Open a PDF offline or connect to a computer. On iPhone, use the page control for bookmarks, the outline and notes. Select text before highlighting it. On iPad, use Pencil to mark up the page or choose which device shows the source. The screenshots below use an example project in the simulator.
 
@@ -103,9 +125,8 @@ python3 apple/tools/check_apple.py
 python3 apple/tools/archive_store.py release/Apple-archives
 ```
 
-For the simulator checks, install MacTeX and the iOS 18.1 simulator runtime. Run one check at a time. Both use temporary devices, test documents and a local Companion.
+Install MacTeX and an iOS simulator runtime (17 or later). The runner selects installed devices and runs the two suites in sequence. It uses disposable simulators, synthetic documents and a local Companion.
 
 ```sh
-python3 apple/tools/test_phone.py
-python3 apple/tools/test_ipad.py
+python3 apple/tools/simulators.py /tmp/texline-simulator-shots
 ```
