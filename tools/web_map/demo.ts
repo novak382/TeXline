@@ -2,6 +2,7 @@ import { attachPreviewGlass } from '../../src/ui/liquidGlass';
 import { mountScene } from '../../src/features/paperMap/scene';
 import type { PaperNode, PaperLevel } from '../../src/features/paperMap/types';
 import type { Example } from './papers';
+import { pose, flow } from './flow';
 import './demo.css';
 
 declare const PAPER: Example;
@@ -19,7 +20,8 @@ let home = paper.nodes.find(n=>n.startLine===137)!;
 const lang = () => root.lang.startsWith('zh') ? 'zh' : 'en';
 let selected = home, level = 1, page = 0, visible = false;
 let scene:ReturnType<typeof mountScene>|undefined;
-let size = '', frame = 0, timer = 0;
+let size = '', frame = 0;
+let cleanup:(()=>void)|undefined;
 let animations:Animation[] = [];
 
 
@@ -72,7 +74,7 @@ async function switchPaper(subject:Subject) {
   homeLevel=subject==='ecology'?0:1;
   updateSubjects();
   const state=memory.get(subject);
-  go(state?.selected??home,state?.level??homeLevel,state?.page??0,true);
+  go(state?.selected??home,state?.level??homeLevel,state?.page??0);
 }
 subjects.forEach(button=>button.onclick=()=>switchPaper(button.dataset.subject as Subject));
 updateSubjects();
@@ -143,29 +145,23 @@ function connectSource() {
   const route = stage.querySelector<SVGPathElement>('.map-route path')!;
   const dock = host.offsetLeft;
   const rail = Math.min(12,u-12);
+  const bend=Math.max(y+10,host.offsetTop-42);
   route.setAttribute('d',dock > 32 ?
     'M'+x+' '+y+' H'+(dock-32)+' C'+(dock+10)+' '+y+' '+(u-36)+' '+v+' '+u+' '+v :
-    'M'+x+' '+y+' h8 Q'+(x+15)+' '+y+' '+(x+15)+' '+(y+8)+' V164'+
-    ' C'+(x+15)+' 194 '+rail+' 178 '+rail+' 218 V'+(v-18)+' Q'+rail+' '+v+' '+u+' '+v);
+    'M'+x+' '+y+' h8 Q'+(x+15)+' '+y+' '+(x+15)+' '+(y+8)+' V'+bend+
+    ' C'+(x+15)+' '+(bend+32)+' '+rail+' '+(bend+14)+' '+rail+' '+(bend+54)+' V'+(v-18)+' Q'+rail+' '+v+' '+u+' '+v);
 }
 function stop() {
+  cleanup?.();
+  cleanup=undefined;
   animations.forEach(a=>a.cancel());
   animations=[];
 }
-function motion(initial:boolean,prev?:DOMRect){
+function motion(){
   if(reduced.matches) return;
   const run=(el:Element,keys:Keyframe[],duration:number,delay=0,easing='cubic-bezier(.22,.72,.24,1)')=>
     animations.push(el.animate(keys,{duration,delay,easing,fill:'backwards'}));
   const lead=level===2?160:0;
-  if(prev && level!==2) {
-    const next = scene!.selected.getBoundingClientRect();
-    const x = Math.max(-110,Math.min(110,prev.x+prev.width/2-next.x-next.width/2));
-    const y = Math.max(-85,Math.min(85,prev.y+prev.height/2-next.y-next.height/2));
-    const layer = host.firstElementChild as HTMLElement;
-    layer.style.transformOrigin = (scene!.selected.offsetLeft+next.width/2)+'px '+(scene!.selected.offsetTop+next.height/2)+'px';
-    const k = level===0 ? 1.13 : .87;
-    run(layer,[{transform:'translate('+x+'px,'+y+'px) scale('+k+')'},{transform:'none'}],395);
-  }
   const paths=stage.querySelectorAll<SVGPathElement>('.pm-connections path, .map-route path');
   for(const p of paths){
     const route = p.parentElement!.classList.contains('map-route');
@@ -173,10 +169,10 @@ function motion(initial:boolean,prev?:DOMRect){
     const primary = p.hasAttribute('data-pm-link');
     p.setAttribute('pathLength','1');
     run(p,[{strokeDasharray:'1 1',strokeDashoffset:1},{strokeDasharray:'1 1',strokeDashoffset:0}],
-      route?310:initial?660:415,route?0:lead+(primary?0:initial?185:65));
+      route?310:660,route?0:lead+(primary?0:185));
   }
   for(const node of host.querySelectorAll<HTMLElement>('.pm-node:not(.pm-focus),circle')){
-    run(node,[{opacity:0},{opacity:1}],initial?320:235,lead+(initial?330:140));
+    run(node,[{opacity:0},{opacity:1}],320,lead+330);
   }
   const card = scene!.selected;
   // Expand the glass first. The number and its path share fixed coordinates.
@@ -186,10 +182,8 @@ function motion(initial:boolean,prev?:DOMRect){
 }
 function render(animate=false,initial=false,keyboard=false){
   cancelAnimationFrame(frame);
-  clearTimeout(timer);
-  timer=0;
+  const prev = animate && !initial && scene && !reduced.matches ? pose(host,true) : undefined;
   stop();
-  const prev = animate && !initial ? scene?.selected.getBoundingClientRect() : undefined;
   scene?.dispose();
   scene=undefined;
   if(!visible || (requested!==active && !window.TeXlinePapers)) return;
@@ -207,10 +201,14 @@ function render(animate=false,initial=false,keyboard=false){
   const citedBy=level===0 && selected.kind==='reference' &&
     paper.edges.find(e=>e.kind==='cite'&&e.to===selected.id);
   const focus=citedBy ? paper.nodes.find(n=>n.id===citedBy.from)! : selected;
-  // When a landscape outline needs paging, open on Methods + Results
+  // When an outline needs paging, open on Methods + Results
   // together so both the field table and the image are reachable.
-  const firstSpread=active==='ecology' && level===0 && selected===home && width>=660;
-  scene=mountScene(host,{graph:paper,selected:focus,level:levels[level],width,height,
+  const firstSpread=active==='ecology' && level===0 && selected===home;
+  // Reuse the pager strip and side margins on short displays. Branches
+  // can extend beside the pager, but must not cover the controls.
+  const room=level===0 && width>=500 ? 332 : level===0 ? 388 : 302;
+  const extra=active==='ecology' ? Math.max(0,Math.min(41,room-height)) : 0;
+  scene=mountScene(host,{graph:paper,selected:focus,level:levels[level],width,height:height+extra,
     page:firstSpread?page-1:page,lang:lang(),
     onActivate:node=>go(node,level===2?1:2),
     onSelect:node=>go(node,level===0?1:level),
@@ -235,7 +233,8 @@ function render(animate=false,initial=false,keyboard=false){
     }
   }
   if(keyboard) scene.selected.focus({preventScroll:true});
-  if(animate) motion(initial,prev);
+  if(prev) cleanup=flow(prev,pose(host),source,()=>{cleanup=undefined});
+  else if(animate) motion();
 }
 function go(node:PaperNode,next:number,nextPage=0,replay=false){
   if(!paper.nodes.includes(node)) return; // outgoing scene during a switch
@@ -247,19 +246,7 @@ function go(node:PaperNode,next:number,nextPage=0,replay=false){
     tabs.forEach((t,i)=>t.setAttribute('aria-pressed',String(i===level)));
     return;
   }
-  if(reduced.matches || !scene) return render(false,false,keyboard);
-  if(timer) return; // pointer, keyboard and pinch events coalesce into the latest target
-  stop();
-  if(level!==2 && source.childElementCount)
-    animations.push(source.animate([{opacity:1},{opacity:0}],{duration:120,fill:'forwards'}));
-  const lines=stage.querySelectorAll<SVGPathElement>('.pm-connections path,[data-level=source] .map-route path');
-  for(const line of lines) {
-    line.setAttribute('pathLength','1');
-    animations.push(line.animate([{strokeDasharray:'1 1',strokeDashoffset:0},
-      {strokeDasharray:'1 1',strokeDashoffset:1}],{duration:128,easing:'ease-in',fill:'forwards'}));
-  }
-  animations.push(host.firstElementChild!.animate([{opacity:1},{opacity:0}],{duration:130,fill:'forwards'}));
-  timer=window.setTimeout(()=>{timer=0;render(true,replay,keyboard)},128);
+  render(true,replay,keyboard);
 }
 tabs.forEach((btn,i)=>btn.onclick=()=>go(selected,i));
 reset.onclick=()=>go(home,homeLevel,0,true);
@@ -280,20 +267,25 @@ stage.addEventListener('wheel',e=>{
     lastZoom=e.timeStamp;
   }
 },{passive:false});
-let distance=0;
+let distance=0, pinchLevel=0;
 function separation(t:TouchList) {
   return Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
 }
-stage.addEventListener('touchstart',e=>{distance=e.touches.length===2?separation(e.touches):0},{passive:true});
+stage.addEventListener('touchstart',e=>{distance=e.touches.length===2?separation(e.touches):0;pinchLevel=level},{passive:true});
 stage.addEventListener('touchmove',e=>{
   if(e.touches.length!==2||!distance)return;
   if(e.cancelable)e.preventDefault();
   const ratio=separation(e.touches)/distance;
-  if(ratio>1.18||ratio<.84){
-    go(selected,level+(ratio>1?1:-1));
-    distance=separation(e.touches);
+  // One deliberate step per pinch, ignoring jitter and the return stroke.
+  if(ratio>1.19||ratio<.84){
+    const next=pinchLevel+(ratio>1?1:-1);
+    if(next>=0&&next<=2)go(selected,next);
+    distance=0;
   }
 },{passive:false});
+
+stage.addEventListener('touchend',()=>{distance=0},{passive:true});
+stage.addEventListener('touchcancel',()=>{distance=0},{passive:true});
 
 function refresh(){
   if(!visible)return;

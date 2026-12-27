@@ -143,3 +143,74 @@
 .map-inline-table::after {content:'';position:absolute;left:calc(100% + 4px);top:50%;width:var(--branch-length);height:1px;background:var(--pm-gray);opacity:.55}
 .map-stage[data-paper=ecology] .pm-focus .map-plates:has(img+img) img:first-child {border-radius:6px 1px 1px 6px}
 .map-stage[data-paper=ecology] .pm-focus .map-plates:has(img+img) img:last-child {border-radius:1px 6px 6px 1px}
+
+.map-graph .pm-connections {overflow:visible}
+.pm-scene .pm-focus,.pm-lens {transform-origin:0 0}
+.pm-scene .pm-number {transform-origin:100% calc(100% - 4px)}
+.map-stage .map-trail,.map-trail * {pointer-events:none!important}
+.map-trail .pm-connections {opacity:.65}
+
+.map-trail {z-index:1}
+.map-trail ~ .map-graph .pm-lens {z-index:1}
+.map-trail ~ .map-graph .pm-focus {z-index:2}
+.map-trail ~ .map-graph .pm-focus:before {content:"";position:absolute;inset:0;border-radius:inherit;z-index:-2;background:var(--bg-canvas)}
+.map-trail ~ .map-graph .pm-connections {z-index:3}
+.map-trail.pm-scene .pm-focus {background:none;outline:0;box-shadow:none}
+.map-trail img:not([src]) {visibility:hidden}
+.map-stage {touch-action:pan-x pan-y}
+.map-stage button,.atlas-pick button {-webkit-tap-highlight-color:transparent}
+@media(pointer:coarse),(max-width:900px){
+  .map-controls button,.map-subjects button,.atlas-pick button,.pm-scenes-pages button {min-height:44px;min-width:44px;touch-action:manipulation}
+  .map-bar {padding-inline:9px 4px}
+  .map-subjects {gap:0}
+  .map-subjects button {padding-inline:7px}
+  .map-subjects button::after {left:7px;right:7px;bottom:7px}
+  .map-controls button {padding:0}
+  .map-controls svg {width:17px;height:17px}
+  .atlas-pick button {padding-inline:5px}
+  .atlas-pick button::after {left:5px;width:calc(100% - 10px)}
+  .atlas-pick {gap:0}
+  .atlas-tools {padding-bottom:6px}
+  .pm-scenes-pages {bottom:-9px}
+  .map-stage .pm-scenes-pages {font-size:13px}
+  .pm-scenes-pages button::before {width:8px;height:8px}
+  .map-code button {position:relative;touch-action:manipulation}
+  .map-code button::after {content:'';position:absolute;inset:-2px -3px}
+  .pm-node:active .pm-caption {color:var(--pm-blue)}
+}
+@media(max-width:370px){
+  .map-bar {padding-inline:5px 0}
+  .map-subjects button {padding-inline:5px}
+  .map-subjects button::after {left:5px;right:5px}
+  .atlas-pick button {font-size:12px;padding-inline:4px}
+  .atlas .preview-note {font-size:10px}
+}
+@media(max-width:720px) and (max-height:730px) {
+  #paper-map {scroll-margin-top:60px}
+  .map-stage,.map-stage[data-level=source] {height:clamp(456px,100svh - 116px,578px)}
+  [data-level=source] .map-code {height:clamp(104px,100svh - 464px,160px)}
+  [data-level=source] .map-graph {top:clamp(155px,100svh - 413px,211px);bottom:32px}
+  .map-hint {bottom:6px}
+  @media(orientation:portrait){.map-graph .pm-scenes-pages {bottom:-14px}}
+  .map-graph {bottom:32px}
+}
+@media(orientation:landscape) and (max-height:490px) and (min-width:550px) {
+  #paper-map {width:95vw;scroll-margin-top:4px}
+  .atlas-tools {padding:0}
+  .map-stage,.map-stage[data-level=source] {height:clamp(324px,100svh - 50px,430px)}
+  .map-bar {height:44px}
+  .map-graph {inset:43px 0 0}
+  .map-hint {display:none}
+  .pm-scenes-pages {bottom:0}
+  .map-stage .pm-scenes-pages {justify-content:flex-end;padding-right:8px;pointer-events:none}
+  .map-stage .pm-scenes-pages button {pointer-events:auto}
+  @media(max-width:736px){.map-stage .pm-scenes-pages {justify-content:center;padding:0}}
+  .map-stage[data-level=source] .map-graph {inset:43px 0 0 54%}
+  .map-stage[data-level=source] .map-code {inset:45px 46% 12px 0;height:auto;overflow-y:auto;justify-content:safe center;gap:1px}
+  .map-code div,.map-code div.map-current,.map-code div.map-current ~ div {display:flex;line-height:20px;flex:none}
+  .map-code div:not(.map-current) span {visibility:visible}
+  .map-code code {overflow:auto;white-space:pre;padding-inline:12px 32px}
+  .map-code div.map-current {position:static}
+  .map-code span {width:3.1em}
+  .map-stage .pm-scene {--pm-size:15px!important}
+}

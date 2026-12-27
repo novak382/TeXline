@@ -190,11 +190,107 @@ def verify(browser, width, lang):
     page.close()
 
 
+def verify_motion(browser, width, height):
+    page = browser.new_page(viewport={"width": width, "height": height}, has_touch=True,
+                            is_mobile=True, reduced_motion="no-preference")
+    page.set_default_timeout(3600)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", lambda req: req.continue_() if req.request.url.startswith("file:") else req.abort())
+    page.goto((ROOT / "index.html").as_uri() + "?paper=ecology&lang=zh#paper-map")
+    page.locator("[data-paper=ecology] .pm-focus").wait_for()
+    page.evaluate("document.fonts.ready")
+    page.wait_for_timeout(960)
+    assert page.locator(".pm-focus img").count() == 2
+    assert page.evaluate("""()=>{
+      const bounds = document.querySelector('.atlas').getBoundingClientRect();
+      return document.documentElement.scrollWidth<=innerWidth && bounds.top>=0 &&
+        bounds.bottom<=innerHeight+1 && [...document.querySelectorAll('.map-bar button,.atlas-pick button')]
+          .every(b=>{const r=b.getBoundingClientRect();
+            return r.width>=44 && r.height>=44 && b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+    }""")
+    stats = page.evaluate("""async()=>{
+      const stage=document.querySelector('.map-stage'), path=stage.querySelector('[data-pm-link]');
+      const gaps=[], offsets=[], positions=new Set();
+      let last=0, breaks=0;
+      function sample(ts){
+        const p=path.getPointAtLength(0);
+        const a=new DOMPoint(p.x,p.y).matrixTransform(path.getScreenCTM());
+        const b=stage.querySelector('.map-graph .pm-number').getBoundingClientRect();
+        const style=getComputedStyle(path);
+        if(path!==stage.querySelector('[data-pm-link]') || style.strokeDasharray!=='none' ||
+          style.visibility!=='visible'||Number(style.opacity)<.99 || !path.getTotalLength()) breaks++;
+        offsets.push(Math.hypot(a.x-b.right,a.y-b.bottom+4));
+        positions.add(Math.round(a.x)+':'+Math.round(a.y));
+        if(last)gaps.push(ts-last);
+        last=ts;
+      }
+      for(const id of ['humanities','math','ecology']){
+        stage.querySelector('[data-subject='+id+']').click();
+        const start=performance.now();
+        await new Promise(resolve=>requestAnimationFrame(function frame(ts){
+          sample(ts);
+          if(ts-start<560)requestAnimationFrame(frame);else resolve();
+        }));
+      }
+      gaps.sort((a,b)=>a-b);
+      return {frames:offsets.length,positions:positions.size,breaks,error:Math.max(...offsets),
+              p95:gaps[Math.floor(gaps.length*.95)],max:gaps.at(-1)};
+    }""")
+    print(width, stats)
+    assert stats["breaks"] == 0 and stats["error"] < 1 and stats["positions"] > 6
+    assert page.locator(".map-trail").count() == 0
+    assert page.locator(".map-stage canvas").count() == 1
+    # Touch input goes through the browser's gesture recognizer, including
+    # the native click synthesized after a tap.
+    session = page.context.new_cdp_session(page)
+    def touch(event, points):
+        session.send("Input.dispatchTouchEvent", {"type": event, "touchPoints": [
+            {"x": x, "y": y, "id": i} for i, (x,y) in enumerate(points)]})
+
+    box = page.locator(".map-stage").bounding_box()
+    x, y = int(width/2), int(box["y"]+box["height"]*.5)
+    for start, end, expected in [(40,76,"relations"),(40,76,"source"),(76,40,"relations")]:
+        touch("touchStart",[(x-start,y),(x+start,y)])
+        for delta in [(start+end)//2,end]:
+            touch("touchMove",[(x-delta,y),(x+delta,y)])
+        touch("touchEnd",[])
+        page.wait_for_timeout(515)
+        assert page.locator(".map-stage").get_attribute("data-level") == expected
+    assert page.evaluate("visualViewport.scale") == 1
+    page.locator('[data-subject=humanities]').tap()
+    page.wait_for_timeout(80)
+    page.locator('[data-subject=math]').tap()
+    page.wait_for_timeout(570)
+    assert page.locator(".pm-number").inner_text() == "137"
+    assert page.locator(".map-trail").count() == 0
+    # A turn of the phone recomputes the layout without losing the node.
+    page.set_viewport_size({"width":height,"height":width})
+    page.wait_for_timeout(160)
+    assert page.locator(".pm-number").inner_text()=="137"
+    assert page.locator(".map-stage canvas").count()==1
+    page.locator(".atlas").evaluate("el=>el.scrollIntoView({behavior:'instant',block:'start'})")
+    box = page.locator(".map-stage").bounding_box()
+    x, y = int(height/2), int(box["y"]+box["height"]*.5)
+    before = page.evaluate("scrollY")
+    touch("touchStart",[(x,y+36)])
+    touch("touchMove",[(x,y)])
+    touch("touchMove",[(x,y-60)])
+    touch("touchEnd",[])
+    page.wait_for_function("s=>scrollY>s",arg=before)
+    page.locator(".formula-stage").evaluate("el=>el.scrollIntoView({behavior:'instant'})")
+    page.wait_for_function("!document.querySelector('.map-stage canvas,.map-trail')")
+    assert not errors, errors
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="msedge", headless=True, args=["--disable-gpu"])
         try:
             verify(browser, 375, "zh")
             verify(browser, 1366, "en")
+            verify_motion(browser, 320, 568)
+            verify_motion(browser, 844, 390)
         finally:
             browser.close()
