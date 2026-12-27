@@ -13,7 +13,7 @@ args = parser.parse_args()
 server_command = [args.native.resolve(), "Remote + 测试/cycle.tex"] if args.native else ["node","test.mjs"]
 
 def sim(*cmd):
-    return subprocess.check_output(["xcrun","simctl",*cmd], text=True, timeout=150).strip()
+    return subprocess.check_output(["xcrun","simctl",*cmd], text=True, timeout=360 if cmd[0]=="bootstatus" else 150).strip()
 
 def edit(file, old, new):
     text = file.read_text()
@@ -115,6 +115,8 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                         raise
                     if status.read_text()!=label and args.screenshot:
                         sim("io",device,"screenshot",args.screenshot.resolve().with_name("failed.png"))
+                        if status.read_text().startswith("FAIL ") and "UIEdgeInsets" in status.read_text():
+                            args.screenshot.resolve().with_name("bounds.txt").write_text(status.read_text()[:1500])
                     assert status.read_text()==label, status.read_text()
                 expect("Send")
                 assert not (sample/"TeXline Reviews").exists()

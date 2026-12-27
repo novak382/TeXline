@@ -135,10 +135,27 @@ function use(f?: Frame) {
   const el = f.el;
   events = new AbortController();
   const { signal } = events;
+  let retries = 0;
   window.addEventListener('texline-ink', e => {
     const data = (e as CustomEvent).detail;
     if (data?.revision !== revision || (!pending && data.ok)) return;
-    if (!data.ok || !el.isConnected) return drop();
+    if (!el.isConnected) return drop();
+    if (!data.ok && (data.reason === 'viewport' || data.reason === 'snapshot') && retries < 2) {
+      // UIKit may still be dismissing the keyboard. Never replay old geometry.
+      // A normal resize supersedes this one-shot retry, as does a new scene.
+      clearTimeout(guard);
+      pending = false;
+      restore(f);
+      last = '';
+      send({action:'hide',revision:++revision,reduce:true});
+      const token = revision;
+      guard = window.setTimeout(() => {
+        if (current === f && token === revision && !document.hidden) raster(true);
+      }, ++retries === 1 ? 100 : 320);
+      return;
+    }
+    if (!data.ok) return drop();
+    retries = 0;
     clearTimeout(guard); pending = false;
     el.dataset.paperInk = 'live';
     const svg = pathFor(f);

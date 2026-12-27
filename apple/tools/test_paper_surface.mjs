@@ -89,6 +89,33 @@ assert.equal(second.dataset.paperInk,undefined);
 release();
 drain(timers);
 checkEmpty();
+const rejectViewport = () => win.dispatchEvent(Object.assign(new Event('texline-ink'),{
+  detail:{revision:events.at(-1).revision,ok:false,reason:'viewport'}
+}));
+for (const scenario of ['recover','cancel','exhaust']) {
+  const item=el(), stop=projectFormula(item);
+  drain(frames);
+  rejectViewport();
+  assert.equal(events.at(-1).action,'hide');
+  if(scenario==='cancel') stop();
+  item.top=320;
+  drain(timers); drain(frames);
+  if(scenario!=='cancel') {
+    assert.equal(events.at(-1).y,320);
+    if (scenario==='recover') {
+      ack(events.at(-1).revision);
+      assert.equal(item.dataset.paperInk,'live');
+    } else {
+      rejectViewport(); drain(timers); drain(frames);
+      rejectViewport();
+      assert.equal(item.dataset.paperInk,undefined);
+      assert.equal(timers.size,0);
+      assert.equal(frames.size,0);
+    }
+    stop(); drain(timers);
+  }
+  checkEmpty();
+}
 let page=el(), fallback=0;
 const map=projectMap(page,()=>{fallback++;return ()=>fallback--;});
 drain(frames);ack(events.at(-1).revision);

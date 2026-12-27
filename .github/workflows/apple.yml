@@ -110,6 +110,7 @@ jobs:
           path: |
             evidence/mobile/**/*.png
             evidence/mobile/**/*.mov
+            evidence/mobile/bounds.txt
           if-no-files-found: ignore
           retention-days: 7
       - name: Isolated Mac test_mac.py services

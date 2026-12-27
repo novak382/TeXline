@@ -22,8 +22,11 @@ import WebKit
         host = nil
     }
 
-    private func reply(_ id: Int, _ ok: Bool) {
-        web?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('texline-ink',{detail:{revision:\(id),ok:\(ok)}}))", completionHandler: nil)
+    private enum Result: String {
+        case ready, viewport, snapshot, budget, unsupported, stale
+    }
+    private func reply(_ id: Int, _ result: Result) {
+        web?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('texline-ink',{detail:{revision:\(id),ok:\(result == .ready),reason:'\(result.rawValue)'}}))", completionHandler: nil)
     }
 
     func receive(_ p: [String:JSONValue]) {
@@ -39,7 +42,7 @@ import WebKit
             guard n == latest, let model = host?.model, model.ink?.revision == n,
                   let (rect,_) = viewport(p,web) else { return }
             if abs(model.frame.width - rect.width) > 0.5 || abs(model.frame.height - rect.height) > 0.5 {
-                reply(n,false)
+                reply(n,.viewport)
                 return
             }
             anchor.x += rect.minX - model.frame.minX
@@ -86,29 +89,31 @@ import WebKit
         Task { [weak self] in
             guard let self else { return }
             let id = info.int("revision")
-            let ok = await capture(info,id)
-            if id == latest { reply(id,ok) }
+            let result = await capture(info,id)
+            if id == latest { reply(id,result) }
             capturing = false
             pump()
         }
     }
 
-    private func capture(_ p: [String:JSONValue], _ n: Int) async -> Bool {
-        guard let web, n == latest, let (rect,scale) = viewport(p,web),
-              let raw = p["lines"]?.arrayValue, raw.count <= 128 else { return false }
+    private func capture(_ p: [String:JSONValue], _ n: Int) async -> Result {
+        guard let web, n == latest else { return .stale }
+        guard let (rect,scale) = viewport(p,web) else { return .viewport }
+        guard let raw = p["lines"]?.arrayValue, raw.count <= 128 else { return .unsupported }
         let lines = raw.compactMap { PaperStroke($0.objectValue ?? [:],scale:scale) }
-        guard lines.count == raw.count else { return false }
+        guard lines.count == raw.count else { return .unsupported }
         let cfg = WKSnapshotConfiguration()
         cfg.rect = rect
         cfg.afterScreenUpdates = true
-        guard let snapshot = try? await web.takeSnapshot(configuration:cfg), n == latest else { return false }
+        guard let snapshot = try? await web.takeSnapshot(configuration:cfg), n == latest else { return .snapshot }
         #if os(macOS)
         let bitmap = snapshot.cgImage(forProposedRect:nil,context:nil,hints:nil)
         #else
         let bitmap = snapshot.cgImage
         #endif
         let dark = p.bool("dark")
-        guard let bitmap, bitmap.height * bitmap.width <= 2_500_000 else { return false }
+        guard let bitmap else { return .snapshot }
+        guard bitmap.height * bitmap.width <= 2_500_000 else { return .budget }
         let protected = (p["pictures"]?.arrayValue ?? []).prefix(12).map { item -> CGRect in
             let f = item.objectValue ?? [:]
             return CGRect(x:f.double("x"),y:f.double("y"),width:f.double("w"),height:f.double("h"))
@@ -126,9 +131,11 @@ import WebKit
         let ink = await Task.detached(priority:.userInitiated) {
             Self.foreground(bitmap,dark,protected,exit)
         }.value
-        guard n == latest, let ink, viewport(p,web)?.0 == rect else { return false }
+        guard n == latest else { return .stale }
+        guard let ink else { return .snapshot }
+        guard viewport(p,web)?.0 == rect else { return .viewport }
         #if os(iOS)
-        guard web.superview != nil else { return false }
+        guard web.superview != nil else { return .viewport }
         #endif
         let layer = host ?? PaperSurfaceHost(web)
         let new = host == nil
@@ -140,12 +147,12 @@ import WebKit
         if new && !model.reduce {
             model.frame = CGRect(x:anchor.x-6,y:anchor.y-2,width:12,height:4)
             await Task.yield()
-            guard n == latest else { return false }
+            guard n == latest else { return .stale }
         }
         if !model.traced.isEmpty { model.traced.removeAll() }
         model.ink = PaperProjection(rect:rect,image:ink,strokes:lines,scale:scale,dark:dark,travel:travel,end:model.phase+1,revision:n)
         model.show(rect,anchor:anchor)
-        return true
+        return .ready
     }
 
     // Remove only the known neutral matte. Keep pixels inside photographs and

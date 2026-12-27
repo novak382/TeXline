@@ -11,7 +11,7 @@ parser.add_argument("--screenshots", type=Path)
 args = parser.parse_args()
 
 def sim(*cmd):
-    return subprocess.check_output(["xcrun", "simctl", *cmd], text=True, timeout=150).strip()
+    return subprocess.check_output(["xcrun", "simctl", *cmd], text=True, timeout=360 if cmd[0]=="bootstatus" else 150).strip()
 
 def wait(predicate, label):
     stop = time.monotonic() + 65
