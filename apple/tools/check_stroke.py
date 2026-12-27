@@ -36,4 +36,13 @@ if __name__ == '__main__':
     for prefix in ['', '137-']:
         metrics = json.loads((folder / (prefix+'line.json')).read_text())
         with Image.open(folder / (prefix+'Paper-Relations.png')) as frame:
-            check(frame.convert('RGB'), metrics)
+            rgb = frame.convert('RGB')
+            check(rgb, metrics)
+            if prefix:
+                boxes = json.loads((folder / 'matrix.json').read_text())
+                sx, sy = frame.width / metrics[-2], frame.height / metrics[-1]
+                assert len(boxes)==16
+                for i,(x,y,w,h) in enumerate(boxes):
+                    crop = rgb.crop((round(sx*x),round(sy*y),round(sx*(x+w)),round(sy*(y+h))))
+                    assert sum(max(px)<190 for px in crop.getdata()) >= 4*sx*sy, f'missing matrix digit {i}'
+                print('PASS ink in all sixteen matrix cells')

@@ -94,6 +94,7 @@ jobs:
             evidence/mac/Paper-*.png
             evidence/mac/137-Paper-*.png
             evidence/mac/*line.json
+            evidence/mac/matrix.json
           if-no-files-found: error
           retention-days: 14
       - name: Exercise iPhone and iPad in disposable simulators

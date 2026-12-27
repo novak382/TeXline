@@ -4174,11 +4174,18 @@ class TeXEditorApp {
           const view = this.editor.view, pos = view.state.selection.main.head;
           // The restored selection can already be inside this equation while
           // its line is outside the newly narrowed CodeMirror viewport.
+          const generation = this.docGeneration, revision = this.previewRevision;
+          const ready = () => this.paperMap === map && map.level === 'source' && generation === this.docGeneration &&
+            revision === this.previewRevision && view.state.selection.main.head === pos;
+          const show = () => {
+            if (ready()) this.scheduleLivePreview({ from: pos, to: pos, manual: true, navigation: true });
+          };
           const caret = view.coordsAtPos(pos), pane = view.scrollDOM.getBoundingClientRect();
           if (!caret || caret.top < pane.top || caret.bottom > pane.bottom) {
             view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
-          }
-          this.scheduleLivePreview({ from: pos, to: pos, manual: true, navigation: true });
+            // Wait for CodeMirror to replace virtual lines before anchoring.
+            view.requestMeasure({ read: () => null, write: () => { if (ready()) requestAnimationFrame(show); } });
+          } else show();
         },
       });
       map.open(nodeId, level);

@@ -82,6 +82,15 @@ extension MacSmoke {
                   })()
                 """)
             }
+            if matrix {
+                let bounds = try await w.evaluateJavaScript("""
+                  [...document.querySelectorAll('.pm-focus .katex-html .mtable .mord')]
+                    .filter(n=>!n.children.length && /[01]/.test(n.textContent))
+                    .map(n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})
+                  """)
+                guard let boxes = bounds as? [[Double]], boxes.count == 16 else { throw RpcError.runtime("matrix bounds") }
+                try JSONEncoder().encode(boxes).write(to: URL(fileURLWithPath:output).appendingPathComponent("matrix.json"))
+            }
             try await captureWindow("Paper-Relations")
             let metrics = try await w.evaluateJavaScript("""
               (()=>{const f=document.querySelector('.pm-focus'), mark=f.querySelector('.pm-mark').getBoundingClientRect();

@@ -47,19 +47,17 @@ function compose(signal: AbortSignal) {
       });
       if (displayMode) {
         if (nativePaper && host.closest('.pm-focus')) {
-          // WebKit's grid alignment can crop an oversized KaTeX grid item
-          // before its scale transform. Centre its unscaled box explicitly.
-          host.style.position = 'relative';
+          // On older macOS, WKWebView snapshots may omit the transform
+          // of a composited KaTeX layer. Fit in layout coordinates instead.
           host.style.height = 'var(--po-h)';
-          Object.assign(span.style, {position:'absolute',top:'50%',left:'50%',transformOrigin:'center'});
           const fit = () => {
             if (signal.aborted || !span.isConnected) return;
+            const before = span.style.fontSize;
+            span.style.fontSize = '';
             const k = Math.min(1, (host.clientWidth-4)/span.offsetWidth, (host.clientHeight-6)/span.offsetHeight);
-            if (!(k > 0)) return;
-            const next = 'translate(-50%, -50%) scale(' + k + ')';
-            if (span.style.transform !== next) {
-              span.style.transform = next;
-              if (host.closest('[data-paper-ink]')) host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
+            if (k > 0 && k < 1) span.style.fontSize = (100*k) + '%';
+            if (before !== span.style.fontSize && host.closest('[data-paper-ink]')) {
+              host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
             }
           };
           fit();
