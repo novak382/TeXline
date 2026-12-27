@@ -70,6 +70,7 @@ extension MacSmoke {
             if matrix {
                 try await check("137 underline", "document.querySelector('.pm-focus .pm-number').textContent==='137' && document.querySelector('path[data-pm-link]').getAttribute('d').includes('h13')")
             }
+            try await captureWindow("Paper-Relations")
             if matrix {
                 try await check("whole matrix within the selected node", """
                   (() => {
@@ -84,6 +85,11 @@ extension MacSmoke {
                 """)
             }
             if matrix {
+                let style = try await w.evaluateJavaScript("""
+                  JSON.stringify([...document.querySelectorAll('.pm-focus .po-math,.pm-focus .katex,.pm-focus .mtable,.pm-focus .arraycolsep')].slice(0,6)
+                    .map(n=>[n.className,n.style.cssText,getComputedStyle(n).fontSize,n.getBoundingClientRect()]))
+                  """)
+                record("Composited math \(String(describing:style))")
                 let bounds = try await w.evaluateJavaScript("""
                   [...document.querySelectorAll('.pm-focus .katex-html .mtable .mord')]
                     .filter(n=>!n.children.length && /[01]/.test(n.textContent))
@@ -92,7 +98,6 @@ extension MacSmoke {
                 guard let boxes = bounds as? [[Double]], boxes.count == 16 else { throw RpcError.runtime("matrix bounds") }
                 try JSONEncoder().encode(boxes).write(to: URL(fileURLWithPath:output).appendingPathComponent("matrix.json"))
             }
-            try await captureWindow("Paper-Relations")
             let metrics = try await w.evaluateJavaScript("""
               (()=>{const f=document.querySelector('.pm-focus'), mark=f.querySelector('.pm-mark').getBoundingClientRect();
                 return [mark.right,mark.top+mark.height/2,f.getBoundingClientRect().right,innerWidth,innerHeight]})()
