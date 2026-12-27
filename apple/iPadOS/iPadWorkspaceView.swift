@@ -166,6 +166,7 @@ private final class PadWebView: WKWebView {
             ("2", "并排", "split", [.command, .alternate]),
             ("3", "阅读", "read", [.command, .alternate]),
             ("m", "手写批注", "ink", [.command, .shift]),
+            ("g", "Paper Map", "paperMap", [.command, .alternate]),
             ("r", "指向引用", "cite", [.command, .alternate]),
             ("b", "灯箱对比", "compare", [.command, .shift]),
             ("e", "快速修复错误", "quickFix", [.command, .shift]),

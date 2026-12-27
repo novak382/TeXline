@@ -156,6 +156,14 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("window.__texlineCommand('source'); window.__texlineCommand('compile')")
             try await wait("Code only", "document.querySelector('#editor-pane').offsetWidth>innerWidth*0.9 && document.querySelector('[data-pad=source]').getAttribute('aria-pressed')==='true'")
             try await checkpoint("Code")
+            _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
+            try await wait("Map overview", "!!document.querySelector('.paper-map-open [data-pm-node]')")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-pm-depth=relations]').click()")
+            try await wait("Map relations", "!!document.querySelector('.paper-map[data-level=relations] [data-pm-node]')")
+            try await Task.sleep(for: .milliseconds(600))
+            try await checkpoint("Map")
+            _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
+            try await wait("Map closed", "!document.querySelector('.paper-map-open')")
             // The runner releases this checkpoint only after the desktop PDF has rendered.
             try await wait("Still code after PDF opened on desktop",
                            "document.querySelector('#embedded-pdf-pane').offsetWidth===0 && document.querySelector('#editor-pane').offsetWidth>innerWidth*0.9 && document.querySelector('[data-pad=source]').getAttribute('aria-pressed')==='true'")

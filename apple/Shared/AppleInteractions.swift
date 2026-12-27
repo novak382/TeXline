@@ -239,6 +239,7 @@ enum AppleInteractions {
           case 'ipadRemote': window.dispatchEvent(new Event('texline-ipad-connect')); break;
           case 'mainMenu': (visible(byId('btn-main-menu')) ? byId('btn-main-menu') : byId('focus-menu-btn'))?.click(); break;
           case 'projectMenu': byId('btn-file-tree')?.click(); break;
+          case 'paperMap': sendKey(window, 'g', {code:'KeyG',altKey:true}); break;
           case 'scopeMenu': byId('btn-scope')?.click(); break;
           case 'viewMenu': if (visible(pdf)) (byId('btn-view-menu') || byId('emb-btn-view'))?.click(); break;
           case 'moreMenu': if (visible(pdf)) (byId('btn-more-menu') || byId('emb-btn-more'))?.click(); break;

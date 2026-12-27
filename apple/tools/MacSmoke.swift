@@ -324,6 +324,18 @@ struct MacSmoke {
             menus.menu?.items.contains(where: { $0.keyEquivalent == "o" }) == true
         }
         menus.finish(0)
+        try invokeMenu("paperMap")
+        try await expect("native Paper Map menu opens the current document") {
+            try await w.evaluateJavaScript("!!document.querySelector('.paper-map-open [data-pm-node]')") as? Bool == true
+        }
+        _ = try await w.evaluateJavaScript("document.querySelector('[data-pm-depth=relations]').click()")
+        try await expect("Paper Map relations") {
+            try await w.evaluateJavaScript("!!document.querySelector('.paper-map[data-level=relations] [data-pm-node]')") as? Bool == true
+        }
+        try invokeMenu("paperMap")
+        try await expect("Paper Map returns to source") {
+            try await w.evaluateJavaScript("!document.querySelector('.paper-map-open') && !document.querySelector('.cm-content').closest('[inert]')") as? Bool == true
+        }
         try invokeMenu("scopeMenu")
         try await expect("section menu reflects full document selection") {
             menus.menu?.items.first?.state == .on

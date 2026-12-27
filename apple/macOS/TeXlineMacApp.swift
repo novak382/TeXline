@@ -839,6 +839,7 @@ public final class TeXlineMacController: NSObject {
         addCommand(view, "iOS 联动…", "ipadRemote", "i", [.command, .option])
         addCommand(view, "命令面板…", "k", "k")
         addCommand(view, "编辑器菜单", "mainMenu", "/", [.command, .option])
+        addCommand(view, "Paper Map", "paperMap", "g", [.command, .option])
         addCommand(view, "选择章节", "scopeMenu", "s", [.command, .option])
         addCommand(view, "切换侧栏", "sidebar", "o", [.command, .shift])
         addCommand(view, "切换专注模式", "focus", "f", [.command, .shift])

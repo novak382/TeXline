@@ -120,6 +120,7 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                 wait(lambda:(root/"displayLoaded").exists(),16)
                 if args.screenshot: shutil.copyfile(root/"Desktop.jpg",args.screenshot.resolve().with_name("Desktop.jpg"))
                 checkpoint("Code")
+                checkpoint("Map")
                 inbox = list((sample/"TeXline Reviews").glob("*.pdf"))
                 assert len(inbox)==1 and b"/Ink" in inbox[0].read_bytes()
                 if args.screenshot: shutil.copyfile(inbox[0], args.screenshot.resolve().with_name("synced.pdf"))

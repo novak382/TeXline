@@ -181,7 +181,7 @@ public final class RpcDispatcher {
         case "tex.historyPreview":
             throw RpcError.unsupported("History preview is unavailable on macOS")
         case "tex.historyCancel":
-            return ["ok": true]
+            return rpcOk()
         case "tex.compileSnippet":
             return await tex.compileSnippet(params: p)
         case "tex.diagnoseEnv":
