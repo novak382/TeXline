@@ -89,6 +89,61 @@ def verify(browser, width, lang):
     assert loc("dialog img").get_attribute("src").endswith("relations.png")
     page.keyboard.press("Escape")
     assert not loc("dialog").is_visible()
+    # Verify both edges and actual source targets against the fixture, not
+    # merely a successful tab change. Request the text-only example first.
+    def choose(subject):
+        loc(f'[data-subject="{subject}"]').click()
+        loc(f'.map-stage[data-paper="{subject}"] .pm-focus').wait_for()
+        assert loc(".pm-lens").count() == 1
+
+    def screenshot(name):
+        loc("#open-still").click()
+        loc("dialog img").evaluate("img=>img.decode()")
+        assert loc("dialog img").get_attribute("src").endswith(name)
+        page.keyboard.press("Escape")
+
+    assert not page.evaluate("!!window.TeXlinePapers")
+    choose("humanities")
+    assert "园冶" in loc(".pm-focus").inner_text() and "计成" in loc(".pm-focus").inner_text()
+    assert loc(".pm-connections path[data-pm-edge=cite]").count() >= 3
+    assert not page.evaluate("performance.getEntriesByType('resource').some(r=>r.name.endsWith('plot0.webp'))")
+    screenshot("garden-desktop.png")
+    loc(".pm-node").filter(has_text="借景").first.click()
+    loc(".pm-focus").click()
+    assert "sec:borrow" in loc(".map-current").inner_text()
+    loc(".map-code button").filter(has_text="leisure").first.click()
+    assert "@book{leisure" in loc(".map-current").inner_text()
+    assert "李渔" in loc(".pm-focus").inner_text()
+    assert "garden.bib" in loc(".map-hint").inner_text()
+    loc(".map-code button").filter(has_text="things").first.click()
+    assert "文震亨" in loc(".pm-focus").inner_text()
+    loc(".atlas-pick button").first.click()
+    assert loc("[data-pm-spine]").count()
+    loc(".atlas-pick button").last.click()
+    assert "长物志" in loc(".map-current").inner_text()
+    choose("ecology")
+    assert stage.get_attribute("data-level") == "overview"
+    assert loc(".pm-number").inner_text() == "33"
+    assert loc(".pm-focus img").evaluate_all("async imgs=>{await Promise.all(imgs.map(i=>i.decode()));return imgs.map(i=>i.src.split('/').pop())}") == ["plot0.webp","plot1.webp"]
+    screenshot("canopy-desktop.png")
+    loc(".pm-node[data-kind=table]").first.click()
+    assert loc(".pm-number").inner_text() == "13"
+    assert loc(".pm-focus td").all_text_contents() == ["A","128","87.4","B","135","82.1","C","119","76.8"]
+    loc(".pm-focus").click()
+    assert r"\begin{table}" in loc(".map-current").inner_text()
+    loc(".map-reset").click()
+    loc(".pm-node").filter(has_text="Results").first.click()
+    loc(".pm-node").filter(has_text="Biomass").first.click()
+    loc(".pm-focus img").evaluate("img=>img.decode()")
+    assert loc(".pm-focus img").get_attribute("src").endswith("biomass.webp")
+    choose("humanities")
+    assert "长物志" in loc(".map-current").inner_text()
+    choose("ecology")
+    assert loc(".pm-number").inner_text() == "42"
+    choose("math")
+    assert loc(".pm-number").inner_text() == "137"
+    assert stage.get_attribute("data-level") == "source"
+    assert loc('script[src$="map-papers.js"]').count() == 1
     loc(".windows button").nth(1).click()
     loc("dialog img").evaluate("node=>node.decode()")
     assert loc("dialog img").get_attribute("src").endswith("triple-pdf.png")

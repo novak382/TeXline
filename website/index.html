@@ -87,7 +87,11 @@
         </div>
         <div class="map-stage" role="group" aria-label="Interactive Paper Map" data-label-zh="交互式 Paper Map">
           <div class="map-bar">
-            <span>spectral.tex</span>
+            <div class="map-subjects" role="group" aria-label="Example papers" data-label-zh="示例论文">
+              <button type="button" data-subject="math" aria-pressed="true" data-zh="数学">Math</button>
+              <button type="button" data-subject="ecology" aria-pressed="false" data-zh="生态学">Ecology</button>
+              <button type="button" data-subject="humanities" aria-pressed="false" data-zh="人文">Humanities</button>
+            </div>
             <div class="map-controls">
               <button type="button" class="map-reset" aria-label="Replay from line 137" data-label-zh="从第 137 行重播">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4 10a8 8 0 1 1 1 6"/></svg>
@@ -116,6 +120,12 @@
           <picture class="map-source" hidden>
             <source media="(max-width: 600px)" srcset="assets/map/triple-editor.png">
             <img src="assets/map/line-source.png" width="1563" height="992" loading="lazy" alt="Paper Map · Source" data-label-zh="Paper Map · 源码定位" aria-label="Paper Map · Source">
+          </picture>
+          <picture>
+            <img src="assets/map/canopy-desktop.png" width="1563" height="992" loading="lazy" alt="Forest ecology" data-label-zh="森林生态">
+          </picture>
+          <picture>
+            <img src="assets/map/garden-desktop.png" width="1563" height="992" loading="lazy" alt="Garden history" data-label-zh="江南园林">
           </picture>
         </template>
       </section>

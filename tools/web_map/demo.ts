@@ -1,9 +1,11 @@
 import { attachPreviewGlass } from '../../src/ui/liquidGlass';
 import { mountScene } from '../../src/features/paperMap/scene';
-import type { PaperGraph, PaperNode, PaperLevel } from '../../src/features/paperMap/types';
+import type { PaperNode, PaperLevel } from '../../src/features/paperMap/types';
+import type { Example } from './papers';
 import './demo.css';
 
-declare const PAPER: PaperGraph & {lines:string[]};
+declare const PAPER: Example;
+let paper=PAPER;
 const root = document.documentElement;
 const stage = document.querySelector<HTMLElement>('.map-stage')!;
 const host = stage.querySelector<HTMLElement>('.map-graph')!;
@@ -13,34 +15,112 @@ const reset = stage.querySelector<HTMLButtonElement>('.map-reset')!;
 const hint = stage.querySelector<HTMLElement>('.map-hint')!;
 const levels:PaperLevel[] = ['overview','relations','source'];
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const home = PAPER.nodes.find(n=>n.startLine===137)!;
+let home = paper.nodes.find(n=>n.startLine===137)!;
 const lang = () => root.lang.startsWith('zh') ? 'zh' : 'en';
 let selected = home, level = 1, page = 0, visible = false;
 let scene:ReturnType<typeof mountScene>|undefined;
 let size = '', frame = 0, timer = 0;
 let animations:Animation[] = [];
 
+
+type Subject = 'math' | 'ecology' | 'humanities';
+const subjects = Array.from(stage.querySelectorAll<HTMLButtonElement>('[data-subject]'));
+const memory = new Map<Subject,{selected:PaperNode;level:number;page:number}>();
+let active:Subject='math', requested:Subject=active, homeLevel=1;
+let loading:Promise<void>|undefined;
+
+function loadExamples(){
+  if(!loading) loading=new Promise<void>((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.src='scripts/map-papers.js';
+    script.onload=()=>window.TeXlinePapers ? resolve() : reject();
+    script.onerror=()=>{script.remove();reject()};
+    document.head.append(script);
+  });
+  return loading;
+}
+function updateSubjects() {
+  stage.dataset.paper=active;
+  subjects.forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.subject===active)));
+  const zh=lang()==='zh';
+  const line=home.startLine;
+  reset.setAttribute('aria-label',zh?'从第 '+line+' 行重播':'Replay from line '+line);
+}
+async function switchPaper(subject:Subject) {
+  requested=subject;
+  if(active===subject) {
+    if(visible&&!scene)render();
+    return;
+  }
+  if(subject!=='math' && !window.TeXlinePapers) {
+    try { await loadExamples() }
+    catch {
+      loading=undefined;
+      if(requested!==subject)return;
+      requested=active;
+      if(visible&&!scene)render();
+      hint.textContent=lang()==='zh'?'示例未载入，点按重试':'Example unavailable · Select to retry';
+      return;
+    }
+  }
+  if(requested!==subject || subject===active)return;
+  memory.set(active,{selected,level,page});
+  active=subject;
+  paper=subject==='math'?PAPER:window.TeXlinePapers![subject];
+  home=paper.nodes.find(n=>subject==='math'?n.startLine===137:
+    subject==='ecology'?n.label==='fig:canopy':n.key==='yuan')!;
+  homeLevel=subject==='ecology'?0:1;
+  updateSubjects();
+  const state=memory.get(subject);
+  go(state?.selected??home,state?.level??homeLevel,state?.page??0,true);
+}
+subjects.forEach(button=>button.onclick=()=>switchPaper(button.dataset.subject as Subject));
+updateSubjects();
+
+const initialSubject=new URLSearchParams(location.search).get('paper');
+if(initialSubject==='ecology'||initialSubject==='humanities')switchPaper(initialSubject);
+
+function appendSourceLink(code:HTMLElement,target:PaperNode|undefined,text:string) {
+  if(!target) {code.append(text);return}
+  const link=document.createElement('button');
+  link.textContent=text;
+  link.onclick=()=>go(target,2);
+  code.append(link);
+}
+
 function snippet() {
   source.replaceChildren();
   source.scrollTop=0;
   if(level!==2) return;
+  const library=selected.filePath.endsWith('.bib');
+  source.classList.toggle('map-library',library);
+  const lines=library?paper.bibliography!:paper.lines;
   const first = selected.startLine;
   const from = Math.max(1,first-3);
-  for(let i=from;i<=Math.min(first+8,PAPER.lines.length);i++){
-    const line = PAPER.lines[i-1];
+  for(let i=from;i<=Math.min(first+8,lines.length);i++){
+    const line = lines[i-1];
     if(line==='%') continue;
     const row = document.createElement('div');
     if (i===first) row.className='map-current';
     const num = document.createElement('span');
     num.textContent = String(i);
     const code = document.createElement('code');
-    for(const part of line.split(/(\\ref\{[^}]*\}|\\[a-zA-Z]+|\\\[|\\\])/g)){
-      const target = part.startsWith('\\ref{') && PAPER.nodes.find(n=>n.label===part.slice(5,-1));
-      if(target) {
-        const link = document.createElement('button');
-        link.textContent = part;
-        link.onclick = ()=>go(target,2);
-        code.append(link);
+    for(const part of line.split(/(\\(?:ref|cite)\{[^}]*\}|\\[a-zA-Z]+|\\\[|\\\])/g)){
+      if(part.startsWith('\\ref{')){
+        appendSourceLink(code,paper.nodes.find(n=>n.label===part.slice(5,-1)),part);
+      } else if(part.startsWith('\\cite{')){
+        code.append('\\cite{');
+        for(const token of part.slice(6,-1).split(/([,\s]+)/)){
+          appendSourceLink(code,paper.nodes.find(n=>n.key===token),token);
+        }
+        code.append('}');
+      } else if(part.startsWith('@book{')){
+        const comma=part.indexOf(',');
+        code.append('@book{');
+        const key=part.slice(6,comma);
+        const record=paper.nodes.find(n=>n.key===key && n!==selected);
+        appendSourceLink(code,record,key);
+        code.append(part.slice(comma));
       } else if(part.startsWith('\\')){
         const cmd = document.createElement('b');
         cmd.textContent=part;
@@ -112,20 +192,32 @@ function render(animate=false,initial=false,keyboard=false){
   const prev = animate && !initial ? scene?.selected.getBoundingClientRect() : undefined;
   scene?.dispose();
   scene=undefined;
-  if(!visible) return;
+  if(!visible || (requested!==active && !window.TeXlinePapers)) return;
+  updateSubjects();
   stage.dataset.level=levels[level];
   tabs.forEach((t,i)=>t.setAttribute('aria-pressed',String(i===level)));
   const zh=lang()==='zh';
-  hint.textContent=level===2 ? (zh?'点按气泡返回关系图':'Select the bubble to return') :
+  hint.textContent=level===2 ? selected.filePath+(zh?' · 点按气泡返回关系图':' · Select the bubble to return') :
     (zh?'点按节点探索 · 点按气泡查看源码':'Select a node to explore · Open the bubble for source');
   snippet();
   const width=host.clientWidth,height=host.clientHeight;
   size=stage.clientWidth+'x'+stage.clientHeight;
-  scene=mountScene(host,{graph:PAPER,selected,level:levels[level],width,height,page,lang:lang(),
+  // Books belong to the bibliography, not to a numbered chapter. Anchor
+  // the outline on the first citing section; zoom back to the same book.
+  const citedBy=level===0 && selected.kind==='reference' &&
+    paper.edges.find(e=>e.kind==='cite'&&e.to===selected.id);
+  const focus=citedBy ? paper.nodes.find(n=>n.id===citedBy.from)! : selected;
+  // When a landscape outline needs paging, open on Methods + Results
+  // together so both the field table and the image are reachable.
+  const firstSpread=active==='ecology' && level===0 && selected===home && width>=660;
+  scene=mountScene(host,{graph:paper,selected:focus,level:levels[level],width,height,
+    page:firstSpread?page-1:page,lang:lang(),
     onActivate:node=>go(node,level===2?1:2),
     onSelect:node=>go(node,level===0?1:level),
     onPage:delta=>go(selected,level,page+delta)});
   if(level===2) connectSource();
+  if(level===0 && active==='ecology' && width<660)
+    window.TeXlinePapers?.compactTable(host.firstElementChild as HTMLElement,n=>go(n,1));
   // Dots have the same target as their labels. Keep decorative junctions inert.
   const dots = host.querySelectorAll<SVGCircleElement>('.pm-connections circle');
   for (const dot of dots) {
@@ -146,7 +238,8 @@ function render(animate=false,initial=false,keyboard=false){
   if(animate) motion(initial,prev);
 }
 function go(node:PaperNode,next:number,nextPage=0,replay=false){
-  const keyboard = !!stage.querySelector(':focus-visible:not(.map-reset):not(#open-still)');
+  if(!paper.nodes.includes(node)) return; // outgoing scene during a switch
+  const keyboard = !!stage.querySelector(':focus-visible:not(.map-reset):not(#open-still):not([data-subject])');
   selected=node;
   level=Math.min(2,Math.max(0,next));
   page=nextPage;
@@ -157,6 +250,8 @@ function go(node:PaperNode,next:number,nextPage=0,replay=false){
   if(reduced.matches || !scene) return render(false,false,keyboard);
   if(timer) return; // pointer, keyboard and pinch events coalesce into the latest target
   stop();
+  if(level!==2 && source.childElementCount)
+    animations.push(source.animate([{opacity:1},{opacity:0}],{duration:120,fill:'forwards'}));
   const lines=stage.querySelectorAll<SVGPathElement>('.pm-connections path,[data-level=source] .map-route path');
   for(const line of lines) {
     line.setAttribute('pathLength','1');
@@ -167,10 +262,10 @@ function go(node:PaperNode,next:number,nextPage=0,replay=false){
   timer=window.setTimeout(()=>{timer=0;render(true,replay,keyboard)},128);
 }
 tabs.forEach((btn,i)=>btn.onclick=()=>go(selected,i));
-reset.onclick=()=>go(home,1,0,true);
+reset.onclick=()=>go(home,homeLevel,0,true);
 stage.addEventListener('keydown',e=>{
   if(e.altKey||e.ctrlKey||e.metaKey)return;
-  if(e.key==='Escape') go(home,1);
+  if(e.key==='Escape') go(home,homeLevel);
   else if(['+','=','-'].includes(e.key))go(selected,level+(e.key==='-'?-1:1));
   else return;
   e.preventDefault();
@@ -210,7 +305,7 @@ new ResizeObserver(()=>{
 }).observe(stage);
 new MutationObserver(refresh).observe(root,{attributes:true,attributeFilter:['class','lang']});
 reduced.addEventListener('change',refresh);
-document.fonts.ready.then(()=>{if(visible&&level===2)connectSource()});
+document.fonts.ready.then(()=>{if(scene&&visible&&level===2)connectSource()});
 new IntersectionObserver(([entry])=>{
   if(visible===entry.isIntersecting)return;
   visible=entry.isIntersecting;

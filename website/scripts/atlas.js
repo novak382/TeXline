@@ -1,5 +1,6 @@
 (() => {
   const choices = [...document.querySelectorAll('.atlas-pick button')];
+  const captures = [...choices,...document.querySelectorAll('.map-subjects button:not([data-subject="math"])')];
   const frames = [...document.querySelector('#map-stills').content.querySelectorAll('picture')];
   const get = id => document.getElementById(id);
   const zoom = document.querySelector('.zoom');
@@ -10,7 +11,7 @@
   let group, index;
   function display(i) {
     index = (i + group.length) % group.length;
-    const map = group === choices;
+    const map = group === captures;
     const img = (map ? frames[index] : group[index]).querySelector('img');
     get('zoom-title').textContent = group[index].textContent.trim();
     enlarged.alt = map && document.documentElement.lang.startsWith('zh') ? img.dataset.labelZh : img.getAttribute('aria-label') || img.alt;
@@ -23,10 +24,12 @@
     if (!zoom.open) zoom.showModal();
   }
   atlas.onclick = () => {
-    group = choices;
+    group = captures;
     get('map-stills').content.querySelector('#night-map').media =
       document.documentElement.classList.contains('theme-dark') ? 'all' : 'not all';
-    display(choices.findIndex(button => button.getAttribute('aria-pressed') === 'true'));
+    const current = document.querySelector('.map-subjects [aria-pressed=true]');
+    display(captures.includes(current) ? captures.indexOf(current)
+      : choices.findIndex(button => button.getAttribute('aria-pressed') === 'true'));
   };
   windows.forEach((button,i) => button.onclick = () => { group = windows; display(i); });
   prev.onclick = () => display(index - 1);
