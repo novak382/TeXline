@@ -637,6 +637,15 @@ struct MacSmoke {
             try await w.evaluateJavaScript("!!document.querySelector('[data-apply-entry]')") as? Bool == true
         }
         _ = try await w.evaluateJavaScript("document.querySelector('[data-apply-entry]').click()")
+        // Small batches start in the inline review bar. Its Details action
+        // opens the list, where individual proposals have independent controls.
+        try await expect("two inline AI suggestions") {
+            try await w.evaluateJavaScript("""
+                document.querySelectorAll('.cm-tc-ins.source-agent').length===2 &&
+                document.querySelector('.review-comparison')?.parentElement.textContent.includes('1 / 2')
+                """) as? Bool == true
+        }
+        _ = try await w.evaluateJavaScript("document.querySelector('.review-comparison').parentElement.lastElementChild.click()")
         try await expect("two pending AI suggestions") {
             try await w.evaluateJavaScript("document.querySelectorAll('[data-cact=accept]').length===2") as? Bool == true
         }
@@ -649,7 +658,12 @@ struct MacSmoke {
             try await w.evaluateJavaScript("!document.querySelector('[data-cact=accept]') && /compact calculation/.test(document.querySelector('.cm-content').innerText)!==/is modified/.test(document.querySelector('.cm-content').innerText)") as? Bool == true
         }
         try invokeMenu("s")
-        try await Task.sleep(for: .milliseconds(500))
+        try await expect("disk contains one accepted edit, no rejected edit") {
+            let text = try String(contentsOf: sample.appendingPathComponent("main.tex"), encoding: .utf8)
+            let first = text.contains("A compact calculation") && text.contains("is synthetic")
+            let second = text.contains("A small calculation") && text.contains("is modified")
+            return first != second && text.contains("% TeXline smoke")
+        }
         try invokeMenu("compile")
         try await expect("updated main PDF after accepting revision") {
             try await pdf.evaluateJavaScript("/compact calculation|is modified/.test(document.body.innerText)") as? Bool == true

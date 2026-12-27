@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-preview-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
+  group: apple-preview-${{ github.sha }}-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: false
 jobs:
   preview:
@@ -59,7 +59,47 @@ jobs:
           npm ci --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit
           npm run build
           python3 apple/tools/sync_dist_to_apple.py
+      - name: Install LaTeX for isolated test documents
+        id: tex
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
+        run: |
+          brew install --cask basictex
+          echo /Library/TeX/texbin >> "$GITHUB_PATH"
+          sudo /Library/TeX/texbin/tlmgr update --self
+          sudo /Library/TeX/texbin/tlmgr install latexmk xcolor geometry amsfonts amsmath hyperref
+          /Library/TeX/texbin/pdflatex --version
+      - name: Isolated Mac test_mac.py services
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        run: python3 apple/tools/test_mac.py services
+      - name: Isolated Mac test_native.py
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        run: python3 apple/tools/test_native.py
+      - name: Isolated Mac test_mac.py sandbox
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p evidence/mac
+          python3 apple/tools/test_mac.py sandbox 2>&1 | tee evidence/mac/sandbox.log
+      - name: Isolated Mac test_mac.py direct
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p evidence/mac
+          TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py direct 2>&1 | tee evidence/mac/direct.log
+      - name: Save Mac WebKit captures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mac-screens
+          path: |
+            evidence/mac/*.log
+            evidence/mac/Paper-Map.png
+            evidence/mac/Editor-*.png
+            evidence/mac/PDF-*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Validate unsigned debug apps and offline resources
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
         run: python3 apple/tools/check_apple.py
       - name: Run bridge and native service tests
         if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
@@ -108,45 +148,6 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
-      - name: Install LaTeX for isolated test documents
-        id: tex
-        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
-        run: |
-          brew install --cask basictex
-          echo /Library/TeX/texbin >> "$GITHUB_PATH"
-          sudo /Library/TeX/texbin/tlmgr update --self
-          sudo /Library/TeX/texbin/tlmgr install latexmk xcolor geometry amsfonts amsmath hyperref
-          /Library/TeX/texbin/pdflatex --version
-      - name: Isolated Mac test_mac.py services
-        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
-        run: python3 apple/tools/test_mac.py services
-      - name: Isolated Mac test_native.py
-        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
-        run: python3 apple/tools/test_native.py
-      - name: Isolated Mac test_mac.py sandbox
-        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
-        shell: bash
-        run: |
-          mkdir -p evidence/mac
-          python3 apple/tools/test_mac.py sandbox 2>&1 | tee evidence/mac/sandbox.log
-      - name: Isolated Mac test_mac.py direct
-        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
-        shell: bash
-        run: |
-          mkdir -p evidence/mac
-          TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py direct 2>&1 | tee evidence/mac/direct.log
-      - name: Save Mac WebKit captures
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: Mac-screens
-          path: |
-            evidence/mac/*.log
-            evidence/mac/Paper-Map.png
-            evidence/mac/Editor-*.png
-            evidence/mac/PDF-*.png
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Exercise iPhone and iPad in disposable simulators
         timeout-minutes: 24
         if: ${{ !cancelled() && steps.tex.outcome == 'success' && steps.mobile.outcome == 'success' }}
