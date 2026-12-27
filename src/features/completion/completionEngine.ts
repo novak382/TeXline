@@ -2,6 +2,7 @@ import { EditorSelection, Transaction, StateEffect, StateField, Text } from '@co
 import { EditorView, Decoration, DecorationSet } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { bridge } from '../../bridge/nativeBridge';
+import { afterSurfaceExit } from '../../ui/dom';
 import { type MessageKey, t } from '../../ui/i18n';
 import {
   ExtractedMacroSignature, buildMacroSnippet, extractMacroSignatures,
@@ -390,9 +391,11 @@ const RAW_BUILTIN_COMMANDS: readonly RawCmdTuple[] = [
   ['\\thanks', 'preamble', 'comp.catStruct', undefined, '\\thanks{${1}}$0'],
 
   // ---- Document Structure, Cross-Refs & Citations ----
-  ['\\begin', 'any', 'comp.cmdBegin', undefined, '\\begin{${1:align}}\n  $2\n\\end{$1}$0'],
+  ['\\begin', 'any', 'comp.cmdBegin', undefined, '\\begin{$0}'],
   ['\\maketitle', 'body', 'comp.catStruct'],
   ['\\tableofcontents', 'body', 'comp.catStruct'],
+  ['\\listoffigures', 'body', 'comp.catFloat'],
+  ['\\listoftables', 'body', 'comp.catTable'],
   ['\\part', 'body', 'comp.catStruct', undefined, '\\part{${1}}$0'],
   ['\\chapter', 'body', 'comp.catStruct', undefined, '\\chapter{${1}}$0'],
   ['\\section', 'body', 'comp.cmdSection', undefined, '\\section{${1}}$0'],
@@ -420,6 +423,10 @@ const RAW_BUILTIN_COMMANDS: readonly RawCmdTuple[] = [
   ['\\autocite', 'body', 'comp.catCite', undefined, '\\autocite{${1}}$0'],
   ['\\parencite', 'body', 'comp.catCite', undefined, '\\parencite{${1}}$0'],
   ['\\textcite', 'body', 'comp.catCite', undefined, '\\textcite{${1}}$0'],
+  ['\\footcite', 'body', undefined, 'biblatex', '\\footcite{${1}}$0'],
+  ['\\fullcite', 'body', undefined, 'biblatex', '\\fullcite{${1}}$0'],
+  ['\\supercite', 'body', undefined, 'biblatex', '\\supercite{${1}}$0'],
+  ['\\citetitle', 'body', undefined, 'biblatex', '\\citetitle{${1}}$0'],
   ['\\nocite', 'body', 'comp.catCite', undefined, '\\nocite{${1:*}}$0'],
   ['\\bibliography', 'body', 'comp.catCite', undefined, '\\bibliography{${1:references}}$0'],
   ['\\bibliographystyle', 'body', 'comp.catCite', undefined, '\\bibliographystyle{${1:plain}}$0'],
@@ -428,6 +435,7 @@ const RAW_BUILTIN_COMMANDS: readonly RawCmdTuple[] = [
   // ---- Floats, Tables, Typography, Packages & Beamer ----
   ['\\includegraphics', 'body', 'comp.cmdIncludegraphics', undefined, '\\includegraphics[width=${1:0.8}\\linewidth]{${2}}$0'],
   ['\\caption', 'body', 'comp.catFloat', undefined, '\\caption{${1}}$0'],
+  ['\\captionof', 'body', undefined, 'caption', '\\captionof{${1:figure}}{${2}}$0'],
   ['\\subcaption', 'body', 'comp.catFloat', undefined, '\\subcaption{${1}}$0'],
   ['\\centering', 'body', 'comp.catFloat'],
   ['\\toprule', 'body', 'comp.catTable'],
@@ -449,6 +457,9 @@ const RAW_BUILTIN_COMMANDS: readonly RawCmdTuple[] = [
   ['\\href', 'body', 'comp.catText', undefined, '\\href{${1:https://}}{${2}}$0'],
   ['\\url', 'body', 'comp.catText', undefined, '\\url{${1:https://}}$0'],
   ['\\footnote', 'body', 'comp.catText', undefined, '\\footnote{${1}}$0'],
+  ['\\footnotemark', 'body', 'comp.catText'],
+  ['\\footnotetext', 'body', 'comp.catText', undefined, '\\footnotetext{${1}}$0'],
+  ['\\enquote', 'body', undefined, 'csquotes', '\\enquote{${1}}$0'],
   ['\\marginpar', 'body', 'comp.catText', undefined, '\\marginpar{${1}}$0'],
   ['\\item', 'body', 'comp.catStruct', undefined, '\\item $0'],
   ['\\qedhere', 'math', 'comp.catMathOp'],
@@ -492,14 +503,14 @@ export const BUILTIN_ENVS: readonly string[] = [
   'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix', 'array',
   'theorem', 'lemma', 'proposition', 'corollary', 'definition', 'remark', 'proof',
   'example', 'assumption', 'conjecture', 'claim', 'abstract',
-  'itemize', 'enumerate', 'description',
-  'figure', 'figure*', 'subfigure', 'wrapfigure',
+  'document', 'itemize', 'enumerate', 'description',
+  'figure', 'figure*', 'subfigure', 'wrapfigure', 'sidewaysfigure', 'sidewaystable',
   'table', 'table*', 'subtable', 'tabular', 'tabular*', 'tabularx', 'longtable', 'threeparttable',
   'minipage', 'center', 'flushleft', 'flushright', 'quote', 'quotation',
-  'verbatim', 'lstlisting', 'minted', 'algorithm', 'algorithmic',
+  'verse', 'verbatim', 'lstlisting', 'minted', 'listing', 'algorithm', 'algorithm*', 'algorithmic',
   'tikzpicture', 'axis', 'scope',
   'frame', 'block', 'alertblock', 'exampleblock', 'columns', 'column',
-  'thebibliography', 'appendix',
+  'thebibliography', 'appendix', 'appendices',
 ];
 
 const MATH_ENV_SET = new Set([
@@ -508,6 +519,51 @@ const MATH_ENV_SET = new Set([
   'split', 'subequations', 'cases', 'dcases', 'rcases', 'eqnarray', 'eqnarray*',
   'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix', 'array', 'math', 'displaymath',
 ]);
+
+// Offer a small set of complete blocks when typing a direct prefix in prose.
+// Keep the package name visible, without ever rewriting the preamble.
+const PROSE_BLOCKS = ['figure', 'table', 'tabular', 'quote', 'quotation', 'algorithm', 'lstlisting'] as const;
+const BODY_ENVS = ['figure', 'table', 'itemize', 'enumerate', 'quote', 'equation', 'abstract', 'algorithm', 'lstlisting'];
+const MATH_ENVS = ['aligned', 'cases', 'pmatrix', 'bmatrix', 'array', 'gathered', 'split'];
+
+function environmentDetail(env: string): string {
+  switch (env) {
+    case 'algorithm': case 'algorithm*': return 'algorithm';
+    case 'algorithmic': return 'algpseudocode';
+    case 'subfigure': case 'subtable': return 'subcaption';
+    case 'lstlisting': return 'listings';
+    case 'sidewaysfigure': case 'sidewaystable': return 'rotating';
+    case 'longtable': case 'tabularx': case 'wrapfigure': case 'minted': return env;
+    default: return t('comp.cmdBegin');
+  }
+}
+
+function environmentBody(env: string): string {
+  switch (env) {
+    case 'figure': case 'figure*': case 'sidewaysfigure':
+      return '[htbp]\n  \\centering\n  $1\n  \\caption{$2}$3';
+    case 'table': case 'table*': case 'sidewaystable':
+      return '[htbp]\n  \\centering\n  \\caption{$1}$2\n  \\begin{tabular}{${3:ll}}\n    $4 & $5 \\\\\n  \\end{tabular}';
+    case 'tabular': case 'longtable': return '{${1:ll}}\n  $2 & $3 \\\\';
+    case 'tabular*': return '{\\linewidth}{${1:ll}}\n  $2 & $3 \\\\';
+    case 'tabularx': return '{\\linewidth}{${1:lX}}\n  $2 & $3 \\\\';
+    case 'minipage': case 'column': case 'subfigure': case 'subtable': return '{${1:0.48}\\linewidth}\n  $2';
+    case 'wrapfigure': return '{${1:r}}{${2:0.38}\\linewidth}\n  $3\n  \\caption{$4}$5';
+    case 'itemize': case 'enumerate': return '\n  \\item $1';
+    case 'description': return '\n  \\item[$1] $2';
+    case 'thebibliography': return '{${1:9}}\n  \\bibitem{${2:key}} $3';
+    case 'algorithm': case 'algorithm*': return '[htbp]\n  \\caption{$1}$2\n  $3';
+    case 'algorithmic': return '[1]\n  \\State $1';
+    case 'minted': return '{${1:text}}\n$2';
+    case 'lstlisting': case 'verbatim': return '\n$1';
+    case 'array': return '{${1:cc}}\n  $2 & $3';
+    default: return '\n  $1';
+  }
+}
+
+function environmentSnippet(env: string): string {
+  return `${env}}${environmentBody(env)}\n\\end{${env}}$0`;
+}
 
 export const snippetHighlightEffect = StateEffect.define<{ from: number; to: number }[]>();
 export const snippetHighlightField = StateField.define<DecorationSet>({
@@ -665,28 +721,15 @@ function scoreNonContiguous(q: string, target: string, tgt: string): number | nu
   return 12 + gapPenalty - boundaryBonus - runBonus + tLen * 0.03;
 }
 
-/**
- * Detects whether cursor `pos` lies in the preamble, inside math mode, or in document body
- * in bounded `O(1)` time (`<= 80` lines) on arbitrarily large manuscripts.
- */
-export function detectCompletionZone(doc: Text, pos: number): CompletionZone {
-  const clamped = Math.max(0, Math.min(pos, doc.length));
-  const curLine = doc.lineAt(clamped);
-
-  // Fast preamble check within first 24 KB (preamble is always near top of document)
-  const headSlice = doc.sliceString(0, Math.min(doc.length, 24000));
-  const beginDocIdx = headSlice.indexOf('\\begin{document}');
-  if (beginDocIdx >= 0 && clamped < beginDocIdx) return 'preamble';
-
-  // Local window check for enclosing math environments
-  const winStart = Math.max(1, curLine.number - 60);
+function localOpenEnvironments(doc: Text, pos: number, lineNumber: number): string[] {
+  const winStart = Math.max(1, lineNumber - 60);
   const envStack: string[] = [];
-  for (let ln = winStart; ln <= curLine.number; ln++) {
+  for (let ln = winStart; ln <= lineNumber; ln++) {
     const line = doc.line(ln);
     if (line.text.indexOf('\\begin{') === -1 && line.text.indexOf('\\end{') === -1) continue;
     for (const tag of scanLineEnvTags(line.text, line.from, ln)) {
-      if (tag.tagTo > clamped) break;
-      if (tag.name === 'document') { envStack.length = 0; continue; }
+      if (tag.tagTo > pos) break;
+      if (tag.name === 'document') envStack.length = 0;
       if (tag.kind === 'begin') envStack.push(tag.name);
       else {
         for (let i = envStack.length - 1; i >= 0; i--) {
@@ -695,6 +738,19 @@ export function detectCompletionZone(doc: Text, pos: number): CompletionZone {
       }
     }
   }
+  return envStack;
+}
+
+/** Bounded preamble and local scan, independent of manuscript length. */
+export function detectCompletionZone(doc: Text, pos: number): CompletionZone {
+  const clamped = Math.max(0, Math.min(pos, doc.length));
+  const curLine = doc.lineAt(clamped);
+  const headSlice = doc.sliceString(0, Math.min(doc.length, 24000));
+  const beginDocIdx = headSlice.indexOf('\\begin{document}');
+  if (beginDocIdx >= 0 && clamped < beginDocIdx) return 'preamble';
+  if (beginDocIdx < 0 && doc.length <= 24000 && /^\s*\\documentclass\b/m.test(headSlice)) return 'preamble';
+
+  const envStack = localOpenEnvironments(doc, clamped, curLine.number);
   for (let i = envStack.length - 1; i >= 0; i--) {
     if (MATH_ENV_SET.has(envStack[i])) return 'math';
   }
@@ -930,6 +986,7 @@ const CORE_PRIORITY_CMDS = new Set([
   '\\usepackage', '\\documentclass', '\\newcommand', '\\newtheorem',
   '\\frac', '\\sqrt', '\\sum', '\\int', '\\lim', '\\mathbb', '\\mathcal', '\\mathrm',
   '\\begin', '\\section', '\\subsection', '\\textbf', '\\emph', '\\label', '\\ref', '\\eqref', '\\cite', '\\includegraphics',
+  '\\footnote', '\\caption',
 ]);
 
 function zoneBias(cmdZone: CompletionCommandZone, activeZone: CompletionZone | undefined): number {
@@ -993,6 +1050,21 @@ export function rankCommandCandidates(
     });
   }
 
+  if (activeZone === 'body' && qLow.length >= 3) {
+    for (const env of PROSE_BLOCKS) {
+      if (!env.startsWith(qLow) || seenMacroCmds.has('\\' + env) || seenMacroCmds.has(query)) continue;
+      if (snippets.some(s => s.prefix === query || s.prefix === '\\' + env)) continue;
+      cands.push({
+        label: `\\begin{${env}}`,
+        detail: environmentDetail(env),
+        insertText: '\\begin{' + environmentSnippet(env),
+        isSnippet: true,
+        kind: 'env',
+        sortKey: env === qLow ? -118 : -70 + (env.length - qLow.length) * 0.04,
+      });
+    }
+  }
+
   for (const b of BUILTIN_COMMANDS) {
     if (seenMacroCmds.has(b.cmd)) continue;
     const ms = fuzzySubsequenceScoreLow(qLow, b.cmd.slice(1));
@@ -1042,26 +1114,32 @@ const LABEL_ENV_PREFIX_MAP: Record<string, string> = {
   example: 'ex:', ex: 'ex:',
   assumption: 'assump:', assump: 'assump:',
   conjecture: 'conj:', conj: 'conj:',
-  figure: 'fig:', 'figure*': 'fig:', subfigure: 'fig:',
-  table: 'tab:', 'table*': 'tab:', subtable: 'tab:',
+  figure: 'fig:', 'figure*': 'fig:', subfigure: 'fig:', wrapfigure: 'fig:', sidewaysfigure: 'fig:',
+  table: 'tab:', 'table*': 'tab:', subtable: 'tab:', longtable: 'tab:', sidewaystable: 'tab:',
+  algorithm: 'alg:', 'algorithm*': 'alg:', algorithm2e: 'alg:',
+  listing: 'lst:', 'listing*': 'lst:',
 };
 
 const STANDARD_LABEL_PREFIXES: readonly { prefix: string; detailKey: MessageKey }[] = [
+  { prefix: 'sec:', detailKey: 'comp.prefixSec' },
+  { prefix: 'fig:', detailKey: 'comp.prefixFig' },
+  { prefix: 'tab:', detailKey: 'comp.prefixTab' },
+  { prefix: 'alg:', detailKey: 'comp.prefixAlg' },
+  { prefix: 'lst:', detailKey: 'comp.prefixLst' },
+  { prefix: 'fn:', detailKey: 'comp.prefixFn' },
   { prefix: 'eq:', detailKey: 'comp.prefixEq' },
   { prefix: 'thm:', detailKey: 'comp.prefixThm' },
   { prefix: 'lem:', detailKey: 'comp.prefixLem' },
   { prefix: 'prop:', detailKey: 'comp.prefixProp' },
   { prefix: 'cor:', detailKey: 'comp.prefixCor' },
   { prefix: 'def:', detailKey: 'comp.prefixDef' },
-  { prefix: 'fig:', detailKey: 'comp.prefixFig' },
-  { prefix: 'tab:', detailKey: 'comp.prefixTab' },
-  { prefix: 'sec:', detailKey: 'comp.prefixSec' },
 ];
 
 const LABEL_CTX_SCAN_LINES = 80;
 const LITERAL_LABEL_ENV_RE = /^(?:[vV]erbatim|lstlisting|minted|comment)\*?$/;
 const HEADING_TITLE_RE = /\\(part|chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{([^}]+)\}/;
-const CAPTION_TITLE_RE = /\\caption(?:\[[^\]]*\])?\{([^}]+)\}/;
+const CAPTION_TITLE_RE = /\\caption\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})+)\}/;
+const CAPTION_PREFIXES = new Set(['fig:', 'tab:', 'alg:', 'lst:']);
 
 export function slugifyLatexTitle(rawTitle: string): string {
   const cleaned = rawTitle
@@ -1120,17 +1198,31 @@ export function detectLabelContext(doc: Text, pos: number): LabelPrefixContext |
 
   if (literalEnv !== null) return null;
 
+  const sameLineBefore = stripLatexCommentsAndVerb(curLineObj.text.slice(0, clampedPos - curLineObj.from));
+  if (/\\footnote(?:text)?(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{[^{}]*\})*\\label\{[^{}]*$/.test(sameLineBefore)) {
+    return { prefix: 'fn:', sourceEnv: 'footnote' };
+  }
+  const captionOf = /\\captionof\{(figure|table|algorithm|listing)\}(?:\[[^\]]*\])?\{([^}]+)\}\s*\\label\{[^{}]*$/.exec(sameLineBefore);
+  if (captionOf) {
+    return { prefix: LABEL_ENV_PREFIX_MAP[captionOf[1]], sourceEnv: captionOf[1], title: captionOf[2].trim() };
+  }
+
   for (let i = stack.length - 1; i >= 0; i--) {
     const entry = stack[i];
+    if (!Object.hasOwn(LABEL_ENV_PREFIX_MAP, entry.name)) continue;
     const prefix = LABEL_ENV_PREFIX_MAP[entry.name];
-    if (!prefix) continue;
 
     let title: string | undefined;
-    if (prefix === 'fig:' || prefix === 'tab:') {
+    if (CAPTION_PREFIXES.has(prefix)) {
       const scanEnd = Math.min(doc.lines, curLine + 5);
       for (let ln = entry.lineNumber; ln <= scanEnd; ln++) {
-        const capM = CAPTION_TITLE_RE.exec(stripLatexCommentsAndVerb(doc.line(ln).text));
-        if (capM) { title = capM[1].trim(); break; }
+        const line = doc.line(ln);
+        const start = ln === entry.lineNumber ? entry.tagTo - line.from : 0;
+        const code = stripLatexCommentsAndVerb(line.text.slice(start));
+        const end = code.indexOf(`\\end{${entry.name}}`);
+        const capM = CAPTION_TITLE_RE.exec(end < 0 ? code : code.slice(0, end));
+        if (capM) title = capM[1].trim();
+        if (end >= 0 || (title && ln >= curLine)) break;
       }
     } else if (prefix !== 'eq:') {
       const openLine = doc.line(entry.lineNumber);
@@ -1141,7 +1233,6 @@ export function detectLabelContext(doc: Text, pos: number): LabelPrefixContext |
     return { prefix, sourceEnv: entry.name, title };
   }
 
-  const sameLineBefore = stripLatexCommentsAndVerb(curLineObj.text.slice(0, clampedPos - curLineObj.from));
   const sameHeading = HEADING_TITLE_RE.exec(sameLineBefore);
   if (sameHeading) {
     return { prefix: 'sec:', sourceEnv: sameHeading[1], title: sameHeading[2].trim() };
@@ -1206,6 +1297,36 @@ export function suggestLabelPrefixesForContext(
   return items.slice(0, 12);
 }
 
+// A comma inside a caption or a bracketed language dialect is not an option separator.
+function listingLabel(source: string, start: number): LabelCompletionMeta | undefined {
+  if (source[start] !== '[') return;
+  let braces = 0, brackets = 0, from = start + 1, key = '', context = '';
+  const stop = Math.min(start + 2048, source.length);
+  for (let i = from; i < stop; i++) {
+    const ch = source[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '%') {
+      while (i < stop && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '{') braces++;
+    else if (ch === '}' && braces) braces--;
+    else if (!braces && ch === '[') brackets++;
+    else if (!braces && ch === ']' && brackets) brackets--;
+    else if (!braces && !brackets && (ch === ',' || ch === ']')) {
+      const option = source.slice(from, i).replace(/%[^\n]*/g, '').trim();
+      const field = /^(label|caption)\s*=\s*(.+)$/s.exec(option);
+      if (field) {
+        const value = field[2].replace(/^\{(.*)\}$/s, '$1').trim();
+        if (field[1] === 'label' && /^[^\s,{}\\%]+$/.test(value)) key = value;
+        if (field[1] === 'caption') context = value.slice(0, 90);
+      }
+      if (ch === ']') return key ? { key, context: context || 'listings' } : undefined;
+      from = i + 1;
+    }
+  }
+}
+
 function extractLabelContextSnippet(docText: string, labelPos: number): string {
   const winStart = Math.max(0, labelPos - 320);
   const winEnd = Math.min(docText.length, labelPos + 240);
@@ -1243,7 +1364,7 @@ function extractLabelContextSnippet(docText: string, labelPos: number): string {
     return `${cut || t.slice(0, max - 1)}…`;
   };
   const isMathEnv = /^(?:equation|align|gather|multline|flalign|alignat|eqnarray|subequations|split)\*?$/.test(activeEnv);
-  const isFloatEnv = /^(?:figure|table|subfigure|subtable)\*?$/.test(activeEnv);
+  const isFloatEnv = CAPTION_PREFIXES.has(LABEL_ENV_PREFIX_MAP[activeEnv]);
   const isTheoremEnv = /^(?:theorem|lemma|proposition|corollary|definition|remark|example|assumption|conjecture|thm|lem|prop|cor|def|defn|rem)\*?$/.test(activeEnv);
 
   // 1. Floats: prefer \caption inside the same float environment
@@ -1251,8 +1372,10 @@ function extractLabelContextSnippet(docText: string, labelPos: number): string {
     const scopeBefore = before.slice(activeEnvIdx);
     const capBefore = /\\caption(?:\[[^\]]*\])?\{([^}]{1,90})\}(?![\s\S]*\\caption)/.exec(scopeBefore);
     if (capBefore) return clampSnippet(capBefore[1]);
-    const capAfter = /\\caption(?:\[[^\]]*\])?\{([^}]{1,90})\}/.exec(after);
+    const end = after.indexOf(`\\end{${activeEnv}}`);
+    const capAfter = CAPTION_TITLE_RE.exec(end < 0 ? after : after.slice(0, end));
     if (capAfter) return clampSnippet(capAfter[1]);
+    return '';
   }
 
   // 2. Equations: always extract the equation body (after \label, or before \label if placed at the end)
@@ -1510,12 +1633,31 @@ export class CompletionController {
   getMode(): CompletionMode { return this.mode; }
   isPopupVisible(): boolean { return this.visible; }
   hasActiveSnippet(): boolean { return this.sessions.length > 0; }
-  closePopup(): void { this.visible = false; this.presentedDoc = null; this.popupEl?.classList.remove('visible'); }
-  destroy(): void { this.popupEl?.remove(); this.popupEl = null; }
+  closePopup(): void {
+    this.externalReqSeq++;
+    if (this.autoTimer !== null) { window.clearTimeout(this.autoTimer); this.autoTimer = null; }
+    this.presentedDoc = null;
+    this.items = [];
+    if (!this.visible) return;
+    this.visible = false;
+    const popup = this.popupEl;
+    if (!popup) return;
+    popup.classList.remove('visible');
+    // Release KaTeX trees after the native transition unless the popup reopened.
+    afterSurfaceExit(popup, () => {
+      popup.remove();
+      if (this.popupEl === popup) this.popupEl = null;
+    });
+  }
+  destroy(): void {
+    this.resetForDocumentSwitch(true);
+    this.popupEl?.remove();
+    this.popupEl = null;
+  }
 
   setMode(mode: CompletionMode): void {
     this.mode = mode;
-    if (mode === 'off') { this.closePopup(); this.clearAllSessions(); if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; } }
+    if (mode === 'off') { this.closePopup(); this.clearAllSessions(); }
     else if (!this.snippetsLoaded) { this.loadSnippets().catch(() => {}); }
   }
 
@@ -1558,11 +1700,19 @@ export class CompletionController {
 
     const labelSeen = new Set<string>();
     const labelMetas: LabelCompletionMeta[] = [];
-    if (docText.includes('\\label{')) {
-      const labelRe = /\\label\{([^}]+)\}/g;
+    const hasListings = docText.includes('\\begin{lstlisting') || docText.includes('\\lstinputlisting');
+    if (hasListings || docText.includes('\\label{')) {
+      // listings uses a key/value option, so a project can define labels before
+      // it has an .aux file without ever using the literal \label command.
+      const labelRe = hasListings
+        ? /\\label\{([^}]+)\}|\\(?:begin\{(lstlisting\*?)\}|lstinputlisting\b)\s*/g
+        : /\\label\{([^}]+)\}/g;
       let lm: RegExpExecArray | null;
       while ((lm = labelRe.exec(docText)) !== null) {
         const lineStart = docText.lastIndexOf('\n', lm.index - 1) + 1;
+        let escapes = 0;
+        for (let j = lm.index - 1; j >= lineStart && docText.charCodeAt(j) === 92; j--) escapes++;
+        if ((escapes & 1) || (!lm[1] && !stripLatexCommentsAndVerb(docText.slice(lineStart, lm.index + 1)).endsWith('\\'))) continue;
         let commented = false;
         for (let i = lineStart; i < lm.index; i++) {
           if (docText.charCodeAt(i) === 37 /* % */) {
@@ -1571,10 +1721,17 @@ export class CompletionController {
           }
         }
         if (!commented) {
-          const key = lm[1].trim();
+          const listing = lm[1] ? undefined : listingLabel(docText, labelRe.lastIndex);
+          if (lm[2]) {
+            const close = `\\end{${lm[2]}}`;
+            const end = docText.indexOf(close, labelRe.lastIndex);
+            labelRe.lastIndex = end < 0 ? docText.length : end + close.length;
+          }
+          const key = lm[1]?.trim() || listing?.key;
           if (key && !labelSeen.has(key)) {
             labelSeen.add(key);
-            labelMetas.push({ key, context: extractLabelContextSnippet(docText, lm.index) });
+            const context = listing?.context || extractLabelContextSnippet(docText, lm.index);
+            labelMetas.push({ key, context });
           }
         }
       }
@@ -1616,7 +1773,7 @@ export class CompletionController {
         return;
       }
       if (this.mode === 'auto') {
-        this.autoTimer = window.setTimeout(() => this.trigger(false), 300);
+        this.autoTimer = window.setTimeout(() => { this.autoTimer = null; this.trigger(false); }, 300);
       }
       return;
     }
@@ -1657,6 +1814,7 @@ export class CompletionController {
   }
 
   public trigger(manual: boolean): void {
+    if (this.autoTimer !== null) { window.clearTimeout(this.autoTimer); this.autoTimer = null; }
     if (this.mode === 'off' || this.view.composing) { this.closePopup(); return; }
     const { state } = this.view, sel = state.selection.main;
     if (!sel.empty) {
@@ -1692,7 +1850,7 @@ export class CompletionController {
       this.presentCandidates(pos - refM[2].length, pos, ranked);
       return;
     }
-    const citeM = /\\(?:auto|paren|text|foot|super)?cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,{}\s]*)$/.exec(before);
+    const citeM = /\\(?:auto|paren|text|foot|full|footfull|super|no)?cite[a-z]*\*?(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,{}\s]*)$/i.exec(before);
     if (citeM) {
       const ranked = rankCiteCandidates(this.projectCites, citeM[1], this.getUsageTracker(), 24);
       this.presentCandidates(pos - citeM[1].length, pos, ranked);
@@ -1713,22 +1871,25 @@ export class CompletionController {
     if (envM) {
       const q = envM[1], isBegin = before.slice(0, before.length - envM[1].length).endsWith('\\begin{');
       const closeBrace = state.doc.sliceString(pos, pos + 1) === '}';
+      const zone = isBegin ? detectCompletionZone(state.doc, pos) : 'body';
+      const closing = isBegin ? undefined : localOpenEnvironments(state.doc, pos, line.number).at(-1);
+      const preferred = zone === 'math' ? MATH_ENVS : zone === 'preamble' ? ['document'] : BODY_ENVS;
       const tracker = this.getUsageTracker();
-      const envCands: CompletionItem[] = [];
-      for (const e of this.projectEnvs) {
+      const matches: SymbolMatch[] = [];
+      const environments = closing && !this.projectEnvs.includes(closing) ? [closing, ...this.projectEnvs] : this.projectEnvs;
+      for (let i = 0; i < environments.length; i++) {
+        const e = environments[i];
         const ms = fuzzySubsequenceScore(q, e);
         if (ms === null) continue;
-        envCands.push({
-          label: e,
-          detail: t('comp.cmdBegin'),
-          insertText: isBegin ? `${e}}\n  $1\n\\end{${e}}$0` : `${e}}$0`,
-          isSnippet: true,
-          kind: 'env',
-          sortKey: ms - computeUsageBonus(tracker, 'env', e),
-        });
+        const priority = preferred.indexOf(e);
+        const bias = closing === e ? -55 : priority >= 0 ? priority - 12 : 0;
+        retainMatch(matches, 20, i, e, ms - computeUsageBonus(tracker, 'env', e) + bias);
       }
-      envCands.sort((a, b) => a.sortKey - b.sortKey || a.label.localeCompare(b.label));
-      this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, envCands.slice(0, 20));
+      this.presentCandidates(pos - envM[1].length, closeBrace ? pos + 1 : pos, matches.map(({ label, sortKey }) => ({
+        label, sortKey, detail: environmentDetail(label),
+        insertText: isBegin ? environmentSnippet(label) : `${label}}$0`,
+        isSnippet: true, kind: 'env',
+      })));
       return;
     }
     const cmdM = /(\\[a-zA-Z@*]*)$/.exec(before);
@@ -1841,6 +2002,30 @@ export class CompletionController {
       this.view.focus(); return;
     }
     this.insertSnippetAt(from, to, item.insertText, selText);
+    if (item.kind === 'command' && item.insertText === '\\begin{$0}') this.trigger(true);
+  }
+
+  /** Menu insertions work even with automatic completion disabled, in one undo step. */
+  public insertResearchObject(kind: 'footnote' | 'quote'): void {
+    const { state } = this.view;
+    if (state.readOnly || this.view.composing) return;
+    this.closePopup();
+    const changes = state.changeByRange(range => {
+      const text = state.doc.sliceString(range.from, range.to);
+      const prefix = kind === 'footnote' ? '\\footnote{' : '\\begin{quote}\n  ';
+      const suffix = kind === 'quote' ? '\n\\end{quote}' : /(?:^|[^\\])(?:\\\\)*%[^\n]*$/.test(text) ? '\n}' : '}';
+      const insert = prefix + text + suffix;
+      return {
+        changes: { from: range.from, to: range.to, insert },
+        range: EditorSelection.cursor(range.from + (range.empty ? prefix.length : insert.length)),
+      };
+    });
+    this.view.dispatch({
+      ...changes,
+      annotations: [Transaction.userEvent.of('input.snippet'), isolateHistory.of('full')],
+      scrollIntoView: true,
+    });
+    this.view.focus();
   }
 
   public insertSnippetAt(from: number, to: number, body: string, selectedText = ''): void {
@@ -1869,11 +2054,11 @@ export class CompletionController {
 
   public resetForDocumentSwitch(clearProjectData = false): void {
     this.switchGen++;
-    this.externalReqSeq++;
-    if (this.autoTimer) { window.clearTimeout(this.autoTimer); this.autoTimer = null; }
     this.closePopup();
     this.sessions = [];
     if (clearProjectData) {
+      this.projectMacros = [];
+      this.projectEnvs = [...BUILTIN_ENVS];
       this.projectFiles = [];
       this.projectCites = [];
       this.bibCache = undefined;

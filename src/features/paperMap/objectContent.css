@@ -1,0 +1,169 @@
+/* The host owns the glass, border, source line and focus ring. */
+.paper-object {
+  --po-line: 20px;
+  --po-cell: 22px;
+  --po-size: 14px;
+  --po-step: 13px;
+  --po-table: 13px;
+  color: var(--ink-primary);
+  font: 400 var(--po-size)/1.46 var(--font-editorial-serif);
+  min-width: 0;
+  max-width: 100%;
+  max-height: var(--po-h);
+  overflow: hidden;
+  text-align: start;
+  white-space: normal;
+  text-wrap: pretty;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+.paper-object[data-mode="satellite"] {
+  --po-line: 15px;
+  --po-cell: 16px;
+  --po-size: 12px;
+  --po-step: 11px;
+  --po-table: 11px;
+}
+.paper-object[data-mode="peek"] { max-height: none; }
+.paper-object .po-title,
+.paper-object .po-author,
+.paper-object .po-source,
+.paper-object .po-prose {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.paper-object .po-title {
+  margin-block: 7px 0;
+  color: var(--ink-secondary);
+  font-style: italic;
+  text-align: center;
+}
+.paper-object .po-title:first-child {
+  margin-block: 0 5px;
+  text-align: start;
+  color: var(--ink-primary);
+  font-size: 1.1em;
+  font-style: normal;
+  font-weight: 600;
+}
+.paper-object .po-prose { -webkit-line-clamp: var(--po-lines); }
+.paper-object .po-raw {
+  margin: 0;
+  min-width: 0;
+  max-height: var(--po-h);
+  overflow: hidden;
+  white-space: pre-wrap;
+  font: var(--po-step)/var(--po-line) var(--font-mono-geist);
+  color: var(--ink-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--po-lines);
+  align-self: center;
+}
+.paper-object[data-kind="quote"] .po-prose { font-style: italic; }
+.paper-object .po-source { color: var(--ink-secondary); font-style: italic; font-size: .95em; }
+.paper-object .po-author + .po-source { margin-top: 2px; }
+.paper-object.po-cjk :is(.po-prose,.po-title,.po-source) { font-style: normal; }
+.paper-object .po-doi { color: var(--ink-secondary); margin-top: 4px; font: 11px/1.45 var(--font-mono-geist); }
+.paper-object .po-images { display: grid; gap: 5px; }
+.paper-object .po-images:has(.po-frame:nth-child(5)),
+.paper-object[data-mode="satellite"] .po-images { gap: 3px; }
+.paper-object .po-frame {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font: 12px/1.4 var(--font-mono-geist);
+  text-align: center;
+}
+.paper-object .po-frame canvas {
+  display: block;
+  width: auto !important;
+  height: auto !important;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 9px;
+  object-fit: contain;
+}
+.paper-object[data-mode="satellite"] canvas { border-radius: 4px; }
+.paper-object .po-images:has(.po-frame:nth-child(5)) canvas { border-radius: 4px; }
+.paper-object .po-frame canvas[data-compiled] { border-radius: 0; }
+.paper-object .po-images:has([data-caption]) + .po-title { display: none; }
+.paper-object .po-images:has(table) { align-items: center; grid-template-columns: minmax(0, 1fr); }
+.paper-object table {
+  width: 100%;
+  border-block: 1px solid currentColor;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font: 400 var(--po-table)/var(--po-cell) var(--font-editorial-serif);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.paper-object :is(td,th) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+  max-width: 0;
+}
+.paper-object th { font-weight: 600; }
+.paper-object .po-table-note {
+  caption-side: bottom;
+  max-width: 0;
+  min-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  font: 11px/18px var(--font-editorial-serif);
+  text-align: start;
+}
+.paper-object .po-divider { border-bottom: 1px solid var(--border-strong); }
+.paper-object .po-rule {
+  background: linear-gradient(var(--border-strong) 0 0) center bottom / calc(100% - .9em) 1px no-repeat;
+}
+.paper-object[data-mode="satellite"] :is(th,td), .paper-object .po-dense :is(th,td) { padding-inline: 2px; }
+.paper-object .po-more { width: 10px; padding-inline: 0; }
+.paper-object .po-listing { font-size: var(--po-size); line-height: var(--po-line); }
+.paper-object .po-step {
+  display: grid;
+  grid-template-columns: 1.6em minmax(0, 1fr);
+  align-items: baseline;
+}
+.paper-object .po-step > span {
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.paper-object .po-index {
+  font: 400 .8em/1 var(--font-mono-geist);
+  color: var(--ink-muted);
+}
+.paper-object[data-kind="code"] .po-step { font: var(--po-step)/var(--po-line) var(--font-mono-geist); }
+.paper-object .po-truncated { mask-image: linear-gradient(black calc(100% - 14px), transparent); }
+.paper-object .po-math .katex { font-size: 1.06em; }
+.paper-object .po-display {
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  max-height: var(--po-h);
+  min-height: min(2.5em, var(--po-h));
+  overflow: hidden;
+  font-size: 1.18em;
+}
+.paper-object .po-display .po-math { width: max-content; }
+.paper-object .po-display .po-math:not(:has(.katex)) {
+  width: 100%;
+  text-align: center;
+  font: 12px/1.5 var(--font-mono-geist);
+  display: -webkit-box;
+  -webkit-line-clamp: var(--po-lines);
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.paper-object .po-display .katex-display { margin: .12em 0; }

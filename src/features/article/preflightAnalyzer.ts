@@ -367,10 +367,9 @@ function scanExtraTexSource(
 
 export function analyzeManuscriptPreflight(input: PreflightInput): PreflightReport {
   const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
-  const text = input.texSource.replace(/\r\n?/g, '\n');
-  const lines = text.split('\n');
-  const lineOffsets = [0];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lineOffsets.push(i + 1);
+  const text = input.texSource;
+  const hasCr = text.includes('\r');
+  const lines = hasCr ? text.split(/\r\n?|\n/) : text.split('\n');
 
   const issues: PreflightIssue[] = [];
   const todos: PreflightTodo[] = [];
@@ -413,10 +412,17 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
   let inDisplayMathEnv = 0;
   let inBracketMath = false;
   let inDoubleDollar = false;
+  let nextOffset = 0;
+  const mathMarker = /[\\$]/g;
+  const inspectCommands = /ref|cite|color|\\(?:label\{|bibitem|includegraphics|todo|TODO|fixme|FIXME|fx)/;
 
   for (let idx = 0; idx < lines.length; idx++) {
     const ln = idx + 1;
-    const lineOff = lineOffsets[idx];
+    // Fix offsets refer to the original UTF-16 input, including mixed EOLs.
+    const lineOff = nextOffset;
+    nextOffset += lines[idx].length;
+    if (hasCr && text[nextOffset] === '\r' && text[nextOffset + 1] === '\n') nextOffset++;
+    nextOffset++;
     const { rawCode, code, comment } = scanLineCodeAndComment(lines[idx]);
 
     if (literalEnv) {
@@ -504,7 +510,7 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
     }
 
     // Labels, refs, citations, figures (guarded by fast substring checks)
-    if (hasBs) {
+    if (hasBs && inspectCommands.test(code)) {
       if (code.includes('\\label{')) {
         for (const m of code.matchAll(/\\label\{([^}]+)\}/g)) if (m[1].trim()) definedLabels.set(m[1].trim(), ln);
       }
@@ -579,6 +585,11 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
       let cur = 0;
       let ms = (inBracketMath || inDoubleDollar) ? 0 : -1;
       while (cur < code.length) {
+        // Scan only control symbols and dollars. The remaining prose and
+        // formula contents cannot open or close a math delimiter.
+        mathMarker.lastIndex = cur;
+        if (!mathMarker.test(code)) break;
+        cur = mathMarker.lastIndex - 1;
         if (code[cur] === '\\' && cur + 1 < code.length) {
           const n = code[cur + 1];
           if (n === '[' && !inBracketMath && !inDoubleDollar && ms < 0) { equations++; inBracketMath = true; ms = cur + 2; }
@@ -636,7 +647,9 @@ export function analyzeManuscriptPreflight(input: PreflightInput): PreflightRepo
         if (s > pos) out += code.slice(pos, s);
         if (e > pos) {
           const padStart = Math.max(pos, s);
-          out += ' '.repeat(e - padStart);
+          // Keep offsets for subsequent prose but avoid a terminal run of
+          // spaces when a formula closes the line.
+          if (e < code.length) out += ' '.repeat(e - padStart);
           pos = e;
         }
       }

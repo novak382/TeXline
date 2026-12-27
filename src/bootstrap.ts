@@ -20,7 +20,10 @@ async function bootstrap(): Promise<void> {
       else document.title = 'TeXline · PDF · 已断开';
     });
   }
-  if (mode === 'pdf' || init?.role === 'pdf') {
+  if (init?.role === 'map') {
+    const { bootMapWindow } = await import('./features/paperMap/mapWindow');
+    await bootMapWindow(init);
+  } else if (mode === 'pdf' || init?.role === 'pdf') {
     void import('./ui/liquidGlass').then((m) => m.initLiquidGlassMotion()).catch(() => {});
     const { PdfWindowApp } = await import('./ui/pdfWindow');
     const pdfApp = new PdfWindowApp();

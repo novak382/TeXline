@@ -1,0 +1,80 @@
+.tl-history-pdf-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  container-type: inline-size;
+}
+.tl-history-pdf-panel [hidden] { display: none; }
+.tl-history-pdf-status { margin: auto; }
+.tl-history-pdf-stage { display: flex; flex: 1; min-height: 0; gap: 12px; }
+.tl-history-pdf-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+}
+.tl-history-pdf-title { line-height: 24px; }
+.tl-history-pdf-sheet {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable both-edges;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  justify-content: center;
+  background: color-mix(in srgb, var(--ink-primary) 4%, transparent);
+  border-radius: 10px;
+}
+.tl-history-pdf-sheet canvas {
+  display: block;
+  margin: auto;
+  box-shadow: 0 1px 4px #10162320;
+  flex: none;
+}
+.tl-history-pdf-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.tl-history-pdf-count { min-width: 48px; text-align: center; }
+.tl-history-pdf-note {
+  margin-right: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  padding-left: 4px;
+}
+.tl-history-pdf-button {
+  display: inline-grid;
+  place-items: center;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0 6px;
+  min-width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 7px;
+  font: inherit;
+}
+.tl-history-pdf-back { transform: rotate(180deg); }
+.tl-history-pdf-button:disabled { opacity: 0.45; }
+.tl-history-pdf-button:enabled:hover,
+.tl-history-pdf-button[aria-pressed=true] {
+  color: var(--ink-accent);
+  background: color-mix(in srgb, var(--ink-accent) 8%, transparent);
+}
+@container (max-width: 579px) {
+  .tl-history-pdf-pane:not(:only-child) .tl-history-pdf-title { display: none; }
+}

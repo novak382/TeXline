@@ -123,6 +123,11 @@ def main() -> int:
     craft = invs.get("uxCraft", {})
     required = (
         "tabs", "footer", "underscore", "highlightOff", "numbersOff", "sync", "focus",
+        "modalExit", "modalRemoved", "findExit", "findReverse", "findGone", "findReduced", "findIme",
+        "tabGlide", "tabReuse", "tabReverse", "tabSettled", "railMove", "choiceMove", "choiceReduced",
+        "filterOpen", "filterIme", "filterClose",
+        "settingsStable", "settingsSwatch", "composition", "chatReading",
+        "replaceGrow", "replaceReverse", "bubbleReduced", "dockGrow", "dockContract", "messageGrow",
         "reduced", "inverse", "cleanup", "live", "revert", "virtual", "expand",
         "sidebarNonVirtNoSquash", "sidebarVirtualNoSquash", "sidebarNoopSkip", "sidebarScrolled", "sidebarEllipsis",
         "opticalForward", "opticalInverse", "opticalFocus", "opticalCancel", "opticalTimeout",

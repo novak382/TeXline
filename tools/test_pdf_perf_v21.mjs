@@ -127,6 +127,11 @@ class FakeElement {
     for (const n of nodes) this.appendChild(n);
   }
 
+  replaceChildren(...nodes) {
+    this.innerHTML = '';
+    this.append(...nodes);
+  }
+
   appendChild(child) {
     if (child && child._isFragment) {
       for (const c of [...child.children]) this.appendChild(c);
@@ -1187,7 +1192,10 @@ async function testPdfViewerLifecycle() {
   // 3h. Edge case: destroy() mid-zoom + active HUD + pending scroll rAF cancels all timers & rAFs cleanly
   scrollEl.dispatchEvent({ type: 'scroll' });
   assert.ok(win._pendingTimerCount() > 0 || win._pendingRafCount() > 0);
+  const canvases = stageEl3.querySelectorAll('canvas');
   viewer.destroy();
+  assert.equal(scrollEl.children.length, 0, 'destroy() must detach the PDF pages');
+  assert.ok(canvases.length && canvases.every(c => !c.width && !c.height), 'destroy() must release canvas backing stores');
   assert.equal(win._pendingTimerCount(), 0, 'destroy() must clear pending zoom commit & HUD timers');
   assert.equal(win._pendingRafCount(), 0, 'destroy() must cancel pending scroll/zoom/hydrate rAFs');
   assert.equal(stageEl3.classList.contains('is-zooming'), false);
@@ -1423,6 +1431,24 @@ async function testWave3LinkPreview() {
   assert.equal(pop.isVisible(), false, 'Esc must dismiss visible link preview immediately');
   assert.equal(escPrevented, true);
   assert.equal(escStopped, true);
+
+  // Destination lookup runs before PDF.js exposes a cancellable render task.
+  const duringLookup = pop.showForDest(anchor, 'equation.1');
+  win.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(await duringLookup, false, 'Esc during destination lookup must not reopen the card');
+  const leaving = pop.showForDest(anchor, 'equation.1');
+  pop.scheduleHide();
+  assert.equal(await leaving, false, 'Pointer exit cancels pending work before the grace period');
+  assert.equal(pop.isVisible(), false);
+  const oldLayer = doc.createElement('div');
+  oldLayer.className = 'pdf-link-layer';
+  host.appendChild(oldLayer);
+  const staleLayer = await lpMod.mountPdfLinkLayer({
+    doc: fakeDoc, wrap: host, page: { async getAnnotations() { return []; } },
+    scale: 1, popover: pop, isCurrent: () => false,
+  });
+  assert.equal(staleLayer, null);
+  assert.ok(oldLayer.isConnected, 'A late response must leave the newer link layer intact');
 
   // Show again and click Pin to sidebar
   await pop.showForDest(anchor, 'equation.1');

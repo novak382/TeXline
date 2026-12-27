@@ -17,13 +17,13 @@ import { EXTENSION_CATALOG, ExtensionCategory, isExtensionItemEnabled, setExtens
 import { monoIcon, renderShortcutKeycaps } from './icons';
 import { Lang, tr } from './i18n';
 import { nativeMode, selectNativeMode, type AppleMode } from './appearanceRuntime';
-import { escHtml } from './dom';
+import { escHtml, selectSegment } from './dom';
 
 export type SettingsTabId = 'general' | 'writing' | 'extensions' | 'pdf' | 'shortcuts' | 'compile' | 'aiLink' | 'advanced';
 
 const TAB_KEYS: Record<SettingsTabId, Parameters<typeof tr>[1]> = {
   general: 'setTabGeneral', writing: 'setTabWriting', extensions: 'setTabExtensions',
-  pdf: 'setTabPdf', aiLink: 'setTabAiLink', shortcuts: 'setTabShortcuts', compile: 'setTabCompile', advanced: 'setTabAdvanced',
+  pdf: 'setTabPdf', aiLink: 'setTabAiLink', shortcuts: 'menus.tab', compile: 'setTabCompile', advanced: 'setTabAdvanced',
 };
 const RESETTABLE_TABS = new Set<Exclude<SettingsSectionId, 'internal'>>(['general', 'writing', 'extensions', 'pdf', 'compile', 'aiLink']);
 const FONT_VARS: Record<EditorFontStyle, string> = {
@@ -55,6 +55,7 @@ export class SettingsModalController {
     private onConfigureExtension?: (extId: string) => void,
     private connections?: ConnectionHost,
     private getLivePaperSample?: () => string,
+    private clearLocalVersions?: () => Promise<void>,
   ) {
     this.panel = new LocalAgentPanel({
       getLang: () => this.lang,
@@ -119,6 +120,13 @@ export class SettingsModalController {
 
   private mountFrame(): void {
     const l = this.lang;
+    if (this.searchInput) {
+      this.searchInput.placeholder = tr(l, 'setSearchPlaceholder');
+      this.backdrop.querySelector('#settings-reset')!.textContent = tr(l, 'setReset');
+      this.backdrop.querySelector('#settings-revert')!.textContent = tr(l, 'setRevert');
+      this.backdrop.querySelector('#settings-done')!.textContent = tr(l, 'setDone');
+      return;
+    }
     this.backdrop.innerHTML = `<div class="settings-box">
       <div class="settings-search-wrap">${monoIcon('search')}<input class="settings-search" id="settings-search" placeholder="${tr(l, 'setSearchPlaceholder')}" autocomplete="off" spellcheck="false" /></div>
       <div class="settings-main"><nav class="settings-rail" id="settings-rail"></nav><div class="settings-page" id="settings-page"></div></div>
@@ -130,9 +138,17 @@ export class SettingsModalController {
     this.backdrop.querySelector('#settings-done')!.addEventListener('click', () => this.close());
     this.backdrop.querySelector('#settings-revert')!.addEventListener('click', () => this.revert());
     this.backdrop.querySelector('#settings-reset')!.addEventListener('click', () => this.resetActiveTab());
-    this.searchInput.addEventListener('input', () => this.renderPage());
+    this.pageEl.addEventListener('animationend', e => {
+      if (e.animationName === 'settingsPageIn') this.pageEl.classList.remove('tab-entering');
+    });
+    this.searchInput.addEventListener('input', () => {
+      this.pageEl.classList.remove('tab-entering');
+      this.renderPage();
+      this.pageEl.scrollTop = 0;
+    });
     this.backdrop.querySelector('.settings-box')!.addEventListener('keydown', (ev: Event) => {
       const ke = ev as KeyboardEvent;
+      if (ke.isComposing || ke.keyCode === 229) return;
       if (ke.key === 'Escape' || ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's')) { ke.preventDefault(); ke.stopPropagation(); this.close(); }
     });
   }
@@ -147,7 +163,10 @@ export class SettingsModalController {
     this.appearanceDraft = this.origAppearance = nativeMode();
     this.sample = this.getLivePaperSample?.() ?? '';
     this.activeTab = IS_IPADOS && initialTab === 'aiLink' ? 'general' : initialTab;
+    this.searchInput.value = '';
+    this.pageEl.classList.remove('tab-entering');
     this.mountFrame(); this.renderRail(); this.renderPage();
+    this.pageEl.scrollTop = this.railEl.scrollTop = 0;
     this.backdrop.classList.add('visible');
     this.searchInput.focus();
   }
@@ -156,12 +175,20 @@ export class SettingsModalController {
     this.applyLive();
     this.panel.reset();
     this.backdrop.classList.remove('visible');
+    const menu = this.pageEl.querySelector('.menu-preferences');
+    if (menu) window.setTimeout(() => { if (!this.isOpen()) menu.remove(); }, 200);
     this.onClose();
   }
   isOpen(): boolean { return this.backdrop.classList.contains('visible'); }
   setTab(tab: SettingsTabId): void {
-    this.activeTab = IS_IPADOS && tab === 'aiLink' ? 'general' : tab;
-    this.renderRail(); this.renderPage();
+    const next = IS_IPADOS && tab === 'aiLink' ? 'general' : tab;
+    if (next === this.activeTab && !this.searchInput.value) return;
+    this.activeTab = next;
+    this.searchInput.value = '';
+    selectSegment(this.railEl.querySelector(`[data-tab="${next}"]`));
+    this.renderPage();
+    this.pageEl.scrollTop = 0;
+    this.pageEl.classList.add('tab-entering');
   }
 
   public setLocalAgentPreviewOverride(preview: LocalAgentUiPreview | null): void {
@@ -191,12 +218,8 @@ export class SettingsModalController {
       const btn = document.createElement('button');
       btn.className = `settings-rail-btn${this.activeTab === id ? ' active' : ''}`;
       btn.innerHTML = `${monoIcon(id)}<span>${tr(l, TAB_KEYS[id])}</span>`;
-      btn.addEventListener('click', () => {
-        this.activeTab = id;
-        this.searchInput.value = '';
-        this.renderRail();
-        this.renderPage();
-      });
+      btn.dataset.tab = id;
+      btn.addEventListener('click', () => this.setTab(id));
       this.railEl.appendChild(btn);
     }
   }
@@ -310,7 +333,11 @@ export class SettingsModalController {
         r.querySelectorAll<HTMLButtonElement>('.layout-card').forEach((btn) => btn.addEventListener('click', () => {
           this.draft.windowLayoutMode = (btn.dataset.layout === 'single' ? 'single' : 'dual');
           if (this.draft.windowLayoutMode === 'single') this.draft.singleWindowPdfVisible = true;
-          this.applyLive(); this.renderPage();
+          for (const card of r.querySelectorAll('.layout-card')) {
+            card.classList.toggle('selected', card === btn);
+            card.setAttribute('aria-checked', String(card === btn));
+          }
+          this.applyLive();
         }));
       });
       if (!appearance) {
@@ -331,11 +358,47 @@ export class SettingsModalController {
       const start = section(tr(l, 'setSecStartup'));
       row(start.card, SETTINGS_SCHEMA.startupAction.keywords, (r) => {
         r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, SETTINGS_SCHEMA.startupAction.labelKey)}</span><div class="seg-control" role="radiogroup">${SETTINGS_SCHEMA.startupAction.options.map((opt) =>
-          `<button type="button" data-val="${opt.value}" class="${this.draft.startupAction === opt.value ? 'active' : ''}">${tr(l, opt.labelKey)}</button>`).join('')}</div></div>`;
-        r.querySelectorAll<HTMLButtonElement>('.seg-control button').forEach((b) => b.addEventListener('click', () => { this.draft.startupAction = b.dataset.val as AppSettings['startupAction']; this.applyLive(); this.renderPage(); }));
+          `<button type="button" role="radio" aria-checked="${this.draft.startupAction === opt.value}" data-val="${opt.value}" class="${this.draft.startupAction === opt.value ? 'active' : ''}">${tr(l, opt.labelKey)}</button>`).join('')}</div></div>`;
+        const options = r.querySelectorAll<HTMLButtonElement>('.seg-control button');
+        options.forEach(b => b.addEventListener('click', () => {
+          this.draft.startupAction = b.dataset.val as AppSettings['startupAction'];
+          selectSegment(b);
+          options.forEach(option => {
+            option.setAttribute('aria-checked', String(option === b));
+          });
+          this.applyLive();
+        }));
       });
       schemaToggle(start.card, 'openPdfOnStart');
       schemaToggle(start.card, 'rememberWorkspaceLayout');
+      if (!IS_IPADOS) {
+        schemaToggle(start.card, 'localTimeline');
+        if (this.clearLocalVersions) row(start.card, tr(l, 'memory.clearAll'), r => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'btn-link-muted';
+          let until = 0;
+          const reset = () => { until = 0; button.textContent = tr(l, 'memory.clearAll'); };
+          reset();
+          button.onblur = reset;
+          button.onclick = async () => {
+            if (performance.now() >= until) {
+              until = performance.now() + 4000;
+              button.textContent = tr(l, 'memory.clearConfirm');
+              window.setTimeout(() => { if (until && performance.now() >= until) reset(); }, 4050);
+              return;
+            }
+            button.disabled = true;
+            until = 0;
+            try {
+              await this.clearLocalVersions!();
+              button.textContent = tr(l, 'memory.cleared');
+            } catch { button.textContent = tr(l, 'memory.error'); }
+            finally { button.disabled = false; }
+          };
+          r.append(button);
+        });
+      }
       schemaToggle(start.card, 'showRecentOnBlank');
       row(start.card, SETTINGS_SCHEMA.authorName.keywords, (r) => {
         r.innerHTML = `<div class="settings-field-row"><span class="settings-field-label">${tr(l, SETTINGS_SCHEMA.authorName.labelKey)}</span><input class="settings-num" style="width:190px;text-align:left" type="text" maxlength="${SETTINGS_SCHEMA.authorName.maxLength}" placeholder="${tr(l, 'beamer.author')}" value="${escHtml(this.draft.authorName || '')}" /></div>`;
@@ -506,7 +569,12 @@ export class SettingsModalController {
           const card = document.createElement('label');
           card.className = `paper-swatch-card${this.draft.pdfPaperColor === id ? ' selected' : ''}${dark ? ' is-dark-chip' : ''}`;
           card.innerHTML = `<input type="radio" name="pdfPaperColor" value="${id}" ${this.draft.pdfPaperColor === id ? 'checked' : ''} /><span class="paper-swatch-chip" style="background:${bg}"></span><span class="paper-swatch-name">${tr(l, k)}</span>`;
-          card.querySelector('input')!.addEventListener('change', () => { this.draft.pdfPaperColor = id; this.applyLive(); this.renderPage(); });
+          card.querySelector('input')!.addEventListener('change', () => {
+            this.draft.pdfPaperColor = id;
+            grid.querySelector('.selected')?.classList.remove('selected');
+            card.classList.add('selected');
+            this.applyLive();
+          });
           grid.appendChild(card);
         }
         pdfSec.card.appendChild(grid);
@@ -516,6 +584,19 @@ export class SettingsModalController {
     }
 
     if (showTab('shortcuts')) {
+      const keywords = ['menus.customize', 'menus.context', 'menus.slides', 'menuInsert', 'menuEdit', 'menus.show'] as const;
+      if (match(keywords.map(k => tr(l, k)).join(' '))) {
+        const menus = section(tr(l, 'menus.customize')), host = document.createElement('div');
+        menus.card.append(host);
+        menus.commit();
+        void import('./menuChoices').then(({ mountMenuPreferences }) => {
+          if (!host.isConnected || !this.isOpen()) return;
+          mountMenuPreferences(host, l, this.draft.menuVisibility, visibility => {
+            this.draft.menuVisibility = visibility;
+            this.applyLive();
+          }, IS_IPADOS);
+        });
+      }
       const entries = getShortcutSheetEntries(IS_MACOS);
       const sc = section(tr(l, 'setTabShortcuts')), tbl = document.createElement('table'); tbl.className = 'shortcut-table';
       for (const item of entries) {

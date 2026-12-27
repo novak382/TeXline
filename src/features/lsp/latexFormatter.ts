@@ -72,14 +72,8 @@ interface FormatterState {
   depth: number;
   tokKinds: number[];
   tokEnvs: string[];
-  nextBegin: number;
-  nextEnd: number;
-  nextOpenMath: number;
-  nextCloseMath: number;
-  nextPct: number;
+  nextStructural: number;
   nextAmp: number;
-  nextMc: number;
-  nextVerb: number;
 }
 
 const TOK_BEGIN = 1;
@@ -112,10 +106,8 @@ function resetAlignPoolLevel(alignPool: AlignBlock[], level: number): void {
 }
 
 function isWsCode(c: number): boolean {
-  if (c === 32 || c === 9 || c === 13 || c === 11 || c === 12) return true;
-  if (c < 127) return false;
-  return c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
-    || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+  // U+3000, non-breaking spaces, etc. are content in XeTeX/LuaTeX.
+  return c === 32 || c === 9;
 }
 
 function fastTrim(s: string): string {
@@ -124,7 +116,10 @@ function fastTrim(s: string): string {
   const c0 = s.charCodeAt(0);
   const cLast = s.charCodeAt(len - 1);
   if (c0 > 32 && c0 < 127 && cLast > 32 && cLast < 127) return s;
-  return s.trim();
+  let a = 0, b = len;
+  while (a < b && isWsCode(s.charCodeAt(a))) a++;
+  while (b > a && isWsCode(s.charCodeAt(b - 1))) b--;
+  return s.slice(a, b);
 }
 
 function allAsciiSpaces(text: string, from: number, to: number): boolean {
@@ -502,24 +497,16 @@ function flushMultiAlignBlock(block: AlignBlock, chunks: string[]): void {
   block.hasMulti = false;
 }
 
+// Keep one forward cursor for environment and display-math boundaries.
+// Each search starts at the first unprocessed line, including after verbatim.
+const structural = /\\(?:begin\{|end\{|\[|\])/g;
 function hasStructuralOnLine(st: FormatterState, text: string, tStart: number, tEnd: number): boolean {
-  if (st.nextBegin !== -1) {
-    if (st.nextBegin < tStart) st.nextBegin = text.indexOf('\\begin{', tStart);
-    if (st.nextBegin !== -1 && st.nextBegin < tEnd) return true;
+  if (st.nextStructural === -1) return false;
+  if (st.nextStructural < tStart) {
+    structural.lastIndex = tStart;
+    st.nextStructural = structural.exec(text)?.index ?? -1;
   }
-  if (st.nextEnd !== -1) {
-    if (st.nextEnd < tStart) st.nextEnd = text.indexOf('\\end{', tStart);
-    if (st.nextEnd !== -1 && st.nextEnd < tEnd) return true;
-  }
-  if (st.nextOpenMath !== -1) {
-    if (st.nextOpenMath < tStart) st.nextOpenMath = text.indexOf('\\[', tStart);
-    if (st.nextOpenMath !== -1 && st.nextOpenMath < tEnd) return true;
-  }
-  if (st.nextCloseMath !== -1) {
-    if (st.nextCloseMath < tStart) st.nextCloseMath = text.indexOf('\\]', tStart);
-    if (st.nextCloseMath !== -1 && st.nextCloseMath < tEnd) return true;
-  }
-  return false;
+  return st.nextStructural !== -1 && st.nextStructural < tEnd;
 }
 
 function scanLineTokens(code: string, kinds: number[], envs: string[]): number {
@@ -651,8 +638,7 @@ function processComplexLine(
   ampPos: number,
 ): number {
   const trimmed = text.slice(tStart, tEnd);
-  if (st.nextPct !== -1 && st.nextPct < tStart) st.nextPct = text.indexOf('%', tStart);
-  const pctPos = st.nextPct !== -1 && st.nextPct < tEnd ? (st.nextPct - tStart) : -1;
+  const pctPos = trimmed.indexOf('%');
   const commentPos = pctPos !== -1 ? findCommentStart(trimmed, pctPos) : -1;
   const code = commentPos === -1 ? trimmed : trimmed.slice(0, commentPos).trimEnd();
   const comment = commentPos === -1 ? '' : trimmed.slice(commentPos);
@@ -786,6 +772,7 @@ function emitIndentOnly(
   }
 }
 
+const alignmentSpecial = /%|\\(?:verb|multicolumn\{)/;
 function pushSimpleAlignRowDirect(
   st: FormatterState,
   text: string,
@@ -800,14 +787,8 @@ function pushSimpleAlignRowDirect(
   const block = st.alignPool[st.depth - 1];
   const mathAlign = st.stackMathAlign[st.depth - 1];
 
-  // Monotonic O(N) checks for \multicolumn{ and \verb
-  if (st.nextMc === -2) st.nextMc = text.indexOf('\\multicolumn{', tStart);
-  else if (st.nextMc !== -1 && st.nextMc < tStart) st.nextMc = text.indexOf('\\multicolumn{', tStart);
-  if (st.nextMc !== -1 && st.nextMc < tEnd) return false;
-
-  if (st.nextVerb === -2) st.nextVerb = text.indexOf('\\verb', tStart);
-  else if (st.nextVerb !== -1 && st.nextVerb < tStart) st.nextVerb = text.indexOf('\\verb', tStart);
-  if (st.nextVerb !== -1 && st.nextVerb < tEnd) return false;
+  // Only these alignment candidates need the slower comment/macro parser.
+  if (alignmentSpecial.test(text.slice(tStart, tEnd))) return false;
 
   // Advance monotonic '&' cursor once to detect any second '&' on this line
   st.nextAmp = text.indexOf('&', absAmp + 1);
@@ -892,14 +873,8 @@ function formatLatexCore(text: string, width: number, alignColumns: boolean): st
     depth: 0,
     tokKinds: [],
     tokEnvs: [],
-    nextBegin: text.indexOf('\\begin{'),
-    nextEnd: text.indexOf('\\end{'),
-    nextOpenMath: text.indexOf('\\['),
-    nextCloseMath: text.indexOf('\\]'),
-    nextPct: text.indexOf('%'),
+    nextStructural: -2,
     nextAmp: -2,
-    nextMc: -2,
-    nextVerb: -2,
   };
 
   let pos = 0;
@@ -1016,13 +991,9 @@ function formatLatexCore(text: string, width: number, alignColumns: boolean): st
         pos = nextPos;
         continue;
       }
-      // Fast path for single-'&' align rows with no '%' comment (zero temporary `trimmed` slice!)
-      if (st.nextPct !== -1 && st.nextPct < tStart) st.nextPct = text.indexOf('%', tStart);
-      if (st.nextPct === -1 || st.nextPct >= tEnd) {
-        if (pushSimpleAlignRowDirect(st, text, pos, rawEnd, tStart, tEnd, nextPos, eolMismatch, absAmp)) {
-          pos = nextPos;
-          continue;
-        }
+      if (pushSimpleAlignRowDirect(st, text, pos, rawEnd, tStart, tEnd, nextPos, eolMismatch, absAmp)) {
+        pos = nextPos;
+        continue;
       }
     }
 
@@ -1051,7 +1022,61 @@ export function formatLatexBuiltin(
   return formatLatexCore(text, width, Boolean(alignColumns));
 }
 
-export interface FormatLatexResult { formatted: string; usedExternal: boolean; changed: boolean; }
+export interface FormatLatexResult { formatted: string; usedExternal: boolean; changed: boolean; blocked?: boolean; }
+
+// Validate both formatter backends before applying anything. A zero exit
+// code is not evidence that latexindent returned a complete document.
+export function preservesFormatContent(source: string, candidate: string): boolean {
+  if (source === candidate) return true;
+  if (!candidate || /\\(?:catcode|obeyspaces|obeylines|DefineVerbatimEnvironment|newminted|lstnewenvironment)\b/.test(source)) return false;
+  // With a split or computed environment name, a line-oriented formatter
+  // cannot safely decide whether the following indentation is executable code.
+  if (/\\begin\b[ \t]*(?:%|\r?\n|\{[^}\r\n]*[%\\\r\n])/.test(source)) return false;
+  const open = /\\begin\s*\{(verbatim|[BL]?Verbatim|VerbatimOut|SaveVerbatim|lstlisting|minted|comment|filecontents|alltt|code|pycode|luacode|asy|gnuplottex|tcblisting|Highlighting|sourcecode|Sinput|Soutput)\*?\}/;
+  const ordinary = (s: string) => fastTrim(s.endsWith('\r') ? s.slice(0, -1) : s);
+  const aligned = (s: string) => {
+    const cells: string[] = [];
+    let depth = 0, start = 0;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '\\') i++;
+      else if (s[i] === '{') depth++;
+      else if (s[i] === '}') depth--;
+      else if (s[i] === '&' && !depth) {
+        cells.push(fastTrim(s.slice(start, i)));
+        start = i + 1;
+      }
+    }
+    cells.push(ordinary(s.slice(start)));
+    return cells.join('&');
+  };
+  let i = 0, j = 0, stop = '';
+  for (;;) {
+    const a = source.indexOf('\n', i), b = candidate.indexOf('\n', j);
+    if ((a === -1) !== (b === -1)) return false;
+    const before = source.slice(i, a < 0 ? source.length : a);
+    const after = candidate.slice(j, b < 0 ? candidate.length : b);
+    if (before.endsWith('\r') !== after.endsWith('\r')) return false;
+    if (stop) {
+      if (before !== after) return false;
+      if (before.trim() === stop) stop = '';
+    } else {
+      const start = open.exec(before);
+      if (start) stop = start[0].replace(/^\\begin\s*/, '\\end');
+      if (before !== after) {
+        if (/\\[ \t]+(?:&|\r?$)/.test(before) || /\\[ \t]+(?:&|\r?$)/.test(after)) return false;
+        if (ordinary(before) !== ordinary(after)) {
+          if (!before.includes('&') || /\\(?:&|verb|lstinline|mintinline|detokenize|path|url)/.test(before) ||
+              aligned(before) !== aligned(after)) return false;
+        }
+        const percent = before.indexOf('%');
+        if (percent >= 0 && before.slice(percent) !== after.slice(after.indexOf('%'))) return false;
+      }
+    }
+    if (a === -1) return true;
+    i = a + 1;
+    j = b + 1;
+  }
+}
 
 export async function formatLatexSource(
   workDir: string,
@@ -1067,9 +1092,12 @@ export async function formatLatexSource(
       const formatted = eol === '\r\n' && !r.formatted.includes('\r\n')
         ? r.formatted.replace(/\n/g, '\r\n')
         : r.formatted;
-      return { formatted, usedExternal: Boolean(r.usedExternal), changed: formatted !== content };
+      if (preservesFormatContent(content, formatted))
+        return { formatted, usedExternal: Boolean(r.usedExternal), changed: formatted !== content };
+      return { formatted: content, usedExternal: Boolean(r.usedExternal), changed: false, blocked: true };
     }
   }
   const formatted = formatLatexBuiltin(content, indentWidth, options);
+  if (!preservesFormatContent(content, formatted)) return { formatted: content, usedExternal: false, changed: false, blocked: true };
   return { formatted, usedExternal: false, changed: formatted !== content };
 }

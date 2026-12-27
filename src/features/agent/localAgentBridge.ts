@@ -1,6 +1,8 @@
 import { bridge, type CompileDoneEvent, type Diagnostic, type SynctexForwardResult } from '../../bridge/nativeBridge';
 import type { OutlineHeading, LabelAnchor } from '../../editor/latexEditor';
+import { checkedSourceEdits } from '../../editor/sourceRanges';
 import type { VerifiedAgentPatch } from './agentProtocol';
+import type { PaperGraph } from '../paperMap/types';
 import { analyzeManuscriptPreflight } from '../article/preflightAnalyzer';
 import {
   sanitizeClientDisplayName,
@@ -60,6 +62,7 @@ export interface LocalAgentPdfStateSummary {
 
 export interface LocalAgentHost {
   getWorkspaceDir: () => string;
+  getPaperGraph?: (workspaceDir: string, signal?: AbortSignal, scope?: 'project' | 'compile') => Promise<PaperGraph>;
   getActiveFilePath: () => string;
   getRootTexPath: () => string;
   getActivePdfPath: () => string;
@@ -104,7 +107,7 @@ export interface LocalAgentHost {
     expectedIdentity?: LocalAgentDocIdentity,
     approvedWorkspaceDir?: string,
     opts?: { operationId?: string; isAuthorized?: () => boolean; onCompileStart?: () => void },
-  ) => Promise<{ ok: boolean; compiled?: boolean; sha256?: string; error?: string; code?: number }>;
+  ) => Promise<{ ok: boolean; compiled?: boolean; sha256?: string; error?: string; code?: number; preContent?: string; bufferSynchronized?: boolean }>;
   revertReviewSuggestions?: (
     filePath: string,
     suggestionIds: string[],
@@ -116,7 +119,7 @@ export interface LocalAgentHost {
     expectedPostSha256: string,
     approvedWorkspaceDir?: string,
     opts?: { operationId?: string; isAuthorized?: () => boolean; onCompileStart?: () => void },
-  ) => Promise<{ ok: boolean; sha256?: string; error?: string; code?: number }>;
+  ) => Promise<{ ok: boolean; sha256?: string; error?: string; code?: number; bufferSynchronized?: boolean }>;
   emitTelemetry?: (activity: Partial<AiPilotActivityEvent>) => void;
   onInverseDefectSignal?: (signal: { line: number; page: number; x: number; y: number; w: number; h: number }) => void;
   showToast: (msg: string) => void;
@@ -150,6 +153,7 @@ export interface OverfullBoxRecord {
 }
 
 const MAX_AGENT_TURNS = 20;
+const MAX_ROLLBACK_CHARS = 8_000_000;
 const MAX_ABORTED_OPS = 128;
 const MAX_SELECTION_CHARS = 4000;
 const MAX_TRACE_LINES = 32;
@@ -348,52 +352,30 @@ export function resolveHunksAgainstDocument(
     if (typeof h?.new_text !== 'string') {
       return { ok: false, patches: [], error: `Hunk #${idx + 1} must provide string new_text (use "" for explicit deletion)` };
     }
-    const newText = h.new_text;
+    const newText = h.new_text.replace(/\r\n?/g, '\n');
 
-    const matches: Array<{ pos: number; line: number }> = [];
-    let scanPos = 0;
-    let countedPos = 0;
-    let curLine = 1;
-    while (scanPos <= docText.length - oldText.length) {
-      const hit = docText.indexOf(oldText, scanPos);
-      if (hit < 0) break;
-      for (let i = countedPos; i < hit; i++) {
-        if (docText.charCodeAt(i) === 10) curLine++;
+    // Never silently retarget a stale position to the nearest copy. Count
+    // overlapping matches too, without allocating an array for repeated text.
+    const hint = h.line_hint;
+    let start = 0, end = docText.length;
+    if (hint !== undefined) {
+      if (typeof hint !== 'number' || !Number.isSafeInteger(hint) || hint < 1) {
+        return { ok: false, patches: [], error: 'Invalid line_hint' };
       }
-      countedPos = hit;
-      matches.push({ pos: hit, line: curLine });
-      scanPos = hit + 1;
+      for (let line = 1; line < hint; ++line) {
+        start = docText.indexOf('\n', start) + 1;
+        if (!start) return { ok: false, patches: [], error: 'line_hint outside document' };
+      }
+      const eol = docText.indexOf('\n', start);
+      if (eol >= 0) end = eol;
     }
-
-    if (matches.length === 0) {
-      return { ok: false, patches: [], error: `Hunk #${idx + 1} old_text was not found in document` };
+    const chosen = docText.indexOf(oldText, start);
+    if (chosen < 0 || chosen > end) {
+      return { ok: false, patches: [], error: 'Hunk #' + (idx + 1) + ' old_text missing at the requested location' };
     }
-
-    let chosen = matches[0].pos;
-    if (matches.length > 1) {
-      const hint = typeof h.line_hint === 'number' && Number.isFinite(h.line_hint) ? Math.round(h.line_hint) : 0;
-      if (hint <= 0) {
-        return {
-          ok: false,
-          patches: [],
-          error: `Hunk #${idx + 1} matched ${matches.length} locations; provide more context or line_hint`,
-        };
-      }
-      let bestDist = Infinity;
-      let tie = false;
-      for (const m of matches) {
-        const dist = Math.abs(m.line - hint);
-        if (dist < bestDist) {
-          bestDist = dist;
-          chosen = m.pos;
-          tie = false;
-        } else if (dist === bestDist) {
-          tie = true;
-        }
-      }
-      if (tie) {
-        return { ok: false, patches: [], error: `Hunk #${idx + 1} line_hint=${hint} is ambiguous` };
-      }
+    const duplicate = docText.indexOf(oldText, chosen + 1);
+    if (duplicate >= 0 && duplicate <= end) {
+      return { ok: false, patches: [], error: 'Hunk #' + (idx + 1) + ' is ambiguous. Provide more context' };
     }
 
     patches.push({
@@ -405,12 +387,8 @@ export function resolveHunksAgainstDocument(
     });
   }
 
-  const sorted = [...patches].sort((a, b) => a.from - b.from);
-  for (let i = 1; i < sorted.length; i++) {
-    if (sorted[i].from < sorted[i - 1].to) {
-      return { ok: false, patches: [], error: 'Proposed hunks overlap each other' };
-    }
-  }
+  const sorted = checkedSourceEdits(docText, patches);
+  if (!sorted) return { ok: false, patches: [], error: 'Overlapping or invalid source ranges' };
   return { ok: true, patches: sorted };
 }
 
@@ -452,6 +430,16 @@ export class LocalAgentBridgeController {
   private readonly turnHistory: AgentTurnRecord[] = [];
   private turnSeq = 0;
   private activeAgentCompileOpId: string | null = null;
+  private pendingPaperMap?: {
+    key: string; graph: Promise<PaperGraph>; controller: AbortController; readers: Set<RequestContext>;
+  };
+  private readonly mapLoads = new Set<NonNullable<LocalAgentBridgeController['pendingPaperMap']>>();
+  private readonly pdfReads = new Map<AbortController, RequestContext | undefined>();
+  private versionKey = '';
+  private versionId = '';
+  private stalePdf = '';
+  private proposing = false;
+  private destroyed = false;
   private lastAuxSnapshotFile = '';
   private lastAuxSnapshot = new Map<string, { num: string; kind?: string }>();
   private lastTracedDiagCounts: { file: string; errors: number; overfull: number } | null = null;
@@ -469,12 +457,18 @@ export class LocalAgentBridgeController {
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    for (const load of this.mapLoads) load.controller.abort();
+    this.mapLoads.clear();
+    for (const controller of this.pdfReads.keys()) controller.abort();
+    this.pdfReads.clear();
     this.unsub?.();
     this.unsub = null;
     for (const fn of this.cleanups.splice(0)) {
       try { fn(); } catch { /* ignore */ }
     }
     this.abortedOps.clear();
+    this.pendingPaperMap = undefined;
     this.lastAuxSnapshot.clear();
     this.turnHistory.length = 0;
     this.activeAgentCompileOpId = null;
@@ -497,6 +491,7 @@ export class LocalAgentBridgeController {
       this.paused = st.paused;
       if (this.paused) this.stopAgentOwnedCompile();
     }
+    this.abortUnusedReads();
   }
 
   public getActiveAgentCompileOpId(): string | null {
@@ -514,6 +509,7 @@ export class LocalAgentBridgeController {
       ? nextEpoch
       : this.liveControlEpoch + 1;
     this.stopAgentOwnedCompile();
+    this.abortUnusedReads();
   }
 
   public handleActivitySignal(ev: AiPilotActivityEvent): void {
@@ -539,6 +535,14 @@ export class LocalAgentBridgeController {
         this.stopAgentOwnedCompile();
       }
     }
+    this.abortUnusedReads();
+  }
+
+  private abortUnusedReads(): void {
+    for (const [controller, ctx] of this.pdfReads) if (!this.isContextAuthorized(ctx)) controller.abort();
+    for (const load of this.mapLoads) {
+      if (![...load.readers].some(ctx => this.isContextAuthorized(ctx))) load.controller.abort();
+    }
   }
 
   private recordAbortedOp(opId: string): void {
@@ -554,7 +558,8 @@ export class LocalAgentBridgeController {
 
   private recordTurn(turn: AgentTurnRecord): void {
     this.turnHistory.push(turn);
-    while (this.turnHistory.length > MAX_AGENT_TURNS) {
+    while (this.turnHistory.length > MAX_AGENT_TURNS || (this.turnHistory.length > 1 &&
+      this.turnHistory.reduce((size, item) => size + (item.preContent?.length ?? 0), 0) > MAX_ROLLBACK_CHARS)) {
       this.turnHistory.shift();
     }
   }
@@ -585,6 +590,7 @@ export class LocalAgentBridgeController {
   }
 
   private isContextAuthorized(ctx?: RequestContext, opts?: { allowWhenPaused?: boolean }): boolean {
+    if (this.destroyed) return false;
     if (!ctx) return true;
     if (this.paused && !opts?.allowWhenPaused) return false;
     if (
@@ -602,6 +608,7 @@ export class LocalAgentBridgeController {
   }
 
   private assertRequestAuthorized(ctx?: RequestContext, opts?: { allowWhenPaused?: boolean }): void {
+    if (this.destroyed) throw makeHttpError('Local agent bridge closed', 409);
     if (!ctx) return;
     if (this.paused && !opts?.allowWhenPaused) {
       throw makeHttpError('Paused by user in TeXline', 409);
@@ -638,6 +645,41 @@ export class LocalAgentBridgeController {
 
   private captureDocIdentity(): LocalAgentDocIdentity | undefined {
     return this.host.getActiveDocIdentity ? this.host.getActiveDocIdentity() : undefined;
+  }
+
+  private documentVersion(): string {
+    const doc = this.captureDocIdentity();
+    if (!doc) return '';
+    const key = JSON.stringify([doc.bufferId, doc.filePath, doc.docGen, doc.docVersion]);
+    if (key !== this.versionKey) {
+      this.versionId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join('-');
+      this.versionKey = key;
+    }
+    return this.versionId;
+  }
+
+  private requireDocumentVersion(value: unknown): void {
+    if (value === undefined) return;
+    if (typeof value !== 'string' || !value || value.length > 128) throw makeHttpError('Invalid document_version', 400);
+    if (value !== this.documentVersion()) throw makeHttpError('Document changed. Read the active document again', 409);
+  }
+
+  private readGuard(ctx?: RequestContext, pdfPath?: string) {
+    const identity = this.captureDocIdentity(), active = this.host.getActiveFilePath();
+    return () => {
+      this.assertRequestWorkspaceFresh(ctx);
+      this.assertSameDocIdentity(identity, active);
+      if (pdfPath && (this.stalePdf === pdfPath || this.host.getActivePdfPath() !== pdfPath || this.host.isCompiling?.() ||
+          this.host.getPdfState?.().stale || this.hasUnsavedSource())) {
+        throw makeHttpError('PDF unavailable for this source revision. Save and compile again', 409);
+      }
+    };
+  }
+
+  private hasUnsavedSource(): boolean {
+    const ws = this.host.getWorkspaceDir();
+    return this.host.isDirty() || !!this.host.getOpenTabs?.().some(t =>
+      t.dirty && isInsideWorkspace(ws, t.path) && /\.(?:tex|ltx|bib|sty|cls)$/i.test(t.path));
   }
 
   private assertSameDocIdentity(expected: LocalAgentDocIdentity | undefined, expectedPath: string): void {
@@ -679,6 +721,19 @@ export class LocalAgentBridgeController {
     const targetPath = resolved.path;
     if (ctx?.targetFile && !isSamePlatformPath(ctx.targetFile, targetPath)) {
       throw makeHttpError('Resolved target no longer matches native-validated target', 409);
+    }
+
+    // Optional file arguments and old rollback records must pass the same
+    // native handle validation as included files, before switching tabs.
+    if (ctx && isLocalAgentDesktopTransport()) {
+      const prior = this.captureDocIdentity();
+      if (!ctx.workspaceDir) throw makeHttpError('No approved workspace', 403);
+      const validated = await bridge.invoke<{ ok?: boolean }>('file.read', {
+        path: targetPath, approvedWorkspaceDir: ctx.workspaceDir, validateOnly: true,
+      }).catch(() => null);
+      this.assertRequestWorkspaceFresh(ctx);
+      if (!validated?.ok) throw makeHttpError('Source outside approved workspace or inaccessible', 403);
+      if (activeFile) this.assertSameDocIdentity(prior, activeFile);
     }
 
     if (!activeFile || !isSamePlatformPath(activeFile, targetPath)) {
@@ -746,19 +801,24 @@ export class LocalAgentBridgeController {
     this.assertRequestWorkspaceFresh(ctx, { allowWhenPaused });
     switch (tool) {
       case 'get_workspace_state':
+        if (this.paused) return { paused: true, allowAutoWrite: false, activeFile: '', openTabs: [] };
         return this.toolGetWorkspaceState();
       case 'get_structure':
-        return this.toolGetStructure();
+        return this.toolGetPaperMap({}, ctx, true);
+      case 'get_paper_map':
+        return this.toolGetPaperMap(args, ctx);
       case 'compile':
         return this.toolCompile(args, ctx);
       case 'run_preflight':
-        return this.toolRunPreflight();
+        return this.toolRunPreflight(ctx);
       case 'inspect_pdf_region':
-        return this.toolInspectPdfRegion(args, ctx);
       case 'render_pdf_page':
-        return this.toolRenderPdfPage(args, ctx);
+        return this.readCompiledPdf(tool, args, ctx);
       case 'propose_edit':
-        return this.toolProposeEdit(args, ctx);
+        if (this.proposing) throw makeHttpError('Another edit proposal is pending. Retry after it settles', 409);
+        this.proposing = true;
+        try { return await this.toolProposeEdit(args, ctx); }
+        finally { this.proposing = false; }
       case 'navigate':
         return this.toolNavigate(args, ctx);
       case 'trace_impact':
@@ -770,9 +830,65 @@ export class LocalAgentBridgeController {
     }
   }
 
+  private async toolGetPaperMap(args: Record<string, unknown>, ctx?: RequestContext, structure = false): Promise<Record<string, unknown>> {
+    const workspace = ctx?.workspaceDir;
+    const active = this.host.getActiveFilePath();
+    if (!workspace || !active || !isInsideWorkspace(workspace, active) || !this.host.getPaperGraph) {
+      throw makeHttpError('Open a document in the approved workspace to query Paper Map', 403);
+    }
+    const identity = this.captureDocIdentity();
+    const check = () => {
+      this.assertRequestWorkspaceFresh(ctx);
+      this.assertSameDocIdentity(identity, active);
+    };
+    const { parsePaperQuery, queryPaperMap, queryActiveStructure, paperSnapshotId } = await import('./paperMapQuery');
+    const query = parsePaperQuery(args);
+    check();
+    // Simultaneous views share one verified snapshot. Drop it as soon as it
+    // settles so the next read picks up edits to included files and .bib data.
+    const key = JSON.stringify([workspace, active, identity, ctx.workspaceGen, ctx.controlEpoch, query.scope]);
+    let pending = this.pendingPaperMap;
+    let graph: PaperGraph;
+    try {
+      if (!pending || pending.key !== key || pending.controller.signal.aborted) {
+        const controller = new AbortController();
+        pending = { key, controller, readers: new Set(), graph: this.host.getPaperGraph(workspace, controller.signal, query.scope) };
+        this.mapLoads.add(pending);
+        this.pendingPaperMap = pending;
+      }
+      pending.readers.add(ctx);
+      graph = await pending.graph;
+      if (pending.controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+    } catch {
+      check();
+      // File service diagnostics may contain absolute paths. Never forward them to the client.
+      throw makeHttpError('Paper Map unavailable for this workspace', 409);
+    } finally {
+      if (pending) this.mapLoads.delete(pending);
+      if (this.pendingPaperMap === pending) this.pendingPaperMap = undefined;
+    }
+    check();
+    const version = this.documentVersion();
+    const snapshot = paperSnapshotId(graph, version);
+    if (query.snapshot_id && query.snapshot_id !== snapshot) {
+      throw makeHttpError('Paper Map changed. Restart from offset 0 and refresh node IDs', 409);
+    }
+    const result = structure ? queryActiveStructure(graph, workspace, active) : queryPaperMap(graph, workspace, query);
+    if (graph.numberingStatus === 'stale') this.stalePdf = this.host.getActivePdfPath();
+    else if (graph.numberingStatus === 'available' && this.stalePdf === this.host.getActivePdfPath()) this.stalePdf = '';
+    return { ...result, document_version: version || undefined, snapshot_id: snapshot,
+      numbering_status: graph.numberingStatus ?? 'unavailable' };
+  }
+
   private toolGetWorkspaceState(): Record<string, unknown> {
     const cursor = this.host.getCursorPosition();
     const activeFile = this.host.getActiveFilePath();
+    const workspace = this.host.getWorkspaceDir();
+    if (!workspace || !activeFile || !isInsideWorkspace(workspace, activeFile)) {
+      return { workspaceDir: '', activeFile: '', openTabs: [], paused: this.paused, allowAutoWrite: false };
+    }
+    const tabs = this.host.getOpenTabs().filter(t => isInsideWorkspace(workspace, t.path));
+    const root = this.host.getRootTexPath();
     const rawSel = this.host.getSelection
       ? this.host.getSelection()
       : { fromLine: cursor.line, fromCol: cursor.col, toLine: cursor.line, toCol: cursor.col, text: '', truncated: false };
@@ -795,8 +911,9 @@ export class LocalAgentBridgeController {
     const overfullCount = parseOverfullBoxes(this.host.getCompileLog(), activeFile).length;
 
     return {
-      workspaceDir: this.host.getWorkspaceDir(),
-      rootTexPath: this.host.getRootTexPath(),
+      workspaceDir: workspace,
+      rootTexPath: isInsideWorkspace(workspace, root) ? root : activeFile,
+      document_version: this.documentVersion() || undefined,
       activeFile,
       pdfPath: this.host.getActivePdfPath(),
       cursorLine: cursor.line,
@@ -804,46 +921,21 @@ export class LocalAgentBridgeController {
       engine: this.host.getPreferredEngine(),
       dirty: this.host.isDirty(),
       allowAutoWrite: this.host.isAutoWriteAllowed(),
-      openTabs: this.host.getOpenTabs(),
+      openTabs: tabs,
       selection,
       viewport,
-      pdfState,
+      pdfState: { ...pdfState, stale: pdfState.stale || !!this.stalePdf && this.stalePdf === this.host.getActivePdfPath() || this.hasUnsavedSource() },
       diagnosticsSummary: { errorCount, warningCount, overfullCount },
       pendingReviewCount: this.host.getPendingReviewCount ? this.host.getPendingReviewCount() : 0,
-      lastAgentTurnId: this.turnHistory.length ? this.turnHistory[this.turnHistory.length - 1].turnId : null,
+      lastAgentTurnId: this.turnHistory.slice().reverse().find(t => isSamePlatformPath(t.workspaceDir, workspace))?.turnId ?? null,
       paused: this.paused,
     };
   }
 
-  private async toolGetStructure(): Promise<Record<string, unknown>> {
-    const auxMap = this.host.getAuxLabels();
-    const outline = this.host.getOutlineHeadings().map((h) => ({
-      level: h.level,
-      title: h.title,
-      line: h.line,
-      endLine: h.endLine,
-      cmd: h.cmd || '',
-    }));
-    const labels = this.host.getLabels().map((l) => {
-      const aux = auxMap.get(l.name);
-      return {
-        name: l.name,
-        line: l.line,
-        kind: aux?.kind || '',
-        number: aux?.num || '',
-      };
-    });
-    const citations = await this.host.getBibEntries();
-    return {
-      file: this.host.getActiveFilePath(),
-      outline,
-      labels,
-      citations,
-    };
-  }
 
   private async toolCompile(args: Record<string, unknown>, ctx?: RequestContext): Promise<Record<string, unknown>> {
     this.assertRequestAuthorized(ctx);
+    const check = this.readGuard(ctx);
     const activeFile = this.host.getActiveFilePath();
     if (!activeFile) {
       throw makeHttpError('No saved .tex document is open; save the document in TeXline first', 400);
@@ -852,8 +944,8 @@ export class LocalAgentBridgeController {
       throw makeHttpError('A TeX compilation is already in progress', 409);
     }
     const baselineOk = this.host.hasValidBaseline ? this.host.hasValidBaseline() : true;
-    if (this.host.isDirty() || !baselineOk) {
-      throw makeHttpError('Active document has unsaved edits or missing baseline; save in TeXline before agent compilation', 409);
+    if (this.hasUnsavedSource() || !baselineOk) {
+      throw makeHttpError('Workspace has unsaved source edits or missing baseline. Save before agent compilation', 409);
     }
     const engine = typeof args.engine === 'string' && args.engine.trim() ? args.engine.trim() : undefined;
     const approvedWs = ctx?.workspaceDir || this.host.getWorkspaceDir();
@@ -865,9 +957,12 @@ export class LocalAgentBridgeController {
     } finally {
       if (this.activeAgentCompileOpId === opId) this.activeAgentCompileOpId = null;
     }
+    check();
+    if (this.hasUnsavedSource()) throw makeHttpError('Source changed during compilation', 409);
     if (!res) {
       throw makeHttpError('Compilation could not start (busy or blocked by external changes)', 409);
     }
+    if (res.ok && !res.cancelled && this.stalePdf === this.host.getActivePdfPath()) this.stalePdf = '';
     const errors = (res.diagnostics || [])
       .filter((d) => d.severity === 'error')
       .map((d) => ({ file: d.file || activeFile, line: d.line || 1, message: d.message }));
@@ -895,11 +990,13 @@ export class LocalAgentBridgeController {
     };
   }
 
-  private async toolRunPreflight(): Promise<Record<string, unknown>> {
+  private async toolRunPreflight(ctx?: RequestContext): Promise<Record<string, unknown>> {
+    const check = this.readGuard(ctx);
     const [bibEntries, figures] = await Promise.all([
       this.host.getBibEntries(),
       this.host.getProjectFigures(),
     ]);
+    check();
     const report = analyzeManuscriptPreflight({
       texSource: this.host.getEditorText(),
       bibKeys: new Set(bibEntries.map((b) => b.key)),
@@ -923,7 +1020,27 @@ export class LocalAgentBridgeController {
     };
   }
 
-  private async toolInspectPdfRegion(args: Record<string, unknown>, ctx?: RequestContext): Promise<Record<string, unknown>> {
+  private async readCompiledPdf(tool: string, args: Record<string, unknown>, ctx?: RequestContext) {
+    if (this.pdfReads.size >= 2) throw makeHttpError('PDF renderer busy. Retry after the previous request', 409);
+    const check = this.readGuard(ctx, this.host.getActivePdfPath());
+    check();
+    const controller = new AbortController();
+    this.pdfReads.set(controller, ctx);
+    try {
+      const result = tool === 'inspect_pdf_region'
+        ? await this.toolInspectPdfRegion(args, controller.signal, check, ctx)
+        : await this.toolRenderPdfPage(args, controller.signal, check, ctx);
+      check();
+      return { ...result, document_version: this.documentVersion() || undefined };
+    } catch (error) {
+      check();
+      throw error;
+    } finally {
+      this.pdfReads.delete(controller);
+    }
+  }
+
+  private async toolInspectPdfRegion(args: Record<string, unknown>, signal: AbortSignal, check: () => void, ctx?: RequestContext): Promise<Record<string, unknown>> {
     this.assertRequestAuthorized(ctx);
     const line = clampInt(args.line, this.host.getCursorPosition().line || 1, 1, 500000);
     const contextPx = clampInt(args.context_px, 220, 60, 900);
@@ -950,7 +1067,7 @@ export class LocalAgentBridgeController {
       line,
       col: 0,
     });
-    this.assertRequestAuthorized(ctx);
+    check();
     if (!sync?.ok || !sync.page) {
       throw makeHttpError(sync?.error || `SyncTeX could not locate line ${line} in compiled PDF`, 404);
     }
@@ -964,13 +1081,19 @@ export class LocalAgentBridgeController {
 
     const scale = dpi / 72;
     const { openAuthenticPdfTask, renderPdfPageToCanvas } = await import('../../pdf/pdfViewer');
+    check();
     const task = openAuthenticPdfTask(pdfPath, false);
+    let fullCanvas: HTMLCanvasElement | undefined, out: HTMLCanvasElement | undefined;
     let doc: Awaited<typeof task.promise> | null = null;
     try {
       doc = await task.promise;
-      this.assertRequestAuthorized(ctx);
-      const pageNum = Math.max(1, Math.min(doc.numPages, Math.round(sync.page)));
+      check();
+      const pageNum = sync.page;
+      if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > doc.numPages) {
+        throw makeHttpError('SyncTeX page is outside the compiled PDF', 409);
+      }
       const page = await doc.getPage(pageNum);
+      check();
       const vp = page.getViewport({ scale });
       const mappedVp = mapSynctexBoxToViewport(vp, synctexPt, scale);
       const vpHeight = Math.max(1, vp.height);
@@ -995,8 +1118,8 @@ export class LocalAgentBridgeController {
         },
       });
 
-      const fullCanvas = await renderPdfPageToCanvas(page, scale);
-      this.assertRequestAuthorized(ctx);
+      fullCanvas = await renderPdfPageToCanvas(page, scale, signal);
+      check();
       const pxPerVpX = fullCanvas.width / Math.max(1, vp.width);
       const pxPerVpY = fullCanvas.height / Math.max(1, vp.height);
 
@@ -1014,7 +1137,7 @@ export class LocalAgentBridgeController {
       const cropYFrac = fullCanvas.height > 0 ? cropY / fullCanvas.height : 0;
       const cropHFrac = fullCanvas.height > 0 ? cropH / fullCanvas.height : 1;
 
-      const out = document.createElement('canvas');
+      out = document.createElement('canvas');
       out.width = cropW;
       out.height = cropH;
       const ctx2d = out.getContext('2d', { alpha: false })!;
@@ -1023,10 +1146,6 @@ export class LocalAgentBridgeController {
       ctx2d.drawImage(fullCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
 
       const pngBase64 = canvasToPngBase64(out);
-      fullCanvas.width = 0;
-      fullCanvas.height = 0;
-      out.width = 0;
-      out.height = 0;
 
       if (ctx) {
         ctx.replyTelemetry = {
@@ -1064,12 +1183,14 @@ export class LocalAgentBridgeController {
         pngBase64,
       };
     } finally {
+      if (fullCanvas) fullCanvas.width = fullCanvas.height = 0;
+      if (out) out.width = out.height = 0;
       try { await doc?.destroy(); } catch {}
       try { await task.destroy(); } catch {}
     }
   }
 
-  private async toolRenderPdfPage(args: Record<string, unknown>, ctx?: RequestContext): Promise<Record<string, unknown>> {
+  private async toolRenderPdfPage(args: Record<string, unknown>, signal: AbortSignal, check: () => void, ctx?: RequestContext): Promise<Record<string, unknown>> {
     this.assertRequestAuthorized(ctx);
     const pdfPath = this.host.getActivePdfPath();
     if (!pdfPath) throw makeHttpError('No compiled PDF is available yet; run compile first', 400);
@@ -1078,25 +1199,27 @@ export class LocalAgentBridgeController {
     const scale = dpi / 72;
 
     const { openAuthenticPdfTask, renderPdfPageToCanvas } = await import('../../pdf/pdfViewer');
+    check();
     const task = openAuthenticPdfTask(pdfPath, false);
+    let cv: HTMLCanvasElement | undefined;
     let doc: Awaited<typeof task.promise> | null = null;
     try {
       doc = await task.promise;
-      this.assertRequestAuthorized(ctx);
+      check();
       const pageNum = clampInt(args.page, 1, 1, Math.max(1, doc.numPages));
+      if (args.page !== undefined && args.page !== pageNum) throw makeHttpError('Page outside compiled PDF', 400);
       this.emitProgress(ctx, {
         phase: 'inspecting_pdf',
         tool: 'render_pdf_page',
         pdf: { action: 'inspect', page: pageNum, scroll: revealPdf },
       });
       const page = await doc.getPage(pageNum);
-      const cv = await renderPdfPageToCanvas(page, scale);
-      this.assertRequestAuthorized(ctx);
+      check();
+      cv = await renderPdfPageToCanvas(page, scale, signal);
+      check();
       const width = cv.width;
       const height = cv.height;
       const pngBase64 = canvasToPngBase64(cv);
-      cv.width = 0;
-      cv.height = 0;
 
       if (ctx) {
         ctx.replyTelemetry = {
@@ -1116,6 +1239,7 @@ export class LocalAgentBridgeController {
         pngBase64,
       };
     } finally {
+      if (cv) cv.width = cv.height = 0;
       try { await doc?.destroy(); } catch {}
       try { await task.destroy(); } catch {}
     }
@@ -1127,6 +1251,7 @@ export class LocalAgentBridgeController {
     if (applyAndDiff && !this.host.isAutoWriteAllowed()) {
       throw makeHttpError('Auto-write (apply_and_diff) is disabled in TeXline settings', 403);
     }
+    this.requireDocumentVersion(args.document_version);
 
     const rawTurnId = typeof args.turn_id === 'string' ? args.turn_id.trim() : '';
     if (rawTurnId.length > MAX_TURN_ID_LEN) {
@@ -1141,7 +1266,10 @@ export class LocalAgentBridgeController {
       ctx,
     );
 
+    this.assertSameDocIdentity(identity, targetPath);
+    this.requireDocumentVersion(args.document_version);
     if (applyAndDiff) {
+      if (identity && !args.document_version) throw makeHttpError('Read document_version before auto-write', 409);
       const baselineOk = this.host.hasValidBaseline ? this.host.hasValidBaseline() : true;
       if (this.host.isDirty() || !baselineOk) {
         throw makeHttpError('Target document has unsaved user edits; use Track Changes review mode or save first', 409);
@@ -1157,13 +1285,18 @@ export class LocalAgentBridgeController {
     if (!verified.ok) {
       throw makeHttpError(verified.error || 'Could not match proposed hunks', 400);
     }
+    if (!verified.patches.length) {
+      return { ok: true, mode: 'unchanged', file: targetPath, hunkCount: 0, diskModified: false };
+    }
 
     const lineRanges = computePatchLineRanges(docText, verified.patches);
     const firstLine = lineRanges[0]?.startLine;
     const lastLine = lineRanges[lineRanges.length - 1]?.endLine;
     const authorName = ctx?.client?.name ? sanitizeClientDisplayName(ctx.client.name) : 'Local Agent';
     const turnWorkspaceDir = ctx?.workspaceDir || this.host.getWorkspaceDir();
-    const isAuthorized = () => this.isContextAuthorized(ctx);
+    const isAuthorized = () => this.isContextAuthorized(ctx) &&
+      isSamePlatformPath(turnWorkspaceDir, this.host.getWorkspaceDir()) &&
+      isSamePlatformPath(targetPath, this.host.getActiveFilePath());
 
     this.emitProgress(ctx, {
       phase: 'editing',
@@ -1181,7 +1314,7 @@ export class LocalAgentBridgeController {
 
     if (applyAndDiff) {
       const opId = ctx?.operationId || `apply:${turnId}`;
-      let applied: { ok: boolean; compiled?: boolean; sha256?: string; error?: string; code?: number };
+      let applied: Awaited<ReturnType<LocalAgentHost['applyPatchesAndDiff']>>;
       try {
         applied = await this.host.applyPatchesAndDiff(verified.patches, identity, turnWorkspaceDir, {
           operationId: opId,
@@ -1200,7 +1333,7 @@ export class LocalAgentBridgeController {
         workspaceDir: turnWorkspaceDir,
         file: targetPath,
         suggestionIds: [],
-        preContent: docText,
+        preContent: applied.preContent ?? docText,
         postSha256: applied.sha256 || '',
         lineRanges,
         createdAt: Date.now(),
@@ -1222,6 +1355,7 @@ export class LocalAgentBridgeController {
         file: targetPath,
         hunkCount: verified.patches.length,
         compiled: Boolean(applied.compiled),
+        bufferSynchronized: applied.bufferSynchronized,
         sha256: applied.sha256 || '',
         summary,
         turnId,
@@ -1275,17 +1409,29 @@ export class LocalAgentBridgeController {
 
   private async toolNavigate(args: Record<string, unknown>, ctx?: RequestContext): Promise<Record<string, unknown>> {
     this.assertRequestAuthorized(ctx);
+    this.requireDocumentVersion(args.document_version);
     const { path: targetPath, identity } = await this.activateVerifiedTarget(
       typeof args.file === 'string' ? args.file : undefined,
       ctx,
     );
+    this.requireDocumentVersion(args.document_version);
     const line = clampInt(args.line, 1, 1, 500000);
-    const syncPdf = args.sync_pdf !== false;
+    const text = this.host.getEditorText();
+    let start = 0;
+    for (let n = 1; n < line; n++) {
+      start = text.indexOf('\n', start) + 1;
+      if (!start) throw makeHttpError('Source line outside document. Refresh location', 409);
+    }
+    const syncPdf = args.sync_pdf !== false && !this.host.getPdfState?.().stale &&
+      !(this.stalePdf && this.host.getActivePdfPath() === this.stalePdf) && !this.hasUnsavedSource();
     const focusPdf = args.focus_pdf === true;
     const clientName = ctx?.client?.name ? sanitizeClientDisplayName(ctx.client.name) : undefined;
     this.assertRequestAuthorized(ctx);
     this.assertSameDocIdentity(identity, targetPath);
     const jumped = await this.host.jumpToLine(line, syncPdf, { focusPdf, source: 'agent', clientName });
+    this.assertRequestAuthorized(ctx);
+    this.assertRequestWorkspaceDirUnchanged(ctx);
+    this.assertSameDocIdentity(identity, targetPath);
     if (ctx) {
       ctx.replyTelemetry = {
         phase: 'navigating',
@@ -1298,8 +1444,9 @@ export class LocalAgentBridgeController {
       ok: jumped,
       file: targetPath,
       line,
-      syncedPdf: syncPdf,
-      focusedPdf: focusPdf,
+      syncedPdf: syncPdf && jumped,
+      focusedPdf: focusPdf && syncPdf && jumped,
+      document_version: this.documentVersion() || undefined,
     };
   }
 
@@ -1322,6 +1469,8 @@ export class LocalAgentBridgeController {
     }
     const targetFile = resolved.path;
     const pdfPath = this.host.getActivePdfPath();
+    const check = this.readGuard(ctx, pdfPath);
+    check();
 
     const requestedLines: number[] = [];
     if (typeof args.line === 'number' && Number.isFinite(args.line)) {
@@ -1387,6 +1536,7 @@ export class LocalAgentBridgeController {
           line: ln,
           col: 0,
         }).catch(() => null);
+        check();
         if (sync?.ok && sync.page && sync.page > 0) {
           const page = Math.round(sync.page);
           if (!targetPages.includes(page)) targetPages.push(page);
@@ -1579,7 +1729,7 @@ export class LocalAgentBridgeController {
 
       const approvedWs = ctx?.workspaceDir || this.host.getWorkspaceDir();
       const opId = ctx?.operationId || `revert:${turn.turnId}`;
-      let res: { ok: boolean; sha256?: string; error?: string; code?: number };
+      let res: Awaited<ReturnType<NonNullable<LocalAgentHost['revertAppliedTurn']>>>;
       try {
         res = await this.host.revertAppliedTurn(targetPath, turn.preContent, turn.postSha256, approvedWs, {
           operationId: opId,
@@ -1599,6 +1749,7 @@ export class LocalAgentBridgeController {
         mode: turn.mode,
         file: targetPath,
         revertedCount: turn.lineRanges.length,
+        bufferSynchronized: res.bufferSynchronized,
         diskModified: true,
         sha256: res.sha256 || '',
       };

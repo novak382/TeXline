@@ -1,4 +1,5 @@
 import { applyPlatformDomClasses, getRemoteCompanionConfig } from './platform';
+import { getCurrentLang, tr } from '../ui/i18n';
 import type {
   RpcEventMap,
   RpcEventName,
@@ -52,7 +53,7 @@ export const previewRpc = {
 } as const;
 export interface PreviewDone {
   revision: number; generation: number; preambleHash: string; outcome: 'ok' | 'miss';
-  pdfPath: string; previewPage: 2; readyHit: boolean;
+  pdfPath: string; previewPage: number; slidePages?: number; resumedSlide?: boolean; readyHit: boolean;
   workerReadyMs: number; executionMs: number; finalTailMs: number; fallbackReason?: string;
 }
 
@@ -109,7 +110,7 @@ export interface PreloadedDoc { path: string; content: string; sha256?: string; 
 
 export interface AppInitPayload {
   version: string;
-  role: 'editor' | 'pdf';
+  role: 'editor' | 'pdf' | 'map';
   initialFile: string;
   initialDoc?: PreloadedDoc;
   pendingPdfRestore?: Record<string, unknown>;
@@ -246,7 +247,11 @@ export class NativeBridge {
       const entry = this.pending.get(msg.id);
       if (!entry) return;
       this.pending.delete(msg.id);
-      if (msg.error) entry.reject(new Error(String(msg.error)));
+      if (msg.error === 'TEXLINE_SOURCE_ENCODING') entry.reject(new Error(tr(getCurrentLang(), 'source.encoding')));
+      else if (msg.error === 'TEXLINE_SOURCE_INCOMPLETE') entry.reject(new Error(tr(getCurrentLang(), 'source.incomplete')));
+      else if (typeof msg.error === 'string' && msg.error.startsWith('TEXLINE_SOURCE_RECOVERY:'))
+        entry.reject(new Error(tr(getCurrentLang(), 'source.recovery', { path: msg.error.slice('TEXLINE_SOURCE_RECOVERY:'.length) })));
+      else if (msg.error) entry.reject(new Error(String(msg.error)));
       else entry.resolve(msg.result);
     }
   }

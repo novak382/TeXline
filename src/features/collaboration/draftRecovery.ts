@@ -138,7 +138,8 @@ export function parseDraftRecord(
   // Validate primary text and optional integrity hash (v2.0.1 records omit hash -> still accepted)
   const hasStringText = typeof rec.text === 'string';
   const expectedHash = typeof rec.hash === 'string' && rec.hash.length > 0 ? rec.hash : null;
-  const primaryIntact = hasStringText && (!expectedHash || computeDraftHash(rec.text as string) === expectedHash);
+  const primaryIntact = hasStringText && (!Object.hasOwn(rec, 'hash') ||
+    (expectedHash !== null && computeDraftHash(rec.text as string) === expectedHash));
 
   if (primaryIntact) {
     const text = rec.text as string;
@@ -232,6 +233,15 @@ export function serializeDraftSnapshotJson(drafts: DraftCopy[]): string {
 
 function createIndexedDbStorage(): DraftStorageAdapter {
   let dbPromise: Promise<IDBDatabase> | undefined;
+  // Two editor windows may have offered the same recovery copy. Only delete
+  // the revision this window saw. Diverging edits fork to a fresh journal
+  // key, never to a source path. Keep only small opaque identifiers here.
+  const seen = new Map<string, string>();
+  const forks = new Map<string, string>();
+  const nonce = () => crypto.randomUUID?.() ??
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const identity = (row: DraftCopy & { revision?: string }) => typeof row.revision === 'string' ?
+    row.revision : JSON.stringify([row.time, row.hash ?? computeDraftHash(String(row.text ?? '')), row.name]);
 
   const open = (): Promise<IDBDatabase> => {
     if (!dbPromise) {
@@ -263,7 +273,13 @@ function createIndexedDbStorage(): DraftStorageAdapter {
       const db = await open();
       return new Promise<unknown[]>((resolve, reject) => {
         const req = db.transaction('drafts').objectStore('drafts').getAll();
-        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onsuccess = () => {
+          const rows = Array.isArray(req.result) ? req.result : [];
+          for (const row of rows) {
+            if (typeof row?.key === 'string' && !seen.has(row.key)) seen.set(row.key, identity(row));
+          }
+          resolve(rows);
+        };
         req.onerror = () => reject(req.error);
       });
     },
@@ -272,14 +288,37 @@ function createIndexedDbStorage(): DraftStorageAdapter {
       const db = await open();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction('drafts', 'readwrite', { durability: 'strict' });
-        tx.oncomplete = () => resolve();
+        const committed: Array<() => void> = [];
+        tx.oncomplete = () => { for (const apply of committed) apply(); resolve(); };
         tx.onabort = () => reject(tx.error);
         const store = tx.objectStore('drafts');
+        function apply(key: string, value?: DraftCopy) {
+          const id = forks.get(key) ?? key;
+          const read = store.get(id);
+          read.onsuccess = () => {
+            const current = read.result;
+            const same = (current ? identity(current) : undefined) === seen.get(id);
+            if (!value) {
+              if (same) store.delete(id);
+              committed.push(() => { seen.delete(id); forks.delete(key); });
+              return;
+            }
+            const target = !same && current ? nonce() : id;
+            const revision = nonce();
+            const row = { ...value, key: target, revision };
+            if (target === id) store.put(row);
+            else store.add(row);
+            committed.push(() => {
+              if (target !== id) { seen.delete(id); forks.set(key, target); }
+              seen.set(target, revision);
+            });
+          };
+        }
         try {
-          for (const key of pruneKeys) store.delete(key);
+          for (const key of pruneKeys) apply(key);
           for (const op of ops) {
-            if (op.kind === 'delete') store.delete(op.key);
-            else store.put(op.record);
+            if (op.kind === 'delete') apply(op.key);
+            else apply(op.record.key, op.record);
           }
         } catch (e) {
           tx.abort();
@@ -384,7 +423,7 @@ export class DraftRecovery {
     if (doc) {
       // Fast reference dedup for immutable CodeMirror Text when no pending delete/edit exists
       const committed = this.lastCommitted.get(key);
-      if (committed && committed.docRef === doc && committed.name === safeName && !this.pending.has(key)) {
+      if (!this.writing && committed && committed.docRef === doc && committed.name === safeName && !this.pending.has(key)) {
         this.stats.skippedDedup++;
         return;
       }
@@ -411,6 +450,8 @@ export class DraftRecovery {
       this.timer = null;
     }
     this.pending.clear();
+    this.tracked.clear();
+    this.lastCommitted.clear();
   }
 
   async flush(): Promise<void> {
@@ -543,7 +584,7 @@ export class DraftRecovery {
     this.stats.evicted += pruneKeys.length;
     for (const key of pruneKeys) {
       this.lastCommitted.delete(key);
-      this.tracked.delete(key);
+      if (!this.pending.has(key)) this.tracked.delete(key);
     }
     for (const [key, entry] of nextCommitted) {
       if (pruneSet.has(key)) continue;

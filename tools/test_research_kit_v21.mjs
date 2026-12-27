@@ -16,6 +16,7 @@ async function loadTsModule(relPath) {
     write: false,
     format: 'esm',
     platform: 'node',
+    loader: { '.css': 'empty' },
     target: 'node22',
     logLevel: 'silent',
   });

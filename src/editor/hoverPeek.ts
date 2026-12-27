@@ -3,9 +3,11 @@ import { Extension } from '@codemirror/state';
 import { getDynamicKatexMacrosVersion, loadKatex, renderKatexToStringSync } from './mathPreview';
 import {
   GhostLabelEntry, NormalizedGhostLabel, formatGhostLabelText,
-  ghostLabelStateField, normalizeAuxLabelMap, stripLatexCommentsAndVerb,
+  ghostLabelStateField, isUnescapedControlSeq, normalizeAuxLabelMap, stripLatexCommentsAndVerb,
 } from './ghostLabels';
 import type { ArticleStructure, ArticleTheoremObj } from '../features/article/articleManager';
+import type { PaperGraph } from '../features/paperMap/types';
+import { displayBibText, visitBibliography } from '../features/collaboration/bibEntry';
 import { tr, type Lang, type MessageKey } from '../ui/i18n';
 
 export interface BibPeekEntry { key: string; title: string; author: string; year: string; venue: string; }
@@ -20,6 +22,10 @@ export interface ResolvedLabelTarget {
 export interface HoverPeekProvider {
   getLang: () => Lang;
   isEnabled?: () => boolean;
+  getPath?: () => string;
+  getPaperGraph?: (signal: AbortSignal) => Promise<PaperGraph | null>;
+  onOpenPaperMap?: (nodeId: string) => void;
+  getObjectBuild?: () => { rootPath: string; pdfPath: string } | undefined;
   getArticleStruct: () => ArticleStructure | null;
   getBibEntries: () => BibPeekEntry[];
   onJumpToLine: (filePath: string, line: number) => void;
@@ -106,25 +112,19 @@ const CITE_RE = /\\(cite|citet|citep|citeauthor|citeyear|citealp|citealt)(?:\[[^
 const MATH_ENV_NAMES = 'equation\\*?|align\\*?|gather\\*?|multline\\*?|flalign\\*?|alignat\\*?|eqnarray\\*?';
 const MATH_ENV_BLOCK_RE = new RegExp(`\\\\begin\\{(${MATH_ENV_NAMES})\\}([\\s\\S]*?)\\\\end\\{\\1\\}`, 'g');
 
-const extractBibField = (body: string, field: string) => {
-  const m = new RegExp(`\\b${field}\\s*=\\s*(\\{([\\s\\S]*?)\\}|"([^"]*)"|([0-9]+))`, 'i').exec(body);
-  return m ? (m[2] ?? m[3] ?? m[4] ?? '').replace(/\s+/g, ' ').replace(/[{}]/g, '').trim() : '';
-};
-
 export function parseBibPeekEntries(bibTexts: string[]): BibPeekEntry[] {
-  const out: BibPeekEntry[] = [], seen = new Set<string>(), entryRe = /@[a-zA-Z]+\s*\{\s*([^,\s]+)\s*,([\s\S]*?)(?=\n\s*@|\s*$)/g;
+  const out: BibPeekEntry[] = [];
   for (const text of bibTexts) {
-    entryRe.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = entryRe.exec(text)) !== null) {
-      const key = m[1].trim();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
+    visitBibliography(text, entry => {
+      const field = (name: string) => entry.expressions?.has(name) ? '' : entry.fields[name] || '';
+      // Preserve braces around institutional names for the compact citation.
+      const author = field('author').replace(/\s+/g, ' ').trim();
       out.push({
-        key, title: extractBibField(m[2], 'title'), author: extractBibField(m[2], 'author'), year: extractBibField(m[2], 'year'),
-        venue: extractBibField(m[2], 'journal') || extractBibField(m[2], 'booktitle') || extractBibField(m[2], 'publisher'),
+        key: entry.key, title: displayBibText(field('title')), author,
+        year: field('year') || /^\d{4}(?=-|$)/.exec(field('date'))?.[0] || '',
+        venue: displayBibText(field('journaltitle') || field('journal') || field('booktitle') || field('publisher')),
       });
-    }
+    });
   }
   return out;
 }
@@ -339,7 +339,7 @@ export function pickRefLabelAtColumn(lineText: string, col: number): { label: st
   REF_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = REF_RE.exec(lineText)) !== null) {
-    if (col < m.index || col > m.index + m[0].length) continue;
+    if (col < m.index || col > m.index + m[0].length || !isUnescapedControlSeq(lineText, m.index)) continue;
     const bodyStart = m.index + m[0].lastIndexOf('{') + 1;
     let tokStart = bodyStart;
     for (const part of m[2].split(',')) {
@@ -356,10 +356,63 @@ export function pickRefLabelAtColumn(lineText: string, col: number): { label: st
   return null;
 }
 
+const pendingPeeks = new WeakMap<EditorView, AbortController>();
+
+export function cancelObjectRequest(view: EditorView): void {
+  pendingPeeks.get(view)?.abort();
+  pendingPeeks.delete(view);
+}
+
+function hoverBlocked(view: EditorView, provider: HoverPeekProvider): boolean {
+  return view.compositionStarted || view.dom.dataset?.editCitation !== undefined || provider.isEnabled?.() === false;
+}
+
+async function objectPeek(view: EditorView, provider: HoverPeekProvider, pos: number, text: string): Promise<Tooltip | null | undefined> {
+  if (!provider.getPaperGraph || !provider.getPath ||
+      !/\\(?:[a-z]*(?:cite|ref)[a-z]*|begin|end|footnote(?:text)?|thanks|endnote|marginpar|(?:en|block|text)quote|include(?:graphics|svg)|(?:sub)?caption(?:of)?|label|bibentry|bibitem)\b/i.test(text)) return;
+  const path = provider.getPath(), doc = view.state.doc, line = doc.lineAt(pos);
+  const request = new AbortController(), { signal } = request;
+  pendingPeeks.set(view, request);
+  const cancel = () => request.abort();
+  const stale = () => signal.aborted || !view.dom.isConnected || doc !== view.state.doc ||
+    hoverBlocked(view, provider) || path !== provider.getPath?.();
+  try {
+    view.dom.addEventListener('mouseleave', cancel, { signal });
+    view.scrollDOM.addEventListener('scroll', cancel, { signal });
+    window.addEventListener('blur', cancel, { signal });
+    document.addEventListener('keydown', cancel, { signal, capture: true });
+    const { objectHit, resolveObjectHit } = await import('../features/paperMap/contextHit');
+    if (stale()) return null;
+    const hit = objectHit(text, pos - line.from);
+    if (!hit) return;
+    const graph = await provider.getPaperGraph(signal);
+    if (stale()) return null;
+    if (!graph) return;
+    const node = resolveObjectHit(graph, path || graph.rootPath, line.number, hit);
+    if (!node) return node;
+    const { makeObjectTooltip } = await import('../features/paperMap/context');
+    if (stale()) return null;
+    // The tip retains the selected object only, never the full graph or source.
+    return makeObjectTooltip(line.from + hit.from, line.from + hit.to, node, graph.rootPath, graph.graphicsPaths, provider, pos);
+  } catch {
+    if (stale()) return null;
+    // Keep the original local label / bibliography / language service fallback.
+  } finally {
+    request.abort();
+    if (pendingPeeks.get(view) === request) pendingPeeks.delete(view);
+  }
+}
+
 export function createHoverPeekExtension(provider: HoverPeekProvider): Extension {
   return hoverTooltip(async (view: EditorView, pos: number): Promise<Tooltip | null> => {
-    if (provider.isEnabled && !provider.isEnabled()) return null;
-    const line = view.state.doc.lineAt(pos), rel = pos - line.from, text = line.text, lang = provider.getLang();
+    cancelObjectRequest(view);
+    if (hoverBlocked(view, provider)) return null;
+    const doc = view.state.doc, line = doc.lineAt(pos), rel = pos - line.from, lang = provider.getLang();
+    const text = stripLatexCommentsAndVerb(line.text);
+    if (rel > text.length) return null;
+    const peek = await objectPeek(view, provider, pos, text);
+    if (doc !== view.state.doc || hoverBlocked(view, provider)) return null;
+    if (peek !== undefined) return peek;
     let m: RegExpExecArray | null;
 
     const refHit = pickRefLabelAtColumn(text, rel);
@@ -371,6 +424,7 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
         target = resolveLabelInText(view.state.doc.toString(), label);
         if (!target && provider.resolveLabelAcrossProject) {
           target = await provider.resolveLabelAcrossProject(label).catch(() => null);
+          if (doc !== view.state.doc || hoverBlocked(view, provider)) return null;
         }
       }
       const auxEntry = resolveHoverAuxEntry(view, provider, label);
@@ -418,11 +472,14 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
 
     CITE_RE.lastIndex = 0;
     while ((m = CITE_RE.exec(text)) !== null) {
-      if (rel < m.index || rel > m.index + m[0].length) continue;
+      if (rel < m.index || rel > m.index + m[0].length || !isUnescapedControlSeq(text, m.index)) continue;
       const entries = provider.getBibEntries();
-      const matched = m[2].split(',').map((k) => k.trim()).filter(Boolean).map((k) =>
-        entries.find((e) => e.key.toLowerCase() === k.toLowerCase()) || { key: k, title: '', author: '', year: '', venue: '' }
-      );
+      const keys = m[2].split(',', 128).map(k => k.trim()).filter(Boolean);
+      const selected = new Map<string, BibPeekEntry | undefined | null>(keys.map(k => [k, undefined]));
+      for (const entry of entries) {
+        if (selected.has(entry.key)) selected.set(entry.key, selected.get(entry.key) === undefined ? entry : null);
+      }
+      const matched = keys.map(key => selected.get(key) ?? { key, title: '', author: '', year: '', venue: '' });
       return {
         pos: line.from + m.index, end: line.from + m.index + m[0].length, above: true,
         create() {
@@ -431,7 +488,7 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
             const item = document.createElement('div'); item.className = 'tl-peek-cite-item';
             const h = document.createElement('div'); h.className = 'tl-peek-title'; h.textContent = ent.title || ent.key;
             const sub = document.createElement('div'); sub.className = 'tl-peek-meta';
-            sub.textContent = [ent.author, ent.year, ent.venue].filter(Boolean).join(' · ') || `@cite{${ent.key}}`;
+            sub.textContent = [displayBibText(ent.author), ent.year, ent.venue].filter(Boolean).join(' · ') || `@cite{${ent.key}}`;
             item.append(h, sub); dom.appendChild(item);
           }
           return { dom };
@@ -441,7 +498,7 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
 
     if (provider.requestLspHover) {
       const clean = ((await provider.requestLspHover(line.number - 1, rel)) || '').replace(/```[a-zA-Z]*\n?/g, '').replace(/```/g, '').trim();
-      if (clean) return {
+      if (clean && doc === view.state.doc && !hoverBlocked(view, provider)) return {
         pos, above: true,
         create() {
           const dom = document.createElement('div'); dom.className = 'tl-peek-card';
@@ -451,5 +508,5 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
       };
     }
     return null;
-  }, { hoverTime: 260 });
+  }, { hoverTime: 260, hideOnChange: true });
 }

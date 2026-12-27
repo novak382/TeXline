@@ -1,9 +1,10 @@
-import { dirnamePath as dirnameOf, joinPlatformPath } from '../bridge/platform';
+import type { ArticleStructure } from '../features/article/articleManager';
+import { macroDeclarationHint as HAS_MACRO_DECL_RE } from '../features/paperMap/texScan';
 const BLOCKED_MACROS = new Set(
   'begin end documentclass usepackage RequirePackage newcommand renewcommand providecommand def edef gdef xdef let input include subfile label ref eqref pageref autoref cref Cref cite citet citep section subsection subsubsection chapter part paragraph title author date maketitle left right bigl bigr Bigl Bigr biggl biggr Biggl Biggr frac dfrac tfrac sqrt sum prod int iint iiint oint lim text textbf textit textrm texttt mathbb mathcal mathbf mathrm mathsf mathfrak boldsymbol bm operatorname hline quad qquad par item caption includegraphics bibliography bibliographystyle'
     .split(' ').map((w) => '\\' + w)
 );
-const UNSAFE_BODY_RE = /\\(?:expandafter|csname|endcsname|catcode|makeatletter|makeatother|futurelet|afterassignment|def|edef|xdef|gdef|let|ifx|ifmmode|ifcsname|ifnum|ifdim|@ifstar|@ifnextchar|NewDocumentCommand|DeclareDocumentCommand|input|include|write|openout|immediate)\b/;
+const UNSAFE_BODY_RE = /\\(?:expandafter|csname|endcsname|catcode|makeatletter|makeatother|futurelet|afterassignment|def|edef|xdef|gdef|let|ifx|ifmmode|ifcsname|ifnum|ifdim|@ifstar|@ifnextchar|NewDocumentCommand|DeclareDocumentCommand|input|include|subfile(?:include)?|(?:sub)?(?:import|inputfrom|includefrom)|write|openout|immediate)\b/;
 const MAX_MACROS = 250, MAX_BODY_LEN = 300, MAX_INCLUDES = 12;
 
 const isEscaped = (s: string, idx: number) => { let bs = 0; for (let i = idx - 1; i >= 0 && s[i] === '\\'; i--) bs++; return (bs & 1) === 1; };
@@ -59,7 +60,6 @@ function isSafeMacro(name: string, body: string): boolean {
     && !UNSAFE_BODY_RE.test(t) && !t.includes('@') && !new RegExp(`\\\\${name.slice(1)}(?![a-zA-Z])`).test(t);
 }
 
-const HAS_MACRO_DECL_RE = /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator|def)\b/;
 const MACRO_DECL_SCAN_RE = /\\(?:(?:re)?newcommand|providecommand|DeclareMathOperator|def)(?![a-zA-Z@])/g;
 const VERBATIM_OPEN_RE = /\\begin\{((?:verbatim|Verbatim|lstlisting|minted|comment)\*?)\}/g;
 
@@ -272,33 +272,32 @@ export function extractLatexMacros(texSource: string, target: Record<string, str
   return target;
 }
 
-function resolveTexInclude(baseDir: string, raw: string): string | null {
-  const c = raw.trim().replace(/^["']|["']$/g, '');
-  if (!baseDir || !c || c.includes(':') || c.startsWith('/') || c.startsWith('\\')) return null;
-  const parts = c.replace(/\\/g, '/').split('/').filter(Boolean);
-  if (!parts.length || parts.some((s) => s === '..' || s === '.')) return null;
-  const rel = parts.join('/');
-  return joinPlatformPath(baseDir, /\.[a-zA-Z0-9]+$/.test(rel) ? rel : rel + '.tex');
-}
-
-export async function extractProjectMacros(mainText: string, mainPath: string, readFileFn?: (absPath: string) => Promise<string | null>): Promise<Record<string, string>> {
-  const macros: Record<string, string> = {}, baseDir = mainPath ? dirnameOf(mainPath) : '', visited = new Set<string>();
-  if (mainPath) visited.add(mainPath.toLowerCase());
-  let loaded = 0;
-  const visit = async (src: string, curDir: string, depth: number): Promise<void> => {
-    if (!readFileFn || depth > 2 || loaded >= MAX_INCLUDES) return;
-    if (!src.includes('\\input') && !src.includes('\\include')) return;
-    const re = /\\(?:input|include)\s*\{([^}]+)\}/g, clean = stripCommentsAndVerbatim(src);
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(clean)) !== null && loaded < MAX_INCLUDES) {
-      const abs = resolveTexInclude(baseDir || curDir, m[1].trim());
-      if (!abs || visited.has(abs.toLowerCase())) continue;
-      visited.add(abs.toLowerCase()); loaded++;
-      const content = await readFileFn(abs).catch(() => null);
-      if (content != null) { extractLatexMacros(content, macros); await visit(content, dirnameOf(abs), depth + 1); }
+export async function extractProjectMacros(
+  mainText: string, mainPath: string, readFileFn?: (absPath: string) => Promise<string | null>,
+  analysis?: Promise<ArticleStructure>,
+): Promise<Record<string, string>> {
+  const macros: Record<string, string> = {};
+  if (readFileFn && mainPath) {
+    // Share the editor's request and authorized reader. A standalone caller
+    // gets the same inclusion semantics with the existing bounded I/O budget.
+    const pending = new Map<string, Promise<string | null>>();
+    const reader = analysis ? readFileFn : (path: string) => {
+      const previous = pending.get(path);
+      if (previous) return previous;
+      if (pending.size >= MAX_INCLUDES) return Promise.resolve(null);
+      const request = readFileFn(path).catch(() => null);
+      pending.set(path, request);
+      return request;
+    };
+    const structure = await (analysis ?? (await import('../features/article/articleManager'))
+      .analyzeArticleStructure(mainPath, mainText, reader, { transient: true, scope: 'compile' }));
+    if (structure.rootPath === mainPath) {
+      for (const path of structure.macroFiles?.slice(0, MAX_INCLUDES) ?? []) {
+        const content = await reader(path).catch(() => null);
+        if (content !== null) extractLatexMacros(content, macros);
+      }
     }
-  };
-  await visit(mainText, baseDir, 1);
+  }
   extractLatexMacros(mainText, macros);
   return macros;
 }

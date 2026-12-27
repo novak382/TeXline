@@ -1,4 +1,5 @@
 import { getCurrentLang, t } from '../../ui/i18n';
+import { maskTex } from '../paperMap/texScan';
 
 export interface BeamerFrame {
   index: number;
@@ -16,6 +17,7 @@ export interface BeamerFrame {
   againTarget?: string;
   frameLabel: string;
   hasExplicitLabel: boolean;
+  unresolvedFrameLabel?: boolean;
   estimatedSteps: number;
   notes: string[];
   rawSource: string;
@@ -43,7 +45,7 @@ export interface BeamerLayoutCard {
 
 export interface BeamerReorderResult {
   ok: boolean;
-  reason?: 'invalid-index' | 'no-op' | 'cross-section' | 'cross-appendix';
+  reason?: 'invalid-index' | 'no-op' | 'cross-section' | 'cross-appendix' | 'unsupported';
   text: string;
   newIndex: number;
   changedFrom: number;
@@ -58,7 +60,6 @@ interface BeamerMarker {
   title?: string;
 }
 
-const VERBATIM_ENVS = new Set(['verbatim', 'verbatim*', 'Verbatim', 'Verbatim*', 'lstlisting', 'minted', 'comment']);
 
 export function getBuiltinBeamerLayouts(): BeamerLayoutCard[] {
   const isEn = getCurrentLang() === 'en';
@@ -87,12 +88,45 @@ export function getBuiltinBeamerLayouts(): BeamerLayoutCard[] {
 }
 export const BUILTIN_BEAMER_LAYOUTS: BeamerLayoutCard[] = getBuiltinBeamerLayouts();
 
-export const isBeamerDocument = (text: string) => /\\documentclass(?:\[[^\]]*\])?\{(?:ctex)?beamer\}/.test(text.slice(0, 4096));
+// Keep source offsets (including CRLF and UTF-16 pairs) intact while looking
+// for structural commands. Never edit a note or an item shown as source code.
+export const maskBeamerLiterals = maskTex;
+
+export const isBeamerDocument = (text: string) => {
+  const first = /\{(?:ctex)?beamer\}/.exec(text);
+  if (!first) return false;
+  const end = first.index + first[0].length;
+  if (deckClass(maskBeamerLiterals(text.slice(0, end)))) return true;
+  return text.indexOf('\\documentclass', end) >= 0 && !!deckClass(maskBeamerLiterals(text));
+};
+
+
+// Use the page ranges written by Beamer itself. A partial, stale or multi-file
+// index must not displace all subsequent frames by one page.
+export function verifiedFramePages(auxTexts: string[], count: number, pages: number): number[][] | null {
+  if (!count || !pages) return null;
+  const result: number[][] = [];
+  let next = 1;
+  for (const aux of auxTexts) {
+    for (const m of aux.matchAll(/\\beamer@framepages\s*\{(\d+)\}\s*\{(\d+)\}/g)) {
+      const start = Number(m[1]), end = Number(m[2]);
+      if (start !== next || end < start || end > pages || result.length >= count) return null;
+      result.push(Array.from({ length: end - start + 1 }, (_, i) => start + i));
+      next = end + 1;
+    }
+  }
+  return result.length === count && next === pages + 1 ? result : null;
+}
 
 export function hasBalancedBraces(s: string): boolean {
   let d = 0;
   for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\\') { i++; continue; }
+    if (s[i] === '%') {
+      i = s.indexOf('\n', i + 1);
+      if (i === -1) return false;
+      continue;
+    }
+    if (s[i] === '\\') { if (++i === s.length) return false; continue; }
     if (s[i] === '{') d++; else if (s[i] === '}' && --d < 0) return false;
   }
   return d === 0;
@@ -104,13 +138,6 @@ function isEscaped(text: string, idx: number): boolean {
   return (bs & 1) === 1;
 }
 
-function isInsideLineComment(text: string, idx: number): boolean {
-  const lineStart = text.lastIndexOf('\n', idx - 1) + 1;
-  for (let i = lineStart; i < idx; i++) {
-    if (text[i] === '%' && !isEscaped(text, i)) return true;
-  }
-  return false;
-}
 
 function buildLineStarts(text: string): number[] {
   const starts = [0];
@@ -166,7 +193,7 @@ function extractGroup(text: string, openIdx: number): { content: string; endIdx:
   return d === 0 ? { content: text.slice(openIdx + 1, i - 1), endIdx: i } : null;
 }
 
-function extractBracketGroup(text: string, openIdx: number): { content: string; endIdx: number } | null {
+export function extractBracketGroup(text: string, openIdx: number): { content: string; endIdx: number } | null {
   if (text[openIdx] !== '[') return null;
   let bracketDepth = 1;
   let braceDepth = 0;
@@ -204,19 +231,12 @@ function extractAngleGroup(text: string, openIdx: number): { content: string; en
 }
 
 function cleanBeamerTitleText(raw: string): string {
-  const stripped = raw
-    .split(/\r?\n/)
-    .map((line) => {
-      for (let i = 0; i < line.length; i++) {
-        if (line[i] === '%' && !isEscaped(line, i)) return line.slice(0, i);
-      }
-      return line;
-    })
-    .join(' ');
-  return stripped.replace(/\s+/g, ' ').trim();
+  return stripCommentsFromOptions(raw).replace(/\s+/g, ' ').trim();
 }
 
+
 function stripCommentsFromOptions(optText: string): string {
+  if (!optText.includes('%')) return optText;
   return optText
     .split(/\r?\n/)
     .map((line) => {
@@ -228,161 +248,138 @@ function stripCommentsFromOptions(optText: string): string {
     .join('\n');
 }
 
-function advanceFrameHeader(raw: string): { cur: number; frameLabel: string; isFragile: boolean } {
-  const openMatch = /^\\begin\s*\{frame\}/.exec(raw);
-  let cur = openMatch ? openMatch[0].length : '\\begin{frame}'.length;
-  let frameLabel = '';
-  let isFragile = false;
+// Split only top-level options. Nested bodies (including comma-separated
+// key lists and grouped right brackets) have independent meanings.
+function optionParts(contents: string): { at: number; text: string }[] | null {
+  const parts: { at: number; text: string }[] = [];
+  let at = 0;
+  for (let i = 0; i <= contents.length; ++i) {
+    if (contents[i] === '\\') { i++; continue; }
+    if (contents[i] === '{' || contents[i] === '[') {
+      const group = extractGroup(contents, i) ?? extractBracketGroup(contents, i);
+      if (!group) return null;
+      i = group.endIdx - 1;
+    } else if (contents[i] === '}' || contents[i] === ']') return null;
+    else if (i === contents.length || contents[i] === ',') {
+      parts.push({ at, text: contents.slice(at, i) });
+      at = i + 1;
+    }
+  }
+  return parts;
+}
 
-  // Beamer accepts optional <overlay>, [<default-overlay>], and [options] in flexible order across lines/comments
+function advanceFrameHeader(raw: string) {
+  const openMatch = /^\\(?:begin\s*\{frame\}|frame\b)/.exec(raw);
+  let cur = openMatch?.[0].length ?? 0, frameLabel = '';
+  let isFragile = false, hasLabel = false, invalid = !openMatch;
   for (let pass = 0; pass < 4; pass++) {
     cur = skipWsAndComments(raw, cur);
     if (raw[cur] === '<') {
       const ag = extractAngleGroup(raw, cur);
       if (ag) { cur = ag.endIdx; continue; }
+      invalid = true;
     }
     if (raw[cur] === '[') {
       const bg = extractBracketGroup(raw, cur);
-      if (bg) {
-        const cleanOpt = stripCommentsFromOptions(bg.content);
-        if (!cleanOpt.trim().startsWith('<')) {
-          if (/\bfragile\b/.test(cleanOpt)) isFragile = true;
-          const lm = /\blabel\s*=\s*(?:\{([^}]+)\}|([a-zA-Z0-9_:\-.]+))/.exec(cleanOpt);
-          if (lm) frameLabel = (lm[1] || lm[2] || '').trim();
+      if (!bg) { invalid = true; break; }
+      const options = stripCommentsFromOptions(bg.content);
+      if (!options.trim().startsWith('<')) {
+        const parts = optionParts(options);
+        if (!parts) invalid = true;
+        for (const { text } of parts ?? []) {
+          if (/^\s*fragile(?:\s|=|$)/.test(text)) isFragile = true;
+          const key = /^\s*label\s*=\s*/.exec(text);
+          if (!key) continue;
+          const value = text.slice(key[0].length).trim();
+          const group = extractGroup(value, 0);
+          const name = group?.endIdx === value.length ? group.content.trim() : value;
+          frameLabel = !hasLabel && name && !/[\\{}#%]/.test(name) ? name : '';
+          hasLabel = true;
         }
-        cur = bg.endIdx;
-        continue;
       }
+      cur = bg.endIdx;
+      continue;
     }
     break;
   }
-
   cur = skipWsAndComments(raw, cur);
-  return { cur, frameLabel, isFragile };
+  return { cur, frameLabel, isFragile, hasLabel, invalid: invalid || raw[cur] === '[' || raw[cur] === '<' };
 }
 
-function findMatchingEndFrame(text: string, bodyStart: number): { start: number; end: number } | null {
-  const n = text.length;
-  let i = bodyStart;
-  let verbatimEnv: string | null = null;
 
-  while (i < n) {
-    const ch = text[i];
-
-    if (verbatimEnv) {
-      if (ch === '\\' && text.startsWith('\\end', i)) {
-        const m = /^\\end\s*\{([^}]+)\}/.exec(text.slice(i, i + 64));
-        if (m && m[1].trim() === verbatimEnv) {
-          verbatimEnv = null;
-          i += m[0].length;
-          continue;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === '%' && !isEscaped(text, i)) {
-      const nl = text.indexOf('\n', i + 1);
-      i = nl === -1 ? n : nl + 1;
-      continue;
-    }
-
-    if (ch === '\\') {
-      // Skip inline \verb|...| and \verb*|...|
-      if (text.startsWith('\\verb', i) && !/[a-zA-Z]/.test(text[i + 5] || '')) {
-        let j = i + 5;
-        if (text[j] === '*') j++;
-        const delim = text[j];
-        if (delim && delim !== '\n' && delim !== '\r') {
-          const close = text.indexOf(delim, j + 1);
-          const nl = text.indexOf('\n', j + 1);
-          if (close !== -1 && (nl === -1 || close < nl)) {
-            i = close + 1;
-            continue;
-          }
-        }
-      }
-
-      if (text.startsWith('\\begin', i)) {
-        const m = /^\\begin\s*\{([^}]+)\}/.exec(text.slice(i, i + 64));
-        if (m) {
-          const envName = m[1].trim();
-          if (VERBATIM_ENVS.has(envName)) {
-            verbatimEnv = envName;
-            i += m[0].length;
-            continue;
-          }
-        }
-      }
-
-      if (text.startsWith('\\end', i)) {
-        const m = /^\\end\s*\{frame\}/.exec(text.slice(i, i + 32));
-        if (m) {
-          return { start: i, end: i + m[0].length };
-        }
-      }
-      i += 2;
-      continue;
-    }
-
-    i++;
+// Only called with the offset-preserving mask. Stop before a second frame or
+// document boundary instead of absorbing a neighbour after a missing closer.
+function findMatchingEndFrame(safe: string, bodyStart: number): { start: number; end: number } | null {
+  const re = /\\(begin|end)\s*\{(frame|document)\}/g;
+  re.lastIndex = bodyStart;
+  let m;
+  while ((m = re.exec(safe))) {
+    if (isEscaped(safe, m.index)) continue;
+    return m[1] === 'end' && m[2] === 'frame' ? { start: m.index, end: re.lastIndex } : null;
   }
   return null;
 }
 
-function findUncommentedCommandGroup(raw: string, cmdName: string): { openBrace: number; content: string; endIdx: number } | null {
-  const re = new RegExp(`\\\\${cmdName}(?:\\[[^\\]]*\\])?(?:<[^>]*>)?\\s*\\{`, 'g');
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(raw)) !== null) {
-    if (isInsideLineComment(raw, m.index)) continue;
-    const openBrace = m.index + m[0].length - 1;
-    const g = extractGroup(raw, openBrace);
-    if (g) return { openBrace, content: g.content, endIdx: g.endIdx };
+interface FieldSpan { start: number; open: number; end: number; text: string }
+
+// Keep the raw value, including inline commands. The mask is used solely
+// for offsets, so markup such as \verb never turns into spaces on write.
+function commandFields(raw: string, safe: string, command: string) {
+  const spans: FieldSpan[] = [];
+  const re = new RegExp(`\\\\${command}(?![a-zA-Z@])`, 'g');
+  let m, ambiguous = false;
+  while ((m = re.exec(safe))) {
+    if (isEscaped(safe, m.index)) continue;
+    let open = skipWsAndComments(safe, re.lastIndex);
+    for (let pass = 0; pass < 2; pass++) {
+      const option = extractBracketGroup(safe, open) || extractAngleGroup(safe, open);
+      if (!option) break;
+      open = skipWsAndComments(safe, option.endIdx);
+    }
+    const value = extractGroup(safe, open);
+    if (!value) { ambiguous = true; continue; }
+    const end = value.endIdx;
+    const text = raw.slice(open + 1, end - 1);
+    // A field hidden inside another one cannot safely be edited independently.
+    if (value.content.includes('\\' + command)) ambiguous = true;
+    spans.push({ start: m.index, open, end, text });
+    re.lastIndex = end;
   }
-  return null;
+  return { spans, ambiguous };
 }
 
-function extractNotes(src: string): string[] {
-  const out: string[] = [];
-  const re = /\\note(?:\[[^\]]*\])?(?:<[^>]*>)?\{/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src)) !== null) {
-    if (isInsideLineComment(src, m.index)) continue;
-    const g = extractGroup(src, m.index + m[0].length - 1);
-    if (g) {
-      out.push(g.content.trim());
-      re.lastIndex = g.endIdx;
-    }
-  }
-  return out;
+function findUncommentedCommandGroup(safe: string, cmdName: string) {
+  if (!safe.includes('\\' + cmdName)) return;
+  const field = commandFields(safe, safe, cmdName).spans[0];
+  return field ? { content: field.text } : undefined;
 }
 
-function estimateOverlaySteps(src: string): number {
-  let steps = 1;
-  const lines = src.split('\n');
-  for (const line of lines) {
-    let code = line;
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === '%' && !isEscaped(line, i)) { code = line.slice(0, i); break; }
-    }
-    const pauses = code.match(/\\pause\b/g);
-    if (pauses) steps += pauses.length;
-    for (const m of code.matchAll(/<([0-9,\-]+)>/g)) {
-      for (const n of m[1].match(/\d+/g) || []) {
-        steps = Math.max(steps, parseInt(n, 10));
-      }
-    }
+function noteSpans(src: string, safe: string) {
+  return commandFields(src, safe, 'note').spans.map(n => n.text.trim());
+}
+
+
+// Display hint only. Reuse the existing mask, avoid splitting the frame
+// into lines or scanning its comments again for every keystroke.
+function estimateOverlaySteps(safe: string): number {
+  let steps = 1, relative = 1, m;
+  const marks = /\\pause\b|<(\+|-?\d+)(?:-(\d*))?(?:,([0-9,-]+))?>/g;
+  while (steps < 40 && (m = marks.exec(safe))) {
+    if (m[0][0] === '\\') { steps++; relative++; continue; }
+    if (m[1] === '+') { steps = Math.max(steps, relative++); continue; }
+    steps = Math.max(steps, Math.abs(Number(m[1])), Number(m[2] || 0));
+    if (m[3]) for (const value of m[3].match(/\d+/g) ?? []) steps = Math.max(steps, Number(value));
   }
   return Math.min(40, steps);
 }
+
 
 function parseBeamerMarkers(text: string): BeamerMarker[] {
   const markers: BeamerMarker[] = [];
   const secRe = /\\section\*?(?=[\s\[{])/g;
   let m: RegExpExecArray | null;
   while ((m = secRe.exec(text)) !== null) {
-    if (isInsideLineComment(text, m.index)) continue;
+    if (isEscaped(text, m.index)) continue;
     let cur = skipWsAndComments(text, m.index + m[0].length);
     if (text[cur] === '[') {
       const opt = extractBracketGroup(text, cur);
@@ -399,7 +396,7 @@ function parseBeamerMarkers(text: string): BeamerMarker[] {
 
   const appRe = /\\appendix\b/g;
   while ((m = appRe.exec(text)) !== null) {
-    if (isInsideLineComment(text, m.index)) continue;
+    if (isEscaped(text, m.index)) continue;
     markers.push({ offset: m.index, endOffset: m.index + m[0].length, kind: 'appendix' });
     break;
   }
@@ -430,9 +427,14 @@ function parseAgainFrameAt(text: string, startOffset: number): { target: string;
 }
 
 export function parseBeamerFrames(text: string): BeamerFrame[] {
+  const safe = maskBeamerLiterals(text);
+  return scanFrames(text, safe, parseBeamerMarkers(safe));
+}
+
+function scanFrames(text: string, safe: string, markers: BeamerMarker[]): BeamerFrame[] {
   const frames: BeamerFrame[] = [];
   const labelTitleMap = new Map<string, string>();
-  const markers = parseBeamerMarkers(text);
+
   const lineStarts = buildLineStarts(text);
 
   let markerCursor = 0;
@@ -447,10 +449,13 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
     return { sectionTitle: curSectionTitle, isBackup: curIsBackup };
   };
 
-  const tokenRe = /\\begin\s*\{frame\}|\\againframe(?=[\s<\[{])/g;
+  const tokenRe = /\\begin\s*\{frame\}|\\(?:again)?frame(?=[\s<\[{%])|\\end\s*\{document\}/g;
+  tokenRe.lastIndex = Math.max(0, documentStartMasked(safe));
+  while (markerCursor < markers.length && markers[markerCursor].offset < tokenRe.lastIndex) markerCursor++;
   let m: RegExpExecArray | null;
-  while ((m = tokenRe.exec(text)) !== null) {
-    if (isInsideLineComment(text, m.index)) continue;
+  while ((m = tokenRe.exec(safe)) !== null) {
+    if (isEscaped(safe, m.index)) continue;
+    if (m[0].startsWith('\\end')) break;
     const ctx = advanceContextTo(m.index);
 
     if (m[0].startsWith('\\againframe')) {
@@ -480,18 +485,26 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
       continue;
     }
 
-    const endMatch = findMatchingEndFrame(text, m.index + m[0].length);
-    if (!endMatch) break;
-    const endOffset = endMatch.end;
+    // In command form the first group is the entire slide body, not its title.
+    const command = m[0] === '\\frame';
+    const endMatch = command
+      ? extractGroup(safe, m.index + advanceFrameHeader(safe.slice(m.index)).cur)
+      : findMatchingEndFrame(safe, tokenRe.lastIndex);
+    if (!endMatch) {
+      if (command) continue;
+      break;
+    }
+    const endOffset = 'endIdx' in endMatch ? endMatch.endIdx : endMatch.end;
     const raw = text.slice(m.index, endOffset);
     tokenRe.lastIndex = endOffset;
 
+    const visible = safe.slice(m.index, endOffset);
     const header = advanceFrameHeader(raw);
     let cur = header.cur;
     const frameLabel = header.frameLabel;
     let title = '';
     let subtitle = '';
-    if (raw[cur] === '{') {
+    if (!command && raw[cur] === '{') {
       const g1 = extractGroup(raw, cur);
       if (g1) {
         title = cleanBeamerTitleText(g1.content);
@@ -503,14 +516,14 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
       }
     }
     if (!title) {
-      const ft = findUncommentedCommandGroup(raw, 'frametitle');
+      const ft = findUncommentedCommandGroup(visible, 'frametitle');
       if (ft) title = cleanBeamerTitleText(ft.content);
     }
     if (!subtitle) {
-      const fst = findUncommentedCommandGroup(raw, 'framesubtitle');
+      const fst = findUncommentedCommandGroup(visible, 'framesubtitle');
       if (fst) subtitle = cleanBeamerTitleText(fst.content);
     }
-    const isCover = /\\(?:titlepage|maketitle)\b/.test(raw);
+    const isCover = /\\(?:titlepage|maketitle)\b/.test(visible);
     if (!title) title = isCover ? t('beamer.cover') : t('beamer.untitledSlide', { v0: frames.length + 1 });
     if (frameLabel) labelTitleMap.set(frameLabel, title);
 
@@ -528,9 +541,10 @@ export function parseBeamerFrames(text: string): BeamerFrame[] {
       isAgainFrame: false,
       isFragile: header.isFragile,
       frameLabel,
-      hasExplicitLabel: Boolean(frameLabel) || /\\label\{[^}]+\}/.test(raw),
-      estimatedSteps: estimateOverlaySteps(raw),
-      notes: extractNotes(raw),
+      unresolvedFrameLabel: header.invalid || header.hasLabel && !frameLabel,
+      hasExplicitLabel: header.hasLabel || header.invalid || /\\(?:label|hypertarget|bibitem)(?![a-zA-Z@])/.test(visible),
+      estimatedSteps: estimateOverlaySteps(visible),
+      notes: visible.includes('\\note') ? noteSpans(raw, visible) : [],
       rawSource: raw,
     });
   }
@@ -585,12 +599,24 @@ function computeFrameBlockSpan(
   return { start, end };
 }
 
+// A free-standing note immediately after a frame belongs to the preceding
+// slide. Moving or removing only that frame would orphan the note.
+export function hasExternalNote(src: string, frames: BeamerFrame[], index: number): boolean {
+  const start = frames[index]?.endOffset;
+  if (start === undefined) return false;
+  const at = skipWsAndComments(src, start);
+  return at < (frames[index + 1]?.startOffset ?? src.length) && src.startsWith('\\note', at) &&
+    !/[a-zA-Z@]/.test(src[at + 5] ?? '');
+}
+
 export function reorderBeamerFrameInSource(
   text: string,
   fromIdx: number,
   insertBeforeIdx: number,
 ): BeamerReorderResult {
-  const frames = parseBeamerFrames(text);
+  const safe = maskBeamerLiterals(text);
+  const markers = parseBeamerMarkers(safe);
+  const frames = scanFrames(text, safe, markers);
   const noop = (reason: BeamerReorderResult['reason'], idx = fromIdx): BeamerReorderResult => ({
     ok: false,
     reason,
@@ -616,7 +642,6 @@ export function reorderBeamerFrameInSource(
 
   const lo = Math.min(fromIdx, toIdx);
   const hi = Math.max(fromIdx, toIdx);
-  const markers = parseBeamerMarkers(text);
   for (const mk of markers) {
     if (mk.offset > frames[lo].startOffset && mk.offset < frames[hi].endOffset) {
       return noop(mk.kind === 'appendix' ? 'cross-appendix' : 'cross-section', fromIdx);
@@ -644,7 +669,9 @@ export function reorderBeamerFrameInSource(
   const blocks = spans.map((sp) => text.slice(sp.start, sp.end));
   const seps: string[] = [];
   for (let i = 0; i < spans.length - 1; i++) {
-    seps.push(text.slice(spans[i].end, spans[i + 1].start));
+    const divider = text.slice(spans[i].end, spans[i + 1].start);
+    if (skipWsAndComments(divider, 0) !== divider.length) return noop('unsupported');
+    seps.push(divider);
   }
 
   const permuted = [...blocks];
@@ -659,6 +686,19 @@ export function reorderBeamerFrameInSource(
   const changedFrom = spans[0].start;
   const changedTo = spans[spans.length - 1].end;
   const nextText = text.slice(0, changedFrom) + replacement + text.slice(changedTo);
+  if (hasExternalNote(text, frames, hi)) return noop('unsupported');
+  const expected = frames.slice(lo, hi + 1);
+  expected.splice(toIdx - lo, 0, ...expected.splice(fromIdx - lo, 1));
+  // Replaying a slide before the original labelled frame breaks Beamer.
+  if (expected.some(f => f.againTarget)) {
+    const labels = new Map(expected.map((frame, i) => [frame.frameLabel, i]));
+    const unresolved = expected.some(f => f.unresolvedFrameLabel);
+    if (expected.some((frame, i) => frame.againTarget && (unresolved ||
+        (labels.get(frame.againTarget) ?? -1) > i || /[\\{}#%]/.test(frame.againTarget)))) return noop('unsupported');
+  }
+
+  const check = parseBeamerFrames(replacement);
+  if (check.length !== expected.length || check.some((f, i) => f.rawSource !== expected[i].rawSource)) return noop('unsupported');
   return {
     ok: true,
     text: nextText,
@@ -673,88 +713,232 @@ export function moveBeamerFrameInSource(text: string, idx: number, delta: -1 | 1
   return reorderBeamerFrameInSource(text, idx, delta > 0 ? idx + 2 : idx - 1);
 }
 
+function documentStartMasked(safe: string): number {
+  const begin = /\\begin\s*\{document\}/g;
+  let m;
+  while ((m = begin.exec(safe))) if (!isEscaped(safe, m.index)) return m.index;
+  return -1;
+}
+
+export function documentStart(text: string): number {
+  return documentStartMasked(maskBeamerLiterals(text));
+}
+
+// Class options may span multiple lines and contain grouped brackets.
+// Select only a literal, top-level aspectratio and keep its spacing.
+function deckClass(safe: string) {
+  const re = /\\documentclass(?![a-zA-Z@])/g;
+  let m;
+  while ((m = re.exec(safe))) {
+    if (isEscaped(safe, m.index)) continue;
+    const start = skipWsAndComments(safe, re.lastIndex);
+    const opt = extractBracketGroup(safe, start);
+    const cls = extractGroup(safe, skipWsAndComments(safe, opt?.endIdx ?? start));
+    if (!cls || !/^(?:ctex)?beamer$/.test(cls.content.trim())) continue;
+    let ratio: { at: number; value: string } | undefined;
+    let ambiguous = false;
+    if (opt) {
+      const parts = optionParts(opt.content);
+      if (!parts) ambiguous = true;
+      for (const { text, at } of parts ?? []) {
+        if (!/^\s*aspectratio\b/.test(text)) continue;
+        const match = /^(\s*aspectratio\s*=\s*)(\d+)\s*$/.exec(text);
+        if (!match || ratio) ambiguous = true;
+        else ratio = { at: start + 1 + at + match[1].length, value: match[2] };
+      }
+    }
+
+    return { opt, ratio, ambiguous, commandEnd: re.lastIndex };
+  }
+  return null;
+}
+
+const fields = {
+  title: 'title', subtitle: 'subtitle', author: 'author', institute: 'institute', date: 'date',
+  theme: 'usetheme', colorTheme: 'usecolortheme', fontTheme: 'usefonttheme',
+} as const;
+type MetaField = keyof typeof fields;
+type Edit = { from: number; to: number; value: string };
+function inspectMeta(text: string) {
+  const safe = maskBeamerLiterals(text);
+  const end = documentStartMasked(safe);
+  const pre = safe.slice(0, end >= 0 ? end : safe.length);
+  const cls = deckClass(pre);
+  const groups = new Map<MetaField, ReturnType<typeof commandFields>>();
+  const meta = { aspectRatio: cls?.ratio?.value ?? '43' } as BeamerDocMeta;
+  for (const k of Object.keys(fields) as MetaField[]) {
+    const result = commandFields(text, pre, fields[k]);
+    groups.set(k, result);
+    meta[k] = result.spans[0]?.text.trim() || (fields[k].startsWith('use') ? 'default' : '');
+  }
+  return { end, pre, cls, groups, meta };
+}
+
 export function extractBeamerDocMeta(text: string): BeamerDocMeta {
-  const preEnd = text.indexOf('\\begin{document}');
-  const pre = preEnd > 0 ? text.slice(0, preEnd) : text.slice(0, 4096);
-  const get = (cmd: string) => {
-    const m = new RegExp(`\\\\${cmd}(?:\\[[^\\]]*\\])?\\{`).exec(pre);
-    return m ? extractGroup(pre, m.index + m[0].length - 1)?.content.trim() || '' : '';
-  };
-  return {
-    title: get('title'),
-    subtitle: get('subtitle'),
-    author: get('author'),
-    institute: get('institute'),
-    date: get('date'),
-    theme: get('usetheme') || 'default',
-    colorTheme: get('usecolortheme') || 'default',
-    fontTheme: get('usefonttheme') || 'default',
-    aspectRatio: /\\documentclass\[[^\]]*aspectratio\s*=\s*(\d+)/.exec(pre)?.[1] || '169',
-  };
+  return inspectMeta(text).meta;
+}
+
+// The shared mask already removed literal true/false branches. Never
+// guess the active arm of a remaining conditional when writing back.
+export function dynamicBeamerCode(masked: string): boolean {
+  return /\\(?:if(?!f\b)[a-zA-Z@]*|catcode|csname|expandafter)(?![a-zA-Z@])/.test(masked);
+}
+
+function conditionalField(masked: string, at: number) {
+  let depth = 0;
+  for (const match of masked.slice(0, at).matchAll(/\\(if(?!f\b)[a-zA-Z@]*|fi)(?![a-zA-Z@])/g)) {
+    if (match[1] === 'fi') depth = Math.max(0, depth - 1);
+    else depth++;
+  }
+  return depth !== 0;
+}
+
+function structuralValue(value: string) {
+  return /\\(?:begin|end)\s*\{(?:document|frame)\}|\\(?:frame(?:title|subtitle)?|againframe|note|label|catcode|documentclass)(?![a-zA-Z@])/.test(value);
+}
+
+function editField(span: FieldSpan, value: string): Edit | null {
+  // Deleting a comment through a single-line UI would also change the
+  // meaning of the next line. Require the explicit source editor instead.
+  if (!hasBalancedBraces(value) || structuralValue(value) || structuralValue(span.text)) return null;
+  const comments = (s: string) => s.split(/\r?\n/).map(line => {
+    const at = line.search(/(?<!\\)(?:\\\\)*%/);
+    return at < 0 ? '' : line.slice(line.indexOf('%', at));
+  }).filter(Boolean);
+  if (span.text.includes('%') && comments(span.text).join('\n') !== comments(value).join('\n')) return null;
+  const from = span.open + 1 + span.text.length - span.text.trimStart().length;
+  return { from, to: from + span.text.trim().length, value };
+}
+
+function applyEdits(src: string, edits: Edit[]) {
+  let out = src, limit = src.length;
+  for (const change of edits.sort((a, b) => b.from - a.from)) {
+    if (change.to > limit || change.from > change.to) return src;
+    out = out.slice(0, change.from) + change.value + out.slice(change.to);
+    limit = change.from;
+  }
+  return out;
 }
 
 export function applyBeamerDocMeta(text: string, meta: BeamerDocMeta): string {
-  const preEnd = text.indexOf('\\begin{document}');
-  if (preEnd < 0) return text;
-  let pre = text.slice(0, preEnd);
-  const upsert = (cmd: string, val: string) => {
-    const m = new RegExp(`(\\\\${cmd}(\\[[^\\]]*\\])?)\\{`).exec(pre);
-    if (m) {
-      const open = m.index + m[0].length - 1;
-      const g = extractGroup(pre, open);
-      if (g) {
-        pre = pre.slice(0, open + 1) + val + pre.slice(g.endIdx - 1);
-        return;
-      }
+  const { end, pre, cls, groups, meta: original } = inspectMeta(text);
+  // No preamble in a child file: never silently add a second one.
+  if (end < 0 || !cls || /\\catcode\b/.test(pre)) return text;
+  const edits: Edit[] = [];
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const append: string[] = [];
+  for (const [key, { spans, ambiguous }] of groups) {
+    const value = meta[key];
+    if (original[key] === value) continue;
+    if (ambiguous || spans.length > 1 || !hasBalancedBraces(value) || structuralValue(value) ||
+        /\\(?:title|author|subtitle|institute|date|use(?:color|font)?theme|documentclass|begin|end)(?![a-zA-Z@])/.test(value)) return text;
+    const span = spans[0];
+    if (!span) {
+      if (value.trim()) append.push(`\\${fields[key]}{${value}}${eol}`);
+    } else {
+      // A title hidden in \AtBeginDocument or a grouped variant has
+      // different semantics from the visible, unscoped deck setting.
+      if (!hasBalancedBraces(pre.slice(0, span.start)) || conditionalField(pre, span.start)) return text;
+      const patch = editField(span, value);
+      if (!patch) return text;
+      edits.push(patch);
     }
-    if (val.trim()) pre = pre.trimEnd() + `\n\\${cmd}{${val}}\n`;
-  };
-  upsert('title', meta.title);
-  if (meta.subtitle || pre.includes('\\subtitle')) upsert('subtitle', meta.subtitle);
-  upsert('author', meta.author);
-  if (meta.institute || pre.includes('\\institute')) upsert('institute', meta.institute);
-  upsert('date', meta.date);
-  if (meta.theme && meta.theme !== 'default') upsert('usetheme', meta.theme);
-  if (meta.colorTheme && meta.colorTheme !== 'default') upsert('usecolortheme', meta.colorTheme);
-  if (meta.fontTheme && meta.fontTheme !== 'default') upsert('usefonttheme', meta.fontTheme);
-  pre = pre.replace(/\\documentclass(?:\[([^\]]*)\])?(\{(?:ctex)?beamer\})/, (_f, opts, cls) => {
-    const list = (opts || '').split(',').map((s: string) => s.trim()).filter((s: string) => s && !/^aspectratio\s*=/.test(s));
-    if (meta.aspectRatio) list.push(`aspectratio=${meta.aspectRatio}`);
-    return `\\documentclass[${list.join(',')}]${cls}`;
-  });
-  return pre + text.slice(preEnd);
+  }
+  if (append.length) edits.push({ from: end, to: end, value: (pre.endsWith('\n') ? '' : eol) + append.join('') });
+  if (meta.aspectRatio !== original.aspectRatio) {
+    if (cls.ambiguous || conditionalField(pre, cls.commandEnd) || !/^\d+$/.test(meta.aspectRatio)) return text;
+    const opt = cls.opt, ratio = cls.ratio;
+    const pos = ratio?.at ?? (opt ? opt.endIdx - 1 : cls.commandEnd);
+    const setting = `aspectratio=${meta.aspectRatio}`;
+    edits.push({
+      from: pos, to: pos + (ratio?.value.length ?? 0),
+      value: ratio ? meta.aspectRatio : opt ? (opt.content.trim() && !opt.content.trim().endsWith(',') ? ',' : '') + setting : `[${setting}]`,
+    });
+  }
+  if (!edits.length) return text;
+  const edited = applyEdits(text, edits);
+  const after = inspectMeta(edited);
+  if (after.end < 0 || edited.slice(after.end) !== text.slice(end)) return text;
+  for (const key of Object.keys(meta) as (keyof BeamerDocMeta)[]) {
+    if (after.meta[key] !== meta[key].trim()) return text;
+  }
+  return edited;
+}
+
+function frameTitle(src: string) {
+  const safe = maskBeamerLiterals(src);
+  const { cur } = advanceFrameHeader(src);
+  const command = src.startsWith('\\frame');
+  const result = commandFields(src, safe, 'frametitle');
+  if (!command && src[cur] === '{') {
+    const g = extractGroup(safe, cur);
+    if (g) result.spans.unshift({ start: cur, open: cur, end: g.endIdx, text: src.slice(cur + 1, g.endIdx - 1) });
+    else result.ambiguous = true;
+  }
+  if (dynamicBeamerCode(safe)) result.ambiguous = true;
+  return { ...result, command, cur };
+}
+
+export function editableFrameTitle(frameSrc: string): string {
+  return frameTitle(frameSrc).spans[0]?.text || '';
+}
+
+export function singleFrame(src: string): boolean {
+  if (advanceFrameHeader(src).invalid || !hasBalancedBraces(maskBeamerLiterals(src))) return false;
+  const frames = parseBeamerFrames(src);
+  return frames.length === 1 && !frames[0].isAgainFrame && frames[0].rawSource === src;
 }
 
 export function updateFrameTitleInSource(frameSrc: string, newTitle: string): string {
-  const ft = findUncommentedCommandGroup(frameSrc, 'frametitle');
-  if (ft) {
-    return frameSrc.slice(0, ft.openBrace + 1) + newTitle + frameSrc.slice(ft.endIdx - 1);
+  const { spans, ambiguous, command, cur } = frameTitle(frameSrc);
+  if (ambiguous || spans.length > 1 || newTitle === (spans[0]?.text ?? '') ||
+      !hasBalancedBraces(newTitle) || structuralValue(newTitle) || !singleFrame(frameSrc)) return frameSrc;
+  const g = spans[0];
+  let after = frameSrc;
+  if (g) {
+    if (newTitle.trim() === g.text.trim()) return frameSrc;
+    const patch = editField(g, newTitle.trim());
+    if (!patch) return frameSrc;
+    after = applyEdits(frameSrc, [patch]);
+  } else if (newTitle.trim()) {
+    if (command && frameSrc[cur] !== '{') return frameSrc;
+    const pos = cur + Number(command);
+    after = frameSrc.slice(0, pos) + (command ? '\\frametitle' : '') + `{${newTitle}}` + frameSrc.slice(pos);
   }
-  const { cur } = advanceFrameHeader(frameSrc);
-  if (frameSrc[cur] === '{') {
-    const g = extractGroup(frameSrc, cur);
-    if (g) return frameSrc.slice(0, cur + 1) + newTitle + frameSrc.slice(g.endIdx - 1);
-  }
-  return frameSrc.slice(0, cur) + `{${newTitle}}` + frameSrc.slice(cur);
+  if (!singleFrame(after)) return frameSrc;
+  const checked = frameTitle(after);
+  return !checked.ambiguous && checked.spans.length === 1 && checked.spans[0].text.trim() === newTitle.trim() ? after : frameSrc;
 }
 
 export function updateFrameNotesInSource(frameSrc: string, notesText: string): string {
-  let cleaned = frameSrc;
-  const spans: [number, number][] = [];
-  const re = /\n?[ \t]*\\note(?:\[[^\]]*\])?(?:<[^>]*>)?\{/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(cleaned)) !== null) {
-    if (isInsideLineComment(cleaned, m.index + (m[0].startsWith('\n') ? 1 : 0))) continue;
-    const g = extractGroup(cleaned, m.index + m[0].length - 1);
-    if (g) {
-      spans.push([m.index, g.endIdx]);
-      re.lastIndex = g.endIdx;
+  const safe = maskBeamerLiterals(frameSrc);
+  if (dynamicBeamerCode(safe)) return frameSrc;
+  const { spans, ambiguous } = commandFields(frameSrc, safe, 'note');
+  const eol = frameSrc.includes('\r\n') ? '\r\n' : '\n';
+  const text = notesText.replace(/\r?\n/g, eol).trim();
+  const previous = spans.map(s => s.text.trim());
+  if (previous.join(eol + eol).trim() === text || ambiguous || !singleFrame(frameSrc)) return frameSrc;
+  let out: string;
+  if (!spans.length) {
+    const end = frameSrc.startsWith('\\frame') ? /\}\s*$/.exec(frameSrc) : /\\end\s*\{frame\}\s*$/.exec(frameSrc);
+    if (!text || !end || !hasBalancedBraces(text) || structuralValue(text)) return frameSrc;
+    out = frameSrc.slice(0, end.index) + `  \\note{${text}}${eol}` + frameSrc.slice(end.index);
+  } else {
+    const separator = /\r?\n(?:[ \t]*\r?\n)+/;
+    if (spans.length > 1 && previous.some(x => !x || separator.test(x))) return frameSrc;
+    const parts = spans.length === 1 ? [text] : text.split(separator);
+    if (parts.length !== spans.length) return frameSrc;
+    const edits: Edit[] = [];
+    for (let i = 0; i < parts.length; ++i) {
+      if (previous[i] === parts[i].trim()) continue;
+      const edit = editField(spans[i], parts[i].trim());
+      if (!edit) return frameSrc;
+      edits.push(edit);
     }
+    out = applyEdits(frameSrc, edits);
   }
-  for (let i = spans.length - 1; i >= 0; i--) cleaned = cleaned.slice(0, spans[i][0]) + cleaned.slice(spans[i][1]);
-  const paras = notesText.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const endIdx = cleaned.lastIndexOf('\\end{frame}');
-  return (!paras.length || endIdx < 0)
-    ? cleaned
-    : cleaned.slice(0, endIdx) + paras.map((p) => `  \\note{${p}}`).join('\n') + '\n' + cleaned.slice(endIdx);
+  if (!singleFrame(out)) return frameSrc;
+  const check = commandFields(out, maskBeamerLiterals(out), 'note');
+  if (check.ambiguous || check.spans.length !== Math.max(1, spans.length)) return frameSrc;
+  return check.spans.map(s => s.text.trim()).join(eol + eol) === text ? out : frameSrc;
 }

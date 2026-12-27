@@ -73,6 +73,17 @@ public final class RpcDispatcher {
 
         // MARK: - File System & Dialogs (20)
         case "file.read":
+            if p["approvedWorkspaceDir"] != nil || p["validateOnly"] != nil || p["renameProjectDir"] != nil {
+                #if TEXLINE_STORE
+                throw RpcError.unsupported("Local Agent Control is unavailable in the App Store edition")
+                #else
+                guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+                if p["renameProjectDir"] != nil && p["approvedWorkspaceDir"] == nil && p["validateOnly"] == nil {
+                    return try controller.localAgent.readRenameSource(p)
+                }
+                return try controller.localAgent.readPaperSource(p)
+                #endif
+            }
             let result = files.read(params: p)
             guard result["ok"]?.boolValue == true else { throw RpcError.runtime(result["error"]?.stringValue ?? "读取失败") }
             return result
@@ -167,6 +178,10 @@ public final class RpcDispatcher {
             return tex.readAuxLabels(params: p)
         case "tex.cleanCache":
             return tex.cleanCache(params: p)
+        case "tex.historyPreview":
+            throw RpcError.unsupported("History preview is unavailable on macOS")
+        case "tex.historyCancel":
+            return ["ok": true]
         case "tex.compileSnippet":
             return await tex.compileSnippet(params: p)
         case "tex.diagnoseEnv":
@@ -245,7 +260,15 @@ public final class RpcDispatcher {
         case "tool.runCustomCommand":
             return await agent.runCustomCommand(params: p)
 
-        // MARK: - Window Management & Dual-Window Relays (26)
+        // MARK: - Window management and inter-window messages
+        case "window.openMap":
+            return .object(["ok": .bool(false), "ready": .bool(false), "generation": .number(0)])
+        case "window.closeMap":
+            return .object(["ok": .bool(false)])
+        case "window.mapMessage":
+            return .object(["ok": .bool(false)])
+        case "window.tilePaper":
+            return .object(["ok": .bool(false), "reason": .string("unsupported")])
         case "window.openPdf":
             return controller.openPdfWindow(params: p)
         case "window.closePdf":

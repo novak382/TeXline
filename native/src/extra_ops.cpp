@@ -49,11 +49,12 @@ bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, s
     std::lock_guard commit(commits[std::hash<std::wstring>{}(key) % std::size(commits)]);
     if (validate && !validate()) { DeleteFileW(tmp.c_str()); err = "Unsafe save path"; return false; }
     if (!verifyExpectedSha.empty()) {
-        auto readHash = [](const std::wstring& file, std::string& hash) {
+        auto readHash = [&](const std::wstring& file, std::string& hash, bool* same = nullptr) {
             std::string bytes;
             if (!readFileBytesFastW(file, bytes, 128ULL * 1024 * 1024, true)) return false;
             hash = sha256Hex(bytes);
-            return true;
+            if (same) *same = bytes == ref;
+            return !hash.empty();
         };
         std::error_code ec;
         if (!fs::exists(path, ec)) {
@@ -64,7 +65,8 @@ bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, s
             return false;
         }
         std::string curSha;
-        if (!readHash(path, curSha)) {
+        bool unchanged = false;
+        if (!readHash(path, curSha, &unchanged)) {
             DeleteFileW(tmp.c_str());
             err = "Cannot verify existing file before save";
             return false;
@@ -76,10 +78,21 @@ bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, s
             err = "Target file changed concurrently";
             return false;
         }
+        if (unchanged) { DeleteFileW(tmp.c_str()); return true; }
         std::wstring bak = path + L".texline." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++tmpSeq) + L".bak";
         bool repOk = false;
         DWORD repErr = 0;
         for (int attempt = 0; attempt < 5; ++attempt) {
+            // An external writer may finish during a sharing-violation retry.
+            // Never replace it or recycle a recovery file from a previous run.
+            if (fs::exists(bak, ec) || ec) { repErr = ERROR_FILE_EXISTS; break; }
+            if (attempt && ((validate && !validate()) || !readHash(path, curSha) || curSha != verifyExpectedSha)) {
+                DeleteFileW(tmp.c_str());
+                if (outExistsConflict) *outExistsConflict = true;
+                if (outActualSha) outActualSha->clear();
+                err = "Target file changed concurrently";
+                return false;
+            }
             if (ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) { repOk = true; break; }
             repErr = GetLastError();
             if (repErr != ERROR_SHARING_VIOLATION && repErr != ERROR_LOCK_VIOLATION) break;
@@ -90,7 +103,7 @@ bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, s
             std::error_code rec;
             bool pathStillThere = fs::exists(path, rec);
             bool bakThere = fs::exists(bak, rec);
-            if (!pathStillThere && bakThere) {
+            if (repErr != ERROR_FILE_EXISTS && !pathStillThere && bakThere) {
                 if (MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
                     DeleteFileW(tmp.c_str());
                     err = "Atomic save failed and original file was restored (Win32 error " + std::to_string(repErr) + ")";
@@ -104,20 +117,40 @@ bool writeFileUtf8Atomic(const std::wstring& path, const std::string& content, s
                 return false;
             }
             DeleteFileW(tmp.c_str());
-            if (pathStillThere) DeleteFileW(bak.c_str());
+            if (bakThere) { err = "TEXLINE_SOURCE_RECOVERY:" + wideToUtf8(bak); return false; }
             err = "Verified atomic replace failed (Win32 error " + std::to_string(repErr) + ")";
             return false;
         }
+        // An editor can keep writing to a shared handle *after* the swap.
+        // Ensure no such writer exists before discarding the displaced file.
+        HANDLE guard = CreateFileW(bak.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         std::string bakSha;
-        bool bakOk = readHash(bak, bakSha);
+        bool bakOk = guard != INVALID_HANDLE_VALUE && readHash(bak, bakSha);
         if (!bakOk || bakSha != verifyExpectedSha) {
-            bool restored = MoveFileExW(bak.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+            if (guard != INVALID_HANDLE_VALUE) CloseHandle(guard);
+            // Do not roll back over a *third* writer. Check the published file,
+            // and retain the exact displaced bytes even if the name changes
+            // between that check and rollback.
+            std::string published;
+            bool ours = false;
+            if ((validate && !validate()) || !readHash(path, published, &ours) || !ours ||
+                !ReplaceFileW(path.c_str(), bak.c_str(), tmp.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+                err = "TEXLINE_SOURCE_RECOVERY:" + wideToUtf8(bak);
+                return false;
+            }
+            if (!readHash(tmp, published, &ours) || !ours) {
+                err = "TEXLINE_SOURCE_RECOVERY:" + wideToUtf8(tmp);
+                return false;
+            }
+            DeleteFileW(tmp.c_str());
             if (outExistsConflict) *outExistsConflict = true;
             if (outActualSha) *outActualSha = bakOk ? std::move(bakSha) : std::string();
-            err = restored ? "Target file changed concurrently during replace" : ("Target changed concurrently and rollback failed; backup preserved at " + wideToUtf8(bak));
+            err = "Target file changed concurrently during replace";
             return false;
         }
         DeleteFileW(bak.c_str());
+        CloseHandle(guard);
         return true;
     }
     DWORD moveFlags = failIfExists ? MOVEFILE_WRITE_THROUGH : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -285,7 +318,7 @@ static bool isValidUtf8Bytes(const std::string& s) {
 
 Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>& args,
                     const std::wstring& workDir, const std::string& stdinData, DWORD timeoutMs,
-                    const std::vector<wchar_t>& environment) {
+                    const std::vector<wchar_t>& environment, HANDLE cancelEvent) {
     Json res = Json::object(); res["ok"] = false; res["exitCode"] = -1; res["stdout"] = ""; res["stderr"] = "";
     std::wstring resolved = (exePath.find_first_of(L"\\/") == std::wstring::npos) ? findBinary(exePath) : exePath;
     if (resolved.empty()) { res["stderr"] = "Executable not found: " + wideToUtf8(exePath); return res; }
@@ -361,8 +394,10 @@ Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>
         CloseHandle(hInW);
     });
 
-    DWORD waitRes = WaitForSingleObject(pi.hProcess, timeoutMs);
-    if (waitRes == WAIT_TIMEOUT) { TerminateJobObject(hJob, 1); WaitForSingleObject(pi.hProcess, 2000); }
+    HANDLE waitHandles[] = { pi.hProcess, cancelEvent };
+    DWORD waitRes = cancelEvent ? WaitForMultipleObjects(2, waitHandles, FALSE, timeoutMs)
+                                : WaitForSingleObject(pi.hProcess, timeoutMs);
+    if (waitRes != WAIT_OBJECT_0) { TerminateJobObject(hJob, 1); WaitForSingleObject(pi.hProcess, 2000); }
     DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
     TerminateJobObject(hJob, 1); CloseHandle(hJob); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     if (tIn.joinable()) tIn.join();
@@ -373,7 +408,7 @@ Json runProcessArgs(const std::wstring& exePath, const std::vector<std::wstring>
     if (overflowed.load()) errStr += "\n[Output exceeded 4 MB limit]";
     bool utf8Valid = isValidUtf8Bytes(outStr);
 
-    res["ok"] = (code == 0 && waitRes != WAIT_TIMEOUT && !overflowed.load()); res["exitCode"] = (int)code;
+    res["ok"] = (code == 0 && waitRes == WAIT_OBJECT_0 && !overflowed.load()); res["exitCode"] = (int)code;
     res["stdoutUtf8Valid"] = utf8Valid;
     res["stdout"] = utf8Valid ? std::move(outStr) : std::string();
     res["stderr"] = std::move(errStr);
@@ -431,8 +466,8 @@ Json compileTempTexToPdf(const TexToolchain& tc, const std::wstring& workDir, co
     std::replace(outArg.begin(), outArg.end(), L'\\', L'/');
     std::replace(texArg.begin(), texArg.end(), L'\\', L'/');
     std::vector<std::wstring> args = (eng == "latexmk")
-        ? std::vector<std::wstring>{L"-pdf", L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-outdir=" + outArg, texArg}
-        : std::vector<std::wstring>{L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-output-directory=" + outArg, texArg};
+        ? std::vector<std::wstring>{L"-norc", L"-no-shell-escape", L"-pdf", L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-outdir=" + outArg, texArg}
+        : std::vector<std::wstring>{L"-no-shell-escape", L"-synctex=1", L"-interaction=nonstopmode", L"-file-line-error", L"-output-directory=" + outArg, texArg};
 
     auto t0 = std::chrono::steady_clock::now();
     Json proc = runProcessArgs(exe, args, baseDir.wstring(), "", 45000, texBuildEnvironment(exe, userDataDir));

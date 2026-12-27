@@ -175,18 +175,23 @@ bool save(const wstring& path, string_view bytes, bool protect = true, bool excl
     return false;
 }
 
-wstring finalPath(const fs::path& path) {
-    HANDLE h = CreateFileW(path.c_str(),0,FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,nullptr,
-                           OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
-    if (h == INVALID_HANDLE_VALUE) return {};
+wstring finalPathOfHandle(HANDLE h) {
     wstring out(32768,0);
     DWORD n = GetFinalPathNameByHandleW(h,out.data(),DWORD(out.size()),FILE_NAME_NORMALIZED);
-    CloseHandle(h);
     if (!n || n >= out.size()) return {};
     out.resize(n);
     if (out.starts_with(L"\\\\?\\UNC\\")) return L"\\\\" + out.substr(8);
     if (out.starts_with(L"\\\\?\\")) return out.substr(4);
     return out;
+}
+
+wstring finalPath(const fs::path& path) {
+    HANDLE h = CreateFileW(path.c_str(),0,FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,nullptr,
+                           OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    auto result = finalPathOfHandle(h);
+    CloseHandle(h);
+    return result;
 }
 
 bool validatedPaths(const string& workspace, const string& file, string& dir, string& targetFile) {
@@ -296,7 +301,7 @@ Json sanitizeIncomingClient(const Json& raw) {
 }
 
 const char* toolPhase(const string& tool) {
-    if (tool == "get_workspace_state" || tool == "get_structure" || tool == "run_preflight") return "perceiving";
+    if (tool == "get_workspace_state" || tool == "get_structure" || tool == "get_paper_map" || tool == "run_preflight") return "perceiving";
     if (tool == "navigate") return "navigating";
     if (tool == "propose_edit" || tool == "revert_agent_turn") return "editing";
     if (tool == "compile") return "compiling";
@@ -315,10 +320,11 @@ const Json& tools() {
 {"name":"run_preflight","description":"Check the project for typesetting and reference issues.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"inspect_pdf_region","description":"Render a PNG around a source line using SyncTeX.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"dpi":{"type":"integer","minimum":72,"maximum":288,"default":168},"context_px":{"type":"integer","minimum":60,"maximum":900,"default":220},"reveal_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
 {"name":"render_pdf_page","description":"Render one PDF page as a PNG.","inputSchema":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"dpi":{"type":"integer","minimum":72,"maximum":240,"default":144},"reveal_pdf":{"type":"boolean","default":false}},"required":["page"],"additionalProperties":false}},
-{"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"turn_id":{"type":"string"},"presentation":{"type":"string","enum":["auto","quiet"],"default":"auto"},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
-{"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true},"focus_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
+{"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Use document_version from the active workspace. A line_hint must match exactly. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"document_version":{"type":"string","minLength":1,"maxLength":128},"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"turn_id":{"type":"string"},"presentation":{"type":"string","enum":["auto","quiet"],"default":"auto"},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
+{"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"document_version":{"type":"string","minLength":1,"maxLength":128},"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true},"focus_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
 {"name":"trace_impact","description":"Inspect layout impact, diagnostics, aux label deltas and SyncTeX anchors for target lines.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"lines":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":1,"maximum":500000}},"include_diagnostics":{"type":"boolean","default":true},"include_aux":{"type":"boolean","default":true},"signal_source_if_defect":{"type":"boolean","default":true}},"additionalProperties":false}},
-{"name":"revert_agent_turn","description":"Revert a previous agent turn by rejecting pending review hunks or restoring a clean auto-applied file.","inputSchema":{"type":"object","properties":{"turn_id":{"type":"string"}},"additionalProperties":false}}
+{"name":"revert_agent_turn","description":"Revert a previous agent turn by rejecting pending review hunks or restoring a clean auto-applied file.","inputSchema":{"type":"object","properties":{"turn_id":{"type":"string"}},"additionalProperties":false}},
+{"name":"get_paper_map","description":"Read the active project's Paper Map. Outline, objects and references list nodes. Structure shows containment. Links are explicit uses from source to target. Citations is a bibliography subset. Unresolved lists missing or ambiguous targets. No AI inference. Filter by exact key or incident node ID. Pass snapshot_id on subsequent pages and node queries. Restart after a change. Check coverage before inferring absence.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["project","compile"],"default":"project"},"snapshot_id":{"type":"string","minLength":1,"maxLength":128},"view":{"type":"string","enum":["outline","objects","references","structure","links","citations","unresolved"],"default":"outline"},"key":{"type":"string","minLength":1,"maxLength":512},"node_id":{"type":"string","minLength":1,"maxLength":256},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":100,"default":25}},"additionalProperties":false}}
 ])tools",j);
         return j;
     }();
@@ -572,6 +578,10 @@ struct LocalAgentControl::State {
         if (!request.get("args")) request["args"] = Json::object();
         const auto& args = get(request,"args");
         if (args.type != Json::Object) return {400,"Invalid arguments"};
+        if (tool == "get_paper_map") {
+            const auto& properties = get(*schema,"properties");
+            for (const auto& arg : args.obj) if (!properties.get(arg.first)) return {400,"Invalid get_paper_map arguments"};
+        }
         if (tool == "compile" && args.get("engine") && !validEngine(*schema,str(args,"engine")))
             return {400,"Invalid engine"};
         if (tool == "propose_edit") {
@@ -913,6 +923,48 @@ Json LocalAgentControl::setWorkspace(const Json& p) {
     state->active = str(p,"activeFile");
     return object({{"ok",true},{"workspaceGen",double(state->workspaceGen)}});
 }
+HANDLE LocalAgentControl::openPaperSource(const Json& p) {
+    const auto& file = str(p,"path");
+    const auto& approved = str(p,"approvedWorkspaceDir");
+    if (file.empty() || approved.empty()) return INVALID_HANDLE_VALUE;
+    fs::path path(utf8ToWide(file));
+    const auto ext = path.extension().wstring();
+    if (!path.is_absolute() || (_wcsicmp(ext.c_str(),L".tex") && _wcsicmp(ext.c_str(),L".ltx") &&
+        _wcsicmp(ext.c_str(),L".bib"))) return INVALID_HANDLE_VALUE;
+    string workspace;
+    uint64_t gen;
+    {
+        lock_guard lock(state->control);
+        if (!state->enabled || state->paused || state->stopping) return INVALID_HANDLE_VALUE;
+        workspace = state->workspace;
+        gen = state->workspaceGen;
+    }
+    auto prefix = utf8ToWide(approved);
+    if (prefix.empty()) return INVALID_HANDLE_VALUE;
+    if (prefix.back() != L'\\') prefix += L'\\';
+    path.make_preferred();
+    if (path.native().size() <= prefix.size() ||
+        CompareStringOrdinal(path.c_str(),int(prefix.size()),prefix.data(),int(prefix.size()),TRUE) != CSTR_EQUAL)
+        return INVALID_HANDLE_VALUE;
+    string dir, target;
+    if (!validatedPaths(workspace,file,dir,target) || dir != approved || !utf8ToWide(target).starts_with(prefix) ||
+        CompareStringOrdinal(path.c_str(),-1,utf8ToWide(target).c_str(),-1,TRUE) != CSTR_EQUAL)
+        return INVALID_HANDLE_VALUE;
+    HANDLE h = CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    // Verify the opened file, including directory junction races and hard links.
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileInformationByHandle(h,&info) && info.nNumberOfLinks == 1 &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        finalPathOfHandle(h) == utf8ToWide(target)) {
+        lock_guard lock(state->control);
+        if (state->enabled && !state->paused && !state->stopping && state->workspaceGen == gen) return h;
+    }
+    CloseHandle(h);
+    return INVALID_HANDLE_VALUE;
+}
+
 Json LocalAgentControl::reply(const Json& p) {
     auto& id = str(p,"reqId");
     if (!id.empty()) for (auto& slot : state->slots) {
@@ -1360,7 +1412,7 @@ string mcpReply(const Json& req, bool valid, McpSession& session, const string& 
         out["result"] = object({{"protocolVersion",get(params,"protocolVersion").asString("2025-03-26")},
                                 {"capabilities",object({{"tools",Json::object()}})},
                                 {"serverInfo",object({{"name","texline"},{"version",TEXLINE_VERSION_STR}})},
-                                {"instructions","Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs or trace layout impact for defects. Propose edits to the Track Changes review queue and revert an agent turn cleanly if needed. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output."}});
+                                {"instructions","Use get_paper_map for project structure and explicit references. Keep inferred dependencies separate. Compile, run preflight and inspect rendered PDF regions or trace layout impact. Propose edits to the Track Changes review queue and revert an agent turn cleanly if needed. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output."}});
     } else if (method == "ping") out["result"] = Json::object();
     else if (method == "tools/list") out["result"] = object({{"tools",tools()}});
     else if (method == "tools/call") out["result"] = mcpCall(params,session,operationId);
@@ -1591,11 +1643,12 @@ bool writePng(const wstring& path, const string& png) {
 
 Json cli(int argc, wchar_t** argv) {
     auto cmd = argc >= 3 ? wideToUtf8(argv[2]) : "help";
-    if (cmd == "help" || cmd == "--help") return object({{"ok",true},{"usage","texline ctl state | outline | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--reveal-pdf] [--out png] | page --page P [--dpi D] [--reveal-pdf] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] [--focus-pdf] | impact [--line N] [--file rel] | revert [--turn-id ID] | help | --help"}});
+    if (cmd == "help" || cmd == "--help") return object({{"ok",true},{"usage","texline ctl state | outline | map [--view name] [--key key] [--node-id ID] [--offset N] [--limit N] | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--reveal-pdf] [--out png] | page --page P [--dpi D] [--reveal-pdf] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] [--focus-pdf] | impact [--line N] [--file rel] | revert [--turn-id ID] | help | --help"}});
     struct CliCommand { const char* sub; const char* tool; };
     constexpr CliCommand commands[] = {
         {"state","get_workspace_state"},
         {"outline","get_structure"},
+        {"map","get_paper_map"},
         {"compile","compile"},
         {"preflight","run_preflight"},
         {"inspect","inspect_pdf_region"},
@@ -1627,13 +1680,14 @@ Json cli(int argc, wchar_t** argv) {
             auto key = flag.substr(2);
             if (key == "context") key = "context_px";
             else if (key == "turn-id") key = "turn_id";
+            else if (key == "node-id") key = "node_id";
             auto value = wideToUtf8(argv[i]);
             if (key == "out" && (cmd == "inspect" || cmd == "page") && !value.empty()) output = argv[i];
             else if (cmd == "propose" && key == "json") source = argv[i];
             else if (key == "hunks" || key == "apply_and_diff" || key == "sync_pdf" || key == "focus_pdf" || key == "reveal_pdf" || !properties.get(key)) return failure("Unsupported option");
             else if (str(get(properties,key.c_str()),"type") == "integer") {
                 unsigned n = 0;
-                if (!decimal(value,n) || (!n && key != "context_px") || n > INT_MAX) return failure("Invalid number");
+                if (!decimal(value,n) || (!n && key != "context_px" && key != "offset") || n > INT_MAX) return failure("Invalid number");
                 args[key] = int(n);
             } else {
                 if (key == "engine" && !validEngine(schema,value)) return failure("Invalid engine");

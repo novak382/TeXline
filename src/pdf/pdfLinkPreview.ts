@@ -1,4 +1,5 @@
 import type * as pdfjsLib from 'pdfjs-dist';
+import { afterSurfaceExit } from '../ui/dom';
 import { type Lang, type MessageKey, tr } from '../ui/i18n';
 
 export type PdfLinkKind = 'equation' | 'theorem' | 'cite' | 'figure' | 'section' | 'link';
@@ -294,6 +295,7 @@ export class PdfLinkHoverPopover {
   private hoverTimer: number | null = null;
   private hideTimer: number | null = null;
   private reqToken = 0;
+  private loading = false;
   private activeRenderTask: pdfjsLib.RenderTask | null = null;
   private activeDest: PdfResolvedDest | null = null;
   private activePreviewSize: { width: number; height: number } = { width: 0, height: 0 };
@@ -301,9 +303,9 @@ export class PdfLinkHoverPopover {
   private pointerOnCard = false;
 
   private readonly onWinKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key !== 'Escape') return;
+    if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229) return;
     const wasVisible = this.isVisible();
-    if (!wasVisible && this.hoverTimer === null && this.activeRenderTask === null) return;
+    if (!wasVisible && this.hoverTimer === null && !this.loading) return;
     this.hideNow();
     if (wasVisible) {
       ev.preventDefault();
@@ -355,21 +357,31 @@ export class PdfLinkHoverPopover {
     if (this.hideTimer) { window.clearTimeout(this.hideTimer); this.hideTimer = null; }
   }
 
-  public hideNow(): void {
-    this.clearTimers();
+  private cancelRequest(): void {
+    this.loading = false;
     this.reqToken++;
     if (this.activeRenderTask) { try { this.activeRenderTask.cancel(); } catch { /* ignore */ } this.activeRenderTask = null; }
+  }
+
+  public hideNow(): void {
+    this.clearTimers();
+    this.cancelRequest();
     this.activeDest = null;
     this.activePreviewSize = { width: 0, height: 0 };
-    this.bodyEl.style.width = '';
-    this.bodyEl.style.height = '';
     if (this.activeAnchor) { this.activeAnchor.classList.remove('is-previewing'); this.activeAnchor = null; }
     this.pointerOnCard = false;
+    if (!this.isVisible()) return;
     this.el.classList.remove('visible');
+    afterSurfaceExit(this.el, () => {
+      this.bodyEl.innerHTML = '';
+      this.bodyEl.style.width = '';
+      this.bodyEl.style.height = '';
+    });
   }
 
   public scheduleHide(delayMs = 150): void {
     this.clearTimers();
+    this.cancelRequest();
     this.hideTimer = window.setTimeout(() => {
       this.hideTimer = null;
       if (!this.pointerOnCard) this.hideNow();
@@ -379,7 +391,9 @@ export class PdfLinkHoverPopover {
   public scheduleShow(anchor: HTMLElement, rawDest: string | unknown[], delayMs = PDF_LINK_HOVER_INTENT_MS): void {
     if (this.hooks.isSuppressed?.()) return;
     this.clearTimers();
+    this.cancelRequest();
     if (this.activeAnchor === anchor && this.isVisible()) return;
+    if (this.isVisible()) this.hideNow();
     this.hoverTimer = window.setTimeout(() => {
       this.hoverTimer = null;
       void this.showForDest(anchor, rawDest);
@@ -387,19 +401,28 @@ export class PdfLinkHoverPopover {
   }
 
   public async showForDest(anchor: HTMLElement, rawDest: string | unknown[]): Promise<boolean> {
-    if (this.hooks.isSuppressed?.()) return false;
+    this.clearTimers();
+    this.cancelRequest();
     const doc = this.hooks.getDoc();
-    if (!doc || (doc as any).destroyed || !anchor.isConnected) return false;
-    const token = ++this.reqToken;
-    if (this.activeRenderTask) { try { this.activeRenderTask.cancel(); } catch { /* ignore */ } this.activeRenderTask = null; }
-    const dest = await resolvePdfDestination(doc, rawDest);
-    if (!dest || token !== this.reqToken || !anchor.isConnected || this.hooks.isSuppressed?.()) return false;
-
-    const preview = await renderCroppedDestPreview(doc, this.hooks.getPage, dest, this.hooks.getScale(), (t) => {
-      if (token === this.reqToken) this.activeRenderTask = t;
-      else if (t) { try { t.cancel(); } catch { /* ignore */ } }
-    });
-    if (!preview || token !== this.reqToken || !anchor.isConnected || this.hooks.isSuppressed?.()) return false;
+    if (!doc || (doc as any).destroyed || !anchor.isConnected || this.hooks.isSuppressed?.()) return false;
+    const token = this.reqToken;
+    const stale = () => token !== this.reqToken || doc !== this.hooks.getDoc()
+      || !anchor.isConnected || this.hooks.isSuppressed?.();
+    let dest: PdfResolvedDest | null, preview: CroppedDestPreview | null;
+    this.loading = true;
+    try {
+      dest = await resolvePdfDestination(doc, rawDest);
+      if (!dest || stale()) return false;
+      preview = await renderCroppedDestPreview(doc, this.hooks.getPage, dest, this.hooks.getScale(), (t) => {
+        if (token === this.reqToken) this.activeRenderTask = t;
+        else if (t) { try { t.cancel(); } catch { /* ignore */ } }
+      });
+      if (!preview || stale()) return false;
+    } catch {
+      return false; // PDF.js may dispose a page while a replacement PDF loads.
+    } finally {
+      if (token === this.reqToken) this.loading = false;
+    }
 
     const lang = this.hooks.getLang();
     if (this.activeAnchor && this.activeAnchor !== anchor) this.activeAnchor.classList.remove('is-previewing');
@@ -473,6 +496,7 @@ export interface MountLinkLayerOptions {
   wrap: HTMLElement;
   scale: number;
   popover: PdfLinkHoverPopover;
+  isCurrent?: () => boolean;
   onJumpDest: (dest: PdfResolvedDest) => void;
   onOpenExternal?: (url: string) => void;
   onPointToCiteLink?: (destName: string, ev: MouseEvent) => void;
@@ -484,6 +508,7 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
   const { doc, page, wrap, scale, popover, onJumpDest, onOpenExternal, onPointToCiteLink, isPointToCiteArmed, isSuppressed } = opts;
   let annots: any[] = [];
   try { annots = await page.getAnnotations({ intent: 'display' }); } catch { return null; }
+  if (opts.isCurrent && !opts.isCurrent()) return null;
   const links = annots.filter((a) => a && a.subtype === 'Link' && Array.isArray(a.rect) && a.rect.length === 4 && (a.dest || a.url));
   wrap.querySelector('.pdf-link-layer')?.remove();
   if (!links.length) return null;
@@ -530,7 +555,7 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
         ev.stopPropagation();
         popover.hideNow();
         const resolved = await resolvePdfDestination(doc, a.dest);
-        if (resolved) onJumpDest(resolved);
+        if (resolved && el.isConnected && (!opts.isCurrent || opts.isCurrent())) onJumpDest(resolved);
       });
       el.addEventListener('dblclick', (ev) => { if (!ev.ctrlKey && !ev.metaKey) ev.stopPropagation(); });
     } else if (typeof a.url === 'string' && /^(https?:\/\/|mailto:)/i.test(a.url)) {

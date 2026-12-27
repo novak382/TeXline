@@ -370,11 +370,75 @@ await test('overlayWorkbench: ignores commented \\item/\\pause and preserves opt
 
   items[1].startStep = 2;
   items[1].endStep = null;
-  const rebuilt = overlayWorkbench.rebuildFrameWithOverlays(frameSrc, items);
+  assert.equal(overlayWorkbench.rebuildFrameWithOverlays(frameSrc, items), frameSrc);
+  const rebuilt = overlayWorkbench.rebuildFrameWithOverlays(frameSrc, items, 'normalize');
   assert.ok(rebuilt.includes('% \\item Commented out'));
   assert.ok(rebuilt.includes('% keep note'));
   assert.ok(rebuilt.includes('\\item<2->[Key] Second point'));
   assert.ok(!rebuilt.includes('\n    \\pause\n'));
+});
+
+await test('Beamer: only complete, contiguous framepages map to the PDF', () => {
+  const aux = String.raw`\beamer@framepages {1}{1}\beamer@framepages {2}{4}\beamer@framepages {5}{5}`;
+  assert.deepEqual(beamerParser.verifiedFramePages([aux], 3, 5), [[1], [2, 3, 4], [5]]);
+  for (const bad of [aux.replace('{2}', '{3}'), aux.replace('{4}', '{5}'), aux.replace('{5}{5}', '{5}{6}')]) {
+    assert.equal(beamerParser.verifiedFramePages([bad], 3, 5), null);
+  }
+  assert.equal(beamerParser.verifiedFramePages([aux], 4, 5), null);
+  assert.equal(beamerParser.verifiedFramePages([aux], 3, 6), null);
+});
+
+await test('Beamer: command frames, protected literals, CRLF notes and metadata round trip', () => {
+  const deck = String.raw`\documentclass {ctexbeamer}
+% \title{ignored}
+\title[短]{长标题}
+\newcommand{\demo}{\frame{not a slide}}
+\begin{document}
+\frame{\titlepage}
+\frame<1->[label=a]{\frametitle<2->[短]{原题}正文 {A}\note<2>[item]{旧备注} % 保留
+}
+\begin{frame}[fragile]{示例}
+\verb|\note{demo}|
+\begin{verbatim}
+\end{frame}
+\frame{demo}
+\note{demo}
+\end{verbatim}
+\end{frame}
+\againframe{a}
+\end{document}
+\frame{unused}`.replace(/\n/g, '\r\n');
+  const frames = beamerParser.parseBeamerFrames(deck);
+  assert.equal(frames.length, 4);
+  const [cover, source, literal, again] = frames;
+  assert.ok(cover.isCover && again.isAgainFrame);
+  assert.equal(source.title, '原题');
+  assert.equal(beamerParser.editableFrameTitle(source.rawSource), '原题');
+  assert.equal(beamerParser.updateFrameTitleInSource(source.rawSource, '新题'), source.rawSource.replace('原题', '新题'));
+  assert.equal(beamerParser.updateFrameNotesInSource(source.rawSource, '新备注'), source.rawSource.replace('旧备注', '新备注'));
+  assert.deepEqual(literal.notes, []);
+  assert.deepEqual(beamerParser.parseBeamerFrames(beamerParser.updateFrameNotesInSource(cover.rawSource, '讲义'))[0].notes, ['讲义']);
+  const meta = beamerParser.extractBeamerDocMeta(deck);
+  assert.equal(beamerParser.applyBeamerDocMeta(deck, meta), deck);
+  assert.equal(beamerParser.applyBeamerDocMeta(deck, { ...meta, title: '题目' }), deck.replace('长标题', '题目'));
+});
+
+await test('Beamer: editing one overlay leaves other specs, pauses and code examples intact', () => {
+  const src = String.raw`\begin{itemize}[<+->]
+  \item first
+  \item<+-> second
+  \item<1,3> third
+  \pause
+  \item[Key] fourth % keep
+\end{itemize}
+\begin{verbatim}
+  \item literal
+\end{verbatim}`;
+  const items = overlayWorkbench.parseOverlayItems(src);
+  assert.deepEqual(items.map(it => it.startStep), [1, 2, 1, 4]);
+  items[3].startStep = 5;
+  assert.equal(overlayWorkbench.rebuildFrameWithOverlays(src, items, new Set([items[3].lineIndex])), src.replace('[Key]', '<5->[Key]'));
+  assert.equal(overlayWorkbench.rebuildFrameWithOverlays(src, []), src);
 });
 
 await test('beamerParser: 80-slide deck parse & adjacent reorder stay fast (< 15ms) with minimal diff span', () => {
@@ -640,6 +704,7 @@ await test('pinnedRefPanel: instant Esc dismisses cleanly, respects higher modal
   }
 
   const byId = new Map();
+  const pane = makeEl('editor-pane');
   const rootEl = makeEl('pinned-ref-drawer');
   const titleEl = makeEl('pinned-ref-title');
   const auxEl = makeEl('pinned-ref-aux');
@@ -662,6 +727,7 @@ await test('pinnedRefPanel: instant Esc dismisses cleanly, respects higher modal
   globalThis.document = {
     documentElement: { lang: 'en' },
     get activeElement() { return activeEl; },
+    getElementById: id => byId.get(id) ?? null,
     createElement: (tag) => makeEl(tag),
     querySelector: (sel) => (modalOpen && sel.includes('.modal-backdrop.visible') ? {} : null),
   };
@@ -686,6 +752,11 @@ await test('pinnedRefPanel: instant Esc dismisses cleanly, respects higher modal
     );
 
     assert.equal(panel.isOpen(), true);
+    assert.equal(pane.classList.contains('has-pinned-ref'), true);
+    const neighbor = { filePath: 'paper.tex', startLine: 11, displayKind: 'Theorem', label: 'other' };
+    const moved = { ...neighbor, startLine: 48, label: 'thm:main' };
+    assert.equal(panel.matchTheorem([neighbor, moved]), moved, 'Labels outrank nearby theorem numbers');
+    assert.equal(panel.matchTheorem([neighbor]), null, 'A deleted label cannot silently repin to its neighbor');
     assert.equal(auxEl.textContent, '2.4');
     assert.equal(auxEl.hidden, false);
     assert.equal(labelEl.textContent, 'thm:main');
@@ -702,6 +773,7 @@ await test('pinnedRefPanel: instant Esc dismisses cleanly, respects higher modal
     modalOpen = false;
     winListeners[0].fn({ key: 'Escape', defaultPrevented: false, isComposing: false, preventDefault() { prevented = true; }, stopPropagation() {} });
     assert.equal(panel.isOpen(), false);
+    assert.equal(pane.classList.contains('has-pinned-ref'), false);
     assert.equal(prevented, true);
     assert.equal(winListeners.length, 0, 'Esc listener cleanly removed on close (zero leak)');
   } finally {

@@ -55,7 +55,6 @@ console.log('Running TeXline v2.1 format-craft unit tests...');
 
 const fmtMod = await loadTsModule('src/features/lsp/latexFormatter.ts');
 const recMod = await loadTsModule('src/features/collaboration/draftRecovery.ts');
-const tplMod = await loadTsModule('src/features/collaboration/templatesModal.ts');
 const annMod = await loadTsModule('src/features/annotations/annotationManager.ts');
 
 // ============================================================================
@@ -580,17 +579,31 @@ await test('DraftRecovery: corrupted JSON resilience, hash-mismatch history salv
 // 3. Modern Academic Templates
 // ============================================================================
 
-await test('Templates: all 5 modern academic templates present, clean, compilable, safe, and formatter-idempotent', () => {
-  const expectedIds = ['ams-article', 'zh-ctexart', 'beamer-minimal', 'twocol-conf', 'tech-note'];
+await test('Templates: discipline-neutral defaults, specialist projects, safe paths and idempotent formatting', async () => {
+  // The template preview now bundles CodeMirror. Match the application's lazy load.
+  const tplMod = await loadTsModule('src/features/collaboration/templatesModal.ts');
   for (const lang of ['zh', 'en']) {
     const tpls = tplMod.getBuiltinTemplates(lang);
+    const expectedIds = [
+      ...(lang === 'en' ? ['research-article', 'zh-ctexart'] : ['zh-ctexart', 'research-article']),
+      'empirical', 'humanities', 'literature-review', 'algorithm', 'ams-article', 'twocol-conf', 'tech-note', 'beamer-minimal',
+    ];
     assert.deepEqual(tpls.map((t) => t.id), expectedIds, `missing templates for ${lang}`);
+    const entryFor = (id) => tpls.find(tpl => tpl.id === id).files[0].content;
+    assert.match(entryFor('empirical'), /\\begin\{table\}[\s\S]+\\begin\{figure\}/);
+    assert.match(entryFor('humanities'), /\\footnote\{[\s\S]+\\begin\{quote\}/);
+    assert.match(entryFor('literature-review'), /\\cite\{latex-authors\}/);
+    assert.match(entryFor('algorithm'), /\\begin\{algorithm\}[\s\S]+\\begin\{algorithmic\}/);
+    assert.match(entryFor('ams-article'), /\\begin\{theorem\}[\s\S]+\\begin\{proof\}/);
+    assert.match(entryFor('beamer-minimal'), /\\item<2->/);
     for (const tpl of tpls) {
       assert.ok(tpl.name.length > 0 && !tpl.name.includes('。'), `UI name invalid: ${tpl.name}`);
       assert.ok(tpl.description.length > 0 && !tpl.description.includes('。'), `UI desc invalid: ${tpl.description}`);
       assert.ok(tplMod.isSafeTemplateRelPath(tpl.entryFile), `unsafe entryFile: ${tpl.entryFile}`);
       const entry = tpl.files.find((f) => f.relPath === tpl.entryFile);
       assert.ok(entry, `entry file missing in ${tpl.id}`);
+      if (tpl.id !== 'ams-article') assert.doesNotMatch(entry.content, /\\newtheorem|\\begin\{(?:proof|theorem)\}/);
+      assert.doesNotMatch(entry.content, /example2025|84\.2|89\.6/);
       assert.match(entry.content, /^% !TEX program = (pdflatex|xelatex|lualatex)/, `missing magic engine in ${tpl.id}`);
       assert.match(entry.content, /\\documentclass(\[[^\]]*\])?\{[^}]+\}/, `missing documentclass in ${tpl.id}`);
       assert.ok(entry.content.includes('\\begin{document}') && entry.content.includes('\\end{document}'), `unbalanced document in ${tpl.id}`);
@@ -607,6 +620,8 @@ await test('Templates: all 5 modern academic templates present, clean, compilabl
 
   // Path traversal & corrupt custom template sanitization
   assert.equal(tplMod.isSafeTemplateRelPath('../evil.tex'), false);
+  assert.equal(tplMod.isSafeTemplateRelPath('sections/.. /main.tex'), false);
+  assert.equal(tplMod.isSafeTemplateRelPath('sections/NUL.tex'), false);
   assert.equal(tplMod.isSafeTemplateRelPath('C:\\Windows\\bad.tex'), false);
   assert.equal(tplMod.isSafeTemplateRelPath('/etc/passwd'), false);
   assert.equal(tplMod.isSafeTemplateRelPath('sections/intro.tex'), true);

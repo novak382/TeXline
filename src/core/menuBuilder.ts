@@ -5,6 +5,8 @@
 import type { AppSettings, SyncProjectPolicy } from './settingsSchema';
 import {
   getCommandShortcut,
+  CONTEXT_LABELS,
+  menuExtras,
   getMenuSlotCommands,
   type CommandAppHost,
   type MainMenuSlot,
@@ -47,6 +49,9 @@ export function renderMainMenuPopover(
       const checked = cmd.checkedWhen ? cmd.checkedWhen(host) : false;
       out.push(ui.mkMenuBtn(tr(l, key), sc, () => cmd.run?.(host), checked));
     }
+    if (!out.length && (slot === 'edit' || slot === 'insert')) {
+      out.push(ui.mkMenuBtn(tr(l, 'menus.customize'), '', () => host.openSettings('shortcuts')));
+    }
     return out;
   };
 
@@ -84,6 +89,7 @@ export function renderMainMenuPopover(
 }
 
 export interface ContextMenuInput {
+  host: CommandAppHost;
   x: number;
   y: number;
   lang: Lang;
@@ -117,50 +123,47 @@ export function renderContextMenuPopover(
   const l = input.lang;
   ui.closePopovers();
   popover.innerHTML = '';
-  const add = (label: string, sc: string, fn: () => void) => popover.append(ui.mkMenuBtn(label, sc, fn));
-  let ctxAdded = false;
-  if (input.hasPdf) {
-    add(tr(l, 'ctxJumpPdf'), getCommandShortcut('synctex'), input.onForwardSync);
-    ctxAdded = true;
-  }
-  if (input.hasTheoremAtCursor) {
-    add(tr(l, 'ctxPinThm'), '', input.onPinTheorem);
-    ctxAdded = true;
-  }
-  if (input.visualEnvKind) {
-    const envKeys: Record<'tikz' | 'table' | 'figure' | 'formula', MessageKey> = {
-      tikz: 'ctxEditTikz',
-      table: 'ctxEditTable',
-      figure: 'ctxEditFigure',
-      formula: 'ctxEditFormula',
-    };
-    add(tr(l, envKeys[input.visualEnvKind]), '', input.onEditVisualEnv);
-    ctxAdded = true;
-  }
-  if (input.hasMathAtCursor) {
-    add(tr(l, 'menuToggleMathMode'), getCommandShortcut('togglemath'), input.onToggleMathMode);
-    ctxAdded = true;
-  }
-  if (ctxAdded) popover.append(ui.mkSep());
+  const host = input.host;
+  let divider = false;
+  const add = (id: keyof typeof CONTEXT_LABELS, fn: () => void) => {
+    if (host.settings.menuVisibility?.['context:' + id] === false) return;
+    if (divider && popover.childElementCount) popover.append(ui.mkSep());
+    divider = false;
+    popover.append(ui.mkMenuBtn(tr(l, CONTEXT_LABELS[id]), getCommandShortcut(id), fn));
+  };
+  if (input.hasPdf) add('synctex', input.onForwardSync);
+  if (input.hasTheoremAtCursor) add('pin', input.onPinTheorem);
+  if (input.visualEnvKind) add(input.visualEnvKind, input.onEditVisualEnv);
+  if (input.hasMathAtCursor) add('togglemath', input.onToggleMathMode);
+  divider = true;
   if (input.hasSelection) {
-    add(tr(l, 'ctxCopy'), 'Ctrl+C', input.onCopy);
-    add(tr(l, 'ctxCut'), 'Ctrl+X', input.onCut);
+    add('edit.copy', input.onCopy);
+    add('edit.cut', input.onCut);
   }
-  add(tr(l, 'ctxPaste'), 'Ctrl+V', input.onPaste);
-  popover.append(ui.mkSep());
-  add(tr(l, 'app.addComment'), getCommandShortcut('comment-add'), input.onAddComment);
-  if (!input.isIpados) {
-    add(tr(l, 'app.askAi'), getCommandShortcut('agent'), input.onAskAi);
+  add('edit.paste', input.onPaste);
+  divider = true;
+  add('comment-add', input.onAddComment);
+  if (!input.isIpados) add('agent', input.onAskAi);
+  divider = true;
+  add('gotodef', input.onGotoDef);
+  add('format', input.onFormatDoc);
+  add('comment', input.onToggleComment);
+  add('edit.selectAll', input.onSelectAll);
+  add('commandPalette', input.onCommandPalette);
+  const extras = menuExtras('context', host);
+  if (extras.length && popover.childElementCount) popover.append(ui.mkSep());
+  for (const cmd of extras) {
+    popover.append(ui.mkMenuBtn(tr(l, cmd.dynamicLabelKey?.(host) ?? cmd.labelKey),
+      getCommandShortcut(cmd.id), () => cmd.run!(host), cmd.checkedWhen?.(host)));
   }
-  popover.append(ui.mkSep());
-  add(tr(l, 'menuGotoDef'), getCommandShortcut('gotodef'), input.onGotoDef);
-  add(tr(l, 'menuFormatDoc'), getCommandShortcut('format'), input.onFormatDoc);
-  add(tr(l, 'menuToggleComment'), getCommandShortcut('comment'), input.onToggleComment);
-  add(tr(l, 'menuSelectAll'), getCommandShortcut('edit.selectAll'), input.onSelectAll);
-  add(tr(l, 'menuCommandPalette'), getCommandShortcut('commandPalette'), input.onCommandPalette);
+  if (!popover.childElementCount) {
+    popover.append(ui.mkMenuBtn(tr(l, 'menus.customize'), '', () => host.openSettings('shortcuts')));
+  }
+  popover.style.maxHeight = `${Math.max(48, window.innerHeight - 16)}px`;
+  popover.style.overflowY = 'auto';
   popover.classList.add('visible');
-  popover.style.left = `${Math.min(input.x, window.innerWidth - (popover.offsetWidth || 200) - 8)}px`;
-  popover.style.top = `${Math.min(input.y, window.innerHeight - (popover.offsetHeight || 200) - 8)}px`;
+  popover.style.left = `${Math.max(8, Math.min(input.x, window.innerWidth - (popover.offsetWidth || 200) - 8))}px`;
+  popover.style.top = `${Math.max(8, Math.min(input.y, window.innerHeight - (popover.offsetHeight || 200) - 8))}px`;
 }
 
 export interface EnginePopoverInput {

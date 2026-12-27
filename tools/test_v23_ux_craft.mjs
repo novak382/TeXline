@@ -4,6 +4,8 @@ import path from 'node:path';
 import ts from 'typescript';
 import * as cmState from '@codemirror/state';
 import * as cmView from '@codemirror/view';
+import * as cmSearch from '@codemirror/search';
+import * as cmCommands from '@codemirror/commands';
 import * as cmLanguage from '@codemirror/language';
 
 const read = file => fs.readFileSync('src/' + file, 'utf8');
@@ -24,6 +26,32 @@ const tr = (lang, id, params = {}) => (lang === 'zh' ? zh : en)[id].replace(/\{(
 const i18n = { tr, getCurrentLang: () => 'zh', t: key => zh[key] };
 const dom = { escHtml: val => val.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') };
 
+{
+  const { CustomFindBarController } = load('ui/findBar.ts', {
+    '@codemirror/commands': cmCommands, './findScope': load('ui/findScope.ts'), './findBar.css': {},
+    '../editor/latexEditor': {}, '../editor/reviewExtension': {}, '../features/beamer/beamerParser': {},
+    '@codemirror/search': cmSearch, './icons': {}, './i18n': i18n, './liquidGlass': {},
+  });
+  const replace = (doc, search, replacement, regexp = false) => {
+    const view = {
+      state: cmState.EditorState.create({doc, extensions: [cmSearch.search()]}),
+      dispatch(spec) { this.state = this.state.update(spec).state; },
+    };
+    const bar = Object.assign(Object.create(CustomFindBarController.prototype), {
+      view, regexp, findInput: { value: search }, replaceInput: { value: replacement },
+    });
+    view.dispatch({ effects: cmSearch.setSearchQuery.of(bar.buildQuery()) });
+    bar.runReplaceAll();
+    return view.state.doc.toString();
+  };
+  for (const word of ['\\theta', '\\rho', '\\newcommand', '\\\\']) {
+    assert.equal(replace(word + ' ' + word, word, '\\text'), '\\text \\text');
+    const long = '中'.repeat(200001);
+    assert.equal(replace(long + word, word, 'A'), long + 'A');
+  }
+  assert.equal(replace('ab', '(a)b', '$1c', true), 'ac');
+  console.log('PASS literal LaTeX search and replace, long documents and regex captures');
+}
 assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
 const editor = read('editor/latexEditor.ts'), viewer = read('pdf/pdfViewer.ts');
 const emblem = css.match(/\.cm-lineNumbers \.cm-activeLineGutter::before,[^{]*\{([^}]*)\}/)[1];
@@ -127,7 +155,9 @@ function methods(from, to, deps = {}, source = main) {
     replaceChildren(fragment) { resets++; this.children = fragment?.children ?? []; }, querySelector: () => null,
   });
   const document = { createElement: node, createDocumentFragment: node };
-  const app = methods('  private syncActiveOutlineRow()', '  public showToast(', { document, tr });
+  const app = methods('  private syncActiveOutlineRow()', '  public showToast(', {
+    document, tr, mapKey: load('bridge/platform.ts').normalizePathForCompare,
+  });
   Object.assign(app, {
     sidebarSignature: [], sidebarListEl: Object.assign(node(), { clientHeight: 580, scrollTop: 120 }),
     sidebarFilterInput: { value: '' }, settings: { sidebarTab: 'sections', showOutline: true }, lang: 'en',
@@ -222,10 +252,22 @@ console.log('PASS CM6 fold boundary index, nested headings, insertion, deletion 
     clearTimeout(id) { timers.delete(id); },
   };
   const bridge = { isNative: true, async invoke(name) { assert.equal(name, 'window.getBounds'); bounds++; return {}; } };
-  const app = methods('  private scheduleBoundsSnapshot()', '  private buildCurrentPdfSyncMeta(', { window, bridge, performance: { now: () => now } });
+  const { lineAnchor, relocateLines, remapEdit } = load('features/collaboration/writingPosition.ts');
+  const { computeLineDiffHunks } = load('features/collaboration/hunkDiff.ts');
+  const diff = computeLineDiffHunks('a\nb\nc', 'a\nbb\nxx\nc');
+  assert.deepEqual(remapEdit({line:3, col:1}, diff.hunks), {line:4, col:1});
+  assert.equal(remapEdit({line:2, col:1}, diff.hunks), null);
+  const doc = cmState.Text.of(Array.from({length: 100000}, (_, i) => '证明第 ' + i + ' 行'));
+  const shifted = doc.replace(0, 0, cmState.Text.of(['引言', '', '']));
+  assert.deepEqual(relocateLines(shifted, lineAnchor(doc, 7), lineAnchor(doc, 99999)), [9, 100001]);
+  const repeated = cmState.Text.of(['a', 'b', 'c', 'a', 'b', 'c']);
+  assert.deepEqual(relocateLines(repeated, lineAnchor(repeated, 2)), [0]);
+  assert.deepEqual(relocateLines(cmState.Text.of(['a', 'changed', 'c']), lineAnchor(repeated, 2)), [2]);
+  const { PendingGraphs } = load('features/paperMap/pendingGraph.ts');
+  const app = methods('  private scheduleBoundsSnapshot()', '  private buildCurrentPdfSyncMeta(', { window, bridge, lineAnchor, PendingGraphs, performance: { now: () => now } });
   Object.assign(app, {
     settings: { rememberWorkspaceLayout: true }, currentFilePath: 'paper.tex', workspaceSaveTimer: null,
-    editor: { getCurrentLineCol: () => ({ line: 7, col: 2 }), getScrollTop: () => 10, isPreambleFolded: () => false, getLineCount: () => 9000 },
+    editor: { view: { state: { doc } }, getCurrentLineCol: () => ({ line: 7, col: 2 }), getScrollTop: () => 10, isPreambleFolded: () => false, getLineCount: () => 9000 },
     workspaceMemory: { patch() { patches++; }, async flush() {} },
   });
   for (let i = 0; i < 100; i++) { now++; app.scheduleWorkspaceSnapshot(1500); }
@@ -437,6 +479,7 @@ console.log('PASS real CM6 line 137 with caret elsewhere, inverse, timeout, edit
 console.log('PASS PDF baseline and right anchor, 1200/680ms cleanup, interrupted hydration and stale inverse');
 
 const { analyzeArticleStructure: scan } = load('features/article/articleManager.ts', {
+  '../paperMap/texScan': load('features/paperMap/texScan.ts'),
   '../../bridge/nativeBridge': { bridge: { isNative: false } },
   '../../bridge/platform': { dirnamePath: path.posix.dirname, joinPlatformPath: path.posix.join, normalizePathForCompare: v => v },
   '../../ui/i18n': i18n,

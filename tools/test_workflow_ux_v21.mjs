@@ -835,7 +835,7 @@ await test('Wave 4 legacy modals enforce XSS escaping, theme tokens, zero .kbd-c
   assert.ok(!gitSrc.includes('#ffffff'), 'gitModal.ts must use CSS theme tokens instead of hardcoded #ffffff');
   assert.ok(gitSrc.includes('joinPlatformPath(repoRoot, target)'), 'gitModal.ts must use joinPlatformPath for cross-platform merge paths');
   assert.ok(!pfSrc.includes('#fafaf8') && !pfSrc.includes('#efeee9'), 'projectFilesModal.ts must use CSS theme tokens');
-  assert.ok(envSrc.includes('if (!modal.backdrop.isConnected) return;'), 'envDiagModal.ts must guard async updates when closed');
+  assert.ok(envSrc.includes('if (!modal.isOpen()) return;'), 'envDiagModal.ts must guard async updates when closed');
 });
 
 console.log(`\nAll ${passed} workflow-ux v2.1 tests passed!`);

@@ -1,8 +1,22 @@
-import type { EditorView } from '@codemirror/view';
-import { SearchQuery, setSearchQuery, findNext, findPrevious, replaceNext, replaceAll } from '@codemirror/search';
+import type { EditorView, ViewUpdate } from '@codemirror/view';
+import { SearchQuery, setSearchQuery } from '@codemirror/search';
+import { isolateHistory } from '@codemirror/commands';
+import type { Transaction } from '@codemirror/state';
+import { extractOutlineAndLabelsFromDoc } from '../editor/latexEditor';
+import { reviewStateField } from '../editor/reviewExtension';
+import { parseBeamerFrames } from '../features/beamer/beamerParser';
+import type { OpenBuffer, TeXlineAppInstance } from '../main';
+import { intersection, lineRange, matchCount, matches, navigate, remap, replacement,
+  type FindRange, type FindScope, type FindTarget } from './findScope';
 import { monoIcon } from './icons';
 import { Lang, tr } from './i18n';
 import { syncLiquidGlassElement } from './liquidGlass';
+import './findBar.css';
+
+const scopeLabels = {
+  selection: 'findSelection', section: 'findSection', slide: 'findSlide', preamble: 'preambleLabel',
+  file: 'findFile', all: 'findOpen',
+} as const;
 
 export class CustomFindBarController {
   private el: HTMLElement;
@@ -18,7 +32,19 @@ export class CustomFindBarController {
   private visible = false;
   private countTimer: number | null = null;
 
-  constructor(host: HTMLElement, private view: EditorView, private getLang: () => Lang) {
+  private scopeSelect!: HTMLSelectElement;
+  private scopeText!: HTMLElement;
+  private scope: FindScope = 'file';
+  private ranges: Partial<Record<FindScope, FindRange>> = {};
+  private bufferId = '';
+  private navigation = 0;
+  private switching = false;
+  private refreshing = false;
+  private updateQueued = false;
+
+  constructor(host: HTMLElement, private view: EditorView, private getLang: () => Lang,
+    private app: TeXlineAppInstance, private stage: (buffer: OpenBuffer, transaction: Transaction) => void,
+    private remember: () => void) {
     this.el = document.createElement('div');
     this.el.className = 'tl-find-bar';
     host.appendChild(this.el);
@@ -34,9 +60,10 @@ export class CustomFindBarController {
 
   private renderDom(): void {
     const l = this.getLang();
-    this.el.innerHTML = `<div class="tl-find-row">
+    this.el.innerHTML = `<span class="bubble-glass" aria-hidden="true"></span><div class="tl-find-row">
       <button type="button" class="tl-find-icon-btn${this.replaceExpanded ? ' expanded' : ''}" id="tl-find-toggle-rep" aria-expanded="${this.replaceExpanded}" title="${tr(l, 'findToggleReplace')}">${monoIcon('chevronRight')}</button>
       <div class="tl-find-input-wrap"><input class="tl-find-input" id="tl-find-input" placeholder="${tr(l, 'findPlaceholder')}" autocomplete="off" spellcheck="false" /><span class="tl-find-count" id="tl-find-count" aria-live="polite"></span></div>
+      <label class="tl-find-scope"><span aria-hidden="true"></span>${monoIcon('chevron')}<select id="tl-find-scope" aria-label="${tr(l, 'findScope')}"></select></label>
       <div class="tl-find-flags">
         <button type="button" class="tl-find-flag${this.matchCase ? ' active' : ''}" id="tl-find-case" aria-pressed="${this.matchCase}" title="${tr(l, 'findMatchCase')}">Aa</button>
         <button type="button" class="tl-find-flag${this.wholeWord ? ' active' : ''}" id="tl-find-word" aria-pressed="${this.wholeWord}" title="${tr(l, 'findWholeWord')}">ab</button>
@@ -58,15 +85,23 @@ export class CustomFindBarController {
     this.findInput = $('#tl-find-input'); this.replaceInput = $('#tl-replace-input');
     this.replaceRow = $('#tl-replace-row'); this.countEl = $('#tl-find-count');
     this.btnToggleReplace = $('#tl-find-toggle-rep');
+    this.scopeSelect = $('#tl-find-scope');
+    this.scopeText = $('.tl-find-scope span');
+    this.scopeSelect.onchange = () => this.changeScope(this.scopeSelect.value as FindScope);
+    this.scopeSelect.onkeydown = () => this.prepareChoices();
+    this.scopeSelect.onpointerdown = () => this.prepareChoices();
+    this.renderScope();
     this.findInput.oninput = () => this.syncQuery();
     this.replaceInput.oninput = () => this.syncQuery();
     this.findInput.onkeydown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') { ev.preventDefault(); this.close(); }
-      else if (ev.key === 'Enter') { ev.preventDefault(); (ev.shiftKey ? findPrevious : findNext)(this.view); this.updateCount(); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); void this.move(ev.shiftKey); }
     };
     this.replaceInput.onkeydown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') { ev.preventDefault(); this.close(); }
-      else if (ev.key === 'Enter') { ev.preventDefault(); replaceNext(this.view); this.updateCount(); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); this.replaceOne(); }
     };
     this.btnToggleReplace.onclick = () => {
       this.replaceExpanded = !this.replaceExpanded;
@@ -82,14 +117,16 @@ export class CustomFindBarController {
     bindFlag('#tl-find-case', () => this.matchCase, (v) => (this.matchCase = v));
     bindFlag('#tl-find-word', () => this.wholeWord, (v) => (this.wholeWord = v));
     bindFlag('#tl-find-regex', () => this.regexp, (v) => (this.regexp = v));
-    $('#tl-find-prev').onclick = () => { findPrevious(this.view); this.updateCount(); };
-    $('#tl-find-next').onclick = () => { findNext(this.view); this.updateCount(); };
+    $('#tl-find-prev').onclick = () => void this.move(true);
+    $('#tl-find-next').onclick = () => void this.move(false);
     $('#tl-find-close').onclick = () => this.close();
-    $('#tl-replace-one').onclick = () => { replaceNext(this.view); this.scheduleCountUpdate(); };
+    $('#tl-replace-one').onclick = () => this.replaceOne();
     $('#tl-replace-all').onclick = () => { this.runReplaceAll(); this.scheduleCountUpdate(); };
   }
 
   public open(withReplace = false): void {
+    if (!this.visible) this.capture(true);
+    this.app.editor.onFindUpdate = (update, scopeSet) => this.onUpdate(update, scopeSet);
     this.visible = true; this.el.classList.add('visible');
     if (withReplace) {
       this.replaceExpanded = true;
@@ -106,6 +143,10 @@ export class CustomFindBarController {
   }
 
   public close(): void {
+    this.navigation++;
+    this.switching = false;
+    this.app.editor.onFindUpdate = undefined;
+    this.ranges = {};
     this.visible = false; this.el.classList.remove('visible');
     if (this.countTimer !== null) { window.clearTimeout(this.countTimer); this.countTimer = null; }
     this.countEl.classList.remove('is-empty', 'is-invalid');
@@ -114,37 +155,253 @@ export class CustomFindBarController {
     this.view.focus();
   }
 
+  private visibleRange(): FindRange | undefined {
+    const r = this.app?.editor.getVisibleScope();
+    if (!r) return;
+    return lineRange(this.view.state.doc, r.fromLine, r.toLine) ?? { from: 0, to: 0 };
+  }
+
+  private capture(allowSelection: boolean, saved?: FindRange): void {
+    this.bufferId = this.app.activeBufferId;
+    this.ranges = {};
+    const visible = this.visibleRange();
+    const { from, to } = this.view.state.selection.main;
+    const beamer = this.app.beamerCtrl;
+    if (visible) {
+      this.scope = !beamer?.isActive() ? 'section' : beamer.getSearchMode() === 'preamble' ? 'preamble' : 'slide';
+      this.ranges[this.scope] = visible;
+      if (this.scope === 'slide') {
+        // Two frames may even share a physical source line.
+        const frame = beamer!.getSearchFrameRange();
+        this.ranges.slide = frame && intersection(visible, frame);
+      }
+    } else this.scope = 'file';
+    if (saved || (allowSelection && from < to)) {
+      const candidate = saved ?? { from, to };
+      const selected = visible ? intersection(this.ranges[this.scope] ?? { from: 0, to: 0 }, candidate) : candidate;
+      if (selected || saved) {
+        this.ranges.selection = selected ?? { from: 0, to: 0 };
+        this.scope = 'selection';
+      }
+    }
+    this.renderScope();
+  }
+
+  private prepareChoices(): void {
+    if (this.visibleRange()) return;
+    const { doc, selection } = this.view.state;
+    const pos = selection.main.head;
+    const at = doc.lineAt(pos).number;
+    if (this.scope !== 'section') {
+      const h = extractOutlineAndLabelsFromDoc(doc).headings.find(h => !h.isPreamble && h.line <= at && at <= h.endLine);
+      this.ranges.section = h && lineRange(doc, h.line, h.endLine);
+    }
+    if (this.scope !== 'slide') {
+      const f = parseBeamerFrames(doc.toString()).find(f => f.startOffset <= pos && pos <= f.endOffset);
+      this.ranges.slide = f && { from: f.startOffset, to: f.endOffset };
+    }
+    this.renderScope();
+  }
+
+  private renderScope(): void {
+    const lang = this.getLang();
+    const keys = Object.keys(scopeLabels) as FindScope[];
+    const items = keys.filter(k => k !== 'preamble' || this.ranges.preamble);
+    this.scopeSelect.replaceChildren(...items.map(k => {
+      const option = new Option(tr(lang, scopeLabels[k]), k);
+      option.disabled = k !== 'file' && k !== 'all' && !this.ranges[k] && k !== this.scope;
+      return option;
+    }));
+    this.scopeSelect.value = this.scope;
+    this.scopeSelect.title = tr(lang, scopeLabels[this.scope]);
+    this.scopeText.textContent = this.scope === 'all' ? tr(lang, 'findOpenShort') : this.scopeSelect.title;
+    this.scopeSelect.parentElement!.classList.toggle('is-bounded', this.scope !== 'file');
+    const range = this.app.editor.getVisibleScope();
+    this.el.toggleAttribute('data-yield', !!range && range.toLine - range.fromLine < 12);
+  }
+
+  private revealFull(): boolean {
+    if (!this.visibleRange()) return true;
+    this.refreshing = true;
+    try {
+      if (this.app.beamerCtrl?.isActive()) return this.app.beamerCtrl.showFullSourceForFind();
+      this.app.setSectionScope(null);
+      return true;
+    } finally { this.refreshing = false; }
+  }
+
+  private changeScope(scope: FindScope): void {
+    if ((scope === 'section' || scope === 'slide') && !this.ranges[scope]) this.prepareChoices();
+    if (this.switching || ((scope === 'file' || scope === 'all') ? !this.revealFull() : !this.ranges[scope])) {
+      this.renderScope();
+      return;
+    }
+    this.scope = scope;
+    this.renderScope();
+    this.syncQuery();
+    this.findInput.focus();
+    syncLiquidGlassElement(this.el);
+  }
+
+  private onUpdate(update: ViewUpdate, scopeSet: boolean): void {
+    if (this.switching || this.refreshing || !this.visible) return;
+    if (scopeSet || this.bufferId !== this.app.activeBufferId) {
+      const locked = this.scope === 'selection' && this.bufferId === this.app.activeBufferId && !update.docChanged;
+      this.capture(false, locked ? this.ranges.selection : undefined);
+    } else if (update.docChanged) {
+      for (const k of Object.keys(this.ranges) as FindScope[]) {
+        const range = this.ranges[k];
+        if (range) this.ranges[k] = remap(range, update.changes);
+      }
+    } else if (update.selectionSet && this.scope !== 'selection' &&
+      !update.transactions.some(t => t.isUserEvent('select.search'))) {
+      const sel = update.state.selection.main, visible = this.visibleRange();
+      if (!sel.empty) {
+        const bounds = this.scope === 'slide' ? this.ranges.slide : visible;
+        this.ranges.selection = visible ? bounds && intersection(bounds, sel) : { from: sel.from, to: sel.to };
+        this.renderScope();
+      }
+    }
+    if (this.updateQueued) return;
+    this.updateQueued = true;
+    queueMicrotask(() => {
+      this.updateQueued = false;
+      if (this.visible && !this.switching) this.scheduleCountUpdate();
+    });
+  }
+
+  private targets(): FindTarget[] {
+    const state = this.view.state;
+    if (this.switching) return [];
+    if (this.app && this.bufferId !== this.app.activeBufferId) this.capture(false);
+    const visible = this.visibleRange();
+    // A newly narrowed editor invalidates any earlier permission to search a wider span.
+    if (visible && (this.scope === 'all' || this.scope === 'file')) this.capture(false);
+    const active = { state, active: true, from: 0, to: state.doc.length };
+    if (this.scope === 'all') {
+      const targets: FindTarget[] = [];
+      for (const buffer of this.app.openBuffers) {
+        if (buffer.id === this.app.activeBufferId) targets.push(active);
+        else if (buffer.stateSnap) targets.push({
+          buffer, active: false, state: buffer.stateSnap.state, from: 0, to: buffer.stateSnap.state.doc.length,
+        });
+      }
+      return targets;
+    }
+    if (!this.scope || this.scope === 'file') return [active];
+    const range = this.ranges[this.scope];
+    const bounded = range && visible ? intersection(visible, range) : range;
+    return bounded ? [{ ...active, ...bounded }] : [];
+  }
+
+  private async move(backwards: boolean): Promise<void> {
+    const query = this.buildQuery();
+    const selected = navigate(this.targets(), query, backwards);
+    if (!selected) return;
+    const { target, hit } = selected;
+    if (target.buffer) {
+      const id = target.buffer.id, request = ++this.navigation;
+      const focus = document.activeElement === this.replaceInput ? this.replaceInput : this.findInput;
+      this.switching = true;
+      try {
+        this.remember();
+        await this.app.switchToBuffer(id);
+        if (!this.visible || request !== this.navigation || this.app.activeBufferId !== id) return;
+        this.bufferId = id;
+        this.ranges = {};
+        if (!this.revealFull() || this.view.state.doc !== target.state.doc || !query.eq(this.buildQuery())) return;
+        this.view.dispatch({ effects: setSearchQuery.of(this.buildQuery()) });
+        focus.focus({ preventScroll: true });
+      } finally {
+        if (request === this.navigation) {
+          this.switching = false;
+          this.renderScope();
+          this.scheduleCountUpdate();
+        }
+      }
+    }
+    this.view.dispatch({ selection: { anchor: hit.from, head: hit.to }, scrollIntoView: true, userEvent: 'select.search' });
+    this.scheduleCountUpdate();
+  }
+
+  private writable(target: FindTarget): boolean {
+    if (!target.state.readOnly && (!this.app || !target.state.field(reviewStateField, false)?.suggestingMode)) return true;
+    this.app?.showToast(tr(this.getLang(), 'findReadOnly'));
+    return false;
+  }
+
+  private replaceOne(): void {
+    const query = this.buildQuery(), current = this.targets().find(t => t.active);
+    if (!current || !query.valid || !this.writable(current)) return;
+    const { from, to } = current.state.selection.main;
+    for (const hit of matches(current, query)) {
+      if (hit.from > from) break;
+      if (hit.from !== from || hit.to !== to || !hit.precise) continue;
+      const insert = current.state.toText(replacement(query, hit));
+      this.view.dispatch({
+        changes: { from, to, insert }, selection: { anchor: from + insert.length },
+        userEvent: 'input.replace', annotations: isolateHistory.of('full'),
+      });
+      break;
+    }
+    void this.move(false);
+  }
+
   private runReplaceAll(): void {
-    const needle = this.findInput.value;
-    if (!needle) return;
-    const rep = this.replaceInput.value;
-    if (this.regexp || this.wholeWord || rep.includes('\\') || this.view.state.doc.length <= 200000) {
-      replaceAll(this.view);
-      return;
+    const query = this.buildQuery();
+    if (!query.valid) return;
+    const plans: { target: FindTarget; transaction: Transaction }[] = [];
+    for (const target of this.targets()) {
+      const changes: { from: number; to: number; insert: string }[] = [];
+      for (const hit of matches(target, query)) {
+        if (!hit.precise) continue;
+        const insert = replacement(query, hit);
+        if (hit.to - hit.from !== insert.length || target.state.sliceDoc(hit.from, hit.to) !== insert) {
+          changes.push({ from: hit.from, to: hit.to, insert });
+        }
+      }
+      if (!changes.length) continue;
+      if (!this.writable(target)) return;
+      const set = target.state.changes(changes);
+      const transaction = target.state.update({
+        changes: set, userEvent: 'input.replace.all', annotations: isolateHistory.of('full'),
+      });
+      // Reject the whole batch if a filter attempted to amend any requested span.
+      if (transaction.changes !== set) return;
+      plans.push({ target, transaction });
     }
-    const raw = this.view.state.doc.toString();
-    const hay = this.matchCase ? raw : raw.toLowerCase();
-    const sub = this.matchCase ? needle : needle.toLowerCase();
-    // Bail out to CodeMirror replaceAll if case folding changed UTF-16 code-unit lengths (e.g. U+0130 İ -> i\u0307)
-    if (hay.length !== raw.length || sub.length !== needle.length) {
-      replaceAll(this.view);
-      return;
+    const main = plans.find(p => p.target.active);
+    if (main) this.view.dispatch(main.transaction);
+    for (const { target, transaction } of plans) {
+      const buffer = target.buffer, snap = buffer?.stateSnap;
+      if (!buffer || !snap) continue;
+      if (snap.scopeRange) {
+        const before = lineRange(target.state.doc, snap.scopeRange.fromLine, snap.scopeRange.toLine);
+        if (before) {
+          const range = remap(before, transaction.changes);
+          snap.scopeRange = {
+            fromLine: transaction.newDoc.lineAt(range.from).number,
+            toLine: transaction.newDoc.lineAt(range.to).number,
+          };
+          if (buffer.scopedHeading) buffer.scopedHeading = {
+            ...buffer.scopedHeading, line: snap.scopeRange.fromLine, endLine: snap.scopeRange.toLine,
+          };
+        }
+      }
+      snap.state = transaction.state;
+      snap.currentVersion++;
+      buffer.dirtySinceCompile = true;
+      this.stage(buffer, transaction);
     }
-    const changes: { from: number; to: number; insert: string }[] = [];
-    for (let pos = 0; ;) {
-      const idx = hay.indexOf(sub, pos);
-      if (idx === -1) break;
-      const end = idx + sub.length;
-      changes.push({ from: idx, to: end, insert: rep });
-      pos = end;
-    }
-    if (changes.length) {
-      this.view.dispatch({ changes, userEvent: 'input.replace.all' });
-    }
+    if (plans.some(p => !p.target.active)) this.app.renderBufferTabs();
   }
 
   private buildQuery() {
-    return new SearchQuery({ search: this.findInput.value, replace: this.replaceInput.value, caseSensitive: this.matchCase, wholeWord: this.wholeWord, regexp: this.regexp });
+    // Plain LaTeX commands such as \theta and \newcommand must survive both operations.
+    return new SearchQuery({
+      search: this.findInput.value, replace: this.replaceInput.value, literal: !this.regexp,
+      caseSensitive: this.matchCase, wholeWord: this.wholeWord, regexp: this.regexp,
+    });
   }
   private syncQuery(): void {
     this.view.dispatch({ effects: setSearchQuery.of(this.buildQuery()) });
@@ -152,7 +409,7 @@ export class CustomFindBarController {
   }
   private scheduleCountUpdate(): void {
     if (this.countTimer !== null) { window.clearTimeout(this.countTimer); this.countTimer = null; }
-    if (this.view.state.doc.lines > 3000) {
+    if (this.scope === 'all' || this.view.state.doc.lines > 3000 || this.view.state.doc.length > 200000) {
       this.countTimer = window.setTimeout(() => { this.countTimer = null; this.updateCount(); }, 90);
     } else {
       this.updateCount();
@@ -175,17 +432,12 @@ export class CustomFindBarController {
       this.findInput.classList.add('is-invalid');
       return;
     }
-    const cur = q.getCursor(this.view.state.doc), selFrom = this.view.state.selection.main.from;
-    let total = 0, currentIdx = 0;
-    for (let step = cur.next(); !step.done && total < 2000; step = cur.next()) {
-      total++;
-      if ((step.value.from <= selFrom && step.value.to >= selFrom) || (currentIdx === 0 && step.value.from > selFrom)) currentIdx = total;
-    }
+    const { current, total, capped } = matchCount(this.targets(), q);
     const empty = total === 0;
     this.countEl.classList.remove('is-invalid');
     this.countEl.classList.toggle('is-empty', empty);
     this.findInput.classList.remove('is-invalid');
     this.findInput.classList.toggle('is-no-match', empty);
-    this.countEl.textContent = empty ? tr(this.getLang(), 'findNoMatch') : `${currentIdx || 1} / ${total >= 2000 ? '2000+' : total}`;
+    this.countEl.textContent = empty ? tr(this.getLang(), 'findNoMatch') : current ? `${current} / ${capped ? '2000+' : total}` : '2000+';
   }
 }

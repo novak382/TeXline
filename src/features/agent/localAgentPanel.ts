@@ -76,6 +76,7 @@ export class LocalAgentPanel {
   private localAgentCopied = false;
   private localAgentPreviewOverride: LocalAgentUiPreview | null = null;
   private modalOpenGen = 0;
+  private detecting: number | null = null;
 
   private root?: HTMLElement;
   private expanded = false;
@@ -114,7 +115,7 @@ export class LocalAgentPanel {
     this.root = root;
     this.filter = filter;
     this.renderPage();
-    if (!this.localAgentLoaded) void this.refreshLocalAgentState();
+    if (!this.localAgentLoaded && this.detecting !== this.modalOpenGen) void this.refreshLocalAgentState();
   }
 
   async change(options: AgentOptions): Promise<void> {
@@ -152,6 +153,7 @@ export class LocalAgentPanel {
       return;
     }
     const snapGen = ++this.modalOpenGen;
+    this.detecting = snapGen;
     try {
       const [statusRes, detectRes] = await Promise.all([
         bridge.invoke<LocalAgentStatusPayload>('localAgent.status').catch(() => null),
@@ -169,6 +171,8 @@ export class LocalAgentPanel {
       this.renderPage();
     } catch {
       if (snapGen === this.modalOpenGen) this.localAgentLoaded = true;
+    } finally {
+      if (this.detecting === snapGen) this.detecting = null;
     }
   }
 
@@ -190,6 +194,8 @@ export class LocalAgentPanel {
     const exePath = this.localAgentExePath || status?.exePath || '';
     const front = document.createElement('div');
     front.className = 'settings-card';
+    const checking = !this.localAgentLoaded && !this.localAgentPreviewOverride && isDesktopLocalAgentTransport() && !IS_IPADOS;
+    if (checking) front.setAttribute('aria-busy', 'true');
     const details = document.createElement('details');
     details.className = 'settings-details la-advanced';
     const summary = document.createElement('summary');
@@ -252,7 +258,10 @@ export class LocalAgentPanel {
       let btnCls = info.installed ? 'la-action-btn is-accent' : 'la-action-btn';
       let action: 'connect' | 'remove' | 'none' = 'connect';
 
-      if (info.state === 'connected') {
+      if (checking) {
+        statusLabel = tr(l, 'localAgent.testing');
+        action = 'none';
+      } else if (info.state === 'connected') {
         statusLabel = tr(l, 'localAgent.stateConnected');
         statusCls = 'la-status-text is-ok';
         btnLabel = tr(l, 'localAgent.btnRemove');

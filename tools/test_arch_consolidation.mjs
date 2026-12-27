@@ -157,8 +157,12 @@ async function main() {
     assert.equal(new Set(MAC_MENU_ACTIONS).size, 36, 'Duplicate macMenuAction in COMMAND_REGISTRY');
     const winSheet = getShortcutSheetEntries(false);
     const macSheet = getShortcutSheetEntries(true);
-    assert.equal(winSheet.length, 23, `Expected 23 shortcuts-sheet rows, got ${winSheet.length}`);
-    assert.equal(macSheet.length, 23);
+    assert.equal(winSheet.length, 26, `Expected 26 shortcuts-sheet rows, got ${winSheet.length}`);
+    assert.equal(macSheet.length, 26);
+    assert.equal(getCommandShortcut('reading.back', false), 'Alt+←');
+    assert.equal(getCommandShortcut('reading.forward', true), '⌥→');
+    assert.equal(getCommandShortcut('paper-map', false), 'Ctrl+Alt+G');
+    assert.equal(getCommandShortcut('paper-map', true), '⌥⌘G');
     assert.equal(getCommandShortcut('compile', false), 'Ctrl+T');
     assert.equal(getCommandShortcut('compile', true), '⌘↩');
   });

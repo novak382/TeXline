@@ -1,0 +1,75 @@
+.bib-window :is([hidden],#bib-status:empty), .bib-window.bib-only :is([data-act=cite],#bd-cite-existing,#bd-add-cite) { display: none !important; }
+.bib-heading, .bib-actions, .bib-footer-controls, .bib-filter, .bib-field, .bib-detail-title {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.bib-heading, .bib-actions, .bib-footer-controls, .bib-window .workbench-foot { flex-wrap: wrap; }
+.bib-window .workbench-foot { gap: 6px; }
+.bib-footer-controls { margin-inline-start: auto; }
+.bib-window :is(#bib-pages, #bib-form, #bib-source) { height: 30px; padding-inline-start: 9px; font-size: 12px; }
+.bib-window #bib-pages { width: 132px; }
+.bib-window #bib-form { width: auto; max-width: 152px; }
+.bib-window #bib-source { width: auto; max-width: 185px; }
+.bib-window #bib-path-lbl { max-width: 185px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: var(--ink-muted); font-size: 12px; }
+.bib-window #bib-status { padding: 6px 14px; color: var(--ink-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.bib-window :is(#bib-detail, #bib-list, .bib-library) { flex: 1; min-height: 0; }
+.bib-window .bib-library { display: flex; flex-direction: column; background: var(--bg-chrome); border-inline-end: 1px solid var(--border); }
+.bib-window .bib-filter { padding: 8px; gap: 3px; }
+.bib-window .bib-filter #bib-search, .bib-window .bib-field input { flex: 1; height: 30px; min-width: 0; padding-inline: 10px; }
+.bib-window .bib-field textarea { flex: 1; min-width: 0; min-height: 47px; resize: vertical; padding: 5px 10px; }
+.bib-window .bib-field [readonly] { color: var(--ink-secondary); }
+.bib-window #bib-list { overflow: auto; padding: 0 8px 12px; color: var(--ink-muted); font-size: 12px; }
+.bib-window #bib-detail { width: auto; border: none; gap: 10px; }
+.bib-window #bib-detail > * { flex-shrink: 0; }
+.bib-window .bib-detail-title { justify-content: space-between; font-size: 14px; overflow-wrap: anywhere; }
+.bib-field span { width: 74px; font-size: 12px; color: var(--ink-secondary); }
+.bib-window .bib-actions { margin-top: auto; padding-top: 6px; justify-content: flex-end; }
+.bib-window #bib-refresh { margin-inline-end: auto; }
+.bib-window .bib-entry { display: flex; align-items: center; gap: 4px; border-radius: 9px; padding-inline: 7px 0; }
+.bib-window .bib-entry:hover { background: color-mix(in srgb,var(--ink-muted) 7%,transparent); }
+.bib-window .bib-entry.active { background: color-mix(in srgb,var(--accent-cool) 8%,transparent); }
+.bib-window .bib-card { background: transparent; color: var(--ink-primary); flex: 1; min-width: 0; border: 0; padding: 9px 8px; text-align: start; cursor: pointer; }
+.bib-window .bib-card, .bib-window .bib-card small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bib-window .bib-card span { color: var(--ink-muted); font-size: 12px; }
+.bib-window .bib-card small { display: block; margin-top: 4px; color: var(--ink-secondary); font-size: 12px; }
+.bib-window input[type=checkbox] { accent-color: var(--accent-cool); width: 14px; height: 14px; flex-shrink: 0; margin: 2px; cursor: pointer; }
+.bib-window .bib-changes label { font-size: 12.5px; display: grid; grid-template-columns: 18px 68px 1fr; gap: 8px; padding: 9px 0; line-height: 1.5; cursor: pointer; overflow-wrap: anywhere; }
+.bib-window .bib-changes s, .bib-window .bib-changes span { display: block; color: var(--ink-muted); }
+.bib-window .bib-changes label + label { border-top: 1px solid var(--border); }
+.bib-window :is(.wb-toolbar,.bib-detail-title,.bib-actions,.bib-filter,.workbench-foot) .btn-subtle {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--ink-secondary);
+}
+.bib-window :is(.wb-toolbar,.bib-detail-title,.bib-actions,.bib-filter,.workbench-foot) .btn-subtle:hover {
+  background: color-mix(in srgb, var(--ink-muted) 10%, transparent);
+  color: var(--ink-primary);
+}
+.bib-window :is(#bib-refresh,#bib-clear) { color: var(--accent-cool); }
+.bib-window .bib-field input:not(:focus,:hover) {
+  background: color-mix(in srgb, var(--ink-muted) 5%, transparent);
+  border-color: transparent;
+  box-shadow: none;
+}
+.bib-window .bib-entry input[type=checkbox], .bib-window .bib-changes input[type=checkbox] {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--ink-muted) 55%, transparent);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+}
+.bib-window input[type=checkbox]:checked {
+  background-color: var(--accent-cool);
+  border-color: transparent;
+}
+.bib-window input[type=checkbox]:checked::after {
+  content: '';
+  width: 6px;
+  height: 3px;
+  border-left: 1.4px solid #fff;
+  border-bottom: 1.4px solid #fff;
+  transform: translateY(-1px) rotate(-45deg);
+}
+@media (forced-colors: active) {
+  .bib-window .bib-entry input[type=checkbox], .bib-window .bib-changes input[type=checkbox] { appearance: auto; }
+}

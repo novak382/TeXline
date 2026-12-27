@@ -1,5 +1,8 @@
-import { StreamLanguage, HighlightStyle, syntaxHighlighting, StringStream } from '@codemirror/language';
-import { tags as t } from '@lezer/highlight';
+import { StreamLanguage, HighlightStyle, syntaxHighlighting, StringStream, syntaxTree } from '@codemirror/language';
+import { Prec, RangeSetBuilder } from '@codemirror/state';
+import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import { Tree, type TreeBuffer } from '@lezer/common';
+import { tags as t, highlightTree } from '@lezer/highlight';
 
 interface LatexState { inMath: number; envArg: 0 | 1 | 2; pendingEnvDir: 0 | 1 | -1; mathEnvStack: string[]; }
 
@@ -79,4 +82,68 @@ export const texlineHighlightStyle = HighlightStyle.define([
   { tag: t.number, class: 'tl-tok-code tl-tok-num' },
 ]);
 
-export const texlineSyntaxExtension = [latexStreamLanguage, syntaxHighlighting(texlineHighlightStyle)];
+const standardHighlight = syntaxHighlighting(texlineHighlightStyle);
+export const texlineSyntaxExtension = [latexStreamLanguage, standardHighlight];
+
+// StreamLanguage balances flat token runs with anonymous nodes. A normal
+// Lezer cursor skips those parents, stepping past every token before a deep
+// viewport. Prune only disjoint siblings in a temporary view of this tree.
+// Never slice a token, change its document offset or mutate the parser tree.
+function visibleTree(tree: Tree, from: number, to: number): Tree {
+  if (tree.length < 8192 || (from <= 0 && to >= tree.length) || !tree.children.length) return tree;
+  const children: (Tree | TreeBuffer)[] = [], positions: number[] = [];
+  for (let i = 0; i < tree.children.length; ++i) {
+    const child = tree.children[i], start = tree.positions[i];
+    if (start >= to) break;
+    if (start + child.length <= from) continue;
+    positions.push(start);
+    children.push(child instanceof Tree && child.type.isAnonymous
+      ? visibleTree(child, from - start, to - start) : child);
+  }
+  return new Tree(tree.type, children, positions, tree.length, tree.propValues);
+}
+
+export function highlightVisibleTex(tree: Tree, from: number, to: number,
+    emit: (start: number, end: number, classes: string) => void): void {
+  if (from < to && from < tree.length) highlightTree(visibleTree(tree, from, to), texlineHighlightStyle, emit, from, to);
+}
+
+const bookHighlight = Prec.high(ViewPlugin.fromClass(class {
+  private readonly marks = new Map<string, Decoration>();
+  private parsed: Tree;
+  private upto: number;
+  decorations: DecorationSet;
+
+  constructor(view: EditorView) {
+    this.parsed = syntaxTree(view.state);
+    this.upto = view.viewport.to;
+    this.decorations = this.draw(view);
+  }
+
+  private draw(view: EditorView) {
+    const builder = new RangeSetBuilder<Decoration>();
+    const add = (a: number, b: number, cls: string) => {
+      let mark = this.marks.get(cls);
+      if (!mark) this.marks.set(cls, mark = Decoration.mark({ class: cls }));
+      builder.add(a, b, mark);
+    };
+    for (const range of view.visibleRanges) highlightVisibleTex(this.parsed, range.from, range.to, add);
+    return builder.finish();
+  }
+
+  update(change: ViewUpdate) {
+    const tree = syntaxTree(change.state), end = change.view.viewport.to;
+    this.upto = change.changes.mapPos(this.upto, 1);
+    // Keep mapped marks while a background parse catches up after a jump.
+    if (tree.length < end && this.upto >= end && tree.type === this.parsed.type) {
+      this.decorations = this.decorations.map(change.changes);
+    } else if (tree !== this.parsed || change.viewportChanged || change.docChanged) {
+      this.parsed = tree;
+      this.upto = end;
+      this.decorations = this.draw(change.view);
+    }
+  }
+}, { decorations: plugin => plugin.decorations }));
+
+// Select once at document creation, never reconfigure an active IME session.
+export const editorHighlight = (length: number) => length >= 1_048_576 ? bookHighlight : standardHighlight;

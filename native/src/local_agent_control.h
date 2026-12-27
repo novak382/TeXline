@@ -12,6 +12,8 @@ public:
     Json status();
     Json setEnabled(const Json&);
     Json setWorkspace(const Json&);
+    // The caller owns this handle and must read from it without reopening the path.
+    HANDLE openPaperSource(const Json&);
     Json reply(const Json&);
     Json control(const Json&, bool fromEditor);
 

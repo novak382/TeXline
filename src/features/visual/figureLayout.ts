@@ -1,120 +1,98 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { escHtml, mountModal, qs } from '../../ui/dom';
 import { t } from '../../ui/i18n';
+import { mountFigureTex, type FigureTexHost } from './figureTex';
+import { parseExistingFigureEnv, buildMultiFigureLatex, FigureEditError, type FigureEntry } from './figureSource';
 
-export interface FigureEntry {
-  srcPath: string;
-  relPath?: string;
-  caption: string;
-  trim: string;
-  needsImport: boolean;
-}
+export { parseExistingFigureEnv, buildMultiFigureLatex, isFigureSourceRange } from './figureSource';
+export type { FigureEntry, ParsedFigureLayout } from './figureSource';
 
-export interface ParsedFigureLayout {
-  entries: FigureEntry[];
-  mainCaption: string;
-  mainLabel: string;
-}
-
-export function parseExistingFigureEnv(src: string): ParsedFigureLayout {
-  const entries: FigureEntry[] = [];
-  const subRe = /\\begin\{subfigure\}(?:\[[^\]]*\])?\{[^}]*\}([\s\S]*?)\\end\{subfigure\}/g;
-  const subMatches = Array.from(src.matchAll(subRe));
-  const outerSrc = src.replace(subRe, '');
-  const mainCaption = /\\caption\{([^}]*)\}/.exec(outerSrc)?.[1] || '';
-  const mainLabel = /\\label\{([^}]*)\}/.exec(outerSrc)?.[1] || '';
-
-  if (subMatches.length) {
-    for (const sm of subMatches) {
-      const body = sm[1];
-      const inc = /\\includegraphics(?:\[([^\]]*)\])?\{([^}]+)\}/.exec(body);
-      if (!inc) continue;
-      const subCap = /\\caption\{([^}]*)\}/.exec(body)?.[1] || '';
-      entries.push({
-        srcPath: inc[2],
-        relPath: inc[2],
-        caption: subCap,
-        trim: /trim\s*=\s*([^,\]]+)/.exec(inc[1] || '')?.[1]?.trim() || '',
-        needsImport: false,
-      });
-    }
-  } else {
-    for (const m of src.matchAll(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]+)\}/g)) {
-      entries.push({
-        srcPath: m[2],
-        relPath: m[2],
-        caption: '',
-        trim: /trim\s*=\s*([^,\]]+)/.exec(m[1] || '')?.[1]?.trim() || '',
-        needsImport: false,
-      });
-    }
-  }
-  return { entries, mainCaption, mainLabel };
-}
-
-export function buildMultiFigureLatex(opts: {
-  entries: FigureEntry[];
-  columns: number;
-  uniformWidth: number;
-  mainCaption: string;
-  mainLabel: string;
-}): string {
-  const cols = Number.isFinite(opts.columns) ? Math.max(1, Math.min(4, Math.round(opts.columns))) : 2;
-  const width = Number.isFinite(opts.uniformWidth) ? Math.max(0.15, Math.min(1, opts.uniformWidth)) : 0.48;
-  const lines = ['\\begin{figure}[htbp]', '  \\centering'];
-  if (opts.entries.length === 1 && !opts.entries[0].caption) {
-    const e0 = opts.entries[0];
-    const rel = (e0.relPath || e0.srcPath).replace(/\\/g, '/');
-    lines.push(`  \\includegraphics[width=${width}\\linewidth${e0.trim ? `,trim=${e0.trim},clip` : ''}]{${rel}}`);
-  } else {
-    opts.entries.forEach((e, idx) => {
-      const rel = (e.relPath || e.srcPath).replace(/\\/g, '/');
-      lines.push(
-        `  \\begin{subfigure}[b]{${width}\\linewidth}`,
-        '    \\centering',
-        `    \\includegraphics[width=\\linewidth${e.trim ? `,trim=${e.trim},clip` : ''}]{${rel}}`,
-      );
-      if (e.caption) lines.push(`    \\caption{${e.caption}}`);
-      lines.push('  \\end{subfigure}');
-      if (idx < opts.entries.length - 1) lines.push((idx + 1) % cols === 0 ? '  \\par\\medskip' : '  \\hfill');
-    });
-  }
-  if (opts.mainCaption) lines.push(`  \\caption{${opts.mainCaption}}`);
-  if (opts.mainLabel) lines.push(`  \\label{${opts.mainLabel}}`);
-  lines.push('\\end{figure}\n');
-  return lines.join('\n');
-}
-
-export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?: string; onApply: (latex: string) => void }): void {
-  const initial = opts.existingSource ? parseExistingFigureEnv(opts.existingSource) : null;
+export function openMultiFigureWorkbench(opts: {
+  docDir: string;
+  existingSource?: string;
+  preview?: FigureTexHost;
+  current?: () => boolean;
+  onApply: (latex: string) => void;
+}): void {
+  const initial = opts.existingSource === undefined ? null : parseExistingFigureEnv(opts.existingSource);
   const entries: FigureEntry[] = initial ? initial.entries : [];
-  let columns = 2;
+  let columns = initial?.columns ?? 2;
   let uniformWidth = 0.48;
   let mainCaption = initial?.mainCaption || '';
   let mainLabel = initial?.mainLabel || '';
   let selectedIdx = 0;
+  let working = false;
+  let disposePreview: (() => void) | undefined;
 
-  const { box, close } = mountModal({
+  const { box, close, isOpen } = mountModal({
+    onClose: () => disposePreview?.(),
     html: `<div class="wb-header"><strong class="wb-header-title">${t('figure.figureLayout')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="fig-add">${t('figure.addImages')}</button></div></div>
       <div class="wb-split">
-        <div class="workbench-preview" style="align-items:stretch;justify-content:flex-start;padding:16px"><div id="fig-grid" class="fig-preview-grid"></div></div>
+        <div class="workbench-preview" style="align-items:stretch;justify-content:flex-start;padding:16px"><div id="fig-grid" style="overflow:auto;align-content:start;padding:2px" class="fig-preview-grid"></div></div>
         <div class="workbench-inspector">
           <div class="wb-section"><div class="wb-section-title">${t('figure.layout')}</div>
             <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('figure.columns')}</span><input type="number" id="fig-cols" class="settings-num" min="1" max="4" value="${columns}" /></div>
             <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('figure.width')}</span><div class="settings-field-controls"><input type="number" id="fig-width" class="settings-num" min="0.15" max="1" step="0.02" value="${uniformWidth}" /><span style="font-size:11.5px;color:var(--ink-muted)">\\linewidth</span></div></div>
-            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('figure.caption')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mcap" value="${escHtml(mainCaption)}" /></div>
+            <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('figure.caption')}</span><textarea class="settings-search" rows="2" style="padding:6px 10px;height:50px;resize:vertical" id="fig-mcap"></textarea></div>
             <div class="settings-field-row"><span class="settings-field-label" style="flex:0 0 64px">${t('comp.label')}</span><input class="settings-search" style="padding-left:10px;height:30px" id="fig-mlbl" value="${escHtml(mainLabel)}" placeholder="fig:comparison" /></div>
           </div>
           <div class="wb-section"><div class="wb-section-title">${t('figure.selected')}</div><div id="fig-sel-panel" style="display:flex;flex-direction:column;gap:8px"></div></div>
         </div>
       </div>
-      <div class="workbench-foot"><span></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fig-cancel">${t('setCancel')}</button><button class="btn-save" id="fig-apply">${t('beamer.apply')}</button></div></div>`,
+      <div class="workbench-foot"><span id="fig-status" role="status"></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fig-cancel">${t('setCancel')}</button><button class="btn-save" id="fig-apply">${t('beamer.apply')}</button></div></div>`,
   });
 
   const gridEl = qs(box, '#fig-grid');
   const selPanel = qs(box, '#fig-sel-panel');
+  const apply = qs<HTMLButtonElement>(box, '#fig-apply');
+  const add = qs<HTMLButtonElement>(box, '#fig-add');
+  const info = qs(box, '#fig-status');
+  const width = qs<HTMLInputElement>(box, '#fig-width');
+  const cols = qs<HTMLInputElement>(box, '#fig-cols');
+  const mainInput = qs<HTMLTextAreaElement>(box, '#fig-mcap');
+  mainInput.value = mainCaption;
+  for (const field of box.querySelectorAll<HTMLElement>('.workbench-inspector input, .workbench-inspector textarea')) {
+    const label = field.closest('.settings-field-row')?.querySelector('.settings-field-label');
+    if (label?.textContent) field.setAttribute('aria-label', label.textContent);
+    field.style.minWidth = '0';
+  }
+  const asSource = () => buildMultiFigureLatex({
+    ...initial, entries, columns, uniformWidth, mainCaption, mainLabel,
+    reflowColumns: initial && columns !== initial.columns ? columns : undefined,
+  });
+  const current = () => isOpen() && (opts.current?.() ?? true);
+  const preview = () => {
+    if (!current()) return null;
+    if (initial?.readOnly) return opts.existingSource!;
+    try { return entries.length ? asSource() : null; } catch { return null; }
+  };
+  disposePreview = mountFigureTex(box, opts.preview, preview);
+  qs(box, '#fig-cancel').onclick = close;
+  if (initial) {
+    width.closest<HTMLElement>('.settings-field-row')!.style.display = 'none';
+    if (!initial.canReflow) {
+      cols.closest<HTMLElement>('.settings-field-row')!.style.display = 'none';
+      add.style.display = 'none';
+    }
+  }
+  if (initial?.readOnly) {
+    qs<HTMLElement>(box, '.workbench-inspector').style.display = 'none';
+    info.textContent = t('figure.readOnly');
+    apply.disabled = true;
+    const source = document.createElement('pre');
+    source.className = 'wb-code-preview';
+    source.style.overflowWrap = 'anywhere';
+    source.textContent = opts.existingSource!;
+    gridEl.append(source);
+    return;
+  }
+  const canReflow = !initial || initial.canReflow;
+  const canReorder = !initial || initial.canReorder;
+  const canCaption = !initial || initial.mode === 'subfigure';
 
   const render = () => {
+    add.disabled = entries.length >= 24;
+    apply.disabled = !entries.length;
     gridEl.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
     gridEl.textContent = '';
     if (!entries.length) {
@@ -128,7 +106,10 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
 
     const capNodes: HTMLElement[] = [];
     entries.forEach((e, idx) => {
-      const card = document.createElement('div');
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.style.minWidth = '0';
+      card.setAttribute('aria-pressed', String(idx === selectedIdx));
       card.className = `fig-card${idx === selectedIdx ? ' active' : ''}`;
       const abs = e.needsImport
         ? e.srcPath
@@ -170,15 +151,20 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
       return;
     }
 
-    const mkField = (labelText: string, id: string, value: string, placeholder = ''): HTMLInputElement => {
+    const mkField = (labelText: string, id: string, value: string, placeholder = '') => {
       const row = document.createElement('div');
       row.className = 'settings-field-row';
       const lbl = document.createElement('span');
       lbl.className = 'settings-field-label';
-      lbl.style.width = '68px';
-      lbl.style.flexBasis = '68px';
+      lbl.style.flex = '0 0 64px';
+      lbl.style.whiteSpace = 'nowrap';
       lbl.textContent = labelText;
-      const inp = document.createElement('input');
+      const inp = document.createElement(id === 'fs-cap' || /[\r\n]/.test(value) ? 'textarea' : 'input');
+      inp.setAttribute('aria-label', labelText);
+      inp.style.padding = '6px 10px';
+      inp.style.minWidth = '0';
+      inp.style.height = inp instanceof HTMLTextAreaElement ? '50px' : '30px';
+      if (inp instanceof HTMLTextAreaElement) inp.style.resize = 'vertical';
       inp.className = 'settings-search';
       inp.id = id;
       inp.value = value;
@@ -188,8 +174,26 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
       return inp;
     };
 
-    const capInp = mkField(t('figure.subcaption'), 'fs-cap', cur.caption);
+    if (canCaption || cur.caption) {
+      const capInp = mkField(t('figure.subcaption'), 'fs-cap', cur.caption);
+      capInp.oninput = () => {
+        cur.caption = capInp.value;
+        const node = capNodes[selectedIdx];
+        if (node) node.textContent = cur.caption || cur.srcPath.split(/[\\/]/).pop() || cur.srcPath;
+      };
+    }
+    if (canCaption || cur.label) {
+      const labelInp = mkField(t('comp.label'), 'fs-label', cur.label ?? '');
+      labelInp.oninput = () => { cur.label = labelInp.value; };
+    }
+    if (initial) {
+      const widthInp = mkField(t('figure.width'), 'fs-width', cur.width ?? '', '0.48\\linewidth');
+      widthInp.oninput = () => { cur.width = widthInp.value; };
+    }
     const trimInp = mkField(t('figure.trim'), 'fs-trim', cur.trim, t('figure.lBRT'));
+    trimInp.readOnly = !!cur.cropLocked;
+    if (trimInp.readOnly) trimInp.title = t('figure.cropInSource');
+    trimInp.oninput = () => { cur.trim = trimInp.value; };
 
     const btnRow = document.createElement('div');
     btnRow.style.display = 'flex';
@@ -205,17 +209,27 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
     };
     const prevBtn = mkBtn('fs-prev', t('figure.moveLeft'));
     const nextBtn = mkBtn('fs-next', t('figure.moveRight'));
+    const replaceBtn = mkBtn('fs-replace', t('figure.replaceImage'));
     const delBtn = mkBtn('fs-del', t('profile.remove'), true);
-    btnRow.append(prevBtn, nextBtn, delBtn);
+    prevBtn.disabled = selectedIdx === 0;
+    nextBtn.disabled = selectedIdx === entries.length - 1;
+    delBtn.disabled = !!initial && entries.length === 1;
+    btnRow.style.flexWrap = 'wrap';
+    btnRow.append(replaceBtn);
+    if (canReorder) btnRow.append(prevBtn, nextBtn);
+    if (canReflow) btnRow.append(delBtn);
     selPanel.appendChild(btnRow);
 
-    const curName = cur.srcPath.split(/[\\/]/).pop() || cur.srcPath;
-    capInp.oninput = () => {
-      cur.caption = capInp.value;
-      const node = capNodes[selectedIdx];
-      if (node) node.textContent = cur.caption || curName;
+    replaceBtn.onclick = async () => {
+      const paths = await bridge.invoke<string[]>('file.pickImages').catch(() => []);
+      if (!current() || working || entries[selectedIdx] !== cur || !paths?.length) return;
+      if (paths.length !== 1) { info.textContent = t('figure.pickOne'); return; }
+      info.textContent = '';
+      cur.srcPath = paths[0];
+      cur.relPath = undefined;
+      cur.needsImport = true;
+      render();
     };
-    trimInp.oninput = () => { cur.trim = trimInp.value; };
     prevBtn.onclick = () => {
       if (selectedIdx > 0) {
         [entries[selectedIdx - 1], entries[selectedIdx]] = [entries[selectedIdx], entries[selectedIdx - 1]];
@@ -237,9 +251,10 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
     };
   };
 
-  qs(box, '#fig-add').onclick = async () => {
+  add.onclick = async () => {
     for (const p of (await bridge.invoke<string[]>('file.pickImages').catch(() => [])) || []) {
-      if (entries.length < 24) entries.push({ srcPath: p, caption: '', trim: '', needsImport: true });
+      if (!current() || working || !canReflow) return;
+      if (entries.length < 24) entries.push({ srcPath: p, caption: '', trim: '', needsImport: true, width: initial ? uniformWidth + '\\linewidth' : undefined });
     }
     render();
   };
@@ -254,21 +269,42 @@ export function openMultiFigureWorkbench(opts: { docDir: string; existingSource?
     const v = parseFloat((e.target as HTMLInputElement).value);
     uniformWidth = Number.isFinite(v) ? Math.max(0.15, Math.min(1, v)) : 0.48;
   };
-  qs<HTMLInputElement>(box, '#fig-mcap').oninput = (e) => { mainCaption = (e.target as HTMLInputElement).value; };
+  mainInput.oninput = () => { mainCaption = mainInput.value; };
   qs<HTMLInputElement>(box, '#fig-mlbl').oninput = (e) => { mainLabel = (e.target as HTMLInputElement).value; };
-  qs(box, '#fig-cancel').onclick = close;
-  qs(box, '#fig-apply').onclick = async () => {
-    if (!entries.length) { close(); return; }
-    for (const e of entries) {
-      if (e.needsImport && opts.docDir) {
-        const res = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.copyAssetToFigures', { docDir: opts.docDir, srcFile: e.srcPath });
-        e.relPath = (res?.ok && res.relPath ? res.relPath : e.srcPath).replace(/\\/g, '/');
-      } else if (!e.relPath) {
-        e.relPath = e.srcPath.replace(/\\/g, '/');
+  const grid = qs(box, '.wb-split');
+  const stale = () => {
+    if (current()) return false;
+    if (isOpen()) info.textContent = t('figure.stale');
+    return true;
+  };
+  apply.onclick = async () => {
+    if (working || stale() || !entries.length) return;
+    working = true;
+    grid.inert = add.disabled = apply.disabled = true;
+    try {
+      const beforeCopy = asSource();
+      if (beforeCopy === opts.existingSource) { close(); return; }
+      for (const e of entries) {
+        if (e.needsImport && opts.docDir) {
+          const res = await bridge.invoke<{ ok: boolean; relPath?: string }>('file.copyAssetToFigures', { docDir: opts.docDir, srcFile: e.srcPath });
+          if (stale()) return;
+          if (!res?.ok || !res.relPath) throw new Error('Image copy failed');
+          e.relPath = res.relPath.replace(/\\/g, '/');
+          e.srcPath = e.relPath;
+          e.needsImport = false;
+        }
       }
+      const result = asSource();
+      if (stale()) return;
+      if (result !== opts.existingSource) opts.onApply(result);
+      close();
+    } catch (err) {
+      if (isOpen()) info.textContent = t(err instanceof FigureEditError ? 'figure.invalid' : 'figure.failed');
+    } finally {
+      working = false;
+      grid.inert = add.disabled = apply.disabled = false;
+      add.disabled = entries.length >= 24;
     }
-    opts.onApply(buildMultiFigureLatex({ entries, columns, uniformWidth, mainCaption, mainLabel }));
-    close();
   };
   render();
 }

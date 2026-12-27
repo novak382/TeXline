@@ -42,7 +42,7 @@ export function extractPreamble(text: string): PreviewPreamble | null {
   const start = /\\begin\s*\{document\}/.exec(head);
   if (!cls || !start || start.index < cls.index || unsafe.test(head.slice(0, start.index))) return null;
   return { preamble: text.slice(cls.index, start.index).trimEnd(), bodyStart: start.index + start[0].length,
-    slides: cls[1].trim() === 'beamer' };
+    slides: /^(?:ctex)?beamer$/.test(cls[1].trim()) };
 }
 
 function kindOf(name: string): PreviewBlock['kind'] | null {

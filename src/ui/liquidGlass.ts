@@ -3,11 +3,11 @@ import { isWebKitEngine } from '../bridge/platform';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 export const LIQUID_LENS_SELECTOR = [
-  '.status-group', '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
+  '.research-resume', '.status-group', '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
   '.emb-top-pill', '.focus-capsule', '.ai-pilot-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
   '.tl-diag-quickfix', '.pdf-lt-badge', '.pdf-cite-picker',
-  '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast',
+  '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast', '.bm-sheet-head',
 ].join(',');
 
 const IGNORED_SUBTREE_SELECTOR = '.cm-content, .cm-gutters, .cm-cursorLayer, .cm-selectionLayer, .pdf-text-layer';
@@ -86,11 +86,7 @@ function evictOneFilter(): void {
   }
 }
 
-function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, cssBezel: number, specStrength: number, isDark: boolean, ior = 1.50) {
-  const scaleDown = Math.min(1, 560 / Math.max(cssW, cssH, 1));
-  const w = Math.max(16, Math.round(cssW * scaleDown)), h = Math.max(16, Math.round(cssH * scaleDown));
-  const r = Math.max(4, Math.min(cssR * scaleDown, Math.min(w, h) * 0.5));
-  const b = Math.max(6, Math.min(cssBezel * scaleDown, Math.min(w, h) * 0.48));
+export function snellProfile(ior = 1.50) {
   const SAMPLES = 128, P = 2.15, T_MAX = 0.85, profile = new Float32Array(SAMPLES + 1);
   let maxMag = 1e-5;
   for (let i = 0; i <= SAMPLES; i++) {
@@ -100,6 +96,15 @@ function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, 
     const th1 = Math.atan(slope), mag = (1.05 + height) * Math.tan(th1 - Math.asin(Math.min(0.999, Math.sin(th1) / ior)));
     profile[i] = mag; if (mag > maxMag) maxMag = mag;
   }
+  return { SAMPLES, profile, maxMag };
+}
+
+function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, cssBezel: number, specStrength: number, isDark: boolean, ior = 1.50) {
+  const scaleDown = Math.min(1, 560 / Math.max(cssW, cssH, 1));
+  const w = Math.max(16, Math.round(cssW * scaleDown)), h = Math.max(16, Math.round(cssH * scaleDown));
+  const r = Math.max(4, Math.min(cssR * scaleDown, Math.min(w, h) * 0.5));
+  const b = Math.max(6, Math.min(cssBezel * scaleDown, Math.min(w, h) * 0.48));
+  const { SAMPLES, profile, maxMag } = snellProfile(ior);
   const dispScale = Math.min(34, Math.max(16, cssBezel * 1.16));
   const mkCanvas = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; const ctx = c.getContext('2d')!; return { c, ctx, img: ctx.createImageData(w, h) }; };
   const disp = mkCanvas(), spec = mkCanvas(), dd = disp.img.data, sd = spec.img.data;
@@ -322,10 +327,101 @@ export function collectLiquidGlassMutationTargets(
   return { toSync, removed };
 }
 
+// Track the layout box, not the animated skin. A page turn or a same-size
+// message costs nothing, and the Snell filter is built only at the target size.
+type BubbleBox = { width: number; height: number; motion?: Animation; reveal?: Animation };
+const bubbleBoxes = new WeakMap<HTMLElement, BubbleBox>();
+
+function resetBubble(host: HTMLElement): void {
+  const box = bubbleBoxes.get(host);
+  if (!box) return;
+  box.motion?.cancel();
+  box.reveal?.cancel();
+  bubbleBoxes.delete(host);
+}
+
+function resizeBubble(host: HTMLElement, size: ResizeObserverSize): void {
+  const skin = host.firstElementChild as HTMLElement | null;
+  if (!skin?.classList.contains('bubble-glass')) return;
+  const width = size.inlineSize, height = size.blockSize;
+  if (!width || !height) { resetBubble(host); return; }
+  if (document.documentElement.classList.contains('reduce-motion') || host.closest('.shell.reduce-motion') ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    resetBubble(host);
+    bubbleBoxes.set(host, { width, height });
+    return;
+  }
+  const old = bubbleBoxes.get(host);
+  if (old?.width === width && old.height === height) return;
+  const box: BubbleBox = { width, height };
+  bubbleBoxes.set(host, box);
+  if (!old) return;
+  let fromWidth = old.width, fromHeight = old.height;
+  if (old.motion && old.motion.playState !== 'finished' && old.motion.playState !== 'idle') {
+    // Layout has already changed, so apply the current scale to the *old*
+    // dimensions when the user reverses the transition halfway through.
+    const transform = getComputedStyle(skin).transform;
+    if (transform !== 'none') {
+      const m = new DOMMatrixReadOnly(transform);
+      fromWidth *= m.a;
+      fromHeight *= m.d;
+    }
+  }
+  old.motion?.cancel();
+  old.reveal?.cancel();
+  const dw = fromWidth - width, dh = fromHeight - height;
+  const delta = Math.max(Math.abs(dw), Math.abs(dh));
+  if (delta < 1 || (host.classList.contains('toast') && Number(getComputedStyle(host).opacity) < .05)) return;
+
+  const duration = Math.min(245, 165 + delta * .36);
+  const bounce = Math.min(4.5 / delta, .068);
+  // Compensate the two corner radii for nonuniform scale. Otherwise the
+  // narrow reading pill turns into an ellipse at the start of a collapse.
+  const radius = parseFloat(getComputedStyle(host).borderTopLeftRadius);
+  const capsule = host.classList.contains('pdf-float-dock');
+  const shape = (t: number, offset: number): Keyframe => {
+    const w = width + dw * t, h = height + dh * t;
+    const r = Math.min(capsule ? h / 2 : radius, w / 2, h / 2);
+    return {
+      offset, transform: `scale(${w / width}, ${h / height})`,
+      borderRadius: `${r * width / w}px / ${r * height / h}px`,
+    };
+  };
+  const frames = Array.from({length: 9}, (_, i) => {
+    const p = i / 8;
+    return shape((1 - p) ** 3 * (1 + bounce) - bounce, .72 * p);
+  });
+  frames[8].easing = 'ease-in-out';
+  frames.push(shape(0, 1));
+  box.motion = skin.animate(frames, { duration });
+  box.motion.onfinish = () => { box.motion = undefined; };
+
+  // Reveal longer messages inside the growing rim, without scaling any type.
+  const label = host.querySelector<HTMLElement>('.toast-label, #status-msg');
+  if (label && dw < -1) {
+    const left = host.classList.contains('toast') ? -dw / 2 : 0;
+    box.reveal = label.animate([
+      { clipPath: `inset(0px ${-dw - left}px 0px ${left}px)`, opacity: .6 },
+      { clipPath: 'inset(0px)', opacity: 1 },
+    ], { duration: duration * .72, easing: 'cubic-bezier(.2,.72,.26,1)' });
+    box.reveal.onfinish = () => { box.reveal = undefined; };
+  }
+}
+
 function syncElementLens(el: HTMLElement): void {
-  if (!el.isConnected) return;
+  // The scrolling Beamer sheets use the lens on their header only.
+  if (!el.isConnected || el.classList.contains('bm-sheet')) return;
   const reduced = document.documentElement.classList.contains('reduce-motion') || Boolean(el.closest('.shell.reduce-motion'));
-  if (reduced) { el.style.removeProperty('--lg-lens-url'); elAppliedKey.delete(el); return; }
+  if (reduced) {
+    const box = bubbleBoxes.get(el);
+    if (box?.motion || box?.reveal) {
+      resetBubble(el);
+      bubbleBoxes.set(el, { width: box.width, height: box.height });
+    }
+    el.style.removeProperty('--lg-lens-url');
+    elAppliedKey.delete(el);
+    return;
+  }
   const w = el.offsetWidth, h = el.offsetHeight;
   if (w < 18 || h < 16) return;
   const cs = getComputedStyle(el);
@@ -415,6 +511,7 @@ export function destroyLiquidGlassRuntime(): void {
     rootObserver.disconnect();
     rootObserver = null;
   }
+  for (const el of trackedElements) resetBubble(el);
   trackedElements.clear();
   observedElements = new WeakSet<HTMLElement>();
   initialized = false;
@@ -434,8 +531,10 @@ export function initLiquidGlassMotion(): void {
   sharedRo = new ResizeObserver((entries) => {
     for (const e of entries) {
       const t = e.target as HTMLElement;
-      if (t.isConnected) syncElementLens(t);
-      else {
+      if (t.isConnected) {
+        if (e.borderBoxSize?.length) resizeBubble(t, e.borderBoxSize[0]);
+        syncElementLens(t);
+      } else {
         sharedRo?.unobserve(t);
         observedElements.delete(t);
         trackedElements.delete(t);
@@ -476,6 +575,7 @@ export function initLiquidGlassMotion(): void {
     const { toSync, removed } = collectLiquidGlassMutationTargets(records, trackedElements);
     for (const el of removed) {
       if (!el.isConnected) {
+        resetBubble(el);
         const isTransient = Boolean(el.classList?.contains('ai-pilot-capsule'));
         const fid = isTransient ? elAppliedKey.get(el) : undefined;
         sharedRo?.unobserve(el);

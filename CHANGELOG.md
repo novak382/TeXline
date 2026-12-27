@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.1 · Windows source preview · 2026-12-27
+
+[Paper Map, local table edits, project bibliography checks and lower WebView2 memory use](docs/V2.3.1_PREVIEW.md)
+
 ## Source publication
 
 - Published the Windows, macOS, iOS, local companion, shared editor and website sources under [AGPL-3.0-only](LICENSE), with separate [brand guidelines](TRADEMARK.md).

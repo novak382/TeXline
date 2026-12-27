@@ -129,6 +129,15 @@ export class AgentDrawerController {
   private activeEntryId: string | null = null;
   private activeJobProjectKey = '';
   private streamRaf = 0;
+  private composing = false;
+  private renderPending = false;
+  private renderedProject = '';
+
+  private readingPosition(): number | null {
+    const feed = this.drawerEl.querySelector<HTMLElement>('#ag-feed');
+    if (!feed || !feed.clientHeight || this.renderedProject !== this.activeProjectKey) return null;
+    return feed.scrollHeight - feed.clientHeight - feed.scrollTop > 24 ? feed.scrollTop : null;
+  }
   private refreshPromise: Promise<void> | null = null;
   private lastDiscoveredAt = 0;
   private expandedInstallCli: string | null = null;
@@ -187,10 +196,8 @@ export class AgentDrawerController {
   public destroy(): void {
     this.unsubEvent?.();
     this.unsubEvent = null;
-    if (this.streamRaf) {
-      window.cancelAnimationFrame(this.streamRaf);
-      this.streamRaf = 0;
-    }
+    this.close();
+    this.drawerEl.remove();
   }
 
   public addPromptDraft(text: string): void {
@@ -227,6 +234,8 @@ export class AgentDrawerController {
   public close(): void {
     this.dismissMenu();
     this.visible = false;
+    this.composing = this.renderPending = false;
+    this.cancelPendingStreamRaf();
     this.drawerEl.classList.remove('visible');
   }
   public toggle(view?: 'assist' | 'connect' | 'accounts'): void { if (this.visible && (!view || this.view === view)) this.close(); else this.open(view); }
@@ -369,6 +378,7 @@ export class AgentDrawerController {
     if (!entry) return;
     if (ev.kind === 'delta' && ev.text) {
       entry.text += ev.text;
+      if (!this.visible || this.view !== 'assist' || targetList !== this.entries) return;
       if (!this.streamRaf) {
         const expectedEntryId = entry.id;
         this.streamRaf = window.requestAnimationFrame(() => {
@@ -376,9 +386,10 @@ export class AgentDrawerController {
           if (this.activeJobId !== jobId || this.activeEntryId !== expectedEntryId) return;
           const node = this.drawerEl.querySelector<HTMLElement>(`.ag-msg-streaming[data-stream-id="${expectedEntryId}"]`);
           if (node) {
+            const follow = this.readingPosition() === null;
             node.textContent = entry.text;
             const feed = this.drawerEl.querySelector('#ag-feed');
-            if (feed) feed.scrollTop = feed.scrollHeight;
+            if (follow && feed) feed.scrollTop = feed.scrollHeight;
           }
         });
       }
@@ -393,8 +404,9 @@ export class AgentDrawerController {
       if (scope) {
         const parsed = extractVerifiedAgentEdits(full, this.host.getText(), scope.from, scope.to);
         entry.text = parsed.cleanExplanation || full;
-        entry.patches = parsed.patches;
+        entry.patches = parsed.rejectedCount ? [] : parsed.patches;
         entry.rejectedCount = parsed.rejectedCount;
+        if (parsed.rejectedCount) this.host.showToast(tr(lang, 'agent.targetExcerptChangedRe'));
       } else {
         entry.text = full.replace(/```texline-edits[\s\S]*?```/gi, '').trim() || full;
         entry.patches = [];
@@ -414,7 +426,7 @@ export class AgentDrawerController {
     this.activeJobId = null; this.host.onStreaming(false);
     this.activeEntryId = null;
     this.activeJobProjectKey = '';
-    this.render();
+    if (this.visible) this.render();
     if (ev.kind === 'done') {
       const cfg = this.host.getBackendConfig(), info = this.clis.find((c) => c.id === cfg.backend);
       if (info && !info.capabilities?.fromPlanCache) void this.refreshConnections(true);
@@ -451,11 +463,12 @@ export class AgentDrawerController {
   }
 
   private resolveBoundExcerptRange(entry: AgentChatEntry, liveText: string): { from: number; to: number } | null {
-    if (this.host.getDocGen() !== entry.docGen || this.host.getDocPath() !== (entry.docPath ?? '')) return null;
-    if (this.host.getDocVersion() === entry.docVersion) return { from: entry.scopeFrom ?? 0, to: entry.scopeTo ?? liveText.length };
-    if (!entry.excerpt) return null;
-    const first = liveText.indexOf(entry.excerpt);
-    return first >= 0 && liveText.indexOf(entry.excerpt, first + 1) === -1 ? { from: first, to: first + entry.excerpt.length } : null;
+    if (this.host.getDocGen() !== entry.docGen || this.host.getDocPath() !== (entry.docPath ?? '') ||
+        this.host.getDocVersion() !== entry.docVersion) return null;
+    const from = entry.scopeFrom ?? 0, to = entry.scopeTo ?? liveText.length;
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > liveText.length ||
+        (entry.excerpt !== undefined && liveText.slice(from, to) !== entry.excerpt)) return null;
+    return { from, to };
   }
 
   private async runPrompt(instruction: string): Promise<boolean> {
@@ -519,8 +532,9 @@ export class AgentDrawerController {
     this.activeEntryId = bot.id;
     this.host.onStreaming(true);
     this.activeJobProjectKey = startKey;
-    this.draftPrompt = '';
-    this.render();
+    if (this.draftPrompt.trim() === clean) this.draftPrompt = '';
+    this.renderedProject = '';
+    if (this.visible) this.render();
 
     const isCli = cfg.backend === 'codex' || cfg.backend === 'claude' || cfg.backend === 'gemini';
     const res = await (isCli
@@ -586,7 +600,15 @@ export class AgentDrawerController {
   }
 
   public render(): void {
+    // Account discovery and streamed replies must not destroy an active IME session.
+    if (this.composing && this.view === 'assist') {
+      this.renderPending = true;
+      return;
+    }
+    this.composing = this.renderPending = false;
     this.syncActiveProjectEntries();
+    const reading = this.readingPosition();
+    this.renderedProject = this.activeProjectKey;
     const existingTa = this.drawerEl.querySelector<HTMLTextAreaElement>('#ag-prompt-in');
     const restoreFocus = Boolean(existingTa && document.activeElement === existingTa);
     const selStart = existingTa?.selectionStart || 0, selEnd = existingTa?.selectionEnd || 0;
@@ -647,7 +669,11 @@ export class AgentDrawerController {
       body.classList.add('la-panel');
       this.panel.mount(body);
     } else if (this.view === 'accounts') this.renderAccountsView(body, lang, cfg);
-    else this.renderAssistView(body, lang, cfg, this.isBackendReady(cfg.backend), restoreFocus, selStart, selEnd);
+    else {
+      this.renderAssistView(body, lang, cfg, this.isBackendReady(cfg.backend), restoreFocus, selStart, selEnd);
+      const feed = body.querySelector('#ag-feed');
+      if (feed && this.entries.length) feed.scrollTop = reading ?? feed.scrollHeight;
+    }
   }
 
   private renderAssistView(
@@ -736,9 +762,18 @@ export class AgentDrawerController {
     ta.value = this.draftPrompt;
     autoGrow();
     ta.oninput = () => { this.draftPrompt = ta.value; autoGrow(); };
-    if (restoreFocus) { ta.focus(); try { ta.setSelectionRange(selStart, selEnd); } catch {} }
-    const feed = body.querySelector('#ag-feed');
-    if (feed && this.entries.length > 0) feed.scrollTop = feed.scrollHeight;
+    ta.addEventListener('compositionstart', () => { this.composing = true; });
+    ta.addEventListener('compositionend', () => {
+      this.composing = false;
+      this.draftPrompt = ta.value;
+      if (this.renderPending) window.requestAnimationFrame(() => {
+        if (this.visible && this.renderPending && !this.composing && ta.isConnected) this.render();
+      });
+    });
+    if (restoreFocus) {
+      ta.focus({ preventScroll: true });
+      ta.setSelectionRange(selStart, selEnd);
+    }
 
     body.querySelector<HTMLSelectElement>('#ag-inline-model')?.addEventListener('change', (ev) => {
       const nextM = (ev.target as HTMLSelectElement).value;
@@ -803,8 +838,11 @@ export class AgentDrawerController {
         if (!entry?.patches?.length || entry.sentToReview) return;
         const live = this.host.getText(), scope = this.resolveBoundExcerptRange(entry, live);
         if (!scope) { this.host.showToast(tr(lang, 'agent.originalDocumentOrExcerpt')); return; }
-        const verified = entry.rawOutput ? extractVerifiedAgentEdits(entry.rawOutput, live, scope.from, scope.to).patches : entry.patches.filter((p) => live.slice(p.from, p.to) === p.oldText);
-        if (!verified.length) { this.host.showToast(tr(lang, 'agent.targetExcerptChangedRe')); return; }
+        const verified = entry.patches;
+        if (entry.rejectedCount || verified.some(p => p.from < scope.from || p.to > scope.to || live.slice(p.from, p.to) !== p.oldText)) {
+          this.host.showToast(tr(lang, 'agent.targetExcerptChangedRe'));
+          return;
+        }
         if (await this.host.routePatchesToReview(verified, entry.backendLabel || 'AI Agent')) {
           entry.sentToReview = true;
           this.render();

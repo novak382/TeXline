@@ -1,0 +1,11 @@
+.pm-window { display:flex; flex-direction:column; height:100%; background:var(--bg-canvas) }
+.pm-window > .chrome-top { position:relative; inset:auto; display:flex; height:42px; flex:none; align-items:center }
+.pm-window .titlebar-drag { display:flex; justify-content:flex-start; align-items:center; padding-inline:16px; gap:14px; min-width:0; flex:1 }
+.pm-window .titlebar-drag strong { color:var(--ink-primary); font-size:14px; white-space:nowrap }
+.pm-window .titlebar-drag span { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--ink-secondary) }
+.pm-window > main { flex:1; position:relative; min-height:0 }
+.pm-window .pm-notice { position:absolute; z-index:50; left:50%; transform:translateX(-50%); bottom:54px; padding:5px 12px; text-align:center; font-size:13px; background:var(--bg-canvas); color:var(--ink-secondary) }
+.pm-window .pm-notice:empty { display:none }
+.pm-window .paper-map { pointer-events:auto }
+.pm-window .win-btn svg { stroke:currentColor; stroke-width:1; fill:none; width:12px; height:12px }
+.pm-window #editor-host { display:none!important }

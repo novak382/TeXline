@@ -1,0 +1,64 @@
+.research-resume {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 4px 5px 4px 6px;
+  border-radius: 24px;
+  isolation: isolate;
+  background: var(--lg-dock-fill);
+  box-shadow: var(--lg-crystal-shadow);
+  backdrop-filter: var(--lg-lens-url, blur(8px) saturate(168%));
+  transform: translateX(-50%);
+  animation: resume-arrive 210ms cubic-bezier(.2,.82,.28,1);
+}
+.research-resume button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  gap: 10px;
+  color: var(--ink-primary);
+  border: 0;
+  border-radius: 17px;
+  background: transparent;
+  font: 500 13px/1 var(--font-ui, inherit);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms;
+}
+.research-resume button:hover { background: rgba(125,145,173,.11); }
+.research-resume button:focus-visible { outline: 2px solid var(--accent-cool); }
+.research-resume button + button:not(:last-child)::before {
+  position: absolute;
+  left: 0;
+  content: "";
+  height: 14px;
+  width: 1px;
+  background: rgba(125,145,173,.3);
+}
+.research-resume span {
+  color: var(--accent-cool);
+  font-family: 'Geist Mono', monospace;
+  font-size: 14px;
+  letter-spacing: -.04em;
+}
+.research-resume span::after { content: ""; display: inline-block; width: .52em; height: 2px; background: currentColor; margin-left: 1px; border-radius: 1px; }
+.research-resume [data-resume=close] { padding: 0; width: 30px; flex: none; color: var(--ink-secondary); }
+.research-resume [data-resume=close]::before, .research-resume [data-resume=close]::after {
+  content: ""; position: absolute; width: 12px; height: 1.5px; border-radius: 2px;
+  transform: rotate(45deg); background: currentColor;
+}
+.research-resume [data-resume=close]::after { transform: rotate(-45deg); }
+.focus-mode .research-resume, .beamer-mode .research-resume { display: none; }
+@keyframes resume-arrive {
+  from { opacity: 0; transform: translate(-50%, 4px) scale(.97); }
+}
+@media (prefers-reduced-motion: reduce) { .research-resume { animation: none; } }

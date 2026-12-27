@@ -1,10 +1,16 @@
 // One fixed-size reading state. Resize the glass surface only at state changes,
 // never on animation frames or as the page number changes.
 export function readingDock(el: HTMLElement) {
+  const glass = document.createElement('span');
+  glass.className = 'bubble-glass';
+  glass.setAttribute('aria-hidden', 'true');
+  const tools = document.createElement('div');
+  tools.className = 'pdf-dock-tools';
+  tools.append(...el.childNodes);
   const summary = document.createElement('span');
   summary.className = 'pdf-reading-count';
   summary.setAttribute('aria-hidden', 'true');
-  el.prepend(summary);
+  el.append(glass, summary, tools);
   const input = el.querySelector<HTMLInputElement>('.pdf-page-input')!;
   input.inputMode = 'numeric';
   let page = '0', total = 0, zoom = 0, reset = 0;
@@ -19,7 +25,7 @@ export function readingDock(el: HTMLElement) {
         !focused.matches(':focus-visible')) focused.blur();
   });
   el.addEventListener('pointerdown', e => {
-    if (e.target === summary || e.target === el) {
+    if (e.target === summary || e.target === el || e.target === tools) {
       el.tabIndex = -1;
       el.focus({ preventScroll: true });
     }

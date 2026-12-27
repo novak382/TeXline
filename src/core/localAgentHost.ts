@@ -3,6 +3,7 @@
  * Extracted from `src/main.ts` to keep local-agent bridge wiring modular.
  */
 import { bridge, type CompileDoneEvent, type Diagnostic } from '../bridge/nativeBridge';
+import type { VerifiedAgentPatch } from '../features/agent/agentProtocol';
 import {
   isLocalAgentDesktopTransport,
   isSamePlatformPath,
@@ -12,6 +13,7 @@ import {
   type LocalAgentSelectionSummary,
 } from '../features/agent/localAgentBridge';
 import type { AiPilotActivityEvent } from '../features/agent/agentActivity';
+import type { PaperGraph } from '../features/paperMap/types';
 import type { CollabDrawerController } from '../features/collaboration/collabDrawer';
 import type { OutlineHeading, LabelAnchor } from '../editor/latexEditor';
 import type { CiteCompletionEntry } from '../features/completion/completionEngine';
@@ -70,6 +72,7 @@ export interface LocalAgentAppAdapter {
   readonly isCompiling: boolean;
   readonly lastKnownSha256: string;
   readonly lastKnownHasBom: boolean;
+  encodeAgentSource?: (edits: readonly VerifiedAgentPatch[]) => { before: string; after: string };
   readonly fullCompileLog: string;
   readonly diagnostics: Diagnostic[];
   readonly cachedHeadings: OutlineHeading[];
@@ -78,6 +81,7 @@ export interface LocalAgentAppAdapter {
   readonly cachedBibEntries: CiteCompletionEntry[];
   readonly rootTexPath: string;
   resolveApprovedWorkspaceDir: () => string;
+  getPaperGraph: (workspaceDir: string, signal?: AbortSignal, scope?: 'project' | 'compile') => Promise<PaperGraph>;
   resolveApprovedActivePdfPath: () => string;
   getOpenTabs: () => { path: string; name: string; dirty: boolean; active: boolean }[];
   getCursorPosition: () => { line: number; col: number };
@@ -116,6 +120,7 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
   const { LocalAgentBridgeController } = await import('../features/agent/localAgentBridge');
   const ctrl = new LocalAgentBridgeController({
     getWorkspaceDir: () => app.resolveApprovedWorkspaceDir(),
+    getPaperGraph: (workspaceDir, signal, scope) => app.getPaperGraph(workspaceDir, signal, scope),
     getActiveFilePath: () => app.currentFilePath,
     getRootTexPath: () => app.rootTexPath,
     getActivePdfPath: () => app.resolveApprovedActivePdfPath(),
@@ -175,6 +180,7 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
       }
       if (expectedIdentity) {
         if (
+          app.currentFilePath !== expectedIdentity.filePath ||
           app.activeBufferId !== expectedIdentity.bufferId ||
           app.docGeneration !== expectedIdentity.docGen ||
           app.getDocVersion() !== expectedIdentity.docVersion
@@ -201,6 +207,7 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
       }
       if (expectedIdentity) {
         if (
+          app.currentFilePath !== expectedIdentity.filePath ||
           app.activeBufferId !== expectedIdentity.bufferId ||
           app.docGeneration !== expectedIdentity.docGen ||
           app.getDocVersion() !== expectedIdentity.docVersion
@@ -220,13 +227,16 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
 
       const origText = app.getEditorText();
       const sortedDesc = [...patches].sort((a, b) => b.from - a.from);
-      let nextText = origText;
+      let limit = origText.length;
       for (const p of sortedDesc) {
-        if (nextText.slice(p.from, p.to) !== p.oldText) {
+        if (p.from < 0 || p.to < p.from || p.to > limit || origText.slice(p.from, p.to) !== p.oldText) {
           return { ok: false, code: 409, error: 'Document text no longer matches verified hunk range' };
         }
-        nextText = nextText.slice(0, p.from) + p.replacement + nextText.slice(p.to);
+        limit = p.from;
       }
+      const encoded = app.encodeAgentSource?.([...sortedDesc].reverse());
+      const nextText = encoded?.after ?? sortedDesc.reduce((text, p) =>
+        text.slice(0, p.from) + p.replacement + text.slice(p.to), origText);
 
       if (opts?.isAuthorized && !opts.isAuthorized()) {
         return { ok: false, code: 409, error: 'Interrupted by user in TeXline' };
@@ -250,6 +260,7 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
 
       let sameDocCommitted = false;
       if (
+        app.currentFilePath === targetPath &&
         app.activeBufferId === targetBufId &&
         app.docGeneration === targetDocGen &&
         app.getDocVersion() === targetDocVer
@@ -278,10 +289,16 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
         app.docGeneration === targetDocGen
       ) {
         opts?.onCompileStart?.();
-        const compiled = await app.compileAgentSafe(undefined, approvedWorkspaceDir || app.resolveApprovedWorkspaceDir());
-        compiledOk = Boolean(compiled?.ok);
+        // Disk commit has already succeeded. A compiler or transport error
+        // must not swallow its receipt (the bridge needs it for rollback).
+        const compiled = await app.compileAgentSafe(undefined, approvedWorkspaceDir || app.resolveApprovedWorkspaceDir())
+          .catch(() => null);
+        compiledOk = Boolean(compiled?.ok && !compiled.cancelled && app.currentFilePath === targetPath &&
+          app.activeBufferId === targetBufId && app.docGeneration === targetDocGen && !app.isEditorDirty() &&
+          app.lastKnownSha256 === committedSha);
       }
-      return { ok: true, compiled: compiledOk, sha256: committedSha };
+      return { ok: true, compiled: compiledOk, sha256: committedSha, preContent: encoded?.before,
+        bufferSynchronized: sameDocCommitted };
     },
     revertReviewSuggestions: async (filePath, suggestionIds, opts) => {
       if (!suggestionIds.length) return { ok: true, revertedCount: 0 };
@@ -325,7 +342,7 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
       if (opts?.isAuthorized && !opts.isAuthorized()) {
         return { ok: false, code: 409, error: 'Interrupted by user in TeXline' };
       }
-      if (!app.currentFilePath || app.isEditorDirty() || app.lastKnownSha256 !== expectedPostSha256) {
+      if (!app.currentFilePath || app.currentFilePath !== filePath || app.isEditorDirty() || app.lastKnownSha256 !== expectedPostSha256) {
         return { ok: false, code: 409, error: 'Document changed since agent turn; rollback aborted safely' };
       }
       const preserveBom = app.lastKnownHasBom;
@@ -350,6 +367,7 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
       const revertedSha = wr.sha256;
       let sameDocRestored = false;
       if (
+        app.currentFilePath === filePath &&
         app.activeBufferId === targetBufId &&
         app.docGeneration === targetDocGen &&
         app.getDocVersion() === targetDocVer
@@ -369,9 +387,9 @@ export async function mountLocalAgentBridge(app: LocalAgentAppAdapter): Promise<
         app.docGeneration === targetDocGen
       ) {
         opts?.onCompileStart?.();
-        await app.compileAgentSafe(undefined, approvedWorkspaceDir || app.resolveApprovedWorkspaceDir());
+        await app.compileAgentSafe(undefined, approvedWorkspaceDir || app.resolveApprovedWorkspaceDir()).catch(() => null);
       }
-      return { ok: true, sha256: revertedSha };
+      return { ok: true, sha256: revertedSha, bufferSynchronized: sameDocRestored };
     },
     emitTelemetry: (activity) => {
       void controlLocalAgent('telemetry', { activity });

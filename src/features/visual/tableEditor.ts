@@ -1,5 +1,8 @@
 import { escHtml, mountModal, qs } from '../../ui/dom';
 import { t } from '../../ui/i18n';
+import { canEditTable, parseTableSource, patchTableSource, tableText, type TableChange, type TablePatch, type TableSource } from './tableSource';
+import { openExistingTable } from './tableExisting';
+export { applyTablePatch, tableIsActive } from './tableExisting';
 
 export type BasicColumnAlign = 'l' | 'c' | 'r';
 export type ColumnAlign = BasicColumnAlign | 'S';
@@ -15,6 +18,7 @@ export interface ParsedDelimitedTable {
 }
 
 export interface BooktabsFormatOptions {
+  [owner]?: TableSource;
   rows: string[][];
   aligns?: ColumnAlign[];
   hasHeader?: boolean;
@@ -273,9 +277,11 @@ function parseRfc4180(input: string, sep: string): string[][] {
     if (ch === '"' && cell.length === 0) {
       inQuotes = true;
     } else if (ch === sep) {
+      if (row.length >= 127) return [];
       row.push(normalizeCellText(cell));
       cell = '';
     } else if (ch === '\n') {
+      if (rows.length >= 1000) return [];
       row.push(normalizeCellText(cell));
       rows.push(row);
       row = [];
@@ -285,6 +291,7 @@ function parseRfc4180(input: string, sep: string): string[][] {
     }
   }
 
+  if (inQuotes) return [];
   if (cell.length > 0 || row.length > 0) {
     row.push(normalizeCellText(cell));
     rows.push(row);
@@ -382,7 +389,9 @@ function finalizeParsedTable(
   rawRows: string[][],
   delimiter: DelimitedFormat,
   htmlHasHeader?: boolean,
-): ParsedDelimitedTable {
+): ParsedDelimitedTable | null {
+  const width = rawRows.reduce((n, row) => Math.max(n, row.length), 0);
+  if (width > 128 || rawRows.length > 1000 || width * rawRows.length > 10000) return null;
   const rows = padRaggedRows(rawRows);
   const hasHeader = detectHeaderRow(rows, htmlHasHeader);
   const basicAligns = inferColumnAlignments(rows, { hasHeader, siunitx: false }) as BasicColumnAlign[];
@@ -413,6 +422,9 @@ function isConsistentMultiRowDelimited(rows: string[][]): boolean {
 }
 
 export function parseDelimitedTable(plainText: string, htmlText = ''): ParsedDelimitedTable | null {
+  if (plainText.length > 1048576 || htmlText.length > 4194304 || /\\(?:begin|end)\s*\{/.test(plainText)) return null;
+  const tables = /<table\b/gi;
+  if ((tables.test(htmlText) && tables.test(htmlText)) || /\browspan\s*=\s*["']?(?!1\b)\d+/i.test(htmlText)) return null;
   const htmlParsed = parseHtmlTable(htmlText);
   if (htmlParsed && (htmlParsed.rows.length >= 2 || (htmlParsed.rows.length === 1 && htmlParsed.rows[0].length >= 2))) {
     return finalizeParsedTable(htmlParsed.rows, 'html', htmlParsed.hasHeader);
@@ -424,6 +436,7 @@ export function parseDelimitedTable(plainText: string, htmlText = ''): ParsedDel
   // 1. TSV (Excel / Google Sheets / pandas)
   if (trimmed.includes('\t')) {
     const tsvRows = parseRfc4180(plainText, '\t');
+    if (!tsvRows.length) return null;
     const maxCols = tsvRows.reduce((m, r) => Math.max(m, r.length), 0);
     if (maxCols >= 2 && (tsvRows.length >= 2 || tsvRows[0].length >= 2)) {
       return finalizeParsedTable(tsvRows, 'tsv');
@@ -453,54 +466,41 @@ export function parseSpreadsheetClipboard(plainText: string, htmlText = ''): str
   return parseDelimitedTable(plainText, htmlText)?.rows ?? null;
 }
 
-export function parseExistingTabular(src: string): {
-  rows: string[][];
-  aligns: ColumnAlign[];
-  booktabs: boolean;
-  hasHeader: boolean;
-  caption: string;
-  label: string;
-} | null {
-  const m = /\\begin\{(tabular(?:\*|x)?)\}(?:\{[^}]*\})?\{([^}]+)\}([\s\S]*?)\\end\{\1\}/.exec(src);
-  if (!m) return null;
-  const rawSpec = m[2];
-  const body = m[3];
-  const booktabs = /\\(?:toprule|midrule|bottomrule)/.test(body);
-  const hasExplicitMidrule = /\\midrule\b/.test(body);
-  const parsedSpec: ColumnAlign[] = [];
-  const cleanedSpec = rawSpec.replace(/@\{[^}]*\}/g, '').replace(/[<>]\{[^}]*\}/g, '');
-  for (let i = 0; i < cleanedSpec.length; i++) {
-    const ch = cleanedSpec[i];
-    if (ch === 'l' || ch === 'c' || ch === 'r' || ch === 'S') {
-      parsedSpec.push(ch);
-    } else if (/[XxPpMmBb]/.test(ch)) {
-      parsedSpec.push('l');
-      if (cleanedSpec[i + 1] === '{') {
-        const close = cleanedSpec.indexOf('}', i + 2);
-        if (close > i) i = close;
-      }
-    }
-  }
-  const rows = body
-    .replace(/\\(?:toprule|midrule|bottomrule|hline|cline\{[^}]*\}|cmidrule(?:\([^)]*\))?\{[^}]*\})/g, '')
-    .trim()
-    .split(/\\\\(?:\[[^\]]*\])?/)
-    .map((r) => r.trim())
-    .filter(Boolean)
-    .map((r) => r.split(/(?<!\\)&/).map((c) => c.trim()));
-  if (!rows.length) return null;
-  const cols = Math.max(parsedSpec.length, ...rows.map((r) => r.length));
-  const paddedRows = rows.map((r) => [...r, ...Array(Math.max(0, cols - r.length)).fill('')]);
-  const aligns: ColumnAlign[] = Array.from({ length: cols }, (_, i) => parsedSpec[i] || 'l');
-  const hasHeader = hasExplicitMidrule || (rows.length > 1 && detectHeaderRow(paddedRows));
+// Preserve source identity through both object spread and the established
+// parse → edit rows in place → format API. Neither registry retains a dialog.
+const owner = Symbol('tableSource');
+const originals = new WeakMap<string[][], TableSource>();
+
+export function parseExistingTabular(src: string) {
+  const source = parseTableSource(src);
+  if (!canEditTable(source)) return null;
+  const rows = source.rows.map(row => row.cells.map(c => tableText(source, c)));
+  originals.set(rows, source);
   return {
-    rows: paddedRows,
-    aligns,
-    booktabs,
-    hasHeader,
-    caption: /\\caption\{([^}]*)\}/.exec(src)?.[1] || '',
-    label: /\\label\{([^}]*)\}/.exec(src)?.[1] || '',
+    rows,
+    aligns: [...source.aligns],
+    booktabs: source.rules.some(r => /^(?:toprule|midrule|bottomrule)$/.test(r.name)),
+    hasHeader: source.rules.some(r => r.name === 'midrule') || (rows.length > 1 && detectHeaderRow(rows)),
+    caption: source.captions[0] ? tableText(source, source.captions[0]) : '',
+    label: source.labels[0] ? tableText(source, source.labels[0]) : '',
+    [owner]: source,
   };
+}
+
+function renderExisting(source: TableSource, options: BooktabsFormatOptions): string {
+  const edits: TableChange[] = [];
+  const reject = (): never => { throw new Error(t('table.editSource')); };
+  if (source.rows.length !== options.rows.length) return reject();
+  for (let r = 0; r < source.rows.length; r++) {
+    const { cells } = source.rows[r];
+    if (options.rows[r].length !== cells.length) return reject();
+    cells.forEach(({ from, to }, c) => edits.push({ from, to, insert: options.rows[r][c] }));
+  }
+  const cap = source.captions[0];
+  if (cap && options.caption !== undefined) edits.push({ from: cap.from, to: cap.to, insert: options.caption });
+  if ((!cap && options.caption) || (options.label !== undefined &&
+      options.label !== (source.labels[0] ? tableText(source, source.labels[0]) : ''))) return reject();
+  return patchTableSource(source, edits)?.latex ?? reject();
 }
 
 function formatCellForColumn(raw: string, align: ColumnAlign, isHeaderCell: boolean, escapeCells: boolean): string {
@@ -517,6 +517,8 @@ function formatCellForColumn(raw: string, align: ColumnAlign, isHeaderCell: bool
 }
 
 export function formatBooktabsLatex(options: BooktabsFormatOptions): string {
+  const source = options[owner] ?? originals.get(options.rows);
+  if (source) return renderExisting(source, options);
   const rows = options.rows.length ? padRaggedRows(options.rows) : [['']];
   const booktabs = options.booktabs ?? true;
   const wrapTableEnv = options.wrapTableEnv ?? true;
@@ -589,6 +591,7 @@ export function generateLatexTable(o: {
   siunitx?: boolean;
 }): string {
   return formatBooktabsLatex({
+    [owner]: (o as BooktabsFormatOptions)[owner],
     rows: o.rows,
     aligns: o.aligns,
     hasHeader: o.hasHeader ?? o.rows.length > 1,
@@ -610,22 +613,28 @@ interface TableUndoSnapshot {
   pasteMeta: string;
 }
 
-export function openTableWorkbench(opts: { existingSource?: string; initialRows?: string[][]; onApply: (latex: string) => void }): void {
-  const parsed = opts.existingSource ? parseExistingTabular(opts.existingSource) : null;
-  const parseFailed = Boolean(opts.existingSource && !parsed);
-  let rows = parsed?.rows || opts.initialRows || [
+export function openTableWorkbench(opts: {
+  existingSource?: string;
+  initialRows?: string[][];
+  onApply: (latex: string, plan?: TablePatch) => boolean | void;
+}): void {
+  if (opts.existingSource !== undefined) {
+    openExistingTable(opts.existingSource, plan => opts.onApply(plan.latex, plan) !== false);
+    return;
+  }
+  let rows = opts.initialRows || [
     [t('table.sampleMethod'), t('table.sampleAccuracy'), t('table.sampleTime')],
     [t('table.sampleBaseline'), '91.4', '2.1'],
     [t('table.sampleOurs'), '95.8', '1.4'],
   ];
-  let hasHeader = parsed ? parsed.hasHeader : detectHeaderRow(rows);
-  let siunitx = parsed ? parsed.aligns.includes('S') : false;
-  let aligns: ColumnAlign[] = parsed?.aligns || inferColumnAlignments(rows, { hasHeader, siunitx });
-  let booktabs = parsed ? parsed.booktabs : true;
-  let wrapTableEnv = parsed ? /\\begin\{table\}/.test(opts.existingSource || '') : true;
-  let caption = parsed?.caption || '';
-  let label = parsed?.label || '';
-  let escapeCells = !parsed;
+  let hasHeader = detectHeaderRow(rows);
+  let siunitx = false;
+  let aligns: ColumnAlign[] = inferColumnAlignments(rows, { hasHeader, siunitx });
+  let booktabs = true;
+  let wrapTableEnv = true;
+  let caption = '';
+  let label = '';
+  let escapeCells = true;
   let pasteMeta = '';
 
   const undoStack: TableUndoSnapshot[] = [];
@@ -653,7 +662,7 @@ export function openTableWorkbench(opts: { existingSource?: string; initialRows?
           <div class="wb-section"><div class="wb-section-title">${t('table.alignment')}</div><div id="tb-align-row" style="display:flex;flex-wrap:wrap;gap:5px"></div></div>
         </div>
       </div>
-      <div class="workbench-foot"><span style="font-size:12px;color:var(--accent-danger)">${parseFailed ? t('table.couldNotFullyParse') : ''}</span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tb-cancel">${t('setCancel')}</button><button class="btn-save" id="tb-apply" ${parseFailed ? 'disabled' : ''}>${t('beamer.apply')}</button></div></div>`,
+      <div class="workbench-foot"><span style="font-size:12px;color:var(--accent-danger)"></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="tb-cancel">${t('setCancel')}</button><button class="btn-save" id="tb-apply">${t('beamer.apply')}</button></div></div>`,
   });
 
   const gridWrap = qs(box, '#tb-grid-wrap');
@@ -832,7 +841,7 @@ export function openTableWorkbench(opts: { existingSource?: string; initialRows?
   qs<HTMLInputElement>(box, '#tb-lbl').oninput = (e) => { label = (e.target as HTMLInputElement).value; updatePreview(); };
   qs(box, '#tb-cancel').onclick = close;
   qs(box, '#tb-apply').onclick = () => {
-    opts.onApply(formatBooktabsLatex({
+    const applied = opts.onApply(formatBooktabsLatex({
       rows,
       aligns,
       hasHeader,
@@ -843,6 +852,10 @@ export function openTableWorkbench(opts: { existingSource?: string; initialRows?
       label,
       escapeCells,
     }));
+    if (applied === false) {
+      qs(box, '.workbench-foot > span').textContent = t('table.stale');
+      return;
+    }
     close();
   };
   syncUndoButton();

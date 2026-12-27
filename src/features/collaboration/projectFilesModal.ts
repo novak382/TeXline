@@ -1,6 +1,6 @@
 import { bridge, ProjectEntry } from '../../bridge/nativeBridge';
 import { joinPlatformPath } from '../../bridge/platform';
-import { escHtml, mountModal, qs } from '../../ui/dom';
+import { escHtml, mountModal, qs, selectSegment } from '../../ui/dom';
 import { t } from '../../ui/i18n';
 
 export function isSafeProjectRelPath(raw: string): boolean {
@@ -61,7 +61,7 @@ export function openProjectFilesModal(opts: {
   const renderFilesTab = async () => {
     const seq = ++renderSeq;
     await refreshList();
-    if (seq !== renderSeq || !modal.backdrop.isConnected) return;
+    if (seq !== renderSeq || !modal.isOpen()) return;
     bodyEl.innerHTML = `<div style="border-right:1px solid var(--border);overflow-y:auto;padding:8px;background:var(--bg-chrome)" id="pf-list"></div><div class="workbench-inspector" style="width:auto;border-left:0" id="pf-ops"></div>`;
     const listEl = qs(bodyEl, '#pf-list'), opsEl = qs(bodyEl, '#pf-ops');
     for (const e of entries) {
@@ -155,7 +155,7 @@ export function openProjectFilesModal(opts: {
   const renderSearchTab = async () => {
     const seq = ++renderSeq;
     await refreshList();
-    if (seq !== renderSeq || !modal.backdrop.isConnected) return;
+    if (seq !== renderSeq || !modal.isOpen()) return;
     bodyEl.innerHTML = `<div style="flex:1;padding:16px;display:flex;flex-direction:column;gap:10px;min-height:0">
       <div style="display:flex;gap:8px">
         <input class="settings-search" id="ps-find" placeholder="${t('projFiles.find')}" /><input class="settings-search" id="ps-repl" placeholder="${t('projFiles.replace')}" />
@@ -170,7 +170,7 @@ export function openProjectFilesModal(opts: {
       resEl.innerHTML = '';
       let hits = 0, changed = 0, conflicts = 0;
       for (const e of entries) {
-        if (seq !== renderSeq || !modal.backdrop.isConnected) return;
+        if (seq !== renderSeq || !modal.isOpen()) return;
         const rd = await bridge.invoke<{ content: string; sha256?: string; hasBom?: boolean }>('file.read', { path: e.fullPath }).catch(() => null);
         if (!rd?.content || !rd.content.includes(needle)) continue;
         let fileHits = 0;
@@ -201,8 +201,8 @@ export function openProjectFilesModal(opts: {
   };
 
   const tFiles = qs(modal.box, '#pf-t-files'), tSearch = qs(modal.box, '#pf-t-search');
-  tFiles.addEventListener('click', () => { tFiles.classList.add('active'); tSearch.classList.remove('active'); void renderFilesTab(); });
-  tSearch.addEventListener('click', () => { tSearch.classList.add('active'); tFiles.classList.remove('active'); void renderSearchTab(); });
+  tFiles.addEventListener('click', () => { selectSegment(tFiles); void renderFilesTab(); });
+  tSearch.addEventListener('click', () => { selectSegment(tSearch); void renderSearchTab(); });
   qs(modal.box, '#pf-close').addEventListener('click', modal.close);
   void renderFilesTab();
 }

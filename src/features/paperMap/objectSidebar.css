@@ -1,0 +1,33 @@
+.ol-object .ol-category { color: var(--ink-muted); margin-inline-end: 3px; }
+.ol-object[aria-current] .ol-title { color: var(--ink-primary); font-weight: 500; }
+.sidebar-item .ol-map {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  min-width: 26px;
+  height: 26px;
+  margin-right: -4px;
+  color: var(--ink-muted);
+  opacity: 0;
+}
+.sidebar-item:is(:hover, :focus-visible, [aria-current]) .ol-map { opacity: 1; }
+.sidebar-item .ol-map:hover { color: var(--accent-cool); }
+.ol-object[aria-current] .ol-map svg { grid-area: 1 / 1; }
+@media (hover: hover) {
+  .ol-object[aria-current] .ol-map::before {
+    content: attr(data-line) '_';
+    grid-area: 1 / 1;
+    padding-inline: 4px;
+    font: 500 11px/1 var(--font-mono-geist);
+    color: var(--accent-cool);
+  }
+  .ol-object[aria-current]:is(:hover, :focus-visible) .ol-map::before,
+  .ol-object[aria-current]:not(:hover, :focus-visible) .ol-map svg { opacity: 0; }
+}
+@media (hover: none) {
+  .sidebar-item .ol-map { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduce-motion) .sidebar-item :is(.ol-map, .ol-map svg),
+  :root:not(.reduce-motion) .sidebar-item .ol-map::before { transition: opacity 110ms, color 110ms; }
+}

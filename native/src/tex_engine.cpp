@@ -11,6 +11,7 @@
 #include <shlwapi.h>
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -898,11 +899,24 @@ static void writeTextFileSimple(const fs::path& p, const std::string& content) {
     if (ofs) ofs.write(content.data(), (std::streamsize)content.size());
 }
 
-static void hashFileStat(uint64_t& h, const fs::path& p) {
-    uint64_t mt = 0, sz = 0;
-    if (!statRegularFileW(p.wstring(), mt, sz, false)) { const char miss = 0; h = fnv1aUpdate(h, &miss, 1); return; }
-    h = fnv1aUpdate(h, &sz, sizeof(sz));
-    h = fnv1aUpdate(h, &mt, sizeof(mt));
+// A sync client may preserve size and mtime across an edit. Never use either
+// as an identity for a bibliography. Files outside the project, redirected
+// files and inputs exceeding the scan budget are left to the stock backend.
+static bool hashBibInput(uint64_t& h, const fs::path& base, const std::string& name, size_t& remaining) {
+    if (name.empty() || name.find_first_of(":\\") != std::string::npos ||
+        name.find('\0') != std::string::npos || name.front() == '/') return false;
+    const auto rel = fs::path(utf8ToWide(name));
+    if (rel.empty() || rel.has_root_path()) return false;
+    for (const auto& part : rel) if (part == L"..") return false;
+    auto file = base / rel;
+    if (toLowerWide(file.extension().wstring()) != L".bib") file += L".bib";
+    std::string bytes;
+    if (!approvedRoot(base, file) || !readFileBytesFastW(file.wstring(), bytes, remaining, true)) return false;
+    remaining -= bytes.size();
+    const auto digest = sha256Hex(bytes);
+    if (digest.empty()) return false;
+    h = fnv1aUpdate(h, digest.data(), digest.size());
+    return true;
 }
 
 static bool isSafeRelativeAuxSubpath(std::string_view raw, fs::path& outRel) {
@@ -916,6 +930,112 @@ static bool isSafeRelativeAuxSubpath(std::string_view raw, fs::path& outRel) {
     }
     outRel = std::move(rel);
     return true;
+}
+
+// \include writes <chapter>.aux under -output-directory. Neither TeX Live
+// nor the kernel creates intermediate directories. Prepare both cache modes
+// from literal, existing chapter paths, never by copying the project tree.
+static void prepareChapterDirs(const fs::path& snapshot, const fs::path& work, const fs::path& cache) {
+    const auto src = readTextFileLimited(snapshot, 16 * 1024 * 1024, true);
+    if (src.find("\\include") == std::string::npos && src.find("\\subinclude") == std::string::npos &&
+        src.find("\\subfileinclude") == std::string::npos) return;
+    std::unordered_set<std::wstring> visited;
+    size_t count = 0;
+    auto skipSpace = [&](size_t& pos) {
+        while (pos < src.size()) {
+            if (src[pos] == '%') pos = src.find_first_of("\r\n", pos);
+            else if (src[pos] == ' ' || src[pos] == '\r' || src[pos] == '\n' || src[pos] == '\t') ++pos;
+            else break;
+        }
+    };
+    auto group = [&](size_t& pos) -> std::string_view {
+        skipSpace(pos);
+        if (pos >= src.size() || src[pos] != '{') return {};
+        const auto start = ++pos;
+        const auto end = src.find_first_of("}\\{%\r\n#$^~", start);
+        if (end == src.npos || src[end] != '}' || end - start > 260) return {};
+        pos = end + 1;
+        return std::string_view(src).substr(start, end - start);
+    };
+    size_t pos = 0;
+    while (pos < src.size() && count < 1024) {
+        pos = src.find_first_of("\\%", pos);
+        if (pos == src.npos) break;
+        if (src[pos] == '%') { skipSpace(pos); continue; }
+        if (++pos >= src.size()) break;
+        const size_t start = pos;
+        while (pos < src.size() && std::isalpha(static_cast<unsigned char>(src[pos]))) ++pos;
+        if (pos == start) { ++pos; continue; }
+        const auto cmd = std::string_view(src).substr(start, pos - start);
+        if (cmd == "begin") {
+            auto env = group(pos);
+            if (env == "verbatim" || env == "verbatim*" || env == "Verbatim" || env == "lstlisting" ||
+                env == "minted" || env == "comment" || env == "filecontents" || env == "filecontents*") {
+                const auto close = "\\end{" + std::string(env) + "}";
+                const auto end = src.find(close, pos);
+                if (end == src.npos) break;
+                pos = end + close.size();
+            }
+            continue;
+        }
+        if (cmd == "verb" && pos < src.size()) {
+            if (src[pos] == '*') ++pos;
+            if (pos < src.size()) {
+                const auto end = src.find(src[pos], pos + 1);
+                pos = end == src.npos ? src.size() : end + 1;
+            }
+            continue;
+        }
+        std::string path;
+        if (cmd == "includefrom" || cmd == "subincludefrom") {
+            skipSpace(pos);
+            if (pos < src.size() && src[pos] == '*') ++pos;
+            path = group(pos);
+            if (path.empty()) continue;
+            if (path.back() != '/') path += '/';
+        } else if (cmd != "include" && cmd != "subfileinclude") continue;
+        auto part = group(pos);
+        if (part.empty()) continue;
+        path += part;
+        fs::path rel;
+        if (!isSafeRelativeAuxSubpath(path, rel)) continue;
+        const auto sub = rel.parent_path();
+        if (sub.empty() || visited.contains(sub.native())) continue;
+        ++count;
+        auto source = work / rel;
+        if (toLowerWide(source.extension().wstring()) != L".tex") source += L".tex";
+        if (!approvedRoot(work, source)) continue;
+        visited.insert(sub.native());
+        auto dir = cache;
+        std::error_code ec;
+        for (const auto& part : sub) {
+            if (part.empty() || part.native().back() == L'.' || part.native().back() == L' ') break;
+            dir /= part;
+            if (isRedirectingReparsePointW(dir.wstring())) break;
+            fs::create_directory(dir, ec);
+            if (ec || isRedirectingReparsePointW(dir.wstring())) break;
+        }
+    }
+}
+
+// The real compiler must read the original filename for SyncTeX, \jobname
+// and relative inputs. A second pass can otherwise pick up a newer revision
+// than the staged source and publish an unrelated PDF under that snapshot.
+static bool matchesBuildInput(const fs::path& root, const fs::path& snapshot,
+                              uint64_t expectedTime, uint64_t expectedSize) {
+    uint64_t stamp = 0, bytes = 0;
+    if (!statRegularFileW(root.wstring(), stamp, bytes) ||
+        stamp != expectedTime || bytes != expectedSize || isRedirectingReparsePointW(snapshot.wstring())) return false;
+    std::ifstream a(root, std::ios::binary), b(snapshot, std::ios::binary);
+    if (!a || !b) return false;
+    char current[16384], staged[sizeof(current)];
+    while (bytes > 0) {
+        const auto n = static_cast<std::streamsize>((std::min)(bytes, uint64_t(sizeof(current))));
+        if (!a.read(current, n) || !b.read(staged, n) || std::memcmp(current, staged, size_t(n))) return false;
+        bytes -= uint64_t(n);
+    }
+    return a.peek() == EOF && b.peek() == EOF && !a.bad() && !b.bad() &&
+           statRegularFileW(root.wstring(), stamp, bytes) && stamp == expectedTime && bytes == expectedSize;
 }
 
 template <typename Fn>
@@ -1147,6 +1267,8 @@ struct BibNeedInfo { BibKind kind = BibKind::None; std::string sig; bool bblExis
 static BibNeedInfo inspectBibNeed(const fs::path& workDir, const fs::path& cacheDir, const std::wstring& stem,
                                   const std::string& passLog, uint64_t minBcfFileTime) {
     BibNeedInfo info;
+    size_t remaining = 16 * 1024 * 1024;
+    bool reusable = true;
     uint64_t bblMt = 0, bblSz = 0;
     info.bblExists = statRegularFileW((cacheDir / (stem + L".bbl")).wstring(), bblMt, bblSz, false) && bblSz > 0;
 
@@ -1155,7 +1277,7 @@ static BibNeedInfo inspectBibNeed(const fs::path& workDir, const fs::path& cache
     if (statRegularFileW(bcfPath.wstring(), bcfMt, bcfSz, false) && bcfSz > 0) {
         bool freshBcf = (bcfMt >= minBcfFileTime) || passLog.find("biblatex") != std::string::npos || passLog.find("Biber") != std::string::npos;
         if (freshBcf) {
-            std::string bcf = readTextFileLimited(bcfPath);
+            std::string bcf = readTextFileLimited(bcfPath, 16 * 1024 * 1024);
             if (bcf.find("<bcf:controlfile") != std::string::npos &&
                 (bcf.find("<bcf:citekey") != std::string::npos || bcf.find("<bcf:datasource") != std::string::npos)) {
                 info.kind = BibKind::Biber;
@@ -1174,39 +1296,29 @@ static BibNeedInfo inspectBibNeed(const fs::path& workDir, const fs::path& cache
                     std::string_view raw = trimSv(std::string_view(bcf.data() + gt + 1, close - (gt + 1)));
                     if (!raw.empty() && raw.find('<') == std::string_view::npos) {
                         std::string rawStr(raw.data(), raw.size());
-                        fs::path bp = workDir / utf8ToWide(rawStr);
-                        uint64_t tmpMt = 0, tmpSz = 0;
-                        if (!statRegularFileW(bp.wstring(), tmpMt, tmpSz, false)) bp = workDir / utf8ToWide(rawStr + ".bib");
-                        hashFileStat(h, bp);
+                        reusable = reusable && hashBibInput(h, workDir, rawStr, remaining);
                     }
                     pos = close + kCloseTag.size();
                 }
-                info.sig = fnv1aHex(h);
+                if (reusable) info.sig = fnv1aHex(h);
                 return info;
             }
         }
     }
 
     fs::path auxPath = cacheDir / (stem + L".aux");
-    std::string auxTxt = readTextFileLimited(auxPath);
+    std::string auxTxt = readTextFileLimited(auxPath, 16 * 1024 * 1024);
     if (!auxTxt.empty()) {
-        std::vector<std::string> allAux;
-        allAux.reserve(8);
         std::vector<fs::path> subPaths;
         scanAuxInputs(auxTxt, [&](std::string_view relRaw) {
             fs::path rel;
             if (isSafeRelativeAuxSubpath(relRaw, rel)) subPaths.push_back(cacheDir / rel);
         });
-        allAux.push_back(std::move(auxTxt));
-        for (const auto& sp : subPaths) {
-            std::string sub = readTextFileLimited(sp);
-            if (!sub.empty()) allAux.push_back(std::move(sub));
-        }
         bool hasBibData = false, hasCitationOrStyle = false;
         uint64_t h = 14695981039346656037ULL;
         h = fnv1aUpdate(h, "bibtex:", 7);
         std::vector<std::string> bibNames;
-        for (const auto& txt : allAux) {
+        auto scanBib = [&](const std::string& txt) {
             size_t pos = 0, total = txt.size();
             while (pos < total) {
                 size_t nl = txt.find('\n', pos);
@@ -1233,16 +1345,18 @@ static BibNeedInfo inspectBibNeed(const fs::path& workDir, const fs::path& cache
                     h = fnv1aUpdate(h, t.data(), t.size());
                 }
             }
-        }
+        };
+        // Process chapter auxiliaries in source order without retaining
+        // the combined text of a large thesis for the whole inspection.
+        scanBib(auxTxt);
+        std::string().swap(auxTxt);
+        for (const auto& sp : subPaths) scanBib(readTextFileLimited(sp));
         if (hasBibData && hasCitationOrStyle) {
             for (const auto& nm : bibNames) {
-                fs::path bp = workDir / utf8ToWide(nm);
-                uint64_t tmpMt = 0, tmpSz = 0;
-                if (!statRegularFileW(bp.wstring(), tmpMt, tmpSz, false)) bp = workDir / utf8ToWide(nm + ".bib");
-                hashFileStat(h, bp);
+                reusable = reusable && hashBibInput(h, workDir, nm, remaining);
             }
             info.kind = BibKind::Bibtex;
-            info.sig = fnv1aHex(h);
+            if (reusable) info.sig = fnv1aHex(h);
         }
     }
     return info;
@@ -1391,7 +1505,8 @@ struct UniquePipe {
 // The parent owns only the write end of stdin and the read end of merged stdout/stderr.
 struct EnginePipes {
     UniquePipe job, process, input, output;
-    bool start(const std::wstring& exe, const fs::path& dir, std::wstring command, std::vector<wchar_t>& env) {
+    bool start(const std::wstring& exe, const fs::path& dir, std::wstring command, std::vector<wchar_t>& env,
+               SIZE_T standbyLimit = 0) {
         SECURITY_ATTRIBUTES sec{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
         UniquePipe reader, writer;
         if (!CreatePipe(&reader.value, &input.value, &sec, 0) ||
@@ -1401,6 +1516,10 @@ struct EnginePipes {
         job.value = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (standbyLimit) {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = standbyLimit;
+        }
         if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return false;
 
         SIZE_T bytes = 0;
@@ -1436,7 +1555,15 @@ struct EnginePipes {
 // Stock Web2C waits at ** for a file name. No document is opened, no
 // preamble executed, and no auxiliary file held until the normal build
 // lease, save and snapshot have all succeeded. Never reuse a TeX state.
-namespace { struct PreviewWorker; }
+namespace {
+struct PreviewWorker;
+#ifdef TEXLINE_WARM_DOCUMENT
+namespace warm {
+bool eligible(std::string_view src);
+bool stockDirectory(const fs::path& dir);
+}
+#endif
+}
 struct TexStartup : EnginePipes {
     bool seedOnly = false;
     std::function<std::shared_ptr<PreviewWorker>()> fragment;
@@ -1682,36 +1809,6 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             m_running.store(false); if (onDone) onDone(res); return;
         }
         fs::create_directories(cacheDir, ec);
-        // Pre-create subdirectories for \include{sub/ch} so TeX -output-directory can write sub/ch.aux cleanly
-        if (effectiveIsolate) {
-            std::string rootText = readTextFileLimited(rootP, 2 * 1024 * 1024);
-            std::unordered_set<std::wstring> createdSubs;
-            size_t pos = 0, total = rootText.size();
-            while (pos < total) {
-                size_t nl = rootText.find('\n', pos);
-                size_t end = (nl == std::string::npos) ? total : nl;
-                std::string_view line(rootText.data() + pos, end - pos);
-                pos = (nl == std::string::npos) ? total : (nl + 1);
-                // Strip unescaped % comments so commented-out \include{...} never creates spurious dirs
-                for (size_t i = 0; i < line.size(); ++i) {
-                    if (line[i] == '%' && (i == 0 || line[i - 1] != '\\')) { line = line.substr(0, i); break; }
-                }
-                size_t ip = 0;
-                while ((ip = line.find("\\include{", ip)) != std::string_view::npos) {
-                    size_t s = ip + 9;
-                    size_t e = line.find('}', s);
-                    if (e == std::string_view::npos) break;
-                    std::string_view rel = line.substr(s, e - s);
-                    ip = e + 1;
-                    if (rel.empty() || rel[0] == '/' || rel[0] == '\\' || rel.find("..") != std::string_view::npos || rel.find(':') != std::string_view::npos) continue;
-                    fs::path sub = fs::path(utf8ToWide(std::string(rel.data(), rel.size()))).parent_path();
-                    if (!sub.empty() && createdSubs.insert(toLowerWide(sub.wstring())).second) {
-                        fs::path subCache = cacheDir / sub;
-                        if (!isRedirectingReparsePointW(subCache.wstring())) fs::create_directories(subCache, ec);
-                    }
-                }
-            }
-        }
         res.cacheDir = wideToUtf8(cacheDir.wstring());
         fs::path builtPdf = cacheDir / (stem + L".pdf"), builtSync = cacheDir / (stem + L".synctex.gz");
         fs::path targetPdf = workDir / (stem + L".pdf"), targetSync = workDir / (stem + L".synctex.gz");
@@ -1750,7 +1847,10 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         const auto snapshot = cacheDir / (stem + L".input-" + std::to_wstring(GetCurrentProcessId()) +
                                           L"-" + std::to_wstring(++snapshotSeq) + L".tmp");
         const auto builtSrc = cacheDir / (stem + L".built-source.tex");
-        if (!copyFileAtomicWithRetry(rootFile, snapshot.wstring(), &res.log)) {
+        uint64_t sourceTime = 0, sourceSize = 0;
+        if (!statRegularFileW(rootFile, sourceTime, sourceSize) ||
+            !copyFileAtomicWithRetry(rootFile, snapshot.wstring(), &res.log)) {
+            if (res.log.empty()) res.log = "TEXLINE_INPUT_UNAVAILABLE";
             res.diagnostics.push_back({res.rootPath, 0, "error", res.log});
             m_running.store(false); if (onDone) onDone(res); return;
         }
@@ -1758,6 +1858,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             fs::path path;
             ~SnapshotCleanup() { DeleteFileW(path.c_str()); }
         } cleanup{snapshot};
+        prepareChapterDirs(snapshot, workDir, cacheDir);
         emitPhase({"pass1", "tex1", engine, engine, 1});
 
         std::string pass1Log;
@@ -1770,6 +1871,30 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                     emitPhase(pev);
                 }
             };
+        }
+        // The first clean pass seeds auxiliary data for slides and stock
+        // CJK manuscripts. Skip only the throwaway conversion; always run
+        // a normal pass before publishing, then converge as usual.
+        bool slideIndex = false, paperIndex = false;
+        const auto firstXdv = cacheDir / (stem + L".xdv");
+        if (!companion && !startup && engine == "xelatex" && prevAuxSig.empty() && !hadPriorBuiltPdf &&
+            !texLiveRoot(exe).empty() && GetFileAttributesW(firstXdv.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            GetLastError() == ERROR_FILE_NOT_FOUND) {
+            const auto src = readTextFileLimited(snapshot, 4 * 1024 * 1024, true);
+            const auto cls = src.find("\\documentclass");
+            const auto doc = src.find("\\begin{document}");
+            const size_t lineStart = src.rfind('\n', cls) + 1;
+            if (cls != src.npos && doc != src.npos && cls < doc &&
+                trimSv(std::string_view(src).substr(lineStart, cls - lineStart)).empty()) {
+                const auto brace = src.find('{', cls);
+                slideIndex = brace < doc && (src.compare(brace, 12, "{ctexbeamer}") == 0 ||
+                                              src.compare(brace, 8, "{beamer}") == 0);
+#ifdef TEXLINE_WARM_DOCUMENT
+                paperIndex = !slideIndex && brace < doc && src.compare(brace, 5, "{ctex") == 0 &&
+                    src.find("\\nofiles") == src.npos && warm::eligible(src) &&
+                    warm::stockDirectory(workDir) && warm::stockDirectory(cacheDir);
+#endif
+            }
         }
         const auto environment = texBuildEnvironment(exe, userDataDir, companion);
         const auto* texEnv = environment.empty() ? nullptr : &environment;
@@ -1802,9 +1927,22 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         };
         // A first build commonly needs a second pass. Overlap only engine
         // startup, never let two passes read or write the auxiliary files together.
-        auto second = !companion && !(startup && startup->seedOnly) && prevAuxSig.empty() && (engine == "xelatex" || engine == "pdflatex")
+        auto second = !slideIndex && !companion && !(startup && startup->seedOnly) && prevAuxSig.empty() && (engine == "xelatex" || engine == "pdflatex")
             ? TexStartup::prepare(rootP, cacheDir, exe, userDataDir) : nullptr;
-        bool stepOk = runTex(pass1Log);
+        bool indexOnly = slideIndex || paperIndex;
+        bool stepOk = false;
+        if (indexOnly) {
+            std::wstring indexCmd = texCmd;
+            indexCmd.replace(quoteArg(exe).size(), std::wstring(L" -synctex=1").size(), L" -no-pdf -synctex=0");
+            stepOk = runStep(indexCmd, workDir.wstring(), texEnv, pass1Log, exitCode, onLogChunk);
+            DeleteFileW(firstXdv.c_str());
+            // A class or driver can require the normal PDF run even on pass 1.
+            if ((!stepOk || exitCode) && !m_cancelRequested.load()) {
+                indexOnly = false;
+                pass1Log.clear();
+                stepOk = runTex(pass1Log);
+            }
+        } else stepOk = runTex(pass1Log);
         startup = std::move(second);
         res.log.append(pass1Log);
         lastTexLog = std::move(pass1Log);
@@ -1816,7 +1954,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             std::string savedBibSig = trimStr(readTextFileLimited(bibSigPath, 1024));
             bool explicitBibReq = (lastTexLog.find("Please (re)run Biber") != std::string::npos ||
                                    lastTexLog.find("Please (re)run BibTeX") != std::string::npos);
-            if (bib.kind != BibKind::None && (!bib.bblExists || bib.sig != savedBibSig || explicitBibReq)) {
+            if (bib.kind != BibKind::None && (!bib.bblExists || bib.sig.empty() || bib.sig != savedBibSig || explicitBibReq)) {
                 std::wstring binDir = fs::path(exe).parent_path().wstring();
                 auto resolveTool = [&](const std::wstring& primary, const wchar_t* name) -> std::wstring {
                     if (!primary.empty()) return primary;
@@ -1832,6 +1970,10 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                     emitHeader("TeXline Smart Compile · " + toolTag);
                     std::string bibLog; DWORD bibExit = 1;
                     bool bibOk = false;
+                    // Both tools can truncate the .bbl before failing. Even if
+                    // the author reverts the .bib byte-for-byte afterwards,
+                    // the earlier success token must never bless that .bbl.
+                    DeleteFileW(bibSigPath.c_str());
                     if (bib.kind == BibKind::Biber) {
                         fs::path bcfPath = cacheDir / (stem + L".bcf");
                         uint64_t tMt = 0, tSz = 0;
@@ -1845,16 +1987,15 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
                         bibOk = runStep(bCmd, cacheDir.wstring(), &envBlock, bibLog, bibExit, onLogChunk);
                     }
                     res.log.append(bibLog);
-                    if (companion && (!bibOk || bibExit != 0)) {
+                    const bool bibWarning = !companion && bib.kind == BibKind::Bibtex && bibExit == 1;
+                    if (!bibOk || (bibExit != 0 && !bibWarning)) {
                         stepOk = false;
                         exitCode = bibExit ? bibExit : 1;
                         lastTexLog = bibLog;
-                    } else if (!bibOk && m_cancelRequested.load()) stepOk = false;
-                    else {
-                        if (bibExit == 0) writeTextFileSimple(bibSigPath, bib.sig);
-                        else if ((bib.kind == BibKind::Biber && bibExit != 0) || (bib.kind == BibKind::Bibtex && bibExit >= 2)) {
-                            bibErrMsg = toolTag + " exited with code " + std::to_string(bibExit) + " (check compile log)";
-                        }
+                        if (!m_cancelRequested.load())
+                            bibErrMsg = toolTag + " exited with code " + std::to_string(exitCode) + " (check compile log)";
+                    } else {
+                        if (!bibExit && !bib.sig.empty()) writeTextFileSimple(bibSigPath, bib.sig);
                         bibRan = true;
                     }
                 }
@@ -1862,14 +2003,14 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
 
             std::string curAuxSig = computeAuxGroupSig(cacheDir, stem);
             constexpr int kMaxPasses = 4;
-            bool needNext = stepOk && (bibRan || curAuxSig != prevAuxSig || hasExplicitRerunWarning(lastTexLog));
+            bool needNext = stepOk && (indexOnly || bibRan || curAuxSig != prevAuxSig || hasExplicitRerunWarning(lastTexLog));
             while (needNext && texPasses < kMaxPasses && !m_cancelRequested.load()) {
                 prevAuxSig = curAuxSig;
                 ++texPasses;
                 emitPhase({"pass2", "tex" + std::to_string(texPasses), engine, engine, texPasses});
                 emitHeader("TeXline Smart Compile · Pass " + std::to_string(texPasses));
                 std::string nextLog;
-                if (!runTex(nextLog)) { res.log.append(nextLog); break; }
+                if (!runTex(nextLog)) { stepOk = false; exitCode = 1; res.log.append(nextLog); break; }
                 res.log.append(nextLog);
                 lastTexLog = std::move(nextLog);
                 if (hasFatalTexError(lastTexLog, exitCode, builtPdf)) break;
@@ -1882,10 +2023,16 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
         res.exitCode = (int)exitCode; res.cancelled = m_cancelRequested.load();
         res.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         uint64_t curPdfTime = 0, curPdfSize = 0;
-        const bool publishable = (!companion || !exitCode) && res.log.find("No pages of output.") == std::string::npos;
-        if (!res.cancelled && publishable && statRegularFileW(builtPdf.wstring(), curPdfTime, curPdfSize, false)) {
+        const bool publishable = stepOk && (!companion || !exitCode) && res.log.find("No pages of output.") == std::string::npos;
+        if (statRegularFileW(builtPdf.wstring(), curPdfTime, curPdfSize, false)) {
             bool freshPdf = curPdfSize > 0 && (!hadPriorBuiltPdf || curPdfTime != priorPdfTime || curPdfSize != priorPdfSize);
-            if (freshPdf) {
+            if (freshPdf && !res.cancelled && publishable &&
+                !matchesBuildInput(rootP, snapshot, sourceTime, sourceSize)) {
+                res.log += "\nTEXLINE_INPUT_CHANGED\n";
+                res.cancelled = true;
+            }
+            if (freshPdf && (res.cancelled || !publishable || exitCode)) DeleteFileW(builtSrc.c_str());
+            if (freshPdf && !res.cancelled && publishable) {
                 res.localPdfPath = wideToUtf8(builtPdf.wstring());
                 if (exitCode == 0) {
                     emitPhase({"sync", "sync", "synctex", engine, texPasses});
@@ -1926,7 +2073,7 @@ bool CompileManager::startCompile(const TexToolchain& tc, const std::wstring& ac
             }
         }
         res.diagnostics = parseTexDiagnostics(lastTexLog, res.rootPath);
-        if (!bibErrMsg.empty()) res.diagnostics.push_back({res.rootPath, 1, "warning", bibErrMsg});
+        if (!bibErrMsg.empty()) res.diagnostics.push_back({res.rootPath, 1, "error", bibErrMsg});
         if (!res.cancelled && !exitCode && res.pdfPath.empty()) {
             res.diagnostics.push_back({res.rootPath, 0, "error", "Compilation produced no fresh PDF"});
         }
@@ -1956,25 +2103,73 @@ struct PreviewConfig {
     std::wstring engine;
     std::string preamble, hash;
     int generation = 0, editLine = 0;
-    bool slides = false, cjk = false, fmt = false;
+    bool slides = false, cjk = false, fmt = false, liveSlide = false;
     PreviewManager::Emit emit;
 };
+constexpr const wchar_t* kSlideAux[] = {L".aux", L".nav", L".snm", L".toc", L".bbl"};
+bool safePreviewPath(const fs::path& path);
 std::string previewHash(const PreviewConfig& c) {
     // Length framing avoids ambiguity between filenames and source bytes.
     std::string bytes = "TeXline-preview-v22.1";
     auto append = [&](const std::string& s) { bytes += std::to_string(s.size()) + ":" + s; };
     append(wideToUtf8(toLowerWide(c.engine)));
     append(c.preamble);
-    std::map<std::wstring, std::string> stamps;
-    std::error_code ec;
-    for (fs::directory_iterator it(c.root.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
-        auto ext = toLowerWide(it->path().extension().wstring());
-        if (ext != L".cls" && ext != L".sty") continue;
-        uint64_t date, size;
-        if (!statRegularFileW(it->path().wstring(), date, size)) return {};
-        stamps[toLowerWide(it->path().filename().wstring())] = std::to_string(size) + ":" + std::to_string(date);
+    if (c.liveSlide) {
+        append("beamer-live");
+        // An externally rebuilt deck may have new numbers, citations or
+        // navigation without any change in the preamble. Check file identity
+        // and NTFS change times without reading megabytes on the UI thread.
+        if (!safePreviewPath(c.cache)) return {};
+        for (auto ext : kSlideAux) {
+            const auto path = c.cache / (c.root.stem().wstring() + ext);
+            if (isRedirectingReparsePointW(path.wstring())) return {};
+            HANDLE input = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (input == INVALID_HANDLE_VALUE) {
+                const DWORD error = GetLastError();
+                if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return {};
+                append("-");
+                continue;
+            }
+            BY_HANDLE_FILE_INFORMATION info{};
+            FILE_BASIC_INFO times{};
+            const bool ok = GetFileInformationByHandle(input, &info) &&
+                            GetFileInformationByHandleEx(input, FileBasicInfo, &times, sizeof(times));
+            CloseHandle(input);
+            if (!ok || info.nFileSizeHigh || info.nFileSizeLow > 4 * 1024 * 1024) return {};
+            append(std::to_string((uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow));
+            append(std::to_string(times.ChangeTime.QuadPart));
+            append(std::to_string(times.LastWriteTime.QuadPart));
+            append(std::to_string(info.nFileSizeLow));
+        }
     }
-    if (ec) return {};
+    std::map<std::wstring, std::string> stamps;
+    // Let the filesystem filter large image/data directories. Do not
+    // materialize a filesystem::path for every unrelated entry on each edit.
+    for (const auto* pattern : {L"*.cls", L"*.sty"}) {
+        WIN32_FIND_DATAW file{};
+        HANDLE scan = FindFirstFileExW((c.root.parent_path() / pattern).c_str(), FindExInfoBasic,
+                                       &file, FindExSearchNameMatch, nullptr, 0);
+        if (scan == INVALID_HANDLE_VALUE) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) return {};
+            continue;
+        }
+        do {
+            const auto name = toLowerWide(file.cFileName);
+            if (!name.ends_with(L".cls") && !name.ends_with(L".sty")) continue;
+            if ((file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                isRedirectingReparsePointAttrW((c.root.parent_path() / file.cFileName).wstring(), file.dwFileAttributes)) {
+                FindClose(scan);
+                return {};
+            }
+            auto size = (uint64_t(file.nFileSizeHigh) << 32) | file.nFileSizeLow;
+            auto date = (uint64_t(file.ftLastWriteTime.dwHighDateTime) << 32) | file.ftLastWriteTime.dwLowDateTime;
+            stamps[name] = std::to_string(size) + ":" + std::to_string(date);
+        } while (FindNextFileW(scan, &file));
+        const DWORD error = GetLastError();
+        FindClose(scan);
+        if (error != ERROR_NO_MORE_FILES) return {};
+    }
     for (const auto& [name, stamp] : stamps) { append(wideToUtf8(name)); append(stamp); }
     return sha256Hex(bytes);
 }
@@ -1987,14 +2182,14 @@ bool safePreviewPath(const fs::path& path) {
     }
     return true;
 }
-bool previewWrite(const fs::path& file, const std::string& bytes) {
+bool previewWrite(const fs::path& file, const std::string& bytes, bool replace = false) {
     const auto tmp = file.wstring() + L".tmp";
     HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD wrote = 0;
     bool ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &wrote, nullptr) && wrote == bytes.size();
     CloseHandle(h);
-    if (ok && MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+    if (ok && MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0))) return true;
     DeleteFileW(tmp.c_str());
     return false;
 }
@@ -2002,7 +2197,7 @@ struct PreviewProcess : EnginePipes {
     std::string tail;
     bool launch(const PreviewConfig& c, const fs::path& dir, const std::wstring& args) {
         auto env = buildEnvBlockPrepend({{L"TEXINPUTS", L".;" + c.root.parent_path().wstring()}}, true,
-            toLowerWide(fs::path(c.engine).filename().wstring()) == L"xelatex.exe" ? fontCacheFor(c.engine, c.profile) : std::wstring{}, !texLiveRoot(c.engine).empty() && !c.fmt);
+            toLowerWide(fs::path(c.engine).filename().wstring()) == L"xelatex.exe" ? fontCacheFor(c.engine, c.profile) : std::wstring{}, !texLiveRoot(c.engine).empty() && !c.fmt, c.liveSlide);
         std::wstring command = quoteArg(c.engine) + L" -no-shell-escape -halt-on-error -synctex=0 " + args;
         return start(c.engine, dir, std::move(command), env);
     }
@@ -2053,23 +2248,25 @@ struct PreviewWorker {
     double readyMs = 0;
     bool keep = false;
     // Prime the stock XDV converter in parallel with XeTeX.
-    bool primeConverter(const PreviewConfig& c, bool document = false) {
+    bool primeConverter(const PreviewConfig& c, bool document = false, SIZE_T standbyLimit = 0) {
         if (toLowerWide(fs::path(c.engine).filename().wstring()) != L"xelatex.exe" ||
             texLiveRoot(c.engine).empty()) return false;
         const auto exe = fs::path(c.engine).parent_path() / L"xdvipdfmx.exe";
         auto env = buildEnvBlockPrepend({{L"TEXINPUTS", L".;" + c.root.parent_path().wstring()}}, true,
                                        fontCacheFor(c.engine, c.profile));
-        return converter.start(exe.wstring(), dir, quoteArg(exe.wstring()) + (document ? L" -q -o driver.pdf" : L" -q -z 1 -o driver.pdf"), env);
+        return converter.start(exe.wstring(), dir, quoteArg(exe.wstring()) + (document ? L" -q -o driver.pdf" : L" -q -z 1 -o driver.pdf"), env, standbyLimit);
     }
 
     bool convert(const std::atomic<uint64_t>& epoch, uint64_t version,
                  const std::atomic<bool>* cancelled = nullptr, const std::wstring& stem = L"driver",
-                 const fs::path& inputDir = {}) {
+                 const fs::path& inputDir = {}, const std::string* stream = nullptr) {
         if (!splitXdv) return true;
-        std::string xdv;
-        if (version != epoch.load() || !safePreviewPath(dir) ||
-            !readFileBytesFastW(((inputDir.empty() ? dir : inputDir) / (stem + L".xdv")).wstring(), xdv, 64 * 1024 * 1024, true) ||
-            xdv.empty()) return false;
+        if (version != epoch.load() || !safePreviewPath(dir)) return false;
+        std::string disk;
+        if (!stream && !readFileBytesFastW(((inputDir.empty() ? dir : inputDir) / (stem + L".xdv")).wstring(),
+                                          disk, 64 * 1024 * 1024, true)) return false;
+        const auto& xdv = stream ? *stream : disk;
+        if (xdv.empty()) return false;
         SetPriorityClass(converter.process.value, NORMAL_PRIORITY_CLASS);
         // Drain diagnostics while writing. On timeout/cancel the job closure
         // breaks the write even if the converter stopped reading mid-stream.
@@ -2109,6 +2306,7 @@ struct Fragment {
     bool hit = false;
     std::string piece;
 };
+#include "slide_session.inc"
 Json previewEvent(const PreviewConfig& c, const Fragment& f, const std::string& reason) {
     Json e = Json::object();
     e["generation"] = c.generation; e["revision"] = f.revision; e["preambleHash"] = c.hash;
@@ -2123,13 +2321,20 @@ struct PreviewManager::State {
     std::mutex mutex;
     std::condition_variable wake;
     std::atomic<uint64_t> epoch{0};
+    // A kernel event lets a parked slide worker sleep on both new work
+    // and Windows memory pressure, without a polling timer or another thread.
+    UniquePipe deckWake;
+    void notify() {
+        if (deckWake.value) SetEvent(deckWake.value);
+        wake.notify_all();
+    }
     std::optional<PreviewConfig> active;
     std::shared_ptr<TexStartup> startup;
     std::optional<Fragment> newest;
     bool closing = false, warm = false;
-    int revision = -1;
+    std::atomic<int> revision{-1};
     TimePoint expires{};
-    std::deque<fs::path> published;
+    std::deque<fs::path> published, slidePdfs;
     std::unordered_set<std::string> failedFormats;
     std::map<std::string, fs::path> formats;
     std::thread coordinator;
@@ -2140,12 +2345,13 @@ struct PreviewManager::State {
         warm = false;
         newest.reset();
         if (release) { active.reset(); revision = -1; }
-        wake.notify_all();
+        notify();
     }
     ~State() {
         { std::lock_guard lock(mutex); closing = true; reset(true); }
         if (coordinator.joinable()) coordinator.join();
         std::error_code ec;
+        published.insert(published.end(), slidePdfs.begin(), slidePdfs.end());
         for (const auto& pdf : published) if (safePreviewPath(pdf)) fs::remove_all(pdf.parent_path(), ec);
         for (const auto& item : formats) if (safePreviewPath(item.second)) fs::remove(item.second, ec);
     }
@@ -2279,8 +2485,103 @@ struct PreviewManager::State {
     // One active edit session, one standby. A requested TeX fragment
     // borrows the budget exclusively. No process is spawned just to open a file.
     void loop() {
+        std::unique_ptr<SlideSession> deck;
         std::unique_lock lock(mutex);
         while (!closing) {
+            if (deck && (deck->epoch != epoch.load() ||
+                         (!newest && PreviewClock::now() >= deck->retireAt))) {
+                auto retired = std::move(deck);
+                lock.unlock();
+                retired.reset();
+                lock.lock();
+                continue;
+            }
+            if (deck && !newest) {
+                if (!deck->trimmed && PreviewClock::now() >= deck->trimAt) {
+                    lock.unlock();
+                    if (!deck->trim()) deck.reset();
+                    lock.lock();
+                    continue;
+                }
+                if (!deckWake.value) deckWake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                const auto until = deck->trimmed ? deck->retireAt : deck->trimAt;
+                if (!deckWake.value) {
+                    wake.wait_until(lock, until);
+                    continue;
+                }
+                // Reset only while locked, after checking newest and epoch.
+                ResetEvent(deckWake.value);
+                HANDLE handles[] = {deckWake.value, deck->pressure.value};
+                const auto ms = std::chrono::ceil<std::chrono::milliseconds>(until - PreviewClock::now()).count();
+                if (ms <= 0) continue;
+                lock.unlock();
+                auto signal = WaitForMultipleObjects(handles[1] ? 2 : 1, handles, FALSE, DWORD(ms));
+                if (signal != WAIT_OBJECT_0 && signal != WAIT_TIMEOUT) deck.reset();
+                lock.lock();
+                continue;
+            }
+            if (active && active->liveSlide && (newest || warm)) {
+                const auto c = *active;
+                const auto version = epoch.load();
+                warm = false;
+                if (!deck) {
+                    deck = std::make_unique<SlideSession>();
+                    deck->epoch = version;
+                    const bool requested = newest.has_value();
+                    lock.unlock();
+                    const bool ready = (requested || deck->canStandBy()) && deck->launch(c, epoch);
+                    lock.lock();
+                    if (version != epoch.load()) continue;
+                    if (!ready) {
+                        if (newest) c.emit("tex.preview.done", previewEvent(c, *newest, "slide-start"));
+                        newest.reset();
+                        // An uninitialised deck has no lease and is retired above.
+                        continue;
+                    }
+                    if (!newest) {
+                        deck->standby();
+                        continue;
+                    }
+                }
+                // Coalesce even the edits that arrived while loading the class.
+                Fragment f = std::move(*newest);
+                newest.reset();
+                f.hit = deck->turns > 0;
+                lock.unlock();
+                Json result = previewEvent(c, f, "slide");
+                const auto status = deck->run(c, f, epoch, revision, result);
+                if (status == SlideSession::Superseded) {
+                    if (version != epoch.load() || !deck->withinLimits()) deck.reset();
+                    lock.lock();
+                    continue;
+                }
+                bool ok = status == SlideSession::Converted;
+                if (ok && version == epoch.load() && revision == f.revision && previewHash(c) != c.hash) {
+                    result = previewEvent(c, f, "slide-input-changed");
+                    ok = false;
+                }
+                auto sink = std::move(deck->output);
+                lock.lock();
+                fs::path evicted;
+                if (version == epoch.load() && revision == f.revision) {
+                    if (ok) {
+                        sink->keep = true;
+                        slidePdfs.push_back(sink->dir / L"driver.pdf");
+                        if (slidePdfs.size() > 2) { evicted = slidePdfs.front(); slidePdfs.pop_front(); }
+                    }
+                    c.emit("tex.preview.done", result);
+                }
+                const bool retain = ok && version == epoch.load() && deck->withinLimits();
+                deck->standby();
+                lock.unlock();
+                sink.reset();
+                if (!evicted.empty() && safePreviewPath(evicted)) {
+                    std::error_code ec; fs::remove_all(evicted.parent_path(), ec);
+                }
+                if (!retain || version != epoch.load() || !deck->canStandBy() || !deck->primeOutput(c)) deck.reset();
+                lock.lock();
+                continue;
+            }
             if (!active || (!warm && !newest)) {
                 if (startup) {
                     if (wake.wait_until(lock, expires) == std::cv_status::timeout &&
@@ -2386,9 +2687,11 @@ Json PreviewManager::prepare(const TexToolchain& tc, const std::wstring& root, c
     c.cjk = engine != "pdflatex" && (has("ctex") || has("xeCJK") || has("luatexja"));
     c.fmt = engine == "pdflatex" && !has("biblatex") && !has("fontspec") && !has("ctex") &&
         !has("\\catcode") && !has("\\write18") && !has("\\endofdump");
+    c.liveSlide = c.slides && engine == "xelatex" && !texLiveRoot(c.engine).empty() &&
+        params.get("liveSlide") && params.get("liveSlide")->asBool();
+    c.cache = resolveBuildCacheDirW(c.root.parent_path().wstring(), userDataDir, isolated);
     c.hash = previewHash(c);
     if (c.hash.empty()) return result;
-    c.cache = resolveBuildCacheDirW(c.root.parent_path().wstring(), userDataDir, isolated);
     c.previews = c.cache / L"v22" / utf8ToWide(sha256Hex(wideToUtf8(toLowerWide(root))).substr(0, 16)) / L"previews";
     c.emit = std::move(emit);
     std::lock_guard lock(state->mutex);
@@ -2397,16 +2700,19 @@ Json PreviewManager::prepare(const TexToolchain& tc, const std::wstring& root, c
         state->reset(true);
         state->active = c;
     }
-    if (params.get("editing") && params.get("editing")->asBool()) {
+    if (c.liveSlide && params.get("warmSlide") && params.get("warmSlide")->asBool() &&
+        state->revision < 0 && !state->newest) state->warm = true;
+    if (!c.liveSlide && params.get("editing") && params.get("editing")->asBool()) {
         state->active->editLine = params.get("editLine") ? params.get("editLine")->asInt() : 0;
         state->warm = true;
         state->expires = PreviewClock::now() + std::chrono::seconds(12);
     }
     if (!state->coordinator.joinable()) state->coordinator = std::thread(&State::loop, state.get());
-    state->wake.notify_all();
+    state->notify();
     const auto& slot = state->startup;
     result["ok"] = true; result["preambleHash"] = c.hash;
     result["ready"] = false;
+    result["liveSlide"] = c.liveSlide;
     result["warmDocument"] = slot && slot->ready && slot->ready() &&
         (!slot->checkpointLine || state->active->editLine >= slot->checkpointLine);
     return result;
@@ -2442,7 +2748,7 @@ Json PreviewManager::request(const Json& params) {
     state->revision = f.revision;
     state->newest = std::move(f);
     state->warm = false;
-    state->wake.notify_all();
+    state->notify();
     reply["ok"] = true;
     return reply;
 }
@@ -2462,8 +2768,10 @@ void PreviewManager::cancel(bool release) {
 bool PreviewManager::allowsPdf(const std::wstring& path) {
     std::lock_guard lock(state->mutex);
     const fs::path file(path);
-    auto hit = std::find(state->published.begin(), state->published.end(), file);
-    if (hit == state->published.end() || file.filename() != L"driver.pdf" || !safePreviewPath(file)) return false;
+    auto& queue = std::find(state->slidePdfs.begin(), state->slidePdfs.end(), file) != state->slidePdfs.end()
+        ? state->slidePdfs : state->published;
+    auto hit = std::find(queue.begin(), queue.end(), file);
+    if (hit == queue.end() || file.filename() != L"driver.pdf" || !safePreviewPath(file)) return false;
     // A hard link must not turn a previously approved worker path into an alias for another PDF.
     HANDLE handle = CreateFileW(file.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -2473,8 +2781,8 @@ bool PreviewManager::allowsPdf(const std::wstring& path) {
         !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
     CloseHandle(handle);
     if (!allowed) return false;
-    state->published.erase(hit);
-    state->published.push_back(file);
+    queue.erase(hit);
+    queue.push_back(file);
     return true;
 }
 } // namespace texline

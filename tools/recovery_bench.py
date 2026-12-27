@@ -3,10 +3,11 @@ import ctypes
 import json
 import sys
 import time
+import uuid
 from ctypes import wintypes as win
 from pathlib import Path
 
-from stress_bench import launch_in_hidden_desktop
+from hidden_desktop import launch_in_hidden_desktop
 
 
 def test_recovery(exe: Path, out: Path) -> None:
@@ -54,11 +55,14 @@ def test_recovery(exe: Path, out: Path) -> None:
             results[f'captionVisible{i}'] = bool(user.MonitorFromRect(ctypes.byref(rect), 0))
         (out / 'display-done.json').write_text(json.dumps(results), encoding='utf-8')
 
+    # Both launches use one private WebView2 profile. Keep the desktop identity
+    # stable during the handoff, as in the continuity-stage restart check.
+    desktop_id = uuid.uuid4()
     for prepare in (True, False):
         (out / 'P0_MODE.json').write_text(json.dumps({'prepare': prepare}), encoding='utf-8')
         fixture.write_text('original\n' if prepare else 'external\n', encoding='utf-8', newline='')
         rc = launch_in_hidden_desktop(exe, fixture, out, out / 'private-user-data', exe.parent,
-                                      probe=None if prepare else probe)
+                                      probe=None if prepare else probe, desktop_id=desktop_id)
         if rc:
             raise RuntimeError(f'Test instance exited with {rc}')
         for stem in (['prepare'] if prepare else ['recover', 'display-done']):

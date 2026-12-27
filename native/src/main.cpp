@@ -22,6 +22,7 @@
 #include "json.h"
 #include "tex_engine.h"
 #include "extra_ops.h"
+#include "history_preview.h"
 #include "version_gen.h"
 #include "theme_gen.h"
 #include "credential_store.h"
@@ -50,6 +51,7 @@ using namespace texline;
 static constexpr UINT WM_APP_POST_JS = WM_APP + 1;
 static constexpr UINT WM_APP_CHECK_DISPLAY = WM_APP + 2;
 static constexpr UINT_PTR TXL_WIN_ANIM_TIMER = 0x544C;
+static constexpr UINT_PTR TXL_MINIMIZED_TIMER = 0x544D;
 static constexpr ULONG_PTR TXL_COPYDATA_OPEN = 0x54584C32;
 static constexpr DWORD DWMWA_IMMERSIVE_DARK_VAL = 20, DWMWA_CORNER_PREF = 33, DWMWA_CAPTION_COLOR_VAL = 35, DWMWCP_ROUND_VAL = 2;
 
@@ -90,6 +92,8 @@ struct WindowSlot {
     std::atomic<bool> ready{false};
     std::atomic<uint64_t> generation{0};
     bool isFullscreen = false, forceClose = false;
+    bool minimized = false, lowMemoryTarget = false;
+    COLORREF startColor = RGB(255, 255, 255);
     WINDOWPLACEMENT prevPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD prevStyle = 0;
     WindowAnim anim;
@@ -220,14 +224,160 @@ struct FileWatcher {
     }
 };
 
+// One optional subtree stream for the indexed sources of the open map.
+// FileWatcher::stop owns the event, cancellation, worker join and handles.
+struct DependencyWatcher : FileWatcher {
+    std::wstring owner, root;
+    std::vector<std::wstring> names;
+
+    static bool valid(const std::wstring& path) {
+        if (path.size() <= 3 || path.size() > 4096 ||
+            !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
+            path[1] != L':' || path[2] != L'\\' || path.find(L'\0') != path.npos ||
+            path.find_first_of(L":*?\"<>|", 2) != path.npos) return false;
+        for (size_t i = 3; i <= path.size();) {
+            const auto next = path.find(L'\\', i);
+            const size_t end = next == path.npos ? path.size() : next;
+            if (end == i || path[end - 1] == L'.' || path[end - 1] == L' ') return false;
+            i = end + 1;
+        }
+        return true;
+    }
+
+    static bool below(const std::wstring& path, const std::wstring& base) {
+        return path.size() > base.size() && path[base.size()] == L'\\' &&
+               !_wcsnicmp(path.c_str(), base.c_str(), base.size());
+    }
+
+    static bool plainPath(const std::wstring& path, bool directory) {
+        for (size_t i = 3; ; ) {
+            const size_t sep = path.find(L'\\', i);
+            const auto flags = GetFileAttributesW(path.substr(0, sep).c_str());
+            if (flags == INVALID_FILE_ATTRIBUTES) {
+                auto code = GetLastError();
+                return !directory && (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND);
+            }
+            if (flags & FILE_ATTRIBUTE_REPARSE_POINT) return false;
+            if (sep == path.npos) return !!(flags & FILE_ATTRIBUTE_DIRECTORY) == directory;
+            if (!(flags & FILE_ATTRIBUTE_DIRECTORY)) return false;
+            i = sep + 1;
+        }
+    }
+
+    void reset() {
+        stop();
+        root.clear();
+        names = {};
+    }
+
+    bool configure(std::wstring base, const Json& files,
+                   std::function<void(const std::wstring&)> report) {
+        if (files.type != Json::Array || files.arr.size() > 192) { reset(); return false; }
+        if (files.arr.empty()) { reset(); return true; }
+        std::replace(base.begin(), base.end(), L'/', L'\\');
+        while (!base.empty() && base.back() == L'\\') base.pop_back();
+        if (!valid(base) || !valid(owner) || !below(owner, base) ||
+            !plainPath(base, true) || !plainPath(owner, false)) { reset(); return false; }
+        std::vector<std::wstring> next;
+        for (const auto& item : files.arr) {
+            auto path = utf8ToWide(item.asString());
+            std::replace(path.begin(), path.end(), L'/', L'\\');
+            if (!valid(path) || !below(path, base) || !_wcsicmp(path.c_str(), owner.c_str())) continue;
+            const auto ext = fs::path(path).extension().wstring();
+            if (_wcsicmp(ext.c_str(), L".tex") && _wcsicmp(ext.c_str(), L".ltx") &&
+                _wcsicmp(ext.c_str(), L".latex") && _wcsicmp(ext.c_str(), L".bib")) continue;
+            next.emplace_back(path.substr(base.size() + 1));
+        }
+        std::sort(next.begin(), next.end());
+        next.erase(std::unique(next.begin(), next.end()), next.end());
+        if (next.empty()) { reset(); return false; }
+        if (root == base && names == next) return true;
+        reset();
+        HANDLE dir = CreateFileW(base.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED, nullptr);
+        if (dir == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info{};
+        std::wstring canonical(32768, 0);
+        DWORD len = GetFinalPathNameByHandleW(dir, canonical.data(), DWORD(canonical.size()), FILE_NAME_NORMALIZED);
+        if (!len || len >= canonical.size() || _wcsicmp(canonical.c_str(), (L"\\\\?\\" + base).c_str()) ||
+            !GetFileInformationByHandle(dir, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(dir);
+            return false;
+        }
+        HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!quit || !io) {
+            if (quit) CloseHandle(quit);
+            if (io) CloseHandle(io);
+            CloseHandle(dir);
+            return false;
+        }
+        stopEvent = quit;
+        dirHandle = dir;
+        root = std::move(base);
+        names = std::move(next);
+        worker = std::thread([this, quit, io, dir, report = std::move(report)] {
+            HANDLE handles[] = {quit, io};
+            alignas(DWORD) unsigned char bytes[16384];
+            constexpr DWORD filter = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME |
+                                     FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE;
+            for (;;) {
+                ResetEvent(io);
+                OVERLAPPED ov{}; ov.hEvent = io;
+                if (!ReadDirectoryChangesW(dir, bytes, sizeof bytes, TRUE, filter, nullptr, &ov, nullptr) &&
+                    GetLastError() != ERROR_IO_PENDING) break;
+                DWORD n = 0;
+                if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
+                    CancelIoEx(dir, &ov);
+                    GetOverlappedResult(dir, &ov, &n, TRUE);
+                    break;
+                }
+                if (!GetOverlappedResult(dir, &ov, &n, FALSE)) {
+                    if (GetLastError() != ERROR_NOTIFY_ENUM_DIR) break;
+                    n = 0;
+                }
+                bool hits[192]{};
+                bool any = false;
+                constexpr size_t hdr = offsetof(FILE_NOTIFY_INFORMATION, FileName);
+                for (size_t off = 0; off + hdr <= n && off % alignof(DWORD) == 0; ) {
+                    auto* fn = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(bytes + off);
+                    if (fn->FileNameLength > n - off - hdr || fn->FileNameLength % sizeof(wchar_t)) break;
+                    const size_t count = fn->FileNameLength / sizeof(wchar_t);
+                    for (size_t i = 0; i < names.size(); ++i) {
+                        const auto& file = names[i];
+                        if (file.size() < count || hits[i]) continue;
+                        if (file.size() > count && (file[count] != L'\\' || fn->Action == FILE_ACTION_MODIFIED)) continue;
+                        if (!_wcsnicmp(file.c_str(), fn->FileName, count)) hits[i] = any = true;
+                    }
+                    if (fn->NextEntryOffset < hdr || fn->NextEntryOffset > n - off) break;
+                    off += fn->NextEntryOffset;
+                }
+                if (n && !any) continue;
+                if (WaitForSingleObject(quit, 95) == WAIT_OBJECT_0) break;
+                if (!n) report(L""); // Overflow invalidates the index once, without polling.
+                else for (size_t i = 0; i < names.size(); ++i) {
+                    if (!hits[i]) continue;
+                    const auto path = root + L"\\" + names[i];
+                    if (plainPath(path, false)) report(path);
+                }
+            }
+            CloseHandle(io);
+        });
+        return true;
+    }
+};
+
 struct PreloadData { Json settings = Json::object(); bool hasInitialDoc = false; Json initialDoc; };
 
 struct AppState {
     HINSTANCE hInstance = nullptr; HBRUSH bgBrush = nullptr; HWND ipcHwnd = nullptr;
     HICON hIconBig = nullptr, hIconSmall = nullptr;
     ICoreWebView2Environment* env = nullptr; ULONGLONG startTickMs = 0;
-    WindowSlot editorWin{"editor"}, pdfWin{"pdf"};
+    WindowSlot editorWin{"editor"}, pdfWin{"pdf"}, mapWin{"map"};
+    RECT mapBounds{}; // Session only. Closing the map never writes user settings.
+    bool mapHandshake = false;
     FileWatcher fileWatcher, pdfWatcher;
+    DependencyWatcher dependencies;
     std::wstring exeDir, distDir, userDataDir, settingsPath, initialFile, verifyDir, ipcName;
     bool allowCapture = false, hasPendingPdfRestore = false, hasPendingForwardSync = false, hasPendingPdfSyncMeta = false, toolsReady = false, preloadConsumed = false;
     std::string activePdfPath, activePdfTitle;
@@ -242,6 +392,7 @@ struct AppState {
     std::atomic<bool> pdfWatcherTargetsEditor{false};
     HANDLE singleInstanceMutex = nullptr;
     TexToolchain texTools; CompileManager compiler; PreviewManager previews;
+    std::shared_ptr<HistoryPreview> history;
     std::future<PreloadData> preloadFuture; PreloadData preloadCached;
 } g_app;
 
@@ -333,7 +484,7 @@ static bool isSyncDirFromSettings(const std::wstring& path) {
     return info.get("isSync") && info.get("isSync")->asBool();
 }
 
-static void enqueueJs(WindowSlot& s, const std::string& js, uint64_t expectedGen = 0) {
+static void enqueueJs(WindowSlot& s, std::string js, uint64_t expectedGen = 0) {
     if (g_app.shuttingDown.load()) return;
     HWND target = nullptr;
     {
@@ -342,12 +493,12 @@ static void enqueueJs(WindowSlot& s, const std::string& js, uint64_t expectedGen
         if (expectedGen && s.generation.load() != expectedGen) return;
         target = s.hwnd;
         std::lock_guard<std::mutex> lk(s.queueMutex);
-        s.jsQueue.push(js);
+        s.jsQueue.push(std::move(js));
     }
     PostMessageW(target, WM_APP_POST_JS, 0, 0);
 }
-static void emitEvent(WindowSlot& s, const std::string& name, const Json& data) {
-    Json m = Json::object(); m["event"] = name; m["data"] = data; enqueueJs(s, m.dump());
+static void emitEvent(WindowSlot& s, const std::string& name, Json data) {
+    Json m = Json::object(); m["event"] = name; m["data"] = std::move(data); enqueueJs(s, m.dump());
 }
 static void emitEventAll(const std::string& name, const Json& data) { emitEvent(g_app.editorWin, name, data); emitEvent(g_app.pdfWin, name, data); }
 static void sendResponse(WindowSlot& s, const Json& id, const Json& res, uint64_t expectedGen = 0) { Json m = Json::object(); m["id"] = id; m["result"] = res; enqueueJs(s, m.dump(), expectedGen); }
@@ -383,11 +534,19 @@ static std::string urlDecode(const std::string& s) {
     return out;
 }
 
+// Reject malformed Unicode and UTF-16/binary input before the JSON/WebView
+// conversion can replace unknown bytes with U+FFFD and make that loss permanent.
+static bool sourceUtf8(const std::string& bytes) {
+    return bytes.empty() || (bytes.size() <= 0x7fffffffU && bytes.find('\0') == std::string::npos &&
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), (int)bytes.size(), nullptr, 0) > 0);
+}
+
 static bool readFileUtf8(const std::wstring& path, std::string& out, std::string& err, bool* hasBomOut = nullptr, std::string* rawHashOut = nullptr,
-                         WIN32_FILE_ATTRIBUTE_DATA* statOut = nullptr, bool* hasStatOut = nullptr) {
+                         WIN32_FILE_ATTRIBUTE_DATA* statOut = nullptr, bool* hasStatOut = nullptr,
+                         HANDLE ownedFile = INVALID_HANDLE_VALUE) {
     constexpr uint64_t kMaxTextBytes = 32ULL * 1024ULL * 1024ULL;
     if (hasStatOut) *hasStatOut = false;
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    HANDLE h = ownedFile != INVALID_HANDLE_VALUE ? ownedFile : CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (h == INVALID_HANDLE_VALUE) { err = "Cannot open file for reading"; return false; }
     BY_HANDLE_FILE_INFORMATION bhfi{};
@@ -413,15 +572,13 @@ static bool readFileUtf8(const std::wstring& path, std::string& out, std::string
         if (rd == 0) break;
         total += rd;
     }
-    buf.resize(total);
-    char tail[16384];
+    // A short read or a failed EOF probe must never become an editable prefix.
+    char tail = 0;
     DWORD extra = 0;
-    while (ReadFile(h, tail, sizeof(tail), &extra, nullptr) && extra > 0) {
-        if (total + extra > kMaxTextBytes) { CloseHandle(h); err = "File exceeds 32 MiB text read limit"; return false; }
-        buf.append(tail, extra);
-        total += extra;
-    }
+    const bool complete = total == expected && ReadFile(h, &tail, 1, &extra, nullptr) && !extra;
     CloseHandle(h);
+    if (!complete) { err = "TEXLINE_SOURCE_INCOMPLETE"; return false; }
+    if (!sourceUtf8(buf)) { err = "TEXLINE_SOURCE_ENCODING"; return false; }
     out = std::move(buf);
     if (rawHashOut) *rawHashOut = sha256Hex(out);
     bool bom = out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF;
@@ -443,15 +600,45 @@ static Json statFileJson(const std::wstring& path) {
     return statFileJsonFromData(fad);
 }
 
-static bool buildFileReadJson(const std::wstring& wp, Json& res, std::string& err) {
+// The user can rename a citation without enabling the local agent. A TeX input
+// is not authority to traverse a junction, read an alternate stream or modify
+// a hard-linked file. Check the exact handle used to take the snapshot.
+static HANDLE openRenameSource(std::wstring root, std::wstring file) {
+    std::replace(root.begin(), root.end(), L'/', L'\\');
+    std::replace(file.begin(), file.end(), L'/', L'\\');
+    if (root.empty() || root.find(L'\0') != root.npos || file.find(L'\0') != file.npos ||
+        !fs::path(root).is_absolute() || !fs::path(file).is_absolute() ||
+        file.starts_with(L"\\\\") || file.find(L':', 2) != file.npos) return INVALID_HANDLE_VALUE;
+    if (root.back() != L'\\') root += L'\\';
+    if (!file.starts_with(root) || file.size() <= root.size()) return INVALID_HANDLE_VALUE;
+    auto ext = fs::path(file).extension().wstring();
+    if (_wcsicmp(ext.c_str(), L".tex") && _wcsicmp(ext.c_str(), L".ltx") &&
+        _wcsicmp(ext.c_str(), L".bib")) return INVALID_HANDLE_VALUE;
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    BY_HANDLE_FILE_INFORMATION info{};
+    std::wstring finalName(32768, 0);
+    const DWORD n = GetFinalPathNameByHandleW(h, finalName.data(), DWORD(finalName.size()), FILE_NAME_NORMALIZED);
+    if (n && n < finalName.size() && GetFileInformationByHandle(h, &info) &&
+        info.nNumberOfLinks == 1 && !info.nFileSizeHigh && info.nFileSizeLow <= 12 * 1024 * 1024 &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        finalName.resize(n);
+        if (finalName == L"\\\\?\\" + file) return h;
+    }
+    CloseHandle(h);
+    return INVALID_HANDLE_VALUE;
+}
+
+static bool buildFileReadJson(const std::wstring& wp, Json& res, std::string& err, HANDLE ownedFile = INVALID_HANDLE_VALUE) {
     std::string content, hash; bool bom = false, hasStat = false;
     WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!readFileUtf8(wp, content, err, &bom, &hash, &fad, &hasStat)) return false;
+    if (!readFileUtf8(wp, content, err, &bom, &hash, &fad, &hasStat, ownedFile)) return false;
     res = Json::object(); res["path"] = wideToUtf8(wp); res["content"] = std::move(content);
     res["sha256"] = std::move(hash); res["hasBom"] = bom;
     res["stat"] = hasStat ? statFileJsonFromData(fad) : statFileJson(wp);
     std::string existingPdf;
-    if (wp.size() >= 4 && _wcsicmp(wp.c_str() + wp.size() - 4, L".tex") == 0) {
+    if (ownedFile == INVALID_HANDLE_VALUE && wp.size() >= 4 && _wcsicmp(wp.c_str() + wp.size() - 4, L".tex") == 0) {
         fs::path pdf = fs::path(wp); pdf.replace_extension(L".pdf");
         DWORD attr = GetFileAttributesW(pdf.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) existingPdf = wideToUtf8(pdf.wstring());
@@ -549,9 +736,32 @@ static Json listProjectFilesJson(const std::wstring& dirPath) {
     return arr;
 }
 
+// A minimized window may drop browser caches. Keep script execution and file
+// watchers alive, and restore the normal target before the first visible resize.
+static void updateMemoryTarget(WindowSlot& s, bool low) {
+    if (!s.webview || s.lowMemoryTarget == low) return;
+    ICoreWebView2_19* view = nullptr;
+    if (FAILED(s.webview->QueryInterface(IID_ICoreWebView2_19, (void**)&view)) || !view) return;
+    const auto target = low ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL;
+    if (SUCCEEDED(view->put_MemoryUsageTargetLevel(target))) s.lowMemoryTarget = low;
+    view->Release();
+}
+
 static void resizeSlot(WindowSlot& s) { if (s.controller && s.hwnd) { RECT rc{}; GetClientRect(s.hwnd, &rc); s.controller->put_Bounds(rc); } }
 static void attachWebViewToSlot(WindowSlot& slot);
 static void ensurePdfWindowCreated(bool focusWindow);
+static bool ensureMapWindowCreated(bool focusWindow);
+
+static WindowSlot& windowTarget(const WindowSlot& sender, const Json* params) {
+    const auto target = sArg(params, "target", sender.role);
+    if (target == "map") return g_app.mapWin;
+    return target == "pdf" ? g_app.pdfWin : g_app.editorWin;
+}
+
+static POINT windowMinimum(const WindowSlot& slot, UINT dpi) {
+    const bool map = slot.role == "map";
+    return { MulDiv(map ? 360 : 520, dpi, 96), MulDiv(map ? 350 : 420, dpi, 96) };
+}
 
 static void focusEditorHwnd() {
     if (!g_app.editorWin.hwnd) return;
@@ -744,6 +954,54 @@ static void tileSideBySide() {
     }
 }
 
+// An explicit layout action. Never pull a window across a monitor boundary.
+static const char* tilePaper() {
+    WindowSlot* panes[] = { &g_app.editorWin, &g_app.pdfWin, &g_app.mapWin };
+    HMONITOR monitor = nullptr;
+    for (auto* pane : panes) {
+        if (!pane->hwnd || !IsWindow(pane->hwnd) || pane->forceClose) return "missing";
+        HMONITOR current = MonitorFromWindow(pane->hwnd, MONITOR_DEFAULTTONULL);
+        if (!current || (monitor && current != monitor)) return "display";
+        monitor = current;
+    }
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(monitor, &mi)) return "display";
+    const auto& work = mi.rcWork;
+    const UINT dpi = getMonitorDpiSafe(monitor, panes[0]->hwnd);
+    const POINT doc = windowMinimum(*panes[0], dpi), map = windowMinimum(*panes[2], dpi);
+    const LONG w = work.right - work.left, h = work.bottom - work.top;
+    RECT bounds[] = { work, work, work };
+    if (w >= 2 * doc.x + map.x && h >= doc.y) {
+        const LONG extra = w - (2 * doc.x + map.x);
+        bounds[0].right = bounds[1].left = work.left + doc.x + extra * 35 / 100;
+        bounds[1].right = bounds[2].left = work.right - map.x - extra * 37 / 100;
+    } else if (w >= 2 * doc.x && h >= doc.y + map.y) {
+        // Portrait and narrow displays keep the full-height editing column.
+        bounds[0].right = bounds[1].left = bounds[2].left = work.left + w / 2;
+        bounds[1].bottom = bounds[2].top = work.top + doc.y + (h - doc.y - map.y) * 55 / 100;
+    } else if (w >= doc.x && h >= 2 * doc.y + map.y) {
+        // A portrait monitor can fit three full-width strips.
+        const LONG extra = h - (2 * doc.y + map.y);
+        bounds[0].bottom = bounds[1].top = work.top + doc.y + extra / 3;
+        bounds[1].bottom = bounds[2].top = work.bottom - map.y - extra / 3;
+    } else return "space";
+
+    // Move all three surfaces in one transaction, avoiding three simultaneous
+    // streams of WebView resizes and PDF re-rasterization during the transition.
+    for (auto* pane : panes) {
+        cancelWindowAnim(*pane);
+        if (pane->isFullscreen) toggleFullscreen(*pane, false);
+        if (IsIconic(pane->hwnd) || IsZoomed(pane->hwnd)) ShowWindow(pane->hwnd, SW_SHOWNOACTIVATE);
+    }
+    HDWP change = BeginDeferWindowPos(3);
+    for (size_t i = 0; i < 3 && change; ++i) {
+        const auto& r = bounds[i];
+        change = DeferWindowPos(change, panes[i]->hwnd, nullptr, r.left, r.top,
+            r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+    }
+    return change && EndDeferWindowPos(change) ? nullptr : "display";
+}
+
 #include "ipad_companion.h"
 
 static LocalAgentControl g_localAgent(
@@ -758,6 +1016,65 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     const Json* p = req.get("params");
     auto reply = [&](const Json& r) { sendResponse(slot, id, r); };
     auto ok = [&]() { sendResponse(slot, id, Json(true)); };
+
+    // Keep document changes, watchers, settings writes and compilation in the
+    // editor. The detached viewer reads only what its previews need.
+    if (slot.role == "map" && m != "app.init" && m != "window.mapMessage" && m != "window.tilePaper" &&
+        m != "window.closeMap" && m != "window.startDrag" && m != "window.startResize" &&
+        m != "window.setTitle" && m != "window.setFullscreen" && m != "window.close" &&
+        m != "window.minimize" && m != "window.toggleMaximize" && m != "window.focusEditor" &&
+        m != "window.getBounds" && m != "window.setBounds" && m != "file.stat" && m != "file.statMany" &&
+        m != "collab.readFileBase64" && m != "synctex.forward")
+        return sendError(slot, id, "Not available in map window");
+
+    if (m == "window.openMap") {
+        if (slot.role != "editor") return sendError(slot, id, "Editor only");
+        const bool opened = ensureMapWindowCreated(bArg(p, "focus", true));
+        Json r = Json::object();
+        r["ok"] = opened;
+        r["ready"] = opened && g_app.mapHandshake;
+        r["generation"] = opened ? double(g_app.mapWin.generation.load()) : 0.0;
+        return reply(r);
+    }
+    if (m == "window.tilePaper") {
+        const char* reason = tilePaper();
+        Json r = Json::object();
+        r["ok"] = !reason;
+        if (reason) r["reason"] = reason;
+        return reply(r);
+    }
+    if (m == "window.mapMessage" || m == "window.closeMap") {
+        auto& map = g_app.mapWin;
+        const bool editor = &slot == &g_app.editorWin;
+        const double generation = double(map.generation.load());
+        const bool current = p && p->get("generation") ? nArg(p, "generation", -1) == generation
+            : !editor || m == "window.closeMap";
+        Json r = Json::object();
+        r["ok"] = false;
+        if ((!editor && &slot != &map) || !map.hwnd || map.forceClose || !current) return reply(r);
+        if (m == "window.closeMap") {
+            if (editor) {
+                r["ok"] = bool(DestroyWindow(map.hwnd));
+                return reply(r);
+            }
+            // Never close a controller inside its own WebMessageReceived callback.
+            r["ok"] = true;
+            map.forceClose = true;
+            reply(r);
+            PostMessageW(map.hwnd, WM_CLOSE, 0, 0);
+            return;
+        }
+        const Json* body = p ? p->get("payload") : nullptr;
+        if (!body || body->type != Json::String || body->str.size() > 24 * 1024 * 1024 ||
+            !map.ready || !g_app.editorWin.ready || (editor && !g_app.mapHandshake)) return reply(r);
+        if (!editor) g_app.mapHandshake = true;
+        Json ev = Json::object();
+        ev["generation"] = generation;
+        ev["payload"] = std::move(req["params"]["payload"]);
+        emitEvent(editor ? map : g_app.editorWin, "map.message", std::move(ev));
+        r["ok"] = true;
+        return reply(r);
+    }
 
     if (m == "ipad.control" && slot.role == "editor") return reply(g_ipad.control(p));
     if (m.starts_with("localAgent.")) {
@@ -787,7 +1104,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         Json res = Json::object();
         res["version"] = TEXLINE_VERSION_STR; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
-            res["initialDoc"] = g_app.preloadCached.initialDoc;
+            res["initialDoc"] = std::move(g_app.preloadCached.initialDoc);
             g_app.preloadCached.hasInitialDoc = false;
         }
         if (slot.role == "pdf" && g_app.hasPendingPdfRestore) {
@@ -816,6 +1133,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         }
         applyWindowThemeChrome(g_app.editorWin.hwnd, initDark, initCaption);
         applyWindowThemeChrome(g_app.pdfWin.hwnd, initDark, initCaption);
+        applyWindowThemeChrome(g_app.mapWin.hwnd, initDark, initCaption);
         reply(res);
         if (slot.role == "editor" && !g_app.pendingOpenFiles.empty()) {
             for (const auto& it : g_app.pendingOpenFiles) { Json ev = Json::object(); ev["path"] = it.first; ev["forwardedAtTick"] = it.second; emitEvent(slot, "app.openFile", ev); }
@@ -899,7 +1217,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return ok();
     }
     if (m == "window.getBounds") {
-        WindowSlot& tgt = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
+        WindowSlot& tgt = windowTarget(slot, p);
         Json r = Json::object(); r["ok"] = true;
         if (!tgt.hwnd || !IsWindow(tgt.hwnd)) { r["open"] = false; return reply(r); }
         bool maxd = IsZoomed(tgt.hwnd), mini = IsIconic(tgt.hwnd); RECT rc{};
@@ -913,7 +1231,8 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return reply(r);
     }
     if (m == "window.setBounds") {
-        WindowSlot& tgt = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
+        WindowSlot& tgt = windowTarget(slot, p);
+        if (slot.role == "map" && &tgt != &slot) return sendError(slot, id, "Map window only");
         if (!tgt.hwnd || !IsWindow(tgt.hwnd) || !p) return reply(Json(false));
         int x = iArg(p, "x", 40), y = iArg(p, "y", 40), w = iArg(p, "width", 980), h = iArg(p, "height", 740);
         RECT des{x, y, x + w, y + h};
@@ -921,7 +1240,9 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         MONITORINFO mi{sizeof(mi)}; GetMonitorInfoW(targetMon, &mi);
         UINT dpi = getMonitorDpiSafe(targetMon, tgt.hwnd);
         int ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
-        w = std::max(std::min(ww, MulDiv(520, dpi, 96)), std::min(w, ww)); h = std::max(std::min(wh, MulDiv(420, dpi, 96)), std::min(h, wh));
+        const POINT minimum = windowMinimum(tgt, dpi);
+        w = std::clamp(w, std::min(ww, int(minimum.x)), ww);
+        h = std::clamp(h, std::min(wh, int(minimum.y)), wh);
         x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - w)); y = std::max((int)mi.rcWork.top, std::min(y, (int)mi.rcWork.bottom - h));
         bool wantsAnim = p->get("animate") ? bArg(p, "animate", true) : g_app.verifyDir.empty();
         startWindowBoundsAnim(tgt, x, y, w, h, bArg(p, "maximized"), wantsAnim);
@@ -947,6 +1268,26 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
 
     if (m == "file.watch") {
         std::string fp = sArg(p, "path");
+        auto& tree = g_app.dependencies;
+        auto owner = utf8ToWide(fp);
+        std::replace(owner.begin(), owner.end(), L'/', L'\\');
+        if (const auto* deps = p ? p->get("dependencies") : nullptr) {
+            Json result = Json::object();
+            result["ok"] = slot.role == "editor" && !owner.empty() && owner == tree.owner &&
+                tree.configure(wArg(p, "dependencyRoot"), *deps, [owner](const std::wstring& file) {
+                    Json ev = Json::object();
+                    ev["path"] = wideToUtf8(file);
+                    ev["owner"] = wideToUtf8(owner);
+                    ev["dependency"] = true;
+                    ev["overflow"] = file.empty();
+                    emitEvent(g_app.editorWin, "file.externalChanged", ev);
+                });
+            return reply(result);
+        }
+        if (tree.owner != owner || owner.empty()) {
+            tree.reset();
+            tree.owner = std::move(owner);
+        }
         bool isSync = bArg(p, "isSync", false);
         if (fp.empty()) g_app.fileWatcher.stop();
         else g_app.fileWatcher.watch(utf8ToWide(fp),
@@ -960,11 +1301,39 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         r["path"] = wideToUtf8(showFileDialog(slot.hwnd, sv, sv ? wArg(p, "defaultName", "untitled.tex") : L"", isEnUiFromSettings(), bArg(p, "ipad")));
         return reply(r);
     }
-    if (m == "file.read") { Json r; std::string err; return buildFileReadJson(wArg(p, "path"), r, err) ? reply(r) : sendError(slot, id, err); }
+    if (m == "file.read") {
+        Json r;
+        std::string err;
+        HANDLE file = INVALID_HANDLE_VALUE;
+        if (p && (p->get("approvedWorkspaceDir") || p->get("validateOnly"))) {
+            if (slot.role != "editor") return sendError(slot, id, "Editor only");
+            file = g_localAgent.openPaperSource(*p);
+            if (file == INVALID_HANDLE_VALUE) return sendError(slot, id, "Path outside approved workspace or inaccessible");
+            if (bArg(p,"validateOnly",false)) {
+                CloseHandle(file);
+                r["ok"] = true;
+                r["path"] = sArg(p,"path");
+                return reply(r);
+            }
+        }
+        else if (p && p->get("renameProjectDir")) {
+            if (slot.role != "editor") return sendError(slot, id, "Editor only");
+            file = openRenameSource(wArg(p, "renameProjectDir"), wArg(p, "path"));
+            if (file == INVALID_HANDLE_VALUE) return sendError(slot, id, "Cannot read project source");
+        }
+        if (!buildFileReadJson(wArg(p, "path"), r, err, file)) return sendError(slot, id, err);
+        if (file != INVALID_HANDLE_VALUE) r["ok"] = true;
+        return reply(r);
+    }
     if (m == "file.write") {
         std::wstring wp = wArg(p, "path"); std::string content = sArg(p, "content"), expSha = sArg(p, "expectedSha256");
+        if (!p || !p->get("content") || p->get("content")->type != Json::String || !sourceUtf8(content))
+            return sendError(slot, id, "TEXLINE_SOURCE_ENCODING");
+        const auto ext = fs::path(wp).extension().wstring();
+        const bool manuscript = !_wcsicmp(ext.c_str(), L".tex") || !_wcsicmp(ext.c_str(), L".ltx") ||
+            !_wcsicmp(ext.c_str(), L".bib") || !_wcsicmp(ext.c_str(), L".sty") || !_wcsicmp(ext.c_str(), L".cls");
         bool bom = bArg(p, "preserveBom"), failEx = expSha == "__ABSENT__" ||
-            (expSha.empty() && !_wcsicmp(fs::path(wp).extension().c_str(), L".tex"));
+            (expSha.empty() && manuscript);
         auto conflict = [&](const std::string& sha = "") { Json r = Json::object(); r["ok"] = false; r["conflict"] = true; r["stat"] = statFileJson(wp); if (!sha.empty() || !failEx) r["currentSha256"] = sha; reply(r); };
         std::string err, actualSha; bool exConf = false;
         if (!writeFileUtf8Atomic(wp, content, err, bom, failEx, &exConf, failEx ? "" : expSha, &actualSha)) return exConf ? conflict(actualSha) : sendError(slot, id, err);
@@ -1031,6 +1400,9 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         resolveThemeChromeFromSettings(merged, darkMode, capColor);
         applyWindowThemeChrome(g_app.editorWin.hwnd, darkMode, capColor);
         applyWindowThemeChrome(g_app.pdfWin.hwnd, darkMode, capColor);
+        g_app.mapWin.startColor = darkMode ? capColor : RGB(255, 255, 255);
+        applyWindowThemeChrome(g_app.mapWin.hwnd, darkMode, capColor);
+        if (g_app.mapWin.ready) emitEvent(g_app.mapWin, "settings.updated", replaceAll ? merged : delta);
         WindowSlot& other = (slot.role == "editor") ? g_app.pdfWin : g_app.editorWin;
         if (other.hwnd && other.ready) emitEvent(other, "settings.updated", replaceAll ? merged : delta);
         return reply(merged);
@@ -1158,6 +1530,30 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return ok();
     }
 
+    if (m == "tex.historyCancel") {
+        if (slot.role != "editor") return sendError(slot, id, "Editor only");
+        if (!g_app.history || g_app.history->ticket != sArg(p, "ticket")) return ok();
+        g_app.history->cancel();
+        return runAsyncRpc(slot, id, [old = std::move(g_app.history)]() mutable {
+            old.reset();
+            Json res = Json::object(); res["ok"] = true; return res;
+        });
+    }
+    if (m == "tex.historyPreview") {
+        const auto ticket = sArg(p, "ticket");
+        if (!p || slot.role != "editor" || g_app.compiler.isRunning() || ticket.empty() || ticket.size() > 80)
+            return sendError(slot, id, "Preview unavailable");
+        if (g_app.history) g_app.history->cancel();
+        auto previous = std::move(g_app.history);
+        g_app.previews.cancel(true);
+        g_app.history = std::make_shared<HistoryPreview>(ticket);
+        return runAsyncRpc(slot, id, [job = g_app.history, previous = std::move(previous),
+            ud = g_app.userDataDir, file = wArg(p, "filePath"), source = sArg(p, "texSource"),
+            engine = sArg(p, "engine")]() mutable {
+            previous.reset();
+            return job->render(snapshotTexTools(), ud, file, source, engine);
+        });
+    }
     if (m == "tex.preview.release") { g_app.previews.cancel(true); return ok(); }
     if (m == "tex.preview.cancel") { g_app.previews.cancel(false); return ok(); }
     if (m == "tex.preview.prepare" || m == "tex.preview.request") {
@@ -1169,6 +1565,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             [](const std::string& event, const Json& payload) { emitEvent(g_app.editorWin, event, payload); }));
     }
     if (m == "tex.compile") {
+        if (g_app.history) g_app.history->cancel();
         std::string fp = sArg(p, "filePath"); if (fp.empty()) return sendError(slot, id, "Please save the file before compiling");
         std::wstring fpW = utf8ToWide(fp);
         std::wstring projDir = wArg(p, "projectDir");
@@ -1338,7 +1735,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "tex.readAuxLabels") return runAsyncRpc(slot, id, [pp = wArg(p, "pdfPath"), dd = wArg(p, "docDir"), ud = g_app.userDataDir]() { return readAuxGroupTexts(pp, dd, ud); });
 
     if (m == "debug.capturePng") {
-        WindowSlot& cs = (sArg(p, "target", slot.role) == "pdf") ? g_app.pdfWin : g_app.editorWin;
+        WindowSlot& cs = windowTarget(slot, p);
         if (!g_app.allowCapture || !cs.webview) return sendError(slot, id, "Capture unavailable");
         std::string outPath = sArg(p, "path");
         if (!g_app.verifyDir.empty() && bArg(p, "previewShot", false)) {
@@ -1403,15 +1800,26 @@ static void attachWebViewToSlot(WindowSlot& slot) {
     uint64_t expectedGen = slot.generation.load();
     auto* ch = new ComHandler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
         IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, [sp, expectedGen](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
-            if (FAILED(chr) || !ctrl) return chr;
+            if (FAILED(chr) || !ctrl) {
+                if (sp->role == "map" && sp->hwnd && sp->generation == expectedGen)
+                    PostMessageW(sp->hwnd, WM_CLOSE, 0, 0);
+                return chr;
+            }
             if (g_app.shuttingDown.load() || !sp->hwnd || sp->generation.load() != expectedGen) {
                 ctrl->Close();
                 return S_OK;
             }
             sp->controller = ctrl; ctrl->AddRef();
             ICoreWebView2Controller2* c2 = nullptr;
-            if (SUCCEEDED(ctrl->QueryInterface(IID_ICoreWebView2Controller2, (void**)&c2)) && c2) { c2->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 255, 255, 255}); c2->Release(); }
-            ctrl->get_CoreWebView2(&sp->webview); if (!sp->webview) return E_FAIL;
+            if (SUCCEEDED(ctrl->QueryInterface(IID_ICoreWebView2Controller2, (void**)&c2)) && c2) {
+                COLORREF bg = sp->startColor;
+                c2->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, GetRValue(bg), GetGValue(bg), GetBValue(bg)});
+                c2->Release();
+            }
+            if (FAILED(ctrl->get_CoreWebView2(&sp->webview)) || !sp->webview) {
+                if (sp->role == "map") PostMessageW(sp->hwnd, WM_CLOSE, 0, 0);
+                return E_FAIL;
+            }
             ICoreWebView2Settings* st = nullptr;
             if (SUCCEEDED(sp->webview->get_Settings(&st)) && st) {
                 st->put_AreDefaultContextMenusEnabled(FALSE); st->put_IsStatusBarEnabled(FALSE); st->put_IsZoomControlEnabled(FALSE);
@@ -1474,7 +1882,8 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                 });
             sp->webview->add_NewWindowRequested(nwh, &tok); nwh->Release();
             auto* mh = new ComHandler<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
-                IID_ICoreWebView2WebMessageReceivedEventHandler, [sp](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                IID_ICoreWebView2WebMessageReceivedEventHandler, [sp, expectedGen](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                    if (!sp->hwnd || sp->generation != expectedGen || g_app.shuttingDown) return S_OK;
                     LPWSTR srcW = nullptr; bool trusted = false;
                     if (SUCCEEDED(args->get_Source(&srcW)) && srcW) { trusted = (std::wstring(srcW).rfind(L"https://texline.app/", 0) == 0); CoTaskMemFree(srcW); }
                     if (!trusted) return S_OK;
@@ -1489,10 +1898,16 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                 });
             sp->webview->add_WebMessageReceived(mh, &tok); mh->Release();
             resizeSlot(*sp); ctrl->put_IsVisible(TRUE);
-            sp->webview->Navigate((sp->role == "pdf") ? L"https://texline.app/index.html?mode=pdf" : L"https://texline.app/index.html?mode=editor");
+            const wchar_t* uri = sp->role == "map" ? L"https://texline.app/index.html?mode=map"
+                               : sp->role == "pdf" ? L"https://texline.app/index.html?mode=pdf"
+                               : L"https://texline.app/index.html?mode=editor";
+            if (FAILED(sp->webview->Navigate(uri)) && sp->role == "map")
+                PostMessageW(sp->hwnd, WM_CLOSE, 0, 0);
             return S_OK;
         });
-    g_app.env->CreateCoreWebView2Controller(slot.hwnd, ch); ch->Release();
+    const HRESULT started = g_app.env->CreateCoreWebView2Controller(slot.hwnd, ch);
+    ch->Release();
+    if (FAILED(started) && slot.role == "map") DestroyWindow(slot.hwnd);
 }
 
 static HWND createNativeWindow(WindowSlot& slot, const wchar_t* title, int x, int y, int w, int h, int showCmd) {
@@ -1503,6 +1918,7 @@ static HWND createNativeWindow(WindowSlot& slot, const wchar_t* title, int x, in
     DWORD cp = DWMWCP_ROUND_VAL; DwmSetWindowAttribute(hwnd, DWMWA_CORNER_PREF, &cp, sizeof(cp));
     bool darkMode = false; COLORREF capColor = RGB(247, 248, 250);
     { std::lock_guard<std::mutex> lk(g_settingsMu); resolveThemeChromeFromSettings(g_app.preloadCached.settings, darkMode, capColor); }
+    if (slot.role == "map") slot.startColor = darkMode ? capColor : RGB(255, 255, 255);
     applyWindowThemeChrome(hwnd, darkMode, capColor);
     MARGINS m{0, 0, 1, 0}; DwmExtendFrameIntoClientArea(hwnd, &m);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
@@ -1524,6 +1940,65 @@ static void ensurePdfWindowCreated(bool focusWindow) {
     HWND nh = createNativeWindow(g_app.pdfWin, isEnUiFromSettings() ? L"PDF Preview — TeXline" : L"PDF 预览 — TeXline", mi.rcWork.right - pw - 12, mi.rcWork.top + 18, pw, th - 36, focusWindow ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
     { std::lock_guard<std::mutex> hlk(g_app.slotHwndMu); g_app.pdfWin.hwnd = nh; }
     if (nh) attachWebViewToSlot(g_app.pdfWin);
+}
+
+static bool ensureMapWindowCreated(bool focus) {
+    auto& map = g_app.mapWin;
+    if (!g_app.env || !g_app.editorWin.hwnd || g_app.shuttingDown) return false;
+    if (map.hwnd && map.forceClose) DestroyWindow(map.hwnd);
+    if (map.hwnd) {
+        if (IsIconic(map.hwnd)) ShowWindow(map.hwnd, focus ? SW_RESTORE : SW_SHOWNOACTIVATE);
+        if (focus && g_app.verifyDir.empty()) SetForegroundWindow(map.hwnd);
+        return true;
+    }
+
+    // Reopen where the user left the window, unless that display was removed.
+    const RECT& saved = g_app.mapBounds;
+    HMONITOR mon = IsRectEmpty(&saved) ? nullptr : MonitorFromRect(&saved, MONITOR_DEFAULTTONULL);
+    const bool restore = mon != nullptr;
+    if (!restore) mon = MonitorFromWindow(g_app.editorWin.hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) return false;
+    const auto& work = mi.rcWork;
+    const UINT dpi = getMonitorDpiSafe(mon, g_app.editorWin.hwnd);
+    const auto minimum = windowMinimum(map, dpi);
+    const LONG tw = work.right - work.left, th = work.bottom - work.top;
+    LONG width = saved.right - saved.left, height = saved.bottom - saved.top;
+    LONG x = saved.left, y = saved.top;
+    if (!restore) {
+        const LONG pad = MulDiv(12, dpi, 96);
+        width = std::min<LONG>(tw - 2 * pad, std::max<LONG>(MulDiv(730, dpi, 96), tw / 3));
+        height = std::min<LONG>(th - 2 * pad, MulDiv(860, dpi, 96));
+        x = work.right - pad - width;
+        y = work.top + (th - height) / 2;
+        // Prefer a vacant column over covering the manuscript or its PDF.
+        LONG left = work.right, right = work.left;
+        for (HWND hwnd : {g_app.editorWin.hwnd, g_app.pdfWin.hwnd}) {
+            RECT r{};
+            if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, &r) ||
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != mon) continue;
+            left = std::min(left, r.left);
+            right = std::max(right, r.right);
+        }
+        const LONG free = std::max(left - work.left, work.right - right);
+        if (free >= minimum.x) {
+            width = std::min(width, free);
+            x = free == work.right - right ? work.right - width : work.left;
+        }
+    }
+    width = std::clamp(width, std::min(minimum.x, tw), tw);
+    height = std::clamp(height, std::min(minimum.y, th), th);
+    x = std::clamp(x, work.left, work.right - width);
+    y = std::clamp(y, work.top, work.bottom - height);
+    map.generation.fetch_add(1);
+    map.ready = false;
+    g_app.mapHandshake = false;
+    HWND hwnd = createNativeWindow(map, L"Paper Map — TeXline", x, y, width, height,
+        focus ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+    if (!hwnd) return false;
+    { std::lock_guard<std::mutex> lk(g_app.slotHwndMu); map.hwnd = hwnd; }
+    attachWebViewToSlot(map);
+    return map.hwnd != nullptr;
 }
 
 static LRESULT CALLBACK IpcWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1583,16 +2058,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             break;
         }
         case WM_TIMER:
+            if (wParam == TXL_MINIMIZED_TIMER) {
+                KillTimer(hwnd, TXL_MINIMIZED_TIMER);
+                if (slot->minimized && IsIconic(hwnd)) updateMemoryTarget(*slot, true);
+                return 0;
+            }
             if (wParam == TXL_WIN_ANIM_TIMER) { stepWindowBoundsAnim(*slot); return 0; }
             break;
         case WM_SIZE:
             if (wParam == SIZE_MAXIMIZED || wParam == SIZE_MINIMIZED) cancelWindowAnim(*slot);
+            if (slot->minimized != (wParam == SIZE_MINIMIZED)) {
+                slot->minimized = wParam == SIZE_MINIMIZED;
+                if (slot->minimized) SetTimer(hwnd, TXL_MINIMIZED_TIMER, 5000, nullptr);
+                else {
+                    KillTimer(hwnd, TXL_MINIMIZED_TIMER);
+                    updateMemoryTarget(*slot, false);
+                }
+            }
             resizeSlot(*slot);
             if (!slot->anim.active && slot->webview) { Json st = Json::object(); st["maximized"] = (bool)IsZoomed(hwnd); st["fullscreen"] = slot->isFullscreen; emitEvent(*slot, "window.state", st); }
             return 0;
         case WM_GETMINMAXINFO: {
             UINT dpi = GetDpiForWindow(hwnd);
-            POINT minimum{MulDiv(520, dpi, 96), MulDiv(420, dpi, 96)};
+            POINT minimum = windowMinimum(*slot, dpi);
             MONITORINFO mi{sizeof(mi)};
             if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
                 minimum.x = std::min(minimum.x, mi.rcWork.right - mi.rcWork.left);
@@ -1641,14 +2129,43 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             while (!batch.empty()) { if (slot->webview) slot->webview->PostWebMessageAsJson(utf8ToWide(batch.front()).c_str()); batch.pop(); }
             return 0;
         }
-        case WM_ERASEBKGND: { RECT rc{}; GetClientRect(hwnd, &rc); FillRect(reinterpret_cast<HDC>(wParam), &rc, g_app.bgBrush); return 1; }
+        case WM_ERASEBKGND: {
+            RECT rc{}; GetClientRect(hwnd, &rc);
+            HDC dc = reinterpret_cast<HDC>(wParam);
+            if (slot->role == "map") {
+                COLORREF old = SetDCBrushColor(dc, slot->startColor);
+                FillRect(dc, &rc, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                SetDCBrushColor(dc, old);
+            } else FillRect(dc, &rc, g_app.bgBrush);
+            return 1;
+        }
         case WM_CLOSE:
-            if (slot->role == "pdf") { DestroyWindow(hwnd); return 0; }
+            if (slot->role == "pdf" || slot->role == "map") { DestroyWindow(hwnd); return 0; }
             if (!slot->forceClose && slot->ready.load() && g_app.verifyDir.empty()) { emitEvent(*slot, "app.beforeClose", Json::object()); return 0; }
+            if (g_app.mapWin.hwnd) DestroyWindow(g_app.mapWin.hwnd);
             if (g_app.pdfWin.hwnd) DestroyWindow(g_app.pdfWin.hwnd);
             DestroyWindow(hwnd); return 0;
         case WM_DESTROY:
+            KillTimer(hwnd, TXL_MINIMIZED_TIMER);
+            slot->minimized = slot->lowMemoryTarget = false;
             cancelWindowAnim(*slot);
+            if (slot->role == "map") {
+                if (!slot->isFullscreen && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+                    GetWindowRect(hwnd, &g_app.mapBounds);
+                } else {
+                    WINDOWPLACEMENT wp = slot->prevPlacement;
+                    MONITORINFO mi{sizeof(mi)};
+                    if ((slot->isFullscreen || GetWindowPlacement(hwnd, &wp)) &&
+                        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                        g_app.mapBounds = wp.rcNormalPosition;
+                        OffsetRect(&g_app.mapBounds, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+                    }
+                }
+                g_app.mapHandshake = false;
+                Json ev = Json::object();
+                ev["generation"] = double(slot->generation.load());
+                emitEvent(g_app.editorWin, "map.closed", ev);
+            }
             if (slot->role == "pdf") {
                 if (!g_app.pdfWatcherTargetsEditor.load()) g_app.pdfWatcher.stop();
                 g_ipad.pdfClosed();
@@ -1658,6 +2175,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_localAgent.stop();
                 g_ipad.stop();
                 if (g_app.ipcHwnd) { DestroyWindow(g_app.ipcHwnd); g_app.ipcHwnd = nullptr; }
+                if (g_app.history) { g_app.history->cancel(); g_app.history.reset(); }
+                g_app.dependencies.reset();
                 g_app.fileWatcher.stop(); g_app.pdfWatcher.stop(); g_app.previews.cancel(true); g_app.compiler.stopCompile(); stopRemoteCompileSsh();
             }
             {
@@ -1814,7 +2333,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             if (FAILED(hr) || !env) { MessageBoxW(g_app.editorWin.hwnd, L"WebView2 运行时初始化失败", L"TeXline", MB_ICONERROR); return hr; }
             g_app.env = env; env->AddRef(); attachWebViewToSlot(g_app.editorWin); return S_OK;
         });
+    // Ask Chromium to use its smaller cache budgets without disabling hardware
+    // compositing. Keep V8 speed optimizations for long CodeMirror documents.
+    // Leave explicit runtime overrides intact. Scope this to
+    // environment creation so child tools do not inherit the editor policy.
+    constexpr auto browserArgs = L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    const bool ownArgs = !GetEnvironmentVariableW(browserArgs, nullptr, 0) &&
+        GetLastError() == ERROR_ENVVAR_NOT_FOUND &&
+        SetEnvironmentVariableW(browserArgs,
+            L"--enable-low-end-device-mode --js-flags=--no-optimize-for-size");
     createEnv(nullptr, g_app.userDataDir.c_str(), nullptr, eh); eh->Release();
+    if (ownArgs) SetEnvironmentVariableW(browserArgs, nullptr);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }

@@ -3,7 +3,7 @@ import {
 } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, lineNumberMarkers, GutterMarker, highlightActiveLine, highlightActiveLineGutter,
-  drawSelection, dropCursor, Decoration, DecorationSet, ViewPlugin, ViewUpdate,
+  drawSelection, dropCursor, Decoration, DecorationSet, ViewPlugin, ViewUpdate, hasHoverTooltips, closeHoverTooltips,
 } from '@codemirror/view';
 import {
   defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory,
@@ -11,16 +11,20 @@ import {
 } from '@codemirror/commands';
 import { bracketMatching, indentUnit, indentOnInput, foldGutter } from '@codemirror/language';
 import { search } from '@codemirror/search';
-import { texlineSyntaxExtension } from './latexLanguage';
+import { externalChangeSet } from './externalSync';
+import { sourceBytesExtension, diskBreaks } from './sourceBytes';
+import type { LineDiffSummary } from '../features/collaboration/hunkDiff';
+import { editorHighlight, latexStreamLanguage } from './latexLanguage';
 import {
   livingManuscriptExtension, setManuscriptScopeEffect, setPreambleFoldedEffect,
   setPreambleLangEffect, preambleFoldField,
 } from './manuscriptDecorations';
 import { findMathAtCursorInDoc, liveMathExtension, setLiveMathConfigEffect, bumpMathMacrosEffect } from './mathPreview';
-import { createHoverPeekExtension, HoverPeekProvider } from './hoverPeek';
+import { cancelObjectRequest, createHoverPeekExtension, HoverPeekProvider } from './hoverPeek';
 import { createInlineDiagnosticsExtension, setDiagnosticsEffect } from './diagnostics';
 import { cycleLatexDelimiterSize } from './delimiterCycle';
 import { t } from '../ui/i18n';
+import { checkedSourceEdits } from './sourceRanges';
 import { CompletionController, CompletionMode, snippetHighlightField } from '../features/completion/completionEngine';
 import {
   ActiveCommentMarker, ActiveSuggestionItem, CapturedSuggestChange, ReviewExtensionHost,
@@ -38,7 +42,8 @@ import {
   applySmartMathSurround, applySmartUrlPaste, smartMathShiftEnter, smartTabJumpOut,
 } from './mathCraft';
 import { AiPilotDecorationState, aiPilotExtension, setAiPilotDecoration } from './aiPilotExtension';
-import type { Diagnostic } from '../bridge/nativeBridge';
+import type { CompileDoneEvent, Diagnostic } from '../bridge/nativeBridge';
+import { LineMotion } from '../ui/lineMotion';
 import type { Lang } from '../ui/i18n';
 
 export type { AuxLabelMapInput, GhostLabelEntry, GhostLabelKind, NormalizedGhostLabel, AiPilotDecorationState };
@@ -49,6 +54,7 @@ export interface CursorStats { line: number; totalLines: number; col: number; se
 export interface EditorBufferSnapshot { state: EditorState; currentVersion: number; savedDoc: Text | null; scrollTop: number; scopeRange: { fromLine: number; toLine: number } | null; }
 export interface EditorCallbacks {
   onDocChange: (dirty: boolean, edit?: { from: number; to: number }) => void;
+  onReadingChange?: (update: ViewUpdate) => void;
   onSavePointChange: (dirty: boolean) => void;
   onCursorStats: (stats: CursorStats) => void;
   onOutlineChange: (headings: OutlineHeading[], labels: LabelAnchor[], activeHeading: OutlineHeading | null) => void;
@@ -58,7 +64,8 @@ export interface EditorCallbacks {
   onSyncBeam?: (view: EditorView, line: number, dir: SyncDirection) => (() => void) | undefined;
   onUserKeystroke: () => void;
   onContextMenu: (x: number, y: number) => void;
-  onOpenFind: () => void;
+  onOpenFind: (replace?: boolean) => void;
+  onScopeMapped?: (fromLine: number, toLine: number) => void;
   onFormatDocument?: () => void;
   onGotoDefinition?: (pos?: number) => void;
   onGutterDblClick?: (line: number) => void;
@@ -149,6 +156,16 @@ const scopeField = StateField.define<{ range: { fromLine: number; toLine: number
   create: () => ({ range: null, decos: Decoration.none }),
   update(val, tr) {
     let range = val.range, changed = tr.docChanged;
+    // Map the visible endpoints, not just their old line numbers. Deleting a
+    // newline in this section must never expose the start of the next one.
+    if (range && tr.docChanged) {
+      const before = tr.startState.doc;
+      const from = before.line(Math.max(1, Math.min(before.lines, range.fromLine))).from;
+      const to = before.line(Math.max(1, Math.min(before.lines, range.toLine))).to;
+      const fromLine = tr.newDoc.lineAt(tr.changes.mapPos(from, -1)).number;
+      const toLine = tr.newDoc.lineAt(tr.changes.mapPos(to, 1)).number;
+      if (fromLine !== range.fromLine || toLine !== range.toLine) range = { fromLine, toLine };
+    }
     for (const e of tr.effects) if (e.is(setScopeRangeEffect)) { range = e.value; changed = true; }
     if (!changed) return val;
     if (!range) return { range: null, decos: Decoration.none };
@@ -608,11 +625,18 @@ export class LatexEditorController {
   private autoIndentEnabled = true;
   private indentStr = '  ';
   private typewriterEnabled = false;
+  private typewriterFrame = 0;
   private currentScopeRange: { fromLine: number; toLine: number } | null = null;
+  public getVisibleScope(): Readonly<{ fromLine: number; toLine: number }> | null {
+    return this.currentScopeRange;
+  }
+  public onFindUpdate?: (update: ViewUpdate, scopeSet: boolean) => void;
   // Versions guard asynchronous work. Undo creates a new version even when it
   // restores the exact saved text, so keep the immutable CodeMirror save point.
   private savedDoc: Text | null;
+  private lastComparison?: { doc: WeakRef<Text>; saved: WeakRef<Text>; dirty: boolean };
   private currentVersion = 0;
+  private readonly lineMotion: LineMotion;
   private pulseTimer: number | null = null;
   private removeSyncBeam?: () => void;
   private citeFlashTimer: number | null = null;
@@ -650,7 +674,7 @@ export class LatexEditorController {
       { key: 'Alt-]', run: (v) => cycle(v, 1) },
       { key: 'Alt-[', run: (v) => cycle(v, -1) },
       { key: 'Mod-f', run: () => { this.callbacks.onOpenFind(); return true; } },
-      { key: 'Mod-h', run: () => { this.callbacks.onOpenFind(); return true; } },
+      { key: 'Mod-h', run: () => { this.callbacks.onOpenFind(true); return true; } },
       { key: 'Shift-Alt-f', run: () => { this.callbacks.onFormatDocument?.(); return true; } },
       { key: 'F12', run: (v) => { this.callbacks.onGotoDefinition?.(v.state.selection.main.head); return true; } },
       { key: 'F2', run: () => Boolean(this.callbacks.onRenameLabel?.()) },
@@ -739,16 +763,31 @@ export class LatexEditorController {
         return false;
       },
       contextmenu: (ev) => { ev.preventDefault(); this.callbacks.onContextMenu(ev.clientX, ev.clientY); return true; },
-      scroll: () => { this.callbacks.onEditorScroll?.(); return false; },
+      scroll: () => { this.callbacks.onEditorScroll?.(); this.lineMotion?.onViewportChange(); return false; },
     });
 
     const updateListener = EditorView.updateListener.of((u) => {
       if (u.docChanged) {
+        const prior = this.currentScopeRange;
+        const next = this.currentScopeRange = u.state.field(scopeField).range;
+        if (prior && next && prior !== next) this.callbacks.onScopeMapped?.(next.fromLine, next.toLine);
+      }
+      if (this.onFindUpdate) {
+        const scopeSet = u.transactions.some(t => t.effects.some(e => e.is(setScopeRangeEffect)));
+        if (u.docChanged || u.selectionSet || scopeSet) this.onFindUpdate(u, scopeSet);
+      }
+      if (u.docChanged || u.selectionSet) this.cancelLineMotion();
+      else if (u.viewportChanged) this.lineMotion?.onViewportChange();
+      if (u.docChanged) {
         this.clearPulseTimer();
         this.currentVersion++;
+        this.callbacks.onReadingChange?.(u);
         let from = u.state.doc.length, to = 0;
         u.changes.iterChangedRanges((_a, _b, start, end) => { from = Math.min(from, start); to = Math.max(to, end); });
-        this.callbacks.onDocChange(this.isDirty(), { from, to });
+        this.callbacks.onDocChange(this.isDirty(), u.transactions.some(tr => tr.isUserEvent('input.externalSync')) ? undefined : { from, to });
+        const event = u.transactions.find(tr => tr.docChanged)?.annotation(Transaction.userEvent);
+        if (event === 'undo') this.lineMotion?.cue('undo');
+        else if (event === 'review.accept') this.lineMotion?.cue('accept', u.state.doc.lineAt(from).number);
         this.scheduleOutlineUpdate(u);
       }
       if (this.completion) {
@@ -759,9 +798,14 @@ export class LatexEditorController {
         this.emitCursorStats();
         this.emitActiveHeading(false);
         this.callbacks.onCursorActivity?.(u.selectionSet && !u.docChanged);
-        if (this.typewriterEnabled && u.selectionSet) {
-          const head = u.state.selection.main.head;
-          window.requestAnimationFrame(() => this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'center' }) }));
+        if (this.typewriterEnabled && u.selectionSet && !u.transactions.some(tr => tr.isUserEvent('input.externalSync'))) {
+          const doc = u.state.doc, head = u.state.selection.main.head;
+          if (this.typewriterFrame) cancelAnimationFrame(this.typewriterFrame);
+          this.typewriterFrame = requestAnimationFrame(() => {
+            this.typewriterFrame = 0;
+            if (this.typewriterEnabled && this.view.state.doc === doc && this.view.state.selection.main.head === head)
+              this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'center' }) });
+          });
         }
       }
     });
@@ -774,13 +818,14 @@ export class LatexEditorController {
       this.indentComp.of(indentUnit.of('  ')), this.autoIndentComp.of(indentOnInput()),
       bracketMatching(), this.wrapComp.of(this.wrapExtension()),
       search({ createPanel: () => ({ dom: document.createElement('div'), top: true }) }),
-      ...texlineSyntaxExtension, livingManuscriptExtension, liveMathExtension, ghostLabelsExtension(),
+      latexStreamLanguage, livingManuscriptExtension, liveMathExtension, ghostLabelsExtension(),
       createHoverPeekExtension(callbacks.hoverPeek), pulseLineField, aiPilotExtension, citeFlashField, scopeField,
       snippetHighlightField, selectionContrastPlugin, this.spotlightComp.of([]),
       wrapInputHandler, domHandlers, customKeymap, keymap.of([...defaultKeymap, ...historyKeymap]), updateListener,
     ];
 
-    this.view = new EditorView({ state: EditorState.create({ doc: initialText, extensions: this.baseExtensions }), parent });
+    this.view = new EditorView({ state: EditorState.create({ doc: initialText, extensions: [this.baseExtensions, editorHighlight(initialText.length), sourceBytesExtension(initialText)] }), parent });
+    this.lineMotion = new LineMotion(this.view);
     this.savedDoc = this.view.state.doc;
     this.completion = new CompletionController(this.view);
     this.refreshOutlineNow();
@@ -894,7 +939,20 @@ export class LatexEditorController {
     this.view.focus();
   }
 
+  dismissObjectPeek(): void {
+    if (this.callbacks.hoverPeek?.getPaperGraph) cancelObjectRequest(this.view);
+    if (hasHoverTooltips(this.view.state)) this.view.dispatch({ effects: closeHoverTooltips });
+  }
+
+  /** Create a pristine, undo-capable tab without touching the visible view. */
+  createBufferSnapshot(text: string): EditorBufferSnapshot {
+    const state = EditorState.create({ doc: text, extensions: [this.baseExtensions, editorHighlight(text.length), sourceBytesExtension(text)] });
+    return { state, currentVersion: 0, savedDoc: state.doc, scrollTop: 0, scopeRange: null };
+  }
+
   captureBufferState(): EditorBufferSnapshot {
+    this.dismissObjectPeek();
+    this.cancelLineMotion();
     if (this.pulseTimer !== null) this.highlightSyncLine(null);
     if (typeof setAiPilotDecoration === 'function') setAiPilotDecoration(this.view, null);
     return {
@@ -904,6 +962,7 @@ export class LatexEditorController {
   }
 
   restoreBufferState(snap: EditorBufferSnapshot): void {
+    this.cancelLineMotion();
     this.clearPulseTimer();
     this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
@@ -917,11 +976,12 @@ export class LatexEditorController {
   }
 
   resetDocument(text: string, foldPreamble = false, recovered = false): void {
+    this.cancelLineMotion();
     this.clearPulseTimer();
     this.reviewHost.resetForDocumentSwitch();
     this.completion.resetForDocumentSwitch();
     this.currentScopeRange = null; this.currentVersion = 0;
-    this.view.setState(EditorState.create({ doc: text, extensions: this.baseExtensions }));
+    this.view.setState(EditorState.create({ doc: text, extensions: [this.baseExtensions, editorHighlight(text.length), sourceBytesExtension(text)] }));
     this.savedDoc = recovered ? null : this.view.state.doc;
     this.reapplyCompartments([setPreambleFoldedEffect.of(foldPreamble), setDiagnosticsEffect.of([])]);
     this.callbacks.onDocChange(recovered);
@@ -943,7 +1003,19 @@ export class LatexEditorController {
     this.callbacks.onSavePointChange(this.isDirty());
   }
   getDocVersion(): number { return this.currentVersion; }
-  isDirty(): boolean { return !this.savedDoc || !this.view.state.doc.eq(this.savedDoc); }
+  isDirty(): boolean {
+    const doc = this.view.state.doc, saved = this.savedDoc;
+    if (!saved) return true;
+    if (doc === saved) return false;
+    if (doc.length !== saved.length || doc.lines !== saved.lines) return true;
+    // Undo and equal-length replacements can require a full comparison.
+    // Reuse only this exact immutable pair, including the async save point.
+    const last = this.lastComparison;
+    if (last?.doc.deref() === doc && last.saved.deref() === saved) return last.dirty;
+    const dirty = !doc.eq(saved);
+    if (typeof WeakRef === 'function') this.lastComparison = { doc: new WeakRef(doc), saved: new WeakRef(saved), dirty };
+    return dirty;
+  }
 
   setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? this.createLineNumbersExtension() : []) }); }
   private wrapExtension() {
@@ -964,17 +1036,21 @@ export class LatexEditorController {
   bumpMathMacros(version: number): void { this.view.dispatch({ effects: bumpMathMacrosEffect.of(version) }); }
   cycleDelimiterSize(dir: 1 | -1) { const r = cycleLatexDelimiterSize(this.view, dir); this.view.focus(); return r; }
 
-  applyExternalSync(nextText: string, markClean = true): void {
-    const prevScroll = this.view.scrollDOM.scrollTop, prevPos = this.getCurrentLineCol();
+  applyExternalSync(nextText: string, markClean: boolean, diff: LineDiffSummary, diskText?: string): void {
+    const state = this.view.state, next = state.toText(nextText);
+    const changes = externalChangeSet(state, next, diff);
+    const scroll = this.view.scrollSnapshot().map(changes);
     this.view.dispatch({
-      changes: { from: 0, to: this.view.state.doc.length, insert: nextText },
+      changes, selection: state.selection.map(changes, 1),
+      effects: [...(scroll ? [scroll] : []), ...(diskText !== undefined ? [diskBreaks(diskText)] : [])],
       annotations: [Transaction.userEvent.of('input.externalSync'), isolateHistory.of('full')],
     });
-    const doc = this.view.state.doc, lineObj = doc.line(Math.max(1, Math.min(prevPos.line, doc.lines)));
-    this.view.dispatch({ selection: EditorSelection.cursor(Math.min(lineObj.to, lineObj.from + prevPos.col)) });
-    if (markClean) this.markSaved();
+    if (markClean) {
+      // Share the editor tree with the save point, including unchanged lines.
+      const applied = this.view.state.doc;
+      this.markSaved(applied.eq(next) ? applied : next);
+    }
     this.refreshOutlineNow();
-    window.requestAnimationFrame(() => { if (this.view.state.doc === doc) this.setScrollTop(prevScroll); });
   }
 
   updateMagicComment(key: 'program' | 'root', value: string): void {
@@ -1007,20 +1083,25 @@ export class LatexEditorController {
     const expectedVersion = typeof expectedVersionOrPreserveFocus === 'number' ? expectedVersionOrPreserveFocus : undefined;
     const preserveFocus = typeof expectedVersionOrPreserveFocus === 'boolean' ? expectedVersionOrPreserveFocus : Boolean(preserveFocusArg);
     if (!edits.length || (expectedVersion !== undefined && this.currentVersion !== expectedVersion)) return false;
-    const doc = this.view.state.doc;
-    for (const e of edits) {
-      if (e.from < 0 || e.to > doc.length || e.to < e.from) return false;
-      if (e.expectedOriginal !== undefined && doc.sliceString(e.from, e.to) !== e.expectedOriginal) return false;
-    }
-    this.view.dispatch({
-      changes: edits.map((e) => ({ from: e.from, to: e.to, insert: e.replacement })),
+    const state = this.view.state;
+    if (state.readOnly) return false;
+    const checked = checkedSourceEdits(state.doc, edits);
+    if (!checked) return false;
+    if (!checked.length) return true;
+    const changes = state.changes(checked.map((e) => ({ from: e.from, to: e.to, insert: e.replacement })));
+    const tx = state.update({
+      changes,
       annotations: [Transaction.userEvent.of('input.preflightFix'), isolateHistory.of('full')],
     });
+    if (tx.changes !== changes && !tx.newDoc.eq(changes.apply(state.doc))) return false;
+    this.view.dispatch(tx);
+    if (this.view.state.doc !== tx.newDoc) return false;
     if (!preserveFocus) this.view.focus();
     return true;
   }
 
   setAiPilotState(state: AiPilotDecorationState | null): void {
+    if (state?.active) this.cancelLineMotion();
     if (typeof setAiPilotDecoration === 'function') setAiPilotDecoration(this.view, state);
   }
 
@@ -1055,10 +1136,10 @@ export class LatexEditorController {
   togglePreambleFold(): boolean { const next = !this.isPreambleFolded(); this.setPreambleFolded(next); return next; }
   setLanguage(lang: Lang): void { this.currentLang = lang; this.view.dispatch({ effects: setPreambleLangEffect.of(lang) }); }
   setDiagnostics(diags: Diagnostic[]): void { this.view.dispatch({ effects: setDiagnosticsEffect.of(diags) }); }
-  setSectionScope(range: { fromLine: number; toLine: number } | null): void {
+  setSectionScope(range: { fromLine: number; toLine: number } | null, reveal?: boolean): void {
     this.currentScopeRange = range;
     this.view.dispatch({ effects: [setScopeRangeEffect.of(range), setManuscriptScopeEffect.of(range)] });
-    if (range) this.jumpToLine(range.fromLine, false);
+    if (range && reveal !== false) this.jumpToLine(range.fromLine, false, reveal === undefined);
   }
 
   replaceRangeAtomic(from: number, to: number, insert: string, cursorPos?: number, preserveFocus = false): void {
@@ -1073,7 +1154,14 @@ export class LatexEditorController {
   }
 
   restoreFileAtomic(content: string, preserveFocus = false): void {
-    this.replaceRangeAtomic(0, this.view.state.doc.length, content, undefined, preserveFocus);
+    const state = this.view.state, insert = state.toText(content);
+    this.view.dispatch({
+      changes: { from: 0, to: state.doc.length, insert },
+      selection: EditorSelection.cursor(insert.length),
+      effects: diskBreaks(content),
+      annotations: [Transaction.userEvent.of('input.apply'), isolateHistory.of('full')],
+    });
+    if (!preserveFocus) this.view.focus();
   }
 
   getCursorContext(beforeChars = 180, afterChars = 40): { from: number; to: number; before: string; after: string } {
@@ -1128,13 +1216,22 @@ export class LatexEditorController {
     return { line: lineObj.number, col: pos - lineObj.from };
   }
 
-  jumpToLine(lineNo: number, _legacyPulse = false): void {
+  beginLineCompile(): void { this.lineMotion.begin(); }
+  finishLineCompile(ev: CompileDoneEvent, unchanged: boolean, file: string): void {
+    this.lineMotion.finish(ev, unchanged, file);
+  }
+  cancelLineMotion(): void { this.lineMotion?.cancel(); }
+  readingDeparture(back = false): void { this.lineMotion?.depart(back); }
+  readingArrival(back = false): void { this.lineMotion?.cue(back ? 'back' : 'jump'); }
+
+  jumpToLine(lineNo: number, pulse = false, focus = true): void {
     const clamped = Math.max(1, Math.min(lineNo, this.view.state.doc.lines)), line = this.view.state.doc.line(clamped);
     const effects: StateEffect<unknown>[] = [EditorView.scrollIntoView(line.from, { y: 'center' })];
     const pf = this.view.state.field(preambleFoldField, false);
     if (pf?.folded && pf.range && clamped <= pf.range.endLine) effects.push(setPreambleFoldedEffect.of(false));
     this.view.dispatch({ selection: EditorSelection.cursor(line.from), effects });
-    this.view.focus();
+    if (focus) this.view.focus();
+    if (pulse && focus) this.lineMotion?.cue('jump', clamped);
   }
 
   private clearPulseTimer(): void {
@@ -1145,6 +1242,7 @@ export class LatexEditorController {
   }
 
   highlightSyncLine(line: number | null, dir: SyncDirection = 'forward'): void {
+    if (line !== null) this.cancelLineMotion();
     this.clearPulseTimer();
     if (this.view.state.field(pulseLineField).size) {
       this.view.dispatch({ effects: setPulseLineEffect.of(null) });

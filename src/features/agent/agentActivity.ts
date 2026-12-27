@@ -80,7 +80,7 @@ export interface AgentActivityControllerOptions {
 }
 
 const MAX_ACTIVE_OPS = 32;
-const FAST_READ_TOOLS = new Set(['get_workspace_state', 'get_structure', 'run_preflight']);
+const FAST_READ_TOOLS = new Set(['get_workspace_state', 'get_structure', 'get_paper_map', 'run_preflight']);
 
 const DEFAULT_CLIENT_MAP: Record<string, string> = {
   antigravity: 'Antigravity',
@@ -107,6 +107,7 @@ export function inferPhaseFromTool(tool?: string, explicit?: AiPilotPhase): AiPi
   switch (tool) {
     case 'get_workspace_state':
     case 'get_structure':
+    case 'get_paper_map':
     case 'run_preflight':
       return 'perceiving';
     case 'navigate':

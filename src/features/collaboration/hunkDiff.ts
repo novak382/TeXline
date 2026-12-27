@@ -25,6 +25,45 @@ export interface LineDiffSummary {
 export type HunkChoice = 'next' | 'base' | 'both';
 interface EditOp { type: 'eq' | 'del' | 'ins'; baseIdx: number; nextIdx: number; line: string; }
 
+// Most external revisions change a few lines far apart. Walk Myers'
+// diagonals before allocating an LCS table. A bounded trace handles repeated
+// lines too, and a wholesale rewrite still has a linear fallback.
+function sparseEdits(a: string[], b: string[], prefix: number, n: number, m: number): EditOp[] | null {
+  const limit = Math.min(192, n + m), zero = limit + 1;
+  if (Math.abs(n - m) > limit) return null;
+  const reach = new Int32Array(2 * limit + 3);
+  const history: Int32Array[] = [];
+  let budget = 12 * (n + m) + 65536;
+  for (let d = 0; d <= limit; d++) {
+    history.push(reach.slice());
+    for (let k = -d; k <= d; k += 2) {
+      const i = k + zero;
+      let x = k === -d || (k !== d && reach[i - 1] < reach[i + 1]) ? reach[i + 1] : reach[i - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[prefix + x] === b[prefix + y]) {
+        if (--budget < 0) return null;
+        x++; y++;
+      }
+      reach[i] = x;
+      if (x !== n || y !== m) continue;
+      const reversed: EditOp[] = [];
+      for (let depth = d; depth > 0; depth--) {
+        const prev = history[depth], diag = x - y, j = zero + diag;
+        const insert = diag === -depth || (diag !== depth && prev[j - 1] < prev[j + 1]);
+        const px = prev[j + (insert ? 1 : -1)], py = px - (diag + (insert ? 1 : -1));
+        const baseIdx = prefix + px, nextIdx = prefix + py;
+        // One separator suffices for any unchanged run. Context comes
+        // directly from baseLines, never from the edit script.
+        if (x > px + (insert ? 0 : 1)) reversed.push({ type: 'eq', baseIdx: prefix + x - 1, nextIdx: prefix + y - 1, line: a[prefix + x - 1] });
+        reversed.push({ type: insert ? 'ins' : 'del', baseIdx, nextIdx, line: insert ? b[nextIdx] : a[baseIdx] });
+        x = px; y = py;
+      }
+      return reversed.reverse();
+    }
+  }
+  return null;
+}
+
 function diffLinesRaw(a: string[], b: string[]): EditOp[] {
   let prefix = 0;
   const minLen = Math.min(a.length, b.length);
@@ -32,17 +71,20 @@ function diffLinesRaw(a: string[], b: string[]): EditOp[] {
   let suffix = 0;
   while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
 
+  const n = a.length - prefix - suffix, m = b.length - prefix - suffix;
+  if (n * m > 65536) {
+    const script = sparseEdits(a, b, prefix, n, m);
+    if (script) return script;
+  }
   const ops: EditOp[] = [];
-  for (let i = 0; i < prefix; i++) ops.push({ type: 'eq', baseIdx: i, nextIdx: i, line: a[i] });
-
-  const aMid = a.slice(prefix, a.length - suffix), bMid = b.slice(prefix, b.length - suffix);
-  const n = aMid.length, m = bMid.length;
+  const aMid = a.slice(prefix, prefix + n), bMid = b.slice(prefix, prefix + m);
   if (!n) {
     for (let j = 0; j < m; j++) ops.push({ type: 'ins', baseIdx: prefix, nextIdx: prefix + j, line: bMid[j] });
   } else if (!m) {
     for (let i = 0; i < n; i++) ops.push({ type: 'del', baseIdx: prefix + i, nextIdx: prefix, line: aMid[i] });
   } else if (n * m <= 4_500_000) {
-    const cols = m + 1, dp = new Uint32Array((n + 1) * cols);
+    // min(n, m) <= 2121 under the product bound.
+    const cols = m + 1, dp = new Uint16Array((n + 1) * cols);
     for (let i = n - 1; i >= 0; i--) {
       const row = i * cols, nextRow = (i + 1) * cols, ai = aMid[i];
       for (let j = m - 1; j >= 0; j--) {
@@ -61,14 +103,10 @@ function diffLinesRaw(a: string[], b: string[]): EditOp[] {
     for (let i = 0; i < n; i++) ops.push({ type: 'del', baseIdx: prefix + i, nextIdx: prefix, line: aMid[i] });
     for (let j = 0; j < m; j++) ops.push({ type: 'ins', baseIdx: prefix + n, nextIdx: prefix + j, line: bMid[j] });
   }
-  for (let k = 0; k < suffix; k++) {
-    const ai = a.length - suffix + k;
-    ops.push({ type: 'eq', baseIdx: ai, nextIdx: b.length - suffix + k, line: a[ai] });
-  }
   return ops;
 }
 
-const splitLines = (s: string): string[] => { const n = s.replace(/\r\n/g, '\n'); return n ? n.split('\n') : []; };
+const splitLines = (s: string): string[] => { const n = s.replace(/\r\n?/g, '\n'); return n ? n.split('\n') : []; };
 
 export function computeLineDiffHunks(baseText: string, nextText: string, contextLines = 2): LineDiffSummary {
   const baseLines = splitLines(baseText), nextLines = splitLines(nextText);
@@ -100,15 +138,20 @@ export function computeLineDiffHunks(baseText: string, nextText: string, context
 
 export function buildMergedFromHunks(summary: LineDiffSummary, choices: Map<number, HunkChoice>): string {
   const out: string[] = [];
+  // A large untouched prefix can exceed the JavaScript argument limit
+  // even if the actual edit is just one line. Avoid slices and spread.
+  const append = (lines: string[], start: number, end: number) => {
+    for (let i = start; i < end; ++i) out.push(lines[i]);
+  };
   let cursor = 0;
   for (const h of summary.hunks) {
-    out.push(...summary.baseLines.slice(cursor, h.baseFromIdx));
+    append(summary.baseLines, cursor, h.baseFromIdx);
     const ch = choices.get(h.id) || 'next';
-    if (ch !== 'next') out.push(...summary.baseLines.slice(h.baseFromIdx, h.baseToIdx));
-    if (ch !== 'base') out.push(...summary.nextLines.slice(h.nextFromIdx, h.nextToIdx));
+    if (ch !== 'next') append(summary.baseLines, h.baseFromIdx, h.baseToIdx);
+    if (ch !== 'base') append(summary.nextLines, h.nextFromIdx, h.nextToIdx);
     cursor = h.baseToIdx;
   }
-  out.push(...summary.baseLines.slice(cursor));
+  append(summary.baseLines, cursor, summary.baseLines.length);
   return out.join('\n');
 }
 

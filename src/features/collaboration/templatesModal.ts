@@ -1,5 +1,8 @@
+import { highlightTree } from '@lezer/highlight';
 import { bridge } from '../../bridge/nativeBridge';
-import { mountModal, qs } from '../../ui/dom';
+import { joinPlatformPath, normalizePathForCompare } from '../../bridge/platform';
+import { latexStreamLanguage, texlineHighlightStyle } from '../../editor/latexLanguage';
+import { mountModal, qs, selectSegment } from '../../ui/dom';
 import { getCurrentLang, t, tr } from '../../ui/i18n';
 
 export interface ProjectTemplate {
@@ -11,13 +14,12 @@ export interface ProjectTemplate {
   isCustom?: boolean;
 }
 
-const SAMPLE_BIB = `@article{example2025,
-  author  = {Author, First and Author, Second},
-  title   = {Sample Reference Title},
-  journal = {Journal of Mathematical Research},
-  year    = {2025},
-  volume  = {42},
-  pages   = {1--18}
+// The 2022-07-05 edition of usrguide.tex, distributed with TeX Live.
+const SAMPLE_BIB = `@manual{latex-authors,
+  author = {{LaTeX Project Team}},
+  title  = {{LaTeX} for authors --- current version},
+  year   = {2022},
+  note   = {2022-07-05}
 }
 `;
 
@@ -28,7 +30,7 @@ export function isSafeTemplateRelPath(relPath: string): boolean {
   if (/^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\')) return false;
   if (/[\0-\x1f\x7f<>:"|?*]/.test(trimmed)) return false;
   const parts = trimmed.split(/[\\/]+/);
-  return parts.length > 0 && parts.every((seg) => Boolean(seg) && seg !== '.' && seg !== '..');
+  return parts.every((seg) => Boolean(seg) && !/[. ]$/.test(seg) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(seg));
 }
 
 export function sanitizeCustomTemplates(raw: unknown): ProjectTemplate[] {
@@ -50,12 +52,13 @@ export function sanitizeCustomTemplates(raw: unknown): ProjectTemplate[] {
       files.push({ relPath: fr.relPath.trim(), content: fr.content });
     }
     if (!files.length) continue;
-    const entryMatches = files.some((f) => f.relPath === rec.entryFile);
+    const entryName = rec.entryFile.trim();
+    const entryMatches = files.some((f) => f.relPath === entryName);
     valid.push({
       id: rec.id.trim(),
       name: rec.name.trim(),
       description: typeof rec.description === 'string' ? rec.description : '',
-      entryFile: entryMatches ? rec.entryFile.trim() : files[0].relPath,
+      entryFile: entryMatches ? entryName : files[0].relPath,
       files,
       isCustom: true,
     });
@@ -63,225 +66,297 @@ export function sanitizeCustomTemplates(raw: unknown): ProjectTemplate[] {
   return valid;
 }
 
-export function getBuiltinTemplates(lang?: 'zh' | 'en'): ProjectTemplate[] {
-  const en = lang ? lang === 'en' : getCurrentLang() === 'en';
+export function getBuiltinTemplates(lang = getCurrentLang()): ProjectTemplate[] {
+  const en = lang === 'en';
+  const text = (zh: string, english: string) => en ? english : zh;
+  const template = (
+    id: string, name: string, description: string, source: string,
+    entryFile = 'main.tex', extras: ProjectTemplate['files'] = [],
+  ): ProjectTemplate => ({
+    id, name, description, entryFile,
+    files: [{ relPath: entryFile, content: source }, ...extras],
+  });
+  const references = () => ({ relPath: 'references.bib', content: SAMPLE_BIB });
+  const article = (
+    title: string, body: string, packages = '', english = en, twoColumn = false,
+  ) => String.raw`% !TEX program = ${english ? 'pdflatex' : 'xelatex'}
+\documentclass[${twoColumn ? '10pt,twocolumn' : '11pt,a4paper'}]{${english ? 'article' : 'ctexart'}}
+\usepackage[margin=${twoColumn ? '0.75in,columnsep=0.25in' : '1in'}]{geometry}
+${english ? '\\usepackage[T1]{fontenc}\n' : ''}\usepackage{graphicx,booktabs}
+${packages ? packages + '\n' : ''}\usepackage[hidelinks]{hyperref}
+
+\title{${title}}
+\author{${english ? 'Author Name' : '作者姓名'}}
+\date{}
+
+\begin{document}
+\maketitle
+${body}
+\end{document}
+`;
+  const paper = (english: boolean) => template(
+    english ? 'research-article' : 'zh-ctexart',
+    tr(lang, english ? 'templates.research' : 'templates.chinesePaperCtexart'),
+    (english ? 'article · ' : 'ctexart · ') + tr(lang, 'templates.description.article'),
+    article(english ? 'Article Title' : '论文标题', String.raw`
+\begin{abstract}
+  ${english ? 'Abstract text' : '摘要内容'}
+\end{abstract}
+
+\section{${english ? 'Introduction' : '引言'}}\label{sec:intro}
+
+\section{${english ? 'Analysis' : '分析'}}\label{sec:analysis}
+
+\section{${english ? 'Conclusion' : '结论'}}\label{sec:conclusion}
+
+% \bibliographystyle{plain}
+% \bibliography{references}`, '', english),
+    'main.tex', [references()],
+  );
+  const comparison = String.raw`\begin{table}[htbp]
+  \centering
+  \caption{${text('样本概况', 'Sample characteristics')}}
+  \label{tab:sample}
+  \begin{tabular}{lcc}
+    \toprule
+    ${text('组别 & 数量 & 单位', 'Group & Count & Unit')} \\
+    \midrule
+    A & --- & --- \\
+    B & --- & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}`;
+
   return [
-    {
-      id: 'ams-article',
-      name: tr(en ? 'en' : 'zh', 'templates.amsMathArticleAmsart'),
-      description: 'amsart · amsmath / amsthm / mathtools',
-      entryFile: 'main.tex',
-      files: [
-        {
-          relPath: 'main.tex',
-          content: `% !TEX program = pdflatex
-\\documentclass[11pt,reqno]{amsart}
-\\usepackage[margin=1in]{geometry}
-\\usepackage[T1]{fontenc}
-\\usepackage{amsmath,amssymb,amsthm,mathtools}
-\\usepackage{booktabs,microtype}
-\\usepackage[hidelinks]{hyperref}
+    paper(en), paper(!en),
+    template('empirical', tr(lang, 'templates.empirical'), tr(lang, 'templates.description.empirical'),
+      article(text('研究标题', 'Study Title'), String.raw`
+\section{${text('研究问题', 'Research question')}}
 
-\\numberwithin{equation}{section}
+\section{${text('材料与方法', 'Materials and methods')}}\label{sec:methods}
+${text('样本概况见表', 'Sample characteristics are given in Table')}~\ref{tab:sample}${en ? '.' : ''}
 
-\\theoremstyle{plain}
-\\newtheorem{theorem}{Theorem}[section]
-\\newtheorem{lemma}[theorem]{Lemma}
-\\newtheorem{proposition}[theorem]{Proposition}
-\\newtheorem{corollary}[theorem]{Corollary}
+${comparison}
 
-\\theoremstyle{definition}
-\\newtheorem{definition}[theorem]{Definition}
-\\newtheorem{example}[theorem]{Example}
+\section{${text('结果', 'Results')}}
+${text('观测结果见图', 'Observations are shown in Figure')}~\ref{fig:observations}${en ? '.' : ''}
 
-\\theoremstyle{remark}
-\\newtheorem{remark}[theorem]{Remark}
+\begin{figure}[htbp]
+  \centering
+  \IfFileExists{observations.pdf}
+    {\includegraphics[width=0.72\linewidth]{observations.pdf}}
+    {\fbox{\parbox[c][3cm][c]{0.72\linewidth}{\centering\texttt{observations.pdf}}}}
+  \caption{${text('观测结果', 'Observations')}}
+  \label{fig:observations}
+\end{figure}
 
-\\title{Paper Title}
-\\author{Author Name}
-\\address{Department, Institution}
-\\email{author@example.edu}
-\\date{\\today}
+\section{${text('讨论', 'Discussion')}}
 
-\\begin{document}
+\section*{${text('数据可用性', 'Data availability')}}`)),
+    template('humanities', tr(lang, 'templates.humanities'), tr(lang, 'templates.description.humanities'),
+      article(text('论文标题', 'Essay Title'), String.raw`
+\section{${text('研究背景', 'Historical context')}}\label{sec:context}
+${text('史料与版本', 'Primary source and edition')}\footnote{${text('馆藏、索引号及页码', 'Collection, shelf mark and page number')}}${en ? '.' : ''}
 
-\\begin{abstract}
-  Concise summary of the main theorem and proof strategy.
-\\end{abstract}
+\section{${text('文本细读', 'Close reading')}}\label{sec:reading}
+\begin{quote}
+  ${text('引文', 'Passage')}
+\end{quote}
 
-\\maketitle
+\section{${text('讨论', 'Discussion')}}
+${text('参见第~\\ref{sec:context}~节', 'See Section~\\ref{sec:context}.')}`)),
+    template('literature-review', tr(lang, 'templates.review'), tr(lang, 'templates.description.review'),
+      article(text('综述标题', 'Review Title'), String.raw`
+\section{${text('范围与筛选标准', 'Scope and selection criteria')}}\label{sec:scope}
 
-\\section{Introduction}
-We study the problem formulated in~\\cite{example2025}.
+\section{${text('主题综合', 'Thematic synthesis')}}
+${text('文档命令与环境的定义见作者指南', 'The author guide covers the definition of document commands and environments')}~\cite{latex-authors}${en ? '.' : ''}
 
-\\section{Main Results}
-\\begin{theorem}\\label{thm:main}
-  Under regularity assumptions, the estimator satisfies
-  \\begin{equation}\\label{eq:rate}
-    \\|\\hat{\\theta}_n - \\theta^\\star\\|_2 \\le C n^{-1/2}.
-  \\end{equation}
-\\end{theorem}
+\section{${text('研究局限与展望', 'Limitations and outlook')}}
 
-\\begin{proof}
-  Apply concentration to obtain~\\eqref{eq:rate}.
-\\end{proof}
+\bibliographystyle{plain}
+\bibliography{references}`),
+      'main.tex', [references()]),
+    template('algorithm', tr(lang, 'templates.algorithm'), tr(lang, 'templates.description.algorithm'),
+      article(text('算法设计', 'Algorithm Design'), String.raw`
+\section{${text('问题描述', 'Problem statement')}}
+${text('算法~\\ref{alg:count}~统计序列中非空记录的数量', 'Algorithm~\\ref{alg:count} counts nonempty records in a sequence.')}
 
-\\bibliographystyle{amsplain}
-\\bibliography{references}
-\\end{document}
-`,
-        },
-        { relPath: 'references.bib', content: SAMPLE_BIB },
-      ],
-    },
-    {
-      id: 'zh-ctexart',
-      name: tr(en ? 'en' : 'zh', 'templates.chinesePaperCtexart'),
-      description: 'ctexart · xelatex / amsmath / amsthm',
-      entryFile: 'main.tex',
-      files: [
-        {
-          relPath: 'main.tex',
-          content: `% !TEX program = xelatex
-\\documentclass[11pt,a4paper]{ctexart}
-\\usepackage[margin=1in]{geometry}
-\\usepackage{amsmath,amssymb,amsthm,mathtools,booktabs,graphicx}
-\\usepackage[hidelinks]{hyperref}
+\begin{algorithm}[htbp]
+  \caption{${text('统计非空记录', 'Count nonempty records')}}
+  \label{alg:count}
+  \begin{algorithmic}[1]
+    \Require ${text('记录序列', 'Sequence of records')} $S$
+    \State $n \gets 0$
+    \ForAll{$x \in S$}
+      \If{$x \ne \emptyset$}
+        \State $n \gets n + 1$
+      \EndIf
+    \EndFor
+    \State \Return $n$
+  \end{algorithmic}
+\end{algorithm}
 
-\\numberwithin{equation}{section}
+\section{${text('复杂度分析', 'Complexity analysis')}}`, '\\usepackage{algorithm,algpseudocode}')),
+    template('ams-article', tr(lang, 'templates.amsMathArticleAmsart'),
+      'amsart · amsmath / amsthm / mathtools', String.raw`% !TEX program = pdflatex
+\documentclass[11pt,reqno]{amsart}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,microtype}
+\usepackage[hidelinks]{hyperref}
 
-\\newtheorem{theorem}{定理}[section]
-\\newtheorem{lemma}[theorem]{引理}
-\\newtheorem{definition}{定义}[section]
-\\newtheorem{remark}{注}[section]
+\numberwithin{equation}{section}
 
-\\title{论文标题}
-\\author{作者姓名}
-\\date{\\today}
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
 
-\\begin{document}
-\\maketitle
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
 
-\\begin{abstract}
-  研究背景、核心方法与主要结论概述
-\\end{abstract}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
 
-\\section{引言}
-考虑文献~\\cite{example2025} 中的基本设定
+\title{Paper Title}
+\author{Author Name}
+\address{Department, Institution}
+\email{author@example.edu}
+\date{\today}
 
-\\section{主要结果}
-\\begin{theorem}\\label{thm:main}
-  在正则条件下，估计量满足
-  \\begin{align}
-    \\|\\hat{\\theta}_n - \\theta^\\star\\|_2 &\\le C n^{-1/2}
-  \\end{align}
-\\end{theorem}
+\begin{document}
 
-\\begin{proof}
-  由集中不等式即可得到上述估计
-\\end{proof}
+\begin{abstract}
+  Abstract text
+\end{abstract}
 
-\\bibliographystyle{plain}
-\\bibliography{references}
-\\end{document}
-`,
-        },
-        { relPath: 'references.bib', content: SAMPLE_BIB },
-      ],
-    },
-    {
-      id: 'beamer-minimal',
-      name: tr(en ? 'en' : 'zh', 'templates.beamerMinimalistDeck16'),
-      description: tr(en ? 'en' : 'zh', 'templates.beamer169Minimalist'),
-      entryFile: 'slides.tex',
-      files: [
-        {
-          relPath: 'slides.tex',
-          content: (en ? "% !TEX program = pdflatex\n\\documentclass[aspectratio=169,11pt]{beamer}\n\\usetheme{default}\n\\usecolortheme{default}\n\\setbeamertemplate{navigation symbols}{}\n\\setbeamertemplate{footline}[frame number]\n\\setbeamercolor{structure}{fg=black!85}\n\\setbeamercolor{frametitle}{fg=black!90}\n\\usepackage{amsmath,amssymb,booktabs}\n\n\\title{Presentation Title}\n\\subtitle{Subtitle}\n\\author{Speaker Name}\n\\institute{Institution}\n\\date{\\today}\n\n\\begin{document}\n\n\\begin{frame}[plain]\n  \\titlepage\n\\end{frame}\n\n\\section{Motivation}\n\\begin{frame}{Problem Setup}\n  \\begin{itemize}\n    \\item<1-> Background and open question\n    \\item<2-> Key technical bottleneck\n    \\item<3-> Main contribution\n  \\end{itemize}\n  \\note{Add speaker notes here.}\n\\end{frame}\n\n\\section{Main Theorem}\n\\begin{frame}{Key Result}\n  \\begin{theorem}\n    Under regularity conditions, the error decays at rate $O(n^{-1/2})$.\n  \\end{theorem}\n  \\medskip\n  \\begin{table}\n    \\centering\n    \\begin{tabular}{lcc}\n      \\toprule\n      Method & Rate & Runtime \\\\\n      \\midrule\n      Baseline & $O(n^{-1/4})$ & $O(n^2)$ \\\\\n      Ours & $O(n^{-1/2})$ & $O(n \\log n)$ \\\\\n      \\bottomrule\n    \\end{tabular}\n  \\end{table}\n\\end{frame}\n\n\\end{document}\n" : "% !TEX program = xelatex\n\\documentclass[aspectratio=169,11pt]{ctexbeamer}\n\\usetheme{default}\n\\usecolortheme{default}\n\\setbeamertemplate{navigation symbols}{}\n\\setbeamertemplate{footline}[frame number]\n\\setbeamercolor{structure}{fg=black!85}\n\\setbeamercolor{frametitle}{fg=black!90}\n\\usepackage{amsmath,amssymb,booktabs}\n\n\\title{学术报告标题}\n\\subtitle{副标题}\n\\author{报告人}\n\\institute{研究机构}\n\\date{\\today}\n\n\\begin{document}\n\n\\begin{frame}[plain]\n  \\titlepage\n\\end{frame}\n\n\\section{研究背景}\n\\begin{frame}{问题动机}\n  \\begin{itemize}\n    \\item<1-> 研究背景与核心问题\n    \\item<2-> 现有方法的关键瓶颈\n    \\item<3-> 本文主要贡献\n  \\end{itemize}\n  \\note{在此记录讲者备注}\n\\end{frame}\n\n\\section{主要定理}\n\\begin{frame}{核心结果}\n  \\begin{theorem}\n    满足正则条件时，误差以 $O(n^{-1/2})$ 速率收敛\n  \\end{theorem}\n  \\medskip\n  \\begin{table}\n    \\centering\n    \\begin{tabular}{lcc}\n      \\toprule\n      方法 & 收敛速率 & 复杂度 \\\\\n      \\midrule\n      基线方法 & $O(n^{-1/4})$ & $O(n^2)$ \\\\\n      本文方法 & $O(n^{-1/2})$ & $O(n \\log n)$ \\\\\n      \\bottomrule\n    \\end{tabular}\n  \\end{table}\n\\end{frame}\n\n\\end{document}\n"),
-        },
-      ],
-    },
-    {
-      id: 'twocol-conf',
-      name: tr(en ? 'en' : 'zh', 'templates.twoColumnConferencePaper'),
-      description: 'twocolumn · booktabs / graphicx / hyperref',
-      entryFile: 'main.tex',
-      files: [
-        {
-          relPath: 'main.tex',
-          content: `% !TEX program = pdflatex
-\\documentclass[10pt,twocolumn]{article}
-\\usepackage[margin=0.75in,columnsep=0.25in]{geometry}
-\\usepackage[T1]{fontenc}
-\\usepackage{amsmath,amssymb,amsthm,booktabs,graphicx,microtype}
-\\usepackage[hidelinks]{hyperref}
+\maketitle
 
-\\title{Conference Paper Title}
-\\author{First Author \\and Second Author}
-\\date{}
+\section{Introduction}
 
-\\begin{document}
-\\maketitle
+\section{Main results}
+\begin{theorem}\label{thm:sum}
+  For every positive integer $n$,
+  \begin{equation}\label{eq:sum}
+    \sum_{j=1}^{n} j = \frac{n(n+1)}{2}.
+  \end{equation}
+\end{theorem}
 
-\\begin{abstract}
-  Brief abstract summarizing problem, method, and empirical results.
-\\end{abstract}
+\begin{proof}
+  Add the sum to its reversal. Each of the $n$ pairs sums to $n+1$.
+  Dividing by two gives~\eqref{eq:sum}.
+\end{proof}
 
-\\input{sections/intro}
+% \bibliographystyle{amsplain}
+% \bibliography{references}
+\end{document}
+`, 'main.tex', [references()]),
+    template('twocol-conf', tr(lang, 'templates.twoColumnConferencePaper'),
+      'twocolumn · booktabs / graphicx / hyperref',
+      article(text('会议论文标题', 'Conference Paper Title'), String.raw`
+\begin{abstract}
+  ${text('摘要内容', 'Abstract text')}
+\end{abstract}
 
-\\section{Method}
-\\begin{align}
-  \\mathcal{L}(\\theta) &= \\frac{1}{n} \\sum_{i=1}^n \\ell(f_\\theta(x_i), y_i)
-\\end{align}
+\input{sections/intro}
 
-\\section{Experiments}
-\\begin{table}[t]
-  \\centering
-  \\caption{Benchmark comparison.}
-  \\label{tab:main}
-  \\begin{tabular}{lcc}
-    \\toprule
-    Model & Accuracy & Latency \\\\
-    \\midrule
-    Baseline & 84.2 & 12.4 ms \\\\
-    Proposed & 89.6 & 8.1 ms \\\\
-    \\bottomrule
-  \\end{tabular}
-\\end{table}
+\section{${text('方法', 'Methods')}}
 
-\\bibliographystyle{plain}
-\\bibliography{references}
-\\end{document}
-`,
-        },
-        {
-          relPath: 'sections/intro.tex',
-          content: `\\section{Introduction}
-State the motivation and key findings with citation~\\cite{example2025}.
-`,
-        },
-        { relPath: 'references.bib', content: SAMPLE_BIB },
-      ],
-    },
-    {
-      id: 'tech-note',
-      name: tr(en ? 'en' : 'zh', 'templates.technicalNote'),
-      description: tr(en ? 'en' : 'zh', 'templates.articleCompactLayoutListings'),
-      entryFile: 'note.tex',
-      files: [
-        {
-          relPath: 'note.tex',
-          content: (en ? "% !TEX program = pdflatex\n\\documentclass[11pt]{article}\n\\usepackage[margin=0.85in]{geometry}\n\\usepackage[T1]{fontenc}\n\\usepackage{amsmath,amssymb,amsthm,booktabs,listings,microtype}\n\\usepackage[hidelinks]{hyperref}\n\n\\lstset{basicstyle=\\ttfamily\\small,frame=single,breaklines=true}\n\n\\title{Technical Note Title}\n\\author{Author Name}\n\\date{\\today}\n\n\\begin{document}\n\\maketitle\n\n\\section{Setup}\nOutline assumptions, notation, and target objective.\n\n\\section{Derivation}\n\\begin{align*}\n  g(x) &= \\int_0^x f(t)\\,dt \\\\\n  g'(x) &= f(x)\n\\end{align*}\n\n\\section{Reference Implementation}\n\\begin{lstlisting}[language=Python]\ndef solve(x):\n    return x * x\n\\end{lstlisting}\n\n\\end{document}\n" : "% !TEX program = xelatex\n\\documentclass[11pt,a4paper]{ctexart}\n\\usepackage[margin=0.85in]{geometry}\n\\usepackage{amsmath,amssymb,amsthm,booktabs,listings}\n\\usepackage[hidelinks]{hyperref}\n\n\\lstset{basicstyle=\\ttfamily\\small,frame=single,breaklines=true}\n\n\\title{技术笔记标题}\n\\author{作者姓名}\n\\date{\\today}\n\n\\begin{document}\n\\maketitle\n\n\\section{问题设定}\n记录核心假设、符号约定与待验证目标\n\n\\section{关键推导}\n\\begin{align*}\n  g(x) &= \\int_0^x f(t)\\,dt \\\\\n  g'(x) &= f(x)\n\\end{align*}\n\n\\section{参考实现}\n\\begin{lstlisting}[language=Python]\ndef solve(x):\n    return x * x\n\\end{lstlisting}\n\n\\end{document}\n"),
-        },
-      ],
-    },
+\section{${text('结果', 'Results')}}
+${comparison}
+
+\section{${text('结论', 'Conclusion')}}
+
+% \bibliographystyle{plain}
+% \bibliography{references}`, '', en, true), 'main.tex', [
+        { relPath: 'sections/intro.tex', content: `\\section{${text('引言', 'Introduction')}}\\label{sec:intro}\n` },
+        references(),
+      ]),
+    template('tech-note', tr(lang, 'templates.technicalNote'), tr(lang, 'templates.articleCompactLayoutListings'),
+      article(text('技术笔记', 'Technical Note'), String.raw`
+\section{${text('环境', 'Environment')}}
+Python 3
+
+\section{${text('复现步骤', 'Reproduction steps')}}
+\begin{lstlisting}[language=Python,caption={Record count},label={lst:count}]
+records = ["A", "", "B"]
+print(sum(bool(record) for record in records))
+\end{lstlisting}
+
+\section{${text('输出', 'Output')}}
+${text('代码~\\ref{lst:count}~输出', 'Listing~\\ref{lst:count} prints')} \texttt{2}${en ? '.' : ''}`,
+      '\\usepackage{listings}'), 'note.tex'),
+    template('beamer-minimal', tr(lang, 'templates.beamerMinimalistDeck16'),
+      tr(lang, 'templates.beamer169Minimalist'), String.raw`% !TEX program = ${en ? 'pdflatex' : 'xelatex'}
+\documentclass[aspectratio=169,11pt]{${en ? 'beamer' : 'ctexbeamer'}}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\setbeamercolor{structure}{fg=black!85}
+\setbeamercolor{frametitle}{fg=black!90}
+\usepackage{booktabs}
+
+\title{${text('学术报告标题', 'Presentation Title')}}
+\subtitle{${text('副标题', 'Subtitle')}}
+\author{${text('报告人', 'Speaker Name')}}
+\institute{${text('研究机构', 'Institution')}}
+\date{\today}
+
+\begin{document}
+\begin{frame}[plain]
+  \titlepage
+\end{frame}
+
+\section{${text('研究背景', 'Background')}}
+\begin{frame}{${text('研究问题', 'Research question')}}
+  \begin{itemize}
+    \item<1-> ${text('背景', 'Context')}
+    \item<2-> ${text('问题', 'Question')}
+    \item<3-> ${text('方法', 'Approach')}
+  \end{itemize}
+  \note{${text('讲者备注', 'Speaker notes')}}
+\end{frame}
+
+\section{${text('研究发现', 'Findings')}}
+\begin{frame}{${text('结果与讨论', 'Results and discussion')}}
+  \begin{block}{${text('主要发现', 'Key finding')}}
+    ${text('证据与解释', 'Evidence and interpretation')}
+  \end{block}
+\end{frame}
+\end{document}
+`, 'slides.tex'),
   ];
+}
+
+// Use the editor's tokenizer and theme without creating a second CodeMirror view.
+function previewTemplateFile(pre: HTMLElement, file: ProjectTemplate['files'][number]): void {
+  const src = file.content;
+  pre.scrollTo(0, 0);
+  if (!file.relPath.endsWith('.tex') || src.length > 8192) {
+    pre.textContent = src;
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  let offset = 0;
+  highlightTree(latexStreamLanguage.parser.parse(src), texlineHighlightStyle, (from, to, classes) => {
+    if (from > offset) fragment.append(src.slice(offset, from));
+    const token = document.createElement('span');
+    token.className = classes;
+    token.textContent = src.slice(from, to);
+    fragment.appendChild(token);
+    offset = to;
+  });
+  fragment.append(src.slice(offset));
+  pre.replaceChildren(fragment);
 }
 
 export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): void {
   const builtins = getBuiltinTemplates();
   let customTemplates: ProjectTemplate[] = [];
-  let selectedId = (getCurrentLang() === 'en' ? builtins[0] : builtins[1]).id;
+  let selectedId = builtins[0].id;
   let previewFileIdx = 0;
 
   const modal = mountModal({
@@ -289,8 +364,8 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
     html: `
       <div class="wb-header"><strong class="wb-header-title" id="tpl-dlg-title">${t('setStartTemplate')}</strong><div class="wb-toolbar"><button class="btn-subtle" id="tpl-import">${t('templates.import')}</button></div></div>
       <div class="wb-split list-detail">
-        <div style="border-right:1px solid var(--border);background:var(--bg-chrome);padding:8px;display:flex;flex-direction:column;gap:2px" id="tpl-list"></div>
-        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;background:#ffffff" id="tpl-detail"></div>
+        <div style="isolation:isolate;border-right:1px solid var(--border);background:var(--bg-chrome);padding:8px;display:flex;flex-direction:column;gap:2px" id="tpl-list"></div>
+        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px" id="tpl-detail"></div>
       </div>
       <div class="workbench-foot">
         <span id="tpl-status" style="font-size:12px;color:var(--ink-muted)"></span>
@@ -303,22 +378,33 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
   const statusEl = qs(modal.box, '#tpl-status');
   const all = () => [...builtins, ...customTemplates];
 
-  const render = () => {
+  const render = (focusSelection = false) => {
     listEl.textContent = '';
     for (const t of all()) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `settings-rail-btn${t.id === selectedId ? ' active' : ''}`;
       b.textContent = t.name;
+      b.style.flexShrink = '0';
+      b.setAttribute('aria-pressed', String(t.id === selectedId));
       b.addEventListener('click', () => {
+        if (t.id === selectedId) return;
+        listEl.querySelector('.active')?.setAttribute('aria-pressed', 'false');
+        b.setAttribute('aria-pressed', 'true');
+        selectSegment(b);
         selectedId = t.id;
         previewFileIdx = 0;
-        render();
+        statusEl.textContent = '';
+        renderDetail(t);
       });
       listEl.appendChild(b);
+      if (focusSelection && t.id === selectedId) b.focus();
     }
 
-    const cur = all().find((t) => t.id === selectedId) || builtins[0];
+    renderDetail(all().find((t) => t.id === selectedId) || builtins[0]);
+  };
+
+  const renderDetail = (cur: ProjectTemplate) => {
     const safeIdx = Math.max(0, Math.min(previewFileIdx, cur.files.length - 1));
     detailEl.textContent = '';
 
@@ -330,39 +416,49 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
     descEl.style.cssText = 'font-size:12.5px;color:var(--ink-secondary)';
     descEl.textContent = cur.description;
 
-    const groupTitle = document.createElement('div');
-    groupTitle.className = 'settings-group-title';
-    groupTitle.textContent = t('templates.files', { count: cur.files.length });
-
+    detailEl.append(titleEl, descEl);
     const filesWrap = document.createElement('div');
-    filesWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;font-family:var(--editor-font);font-size:12px';
+    filesWrap.className = 'seg-control';
+    filesWrap.style.cssText = 'align-self:flex-start;flex-wrap:wrap;height:auto;max-width:100%';
+    filesWrap.setAttribute('role', 'group');
+    filesWrap.setAttribute('aria-label', t('templates.files', { count: cur.files.length }));
     cur.files.forEach((f, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `btn-subtle${idx === safeIdx ? ' active' : ''}`;
-      btn.style.cssText = 'padding:2px 8px;font-size:12px;font-family:var(--editor-font)';
+      btn.className = idx === safeIdx ? 'active' : '';
+      btn.style.cssText = 'padding:4px 8px;font-size:12px;font-family:var(--editor-font);max-width:100%;overflow-wrap:anywhere';
+      btn.setAttribute('aria-pressed', String(idx === safeIdx));
       btn.textContent = f.relPath;
       btn.addEventListener('click', () => {
+        if (idx === previewFileIdx) return;
+        filesWrap.querySelector('.active')?.setAttribute('aria-pressed', 'false');
+        selectSegment(btn);
+        btn.setAttribute('aria-pressed', 'true');
         previewFileIdx = idx;
-        render();
+        previewTemplateFile(pre, f);
       });
       filesWrap.appendChild(btn);
     });
 
     const pre = document.createElement('pre');
     pre.className = 'wb-code-preview';
-    pre.style.cssText = 'margin-top:4px;flex:1 1 auto;min-height:180px;max-height:240px;overflow:auto';
-    pre.textContent = cur.files[safeIdx]?.content ?? '';
-
-    detailEl.append(titleEl, descEl, groupTitle, filesWrap, pre);
+    pre.style.cssText = 'margin-top:4px;flex:1 1 auto;min-height:140px;overflow:auto';
+    if (cur.files.length > 1) detailEl.appendChild(filesWrap);
+    previewTemplateFile(pre, cur.files[safeIdx]);
+    detailEl.appendChild(pre);
   };
 
-  bridge.invoke<{ exists: boolean; data: unknown }>('store.readJson', { relPath: 'templates.json' })
+  render();
+  const readCustom = () => bridge.invoke<{ exists: boolean; data: unknown; sha256?: string; status?: string }>(
+    'store.readJson', { relPath: 'templates.json' },
+  );
+  const loadCustom = readCustom()
     .then((r) => {
-      if (r?.exists) customTemplates = sanitizeCustomTemplates(r.data);
-      render();
+      if (!r?.exists) return;
+      customTemplates = sanitizeCustomTemplates(r.data);
+      if (customTemplates.length && modal.box.isConnected) render(listEl.contains(document.activeElement));
     })
-    .catch(render);
+    .catch(() => {});
 
   qs(modal.box, '#tpl-import').addEventListener('click', async () => {
     const picked = await bridge.invoke<{ path: string }>('file.openDialog').catch(() => ({ path: '' }));
@@ -382,11 +478,32 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
       files: [{ relPath: base, content: rd.content }],
       isCustom: true,
     };
-    customTemplates.push(tpl);
+    await loadCustom;
+    try {
+      // Append to the latest store without rewriting unrelated or unrecognized entries.
+      const current = await readCustom();
+      const previous = current.exists ? current.data : [];
+      if (!Array.isArray(previous) || current.status === 'parse_error' || current.status === 'io_error') {
+        statusEl.textContent = t('templates.saveFailed');
+        return;
+      }
+      const data = [...previous, tpl];
+      const saved = await bridge.invoke<{ ok?: boolean }>('store.writeJson', {
+        relPath: 'templates.json', data, expectedSha256: current.exists ? current.sha256 : '__ABSENT__',
+      });
+      if (saved?.ok === false) {
+        statusEl.textContent = t('templates.saveFailed');
+        return;
+      }
+      customTemplates = sanitizeCustomTemplates(data);
+    } catch {
+      statusEl.textContent = t('templates.saveFailed');
+      return;
+    }
+    statusEl.textContent = '';
     selectedId = tpl.id;
     previewFileIdx = 0;
-    await bridge.invoke('store.writeJson', { relPath: 'templates.json', data: customTemplates }).catch(() => {});
-    render();
+    render(true);
   });
 
   qs(modal.box, '#tpl-create').addEventListener('click', async () => {
@@ -397,11 +514,14 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
     }).catch(() => ({ path: '' }));
     if (!folder?.path) return;
 
+    const targets = new Set<string>();
     for (const f of cur.files) {
-      if (!isSafeTemplateRelPath(f.relPath)) {
+      const key = normalizePathForCompare(joinPlatformPath(folder.path, f.relPath));
+      if (!isSafeTemplateRelPath(f.relPath) || targets.has(key)) {
         statusEl.textContent = t('templates.invalidTemplateFilePath', { relPath: f.relPath });
         return;
       }
+      targets.add(key);
     }
     if (!isSafeTemplateRelPath(cur.entryFile)) {
       statusEl.textContent = t('templates.invalidEntryFilePath', { entryFile: cur.entryFile });
@@ -409,8 +529,24 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
     }
 
     try {
-      for (const f of cur.files) {
-        const dst = `${folder.path}\\${f.relPath.replace(/\//g, '\\')}`;
+      const paths = cur.files.map(f => joinPlatformPath(folder.path, f.relPath));
+      // Avoid creating a partial project when a later file (e.g. references.bib) exists.
+      // Native file.create still enforces exclusive creation after this preflight.
+      for (let i = 0; i < paths.length; i += 96) {
+        const batch = paths.slice(i, i + 96);
+        const stats = await bridge.invoke<{ exists: boolean }[]>('file.statMany', { paths: batch });
+        if (!Array.isArray(stats) || stats.length !== batch.length) {
+          statusEl.textContent = t('templates.failedToCreateProject');
+          return;
+        }
+        const conflict = stats.findIndex(s => s.exists);
+        if (conflict >= 0) {
+          statusEl.textContent = t('templates.fileExists', { relPath: cur.files[i + conflict].relPath });
+          return;
+        }
+      }
+      for (const [i, f] of cur.files.entries()) {
+        const dst = paths[i];
         const created = await bridge.invoke<{ ok?: boolean; error?: string }>('file.create', { path: dst, content: f.content });
         if (created && created.ok === false) {
           statusEl.textContent = created.error || t('templates.failedToCreateFile', { relPath: f.relPath });
@@ -422,7 +558,7 @@ export function openTemplatesModal(onOpenCreated: (entryPath: string) => void): 
       return;
     }
 
-    const entry = `${folder.path}\\${cur.entryFile.replace(/\//g, '\\')}`;
+    const entry = joinPlatformPath(folder.path, cur.entryFile);
     statusEl.textContent = `${t('templates.createdProject')}${entry}`;
     modal.close();
     onOpenCreated(entry);

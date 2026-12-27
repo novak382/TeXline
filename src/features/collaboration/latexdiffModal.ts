@@ -1,5 +1,5 @@
 import { bridge } from '../../bridge/nativeBridge';
-import { escHtml, mountModal, qs } from '../../ui/dom';
+import { escHtml, mountModal, qs, selectSegment } from '../../ui/dom';
 import { t } from '../../ui/i18n';
 
 export interface GitCommitItem {
@@ -210,9 +210,7 @@ export function openLatexDiffModal(opts: LatexDiffModalOptions): void {
   };
 
   const renderPanel = () => {
-    tabPub?.classList.toggle('active', sourceMode === 'published');
-    tabGit.classList.toggle('active', sourceMode === 'git');
-    tabFile.classList.toggle('active', sourceMode === 'file');
+    selectSegment(sourceMode === 'published' ? tabPub : sourceMode === 'git' ? tabGit : tabFile);
     if (sourceMode === 'published' && opts.lastPublished) {
       const dt = opts.lastPublished.publishedAt ? new Date(opts.lastPublished.publishedAt).toLocaleString() : '';
       panelEl.innerHTML = `<div class="wb-section" style="padding:16px;gap:6px">

@@ -25,13 +25,15 @@ export interface MatchedPatchHunk {
 function cleanDiffFilePath(raw: string): string {
   const token = raw.trim().split('\t')[0].trim().replace(/^"|"$/g, '');
   if (token === '/dev/null') return '';
-  return token.replace(/^[ab]\//, '').replace(/\\/g, '/');
+  return token.replace(/\\/g, '/');
 }
 
 export function parseUnifiedDiff(diffText: string): ParsedUnifiedHunk[] {
-  const lines = diffText.replace(/\r\n/g, '\n').split('\n');
+  const lines = diffText.replace(/\r\n?/g, '\n').split('\n');
   const hunks: ParsedUnifiedHunk[] = [];
   let curFile = '';
+  let oldFile = '';
+  let awaitingHeaders = false, awaitingHunk = false;
   let cur: ParsedUnifiedHunk | null = null;
   let oldRem = 0, newRem = 0;
   let lastSide: ' ' | '-' | '+' | '' = '';
@@ -44,8 +46,9 @@ export function parseUnifiedDiff(diffText: string): ParsedUnifiedHunk[] {
   for (const line of lines) {
     if (cur && (oldRem > 0 || newRem > 0)) {
       if (line.startsWith('\\ No newline at end of file')) {
-        if (lastSide === '-' || lastSide === ' ') cur.oldNoNewline = true;
-        if (lastSide === '+' || lastSide === ' ') cur.newNoNewline = true;
+        if (!lastSide || lastSide === ' ' || (lastSide === '-' ? oldRem || cur.oldNoNewline : newRem || cur.newNoNewline)) return [];
+        if (lastSide === '-') cur.oldNoNewline = true;
+        else cur.newNoNewline = true;
         continue;
       }
       if (line.startsWith(' ') && oldRem > 0 && newRem > 0) {
@@ -64,29 +67,37 @@ export function parseUnifiedDiff(diffText: string): ParsedUnifiedHunk[] {
         newRem--; lastSide = '+';
         continue;
       }
-      if (line === '' && oldRem > 0 && newRem > 0) {
-        cur.oldLines.push(''); cur.newLines.push('');
-        oldRem--; newRem--; lastSide = ' ';
-        continue;
-      }
-      flushCur();
+      // A truncated hunk can otherwise turn a replacement into a deletion.
+      return [];
     } else if (cur && line.startsWith('\\ No newline at end of file')) {
+      if (!lastSide || (lastSide !== '+' && cur.oldNoNewline) || (lastSide !== '-' && cur.newNoNewline)) return [];
       if (lastSide === '-' || lastSide === ' ') cur.oldNoNewline = true;
       if (lastSide === '+' || lastSide === ' ') cur.newNoNewline = true;
       continue;
     }
 
-    if (line.startsWith('diff ')) { flushCur(); curFile = ''; continue; }
+    if (line.startsWith('diff ')) {
+      if (oldFile || awaitingHeaders || awaitingHunk) return [];
+      flushCur(); curFile = ''; awaitingHeaders = true;
+      continue;
+    }
     if (line.startsWith('--- ')) {
+      if (oldFile || awaitingHunk) return [];
       flushCur();
-      const f = cleanDiffFilePath(line.slice(4));
-      if (f) curFile = f;
+      oldFile = cleanDiffFilePath(line.slice(4));
+      if (!oldFile) return [];
       continue;
     }
     if (line.startsWith('+++ ')) {
       flushCur();
       const f = cleanDiffFilePath(line.slice(4));
-      if (f) curFile = f;
+      if (!oldFile || !f) return [];
+      const gitPaths = oldFile.startsWith('a/') && f.startsWith('b/');
+      curFile = gitPaths ? f.slice(2) : f;
+      if (!curFile || curFile !== (gitPaths ? oldFile.slice(2) : oldFile)) return [];
+      oldFile = '';
+      awaitingHeaders = false;
+      awaitingHunk = true;
       continue;
     }
     const hm = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$/.exec(line);
@@ -96,6 +107,9 @@ export function parseUnifiedDiff(diffText: string): ParsedUnifiedHunk[] {
       const oldCount = hm[2] !== undefined ? parseInt(hm[2], 10) : 1;
       const newStart = parseInt(hm[3], 10);
       const newCount = hm[4] !== undefined ? parseInt(hm[4], 10) : 1;
+      if (oldFile || awaitingHeaders || ![oldStart, oldCount, newStart, newCount].every(Number.isSafeInteger) ||
+          (!oldCount && !newCount) || (oldCount && !oldStart) || (newCount && !newStart)) return [];
+      awaitingHunk = false;
       cur = {
         oldStart, oldCount, newStart, newCount,
         oldLines: [], newLines: [],
@@ -106,8 +120,11 @@ export function parseUnifiedDiff(diffText: string): ParsedUnifiedHunk[] {
       oldRem = oldCount;
       newRem = newCount;
       lastSide = '';
+    } else if (line.startsWith('@@') || (cur && /^[-+ \\]/.test(line))) {
+      return [];
     }
   }
+  if (oldRem || newRem || oldFile || awaitingHeaders || awaitingHunk) return [];
   flushCur();
   return hunks;
 }
@@ -137,22 +154,25 @@ export function matchUnifiedHunksToDoc(
   const en = lang === 'en';
   const usedRanges: { from: number; to: number }[] = [];
   const activeNorm = (activeFileRelOrName || '').replace(/\\/g, '/').toLowerCase();
-  const activeBase = activeNorm.split('/').pop() || '';
 
   return hunks.map((hunk) => {
     if (hunk.filePath && activeNorm) {
       const hNorm = hunk.filePath.replace(/\\/g, '/').toLowerCase();
-      const hBase = hNorm.split('/').pop() || '';
-      if (hNorm !== activeNorm && hBase !== activeBase) {
+      const absolute = /^(?:[a-z]:\/|\/)/.test(activeNorm);
+      if (hNorm !== activeNorm && !(absolute && activeNorm.endsWith('/' + hNorm))) {
         return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.targetsDifferentFile', { filePath: hunk.filePath }) };
       }
     }
     const oldBlock = hunk.oldLines;
+    if (oldBlock.length !== hunk.oldCount || hunk.newLines.length !== hunk.newCount)
+      return { hunk, ok: false, reason: tr(lang, 'patch.noValidUnifiedDiff') };
     if (!oldBlock.length) {
       if (hunk.oldStart < 0 || hunk.oldStart > rawLines.length) {
         return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.insertLineOutOf') };
       }
       const insertPos = hunk.oldStart === 0 ? 0 : rawLines[hunk.oldStart - 1].to;
+      if (hunk.newNoNewline && insertPos !== docText.length)
+        return { hunk, ok: false, reason: tr(lang, 'patch.contextNotFoundIn') };
       if (usedRanges.some((r) => (r.from === r.to ? r.from === insertPos : insertPos > r.from && insertPos < r.to))) {
         return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.overlappingHunk') };
       }
@@ -173,23 +193,24 @@ export function matchUnifiedHunksToDoc(
       for (let j = 0; j < oldBlock.length; j++) {
         if (rawLines[i + j].text !== oldBlock[j]) { ok = false; break; }
       }
-      if (ok) matches.push(i);
+      if (ok) {
+        matches.push(i);
+        if (matches.length > 1) break;
+      }
     }
     if (!matches.length) {
       return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.contextNotFoundIn') };
     }
-    let chosen = matches[0];
+    const chosen = matches[0];
     if (matches.length > 1) {
-      const targetIdx = Math.max(0, hunk.oldStart - 1);
-      const sorted = matches.slice().sort((a, b) => Math.abs(a - targetIdx) - Math.abs(b - targetIdx));
-      if (Math.abs(sorted[0] - targetIdx) === Math.abs(sorted[1] - targetIdx)) {
-        return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.ambiguousContextMatch') };
-      }
-      chosen = sorted[0];
+      return { hunk, ok: false, reason: tr(lang, 'patch.ambiguousContextMatch') };
     }
     const from = rawLines[chosen].from;
     const lastLine = rawLines[chosen + oldBlock.length - 1];
     const to = lastLine.to;
+    if (hunk.oldNoNewline === lastLine.hasNl || (hunk.newNoNewline && to !== docText.length)) {
+      return { hunk, ok: false, reason: tr(lang, 'patch.contextNotFoundIn') };
+    }
     if (usedRanges.some((r) => (r.from === r.to ? r.from >= from && r.from <= to : from < r.to && to > r.from))) {
       return { hunk, ok: false, reason: tr(en ? 'en' : 'zh', 'patch.overlappingHunk') };
     }
@@ -244,7 +265,7 @@ export function openPatchImportModal(opts: {
     previewVersion = opts.getDocVersion();
     matched = matchUnifiedHunksToDoc(opts.getDocText(), hunks, opts.lang, opts.activeFileRelOrName);
     const validCount = matched.filter((m) => m.ok).length;
-    applyBtn.disabled = validCount === 0;
+    applyBtn.disabled = validCount === 0 || validCount !== matched.length;
     if (!hunks.length) {
       preview.innerHTML = inp.value.trim()
         ? `<div style="color:var(--ink-muted);font-size:12px">${tr(en ? 'en' : 'zh', 'patch.noValidUnifiedDiff')}</div>`
@@ -266,7 +287,7 @@ export function openPatchImportModal(opts: {
   });
   applyBtn.addEventListener('click', async () => {
     const patches = matched.filter((m) => m.ok && m.patch).map((m) => m.patch!);
-    if (!patches.length) return;
+    if (!patches.length || patches.length !== matched.length || applyBtn.disabled) return;
     applyBtn.disabled = true;
     const ok = await opts.onRoutePatches(patches, previewVersion);
     if (ok) close();

@@ -1149,6 +1149,90 @@ test('completion: extractMacroSignatures + buildMacroSnippet parse exact arities
   });
 });
 
+test('completion: research objects in prose, balanced environments and bibliography commands', () => {
+  for (const [prefix, env] of [['fig', 'figure'], ['tab', 'table'], ['quot', 'quote'], ['alg', 'algorithm'], ['lst', 'lstlisting']]) {
+    const query = '\\' + prefix;
+    const ranked = (zone) => completionEngine.rankCommandCandidates(query, [], [], undefined, 18, zone);
+    const first = ranked('body')[0];
+    assert.equal(first.label, '\\begin{' + env + '}');
+    const { text, stops } = completionEngine.parseSnippetBody(first.insertText, '');
+    assert.ok(text.startsWith('\\begin{' + env + '}'));
+    assert.ok(text.endsWith('\\end{' + env + '}'));
+    assert.equal(stops.at(-1).index, 0);
+    if (env === 'table') assert.ok(text.includes('\\begin{tabular}{ll}'));
+    for (const zone of ['preamble', 'math']) assert.ok(!ranked(zone).some(item => item.kind === 'env'));
+  }
+  const macros = macroExtractor.extractMacroSignatures('\\newcommand{\\fig}[1]{#1}');
+  const mine = completionEngine.rankCommandCandidates('\\fig', macros, [], undefined, 18, 'body');
+  assert.equal(mine[0].kind, 'macro');
+  assert.ok(!mine.some(item => item.kind === 'env'));
+  const suggest = (source) => {
+    const driver = makeStateDriver(source);
+    driver.dispatch({ selection: EditorSelection.cursor(source.length) });
+    const controller = new completionEngine.CompletionController(driver);
+    controller.setMode('manual');
+    controller.scanDocumentSymbols(source, ['@manual{latex-authors, title={LaTeX for authors}}']);
+    let items;
+    controller.presentCandidates = (_from, _to, rows) => { items = rows; };
+    controller.trigger(true);
+    return items;
+  };
+  assert.equal(suggest('\\begin{')[0].label, 'figure');
+  assert.equal(suggest('\\foot')[0].label, '\\footnote…');
+  assert.equal(suggest('\\documentclass{article}\n\\begin{')[0].label, 'document');
+  assert.equal(suggest('\\[\n\\begin{')[0].label, 'aligned');
+  assert.equal(suggest('\\begin{fieldnotes}\n\\end{')[0].label, 'fieldnotes');
+  const listing = [
+    '\\verb|\\begin{lstlisting}[label=lst:verb]|',
+    '% \\begin{lstlisting}[label=lst:comment]',
+    '\\begin{lstlisting}[language=[LaTeX]TeX,caption={Commands, label=ignored},label={lst:code}]',
+    '\\label{lst:example}',
+    '\\end{lstlisting}',
+    '\\lstinputlisting[label=lst:file,caption={Inputs}]{input.py}',
+    '\\ref{lst:',
+  ].join('\n');
+  const codes = suggest(listing);
+  assert.deepEqual(codes.map(c => c.label), ['lst:code', 'lst:file']);
+  assert.equal(codes[0].detail, 'Commands, label=ignored');
+  for (const cite of ['\\footcite[31]', '\\fullcite', '\\nocite', '\\Textcite']) {
+    assert.equal(suggest(cite + '{lat')[0].label, 'latex-authors');
+  }
+  for (const [src, expected] of [
+    ['\\begin{algorithm}\n\\caption{Read records}\n\\label{', 'alg:read-records'],
+    ['\\begin{listing}\n\\caption{Program}\n\\label{', 'lst:program'],
+    ['\\begin{longtable}{ll}\n\\caption{Inventory}\\label{', 'tab:inventory'],
+    ['\\captionof{figure}{Site plan}\\label{', 'fig:site-plan'],
+    ['\\footnote{See \\emph{Appendix}\\label{', 'fn:'],
+    ['\\label{', 'sec:'],
+  ]) assert.equal(suggest(src)[0].label, expected, src);
+  const separate = Text.of(['\\begin{figure}', '\\label{', '\\end{figure}', '\\begin{figure}', '\\caption{Another}', '\\end{figure}']);
+  assert.equal(completionEngine.suggestLabelPrefixesForContext(separate, separate.line(2).to)[0].label, 'fig:');
+});
+
+test('insert: quotes and footnotes preserve selected LaTeX, undo atomically and honor read-only state', () => {
+  const original = '选文 $x_1$ and \\cite{source}';
+  const driver = makeStateDriver(original, [history()]);
+  driver.focus = () => {};
+  const controller = new completionEngine.CompletionController(driver);
+  for (const kind of ['quote', 'footnote']) {
+    driver.dispatch({ selection: EditorSelection.range(0, original.length) });
+    controller.insertResearchObject(kind);
+    assert.equal(driver.state.doc.toString(), kind === 'quote'
+      ? '\\begin{quote}\n  ' + original + '\n\\end{quote}'
+      : '\\footnote{' + original + '}');
+    assert.ok(undo(driver));
+    assert.equal(driver.state.doc.toString(), original);
+  }
+  const empty = makeStateDriver('');
+  empty.focus = () => {};
+  new completionEngine.CompletionController(empty).insertResearchObject('footnote');
+  assert.equal(empty.state.doc.toString(), '\\footnote{}');
+  assert.equal(empty.state.selection.main.head, '\\footnote{'.length);
+  const locked = makeStateDriver(original, [EditorState.readOnly.of(true)]);
+  new completionEngine.CompletionController(locked).insertResearchObject('quote');
+  assert.equal(locked.state.doc.toString(), original);
+});
+
 test('completion: context-aware ranking boosts recent \\label/\\cite keys and project macros over builtins (<2ms on 50k lines)', () => {
   // 500 labels where target sits far past the old 24-item slice boundary
   const labels = Array.from({ length: 500 }, (_, i) => (i % 2 === 0 ? `thm:item_${i}` : `eq:item_${i}`));

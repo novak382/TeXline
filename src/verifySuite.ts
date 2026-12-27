@@ -1,7 +1,7 @@
 import { EditorSelection, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { redo, undo } from '@codemirror/commands';
-import { bridge } from './bridge/nativeBridge';
+import { bridge, type PreviewDone } from './bridge/nativeBridge';
 import { wrapSelectionWithBracket, duplicateLines, deleteSelectedLines, toggleLatexComment, smartLatexEnter, toggleInlineDisplayMath } from './editor/latexEditor';
 import { parseSnippetBody } from './features/completion/completionEngine';
 import { parseBeamerFrames } from './features/beamer/beamerParser';
@@ -589,6 +589,7 @@ async function runOnboardingRecorder(app: TeXlineAppInstance, verifyDir: string,
     await sleep(320);
     const mergeApplyPt = normRect(document.getElementById('em-apply'));
     await capture(`${lg}_sync_2_merge_ed.png`, 'editor', 180);
+    document.getElementById('em-use-disk')?.click();
     document.getElementById('em-apply')?.click();
     await sleep(220);
     if (statusSyncEl) { statusSyncEl.textContent = en ? 'Synced' : '已发布'; statusSyncEl.classList.remove('is-pending'); }
@@ -853,6 +854,7 @@ async function verifySaveAndSync(app: TeXlineAppInstance, dir: string): Promise<
     await fresh();
     const delayed = holdReply('file.read'), checking = sync();
     await delayed.started; edit('newest\n'); await app.saveCurrentFile(); delayed.release(); await checking;
+    results.saveRecheckSettled = !a.pendingExternalRecheck && !a.externalSyncLock;
     results.lateReadCannotRollBackSave = ed.getText() === 'newest\n' && !ed.isDirty() && a.lastKnownSha256 === (await disk()).sha256;
     await conflict(); await external('base\n'); await sync();
     results.revertedDisk = !banner() && ed.isDirty() && ed.getText() === 'draft\n';
@@ -884,9 +886,34 @@ async function verifySaveAndSync(app: TeXlineAppInstance, dir: string): Promise<
 
     await conflict(); click('merge'); await waitFor(() => Boolean(document.getElementById('em-apply')));
     document.getElementById('em-use-disk')!.click(); document.getElementById('em-apply')!.click();
+    // Merge now revalidates the on-disk SHA asynchronously at confirmation.
+    // Wait for the decision, then keep the exact text, clean and undo checks.
+    await waitFor(() => !banner());
     const merged = !banner() && !ed.isDirty() && ed.getText() === 'external\n';
     undo(ed.view);
     results.mergeMatchesDisk = merged && ed.isDirty() && ed.getText() === 'draft\n';
+
+    await waitFor(() => !document.getElementById('em-apply'));
+    await conflict(); click('merge'); await waitFor(() => !!document.getElementById('em-apply'));
+    await external('another external revision\n');
+    const revision = await disk();
+    document.getElementById('em-use-disk')!.click(); document.getElementById('em-apply')!.click();
+    await waitFor(() => !a.externalSyncLock && a.dirtyExtState?.sha256 === revision.sha256);
+    results.mergeNewerDisk = banner() && ed.isDirty() && ed.getText() === 'draft\n' &&
+      (await disk()).sha256 === revision.sha256;
+
+    await waitFor(() => !document.getElementById('em-apply'));
+    click('merge'); await waitFor(() => !!document.getElementById('em-apply'));
+    const confirm = holdReply('file.read');
+    document.getElementById('em-use-disk')!.click(); document.getElementById('em-apply')!.click();
+    try {
+      await waitFor(() => !nextDelay);
+      await confirm.started;
+      edit('typed during confirmation\n');
+    } finally { confirm.release(); }
+    await waitFor(() => !document.getElementById('em-apply'));
+    results.mergeNewerBuffer = banner() && ed.isDirty() && ed.getText() === 'typed during confirmation\n' &&
+      (await disk()).sha256 === revision.sha256;
     await fresh(); edit('snapshot\n');
     const saveTab = app.activeBufferId, slow = holdReply('file.write'), writing = app.saveCurrentFile();
     await slow.started; edit('newer edit\n'); await fresh();
@@ -933,6 +960,89 @@ async function verifySaveAndSync(app: TeXlineAppInstance, dir: string): Promise<
     await sleep(80);
     results.imeTabIsolation = ed.getText() === 'IME destination\n';
     ed.setSuggestingMode(false);
+
+    await fresh();
+    const before = Array.from({length: 5000}, (_, i) => '段落 ' + i + ' 随机矩阵').join('\n');
+    edit(before);
+    await app.saveCurrentFile();
+    const at = before.indexOf('段落 2500');
+    ed.view.dispatch({ selection: EditorSelection.single(at + 7, at),
+      effects: EditorView.scrollIntoView(at, { y: 'center' }) });
+    await sleep(220);
+    const top = ed.view.coordsAtPos(at)?.top;
+    const after = '摘要\n\n' + before + '\n附录';
+    await external(after);
+    await sync();
+    await sleep(250);
+    const r = ed.view.state.selection.main;
+    const now = ed.view.coordsAtPos(r.head)?.top;
+    results.selectionTracked = r.head === at + 4 && r.anchor === at + 11 && !ed.isDirty() && ed.getText() === after;
+    results.scrollTracked = top !== undefined && now !== undefined && Math.abs(top - now) < 4;
+    undo(ed.view);
+    results.externalOneUndo = ed.getText() === before && ed.view.state.selection.main.head === at && ed.isDirty();
+    redo(ed.view);
+    results.externalRedo = ed.getText() === after && !ed.isDirty() && ed.view.state.selection.main.head === at + 4;
+
+    await fresh();
+    const input = ed.view.contentDOM;
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    await external('disk during IME\n');
+    await sync();
+    results.imeHoldsExternal = ed.getText() === 'base\n' && a.pendingExternalRecheck;
+    ed.view.dispatch({ changes: { from: 0, insert: '编辑' }, userEvent: 'input.type.compose' });
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '编辑' }));
+    await waitFor(banner);
+    results.imeConflict = banner() && ed.getText() === '编辑base\n' && (await disk()).content === 'disk during IME\n';
+
+    await fresh();
+    const oldPath = path;
+    const beforeSaveAs = { activeCompilePath: oldPath, activeCompileBufId: app.activeBufferId,
+      activeCompileGen: a.docGeneration, activeCompileVersion: ed.getDocVersion() };
+    path = joinWinPath(dir, 'renamed.tex');
+    const renamed = await app.saveFileAs();
+    Object.assign(a, beforeSaveAs);
+    const previewBefore = a.previewRevision;
+    a.handleCompileDone({ok: true, engine: 'xelatex', rootPath: oldPath, pdfPath: oldPath + '.pdf', diagnostics: [], durationMs: 100});
+    results.lateCompileSaveAs = previewBefore === a.previewRevision && renamed && app.currentFilePath === path && !app.currentPdfPath && !ed.isDirty() &&
+      (await disk()).content === 'base\n' && (await invoke('file.read', {path: oldPath})).content === 'base\n';
+
+    // Independently written and checked by verify_document_continuity.py.
+    path = joinWinPath(dir, 'source-mixed.tex');
+    const source = '% 脚注 𝛼\r\nA & 12 \\\\[4pt]\nB & 13 \\\\\r尾\r\n';
+    const revised = source.replace('12', '12.50');
+    const initial = await disk();
+    results.bytesOpened = !!initial.hasBom && initial.content === source && await app.openFileByPath(path);
+    results.bytesNoEdit = await app.saveCurrentFile() && (await disk()).sha256 === initial.sha256;
+    const cell = ed.getText().indexOf('12');
+    ed.replaceRangeAtomic(cell, cell + 2, '12.50');
+    results.bytesOneEdit = await app.saveCurrentFile() && (await disk()).content === revised && !!(await disk()).hasBom;
+    results.bytesUndo = undo(ed.view) && await app.saveCurrentFile() && (await disk()).sha256 === initial.sha256;
+    results.bytesRedo = redo(ed.view) && await app.saveCurrentFile() && (await disk()).content === revised;
+    path = joinWinPath(dir, 'source-clone.tex');
+    results.bytesSaveAs = await app.saveFileAs() && (await disk()).content === revised && !!(await disk()).hasBom;
+    const changedFormat = revised.replace(/\r\n?|\n/g, '\r\n');
+    await external(changedFormat); await sync();
+    results.bytesFormatSync = !ed.isDirty() && await app.saveCurrentFile() &&
+      (await disk()).content === changedFormat && !(await disk()).hasBom;
+    const oldSha = (await disk()).sha256;
+    await external('旁路更新\n');
+    const stale = await invoke('file.write', { path, content: 'stale', expectedSha256: oldSha });
+    results.bytesStale = !!stale.conflict && (await disk()).content === '旁路更新\n';
+    await sync();
+    const malformed = async (content: string) => {
+      const sha = (await disk()).sha256;
+      const ok = await invoke('file.write', { path, content, expectedSha256: sha }).then(r => !!r.ok, () => false);
+      return !ok && (await disk()).sha256 === sha;
+    };
+    results.bytesMalformed = await malformed('a\u0000b') && await malformed('\ud800');
+    for (const name of ['legacy', 'utf16', 'truncated']) {
+      const bad = joinWinPath(dir, 'source-' + name + '.tex');
+      results['bytesRefused_' + name] = !!(await invoke('file.stat', { path: bad })).exists &&
+        await invoke('file.read', { path: bad }).then(() => false, () => true);
+    }
+    const bib = joinWinPath(dir, 'source-ref.bib');
+    const noSha = await invoke('file.write', { path: bib, content: 'not authorized' });
+    results.bytesBibRequiresSha = !!noSha.conflict && (await invoke('file.read', { path: bib })).content === '@book{x}\r\n';
   } catch (err) {
     results.error = String(err);
   } finally {
@@ -2262,7 +2372,417 @@ async function verifyV22Preview(app: TeXlineAppInstance, dir: string, chinese = 
   }
 }
 
+async function verifyBeamerStudio(app: TeXlineAppInstance, dir: string): Promise<void> {
+  const checks: Record<string, boolean> = {};
+  const report: Record<string, unknown> = { checks };
+  const el = (id: string) => document.getElementById('bm-' + id)!;
+  const row = (index: number) => el('frame-list').querySelector<HTMLElement>(`[data-idx="${index}"]`)!;
+  const active = () => Number(el('frame-list').querySelector<HTMLElement>('.active')?.dataset.idx);
+  const stage = () => el('pv-canvas-box').querySelector<HTMLElement>('.bm-slide-stage');
+  const waitFor = async (ready: () => boolean, limit = 5000) => {
+    const until = performance.now() + limit;
+    while (!ready() && performance.now() < until) await sleep(35);
+    return ready();
+  };
+  const shot = async (name: string) => {
+    await sleep(250);
+    await bridge.invoke('debug.capturePng', { path: joinWinPath(dir, name + '.png'), target: 'editor' });
+  };
+  const key = (host: HTMLElement, key: string, options: KeyboardEventInit = {}) =>
+    host.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }));
+  const edit = (input: HTMLTextAreaElement | HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  try {
+    await app.setWindowLayoutMode('single', true);
+    await app.setBeamerMode(true);
+    await sleep(250);
+    const text = () => app.editor.getText();
+    const initial = text();
+    const speed = await bridge.invoke('file.read', { path: joinWinPath(dir, 'BEAMER_SPEED.json') }).catch(() => null);
+    const resume = !!speed?.content?.includes('"resume"');
+    if (speed?.content) {
+      app.verifyLivePreview = resume;
+      app.settings.liveTexPreview = true;
+      app.settings.preferredEngine = 'xelatex';
+      app.settings.autoCompileMode = 'manual';
+    }
+    checks.frames = el('frame-list').children.length === 36;
+    const result = await app.compileCurrentFile(false, 'xelatex');
+    checks.compiled = !!result?.ok;
+    report.compileMs = result?.durationMs;
+    if (!result?.ok) report.diagnostics = result?.diagnostics?.slice(0, 3);
+    checks.firstPage = await waitFor(() => stage()?.dataset.page === '1');
+    checks.prevDisabled = (el('step-prev') as HTMLButtonElement).disabled;
+    row(1).click();
+    checks.exactMap = await waitFor(() => stage()?.dataset.page === '2') && !el('step-line').hidden;
+    el('step-next').click();
+    checks.step = await waitFor(() => stage()?.dataset.page === '3') && active() === 1;
+    await shot('studio');
+    if (speed?.content) {
+      app.verifyLivePreview = true;
+      const view = app.editor.view;
+      const phase = (value: string) => bridge.invoke('debug.writeText', { path: joinWinPath(dir, 'phase.txt'), text: value });
+      const pixels = () => {
+        const canvas = stage()?.querySelector('canvas');
+        return canvas?.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      // Whole-document page 3 is step 2 of the second frame.
+      checks.beforeProof = stage()?.dataset.page === '3';
+      const reference = pixels();
+      const events: PreviewDone[] = [];
+      const off = bridge.on('tex.preview.done', (ev: PreviewDone) => { events.push(ev); });
+      const samples: number[] = [];
+      Object.assign(report, { events, samples });
+      const at = text().indexOf('实对称矩阵') + '实对称矩阵'.length;
+      let len = 0;
+      const type = (value: string) => {
+        view.dispatch({ changes: { from: at, to: at + len, insert: value },
+          selection: { anchor: at + value.length }, annotations: Transaction.userEvent.of('input.type') });
+        len = value.length;
+      };
+      try {
+        await phase('editing');
+        for (const [i, value] of ['甲', '乙', '丙', '丁', '戊', '己', '庚'].entries()) {
+          const pause = resume ? [12000, 12000, 1700, 1700, 250, 1700, 40000][i] : i === 4 ? 250 : i ? 1700 : 0;
+          if (pause >= 10000) await phase('pause' + i);
+          if (pause) await sleep(pause);
+          if (pause >= 10000) await phase('editing');
+          const start = performance.now();
+          type(value);
+          const version = String(app.editor.getDocVersion());
+          const found = await waitFor(() => stage()?.dataset.proof === version || events.at(-1)?.outcome === 'miss', i ? 15000 : 80000);
+          if (!found || stage()?.dataset.proof !== version) throw new Error('Missing proof ' + i);
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          samples.push(Math.round(performance.now() - start));
+          if (resume && (i === 1 || i === 6))
+            checks['resumed' + i] = !!events.at(-1)?.readyHit && !!events.at(-1)?.resumedSlide;
+          checks['slide' + i] = active() === 1 && stage()?.dataset.page === '2' && events.at(-1)?.slidePages === 3;
+        }
+        type('未定');
+        await sleep(160);
+        type('最新结果');
+        const version = String(app.editor.getDocVersion());
+        checks.latest = await waitFor(() => stage()?.dataset.proof === version, 12000);
+        await shot('changed');
+        const event = events.at(-1)!;
+        const { openAuthenticPdfTask } = await import('./pdf/pdfViewer');
+        const task = openAuthenticPdfTask(event.pdfPath, true);
+        try {
+          const doc = await task.promise;
+          const words = (await (await doc.getPage(event.previewPage + 1)).getTextContent()).items
+            .map(x => 'str' in x ? x.str : '').join('').replace(/\s/g, '');
+          checks.actualText = words.includes('实对称矩阵最新结果') && words.includes('存在正交矩阵');
+        } finally { await task.destroy(); }
+        el('step-next').click();
+        checks.proofStep = await waitFor(() => stage()?.dataset.page === '3' && stage()?.dataset.proof === version);
+        el('step-prev').click();
+        await waitFor(() => stage()?.dataset.page === '2');
+        row(2).click();
+        await waitFor(() => stage()?.dataset.page === '5' && !stage()?.dataset.proof);
+        el('step-prev').click();
+        checks.proofReturn = await waitFor(() => stage()?.dataset.page === '3' && stage()?.dataset.proof === version);
+        el('step-prev').click();
+        await sleep(1400);
+        type('');
+        const restored = String(app.editor.getDocVersion());
+        const matched = await waitFor(() => stage()?.dataset.proof === restored, 10000);
+        const actual = pixels();
+        checks.samePixels = !!reference && !!actual && matched && reference.length === actual.length &&
+          reference.every((v, i) => v === actual[i]);
+        type('尾声');
+        row(2).click();
+        await sleep(350);
+        checks.navigation = await waitFor(() => stage()?.dataset.page === '5' && !stage()?.dataset.proof);
+        checks.unsaved = app.editor.isDirty() && text().includes('实对称矩阵尾声');
+        await phase('idle');
+        if (!resume) await app.setBeamerMode(false);
+        await sleep(resume ? 62500 : 1600);
+        await phase('released');
+        await sleep(1200);
+      } finally { off(); }
+      return;
+    }
+
+    el('step-line').querySelector<HTMLButtonElement>('button')?.click();
+    checks.directStep = await waitFor(() => stage()?.dataset.page === '2');
+    key(el('expand'), 'PageDown');
+    checks.pageKey = await waitFor(() => stage()?.dataset.page === '3');
+    el('full').click();
+    const sourceFrames = parseBeamerFrames(initial);
+    app.editor.jumpToLine(sourceFrames[3].startLine);
+    checks.fullSync = await waitFor(() => active() === 3 && stage()?.dataset.page === '6');
+    app.editor.jumpToLine(sourceFrames[35].startLine);
+    checks.fullLast = await waitFor(() => active() === 35 && stage()?.dataset.page === '38');
+    app.editor.jumpToLine(sourceFrames[0].startLine);
+    checks.fullFirst = await waitFor(() => active() === 0 && stage()?.dataset.page === '1');
+    el('single').click();
+    row(1).click();
+    await waitFor(() => stage()?.dataset.page === '2');
+    el('step-next').click();
+    await waitFor(() => stage()?.dataset.page === '3');
+    el('step-next').click();
+    el('step-next').click();
+    checks.forward = await waitFor(() => stage()?.dataset.page === '5') && active() === 2;
+    el('step-prev').click();
+    checks.reverse = await waitFor(() => stage()?.dataset.page === '4') && active() === 1;
+    row(2).click();
+    await waitFor(() => stage()?.dataset.page === '5');
+    for (let i = 0; i < 20; ++i) row(i % 2 ? 2 : 4).click();
+    await sleep(310);
+    checks.rapid = stage()?.dataset.page === '5' && el('pv-canvas-box').querySelectorAll('canvas').length === 1;
+    el('overview').click();
+    const grid = el('ov-grid');
+    await waitFor(() => grid.querySelectorAll('canvas').length >= 12);
+    await shot('overview');
+    checks.overview = grid.children.length === 36 && grid.querySelectorAll('canvas').length < 30;
+    grid.scrollTop = grid.scrollHeight;
+    checks.thumb = await waitFor(() => !!grid.lastElementChild?.querySelector('canvas'));
+    checks.releaseOffscreen = !grid.firstElementChild?.querySelector('canvas') && grid.querySelectorAll('canvas').length < 30;
+    report.bottomCanvases = grid.querySelectorAll('canvas').length;
+    for (let n = 0; n < 4; ++n) {
+      grid.scrollTop = n % 2 ? grid.scrollHeight : 0;
+      await sleep(35);
+    }
+    checks.returnedThumb = await waitFor(() => grid.lastElementChild?.querySelectorAll('canvas').length === 1);
+    grid.querySelector<HTMLElement>('[data-idx="35"]')!.click();
+    checks.last = await waitFor(() => stage()?.dataset.page === '38') && active() === 35 && (el('step-next') as HTMLButtonElement).disabled;
+    el('expand').click();
+    await shot('expanded');
+    const canvas = stage()?.querySelector('canvas'), area = el('pv-canvas-box');
+    checks.fit = !!canvas && canvas.clientHeight <= area.clientHeight && canvas.clientWidth <= area.clientWidth;
+    key(el('expand'), 'Escape');
+    checks.escape = !area.closest('.expanded');
+    const search = el('search') as HTMLInputElement;
+    edit(search, '谱分解');
+    key(search, 'Enter', { isComposing: true });
+    // Filtering hides the active row. Observe the actual preview and the remaining match.
+    checks.filterIme = stage()?.dataset.page === '38' && el('step-info').textContent === '38 / 38'
+      && el('frame-list').children.length === 1 && !row(1).classList.contains('active');
+    key(search, 'Enter');
+    key(search, 'Escape');
+    checks.filterJump = active() === 1 && !search.value && el('frame-list').children.length === 36;
+    el('notes-btn').click();
+    const notes = el('notes-input') as HTMLTextAreaElement;
+    checks.readNote = notes.value === '解释第二步';
+    await shot('notes');
+    el('overlay-btn').click();
+    const overlay = (name: string) => document.getElementById('ov-' + name) as HTMLButtonElement;
+    checks.overlayList = overlay('list').children.length === 3 && overlay('apply').disabled;
+    checks.relativeSteps = Array.from(overlay('list').querySelectorAll<HTMLInputElement>('.ov-start'), el => el.value).join() === '1,2,3';
+    checks.overlayBorrowed = await waitFor(() => !!overlay('canvas-wrap').querySelector('canvas'));
+    checks.overlayMath = await waitFor(() => overlay('list').querySelectorAll('.ov-label .katex').length === 3);
+    overlay('next').click();
+    checks.borrowedStep = await waitFor(() => overlay('list').children[1]?.getAttribute('aria-current') === 'step');
+    overlay('seq').click();
+    checks.staleCleared = !overlay('canvas-wrap').querySelector('canvas');
+    overlay('refresh').click();
+    checks.overlayPreview = await waitFor(() => !!overlay('canvas-wrap')?.querySelector('canvas'), 30000);
+    overlay('next').click();
+    await shot('overlays');
+    overlay('cancel').click();
+    await sleep(250);
+    checks.overlayClosed = !overlay('list') && text() === initial;
+    el('doc-settings').click();
+    el('m-apply').click();
+    checks.metaNoOp = text() === initial;
+    await sleep(200);
+    const invoke = bridge.invoke;
+    try {
+      // The picker alone is substituted. Compilation and no-clobber copies use native RPC.
+      bridge.invoke = ((...args: Parameters<typeof bridge.invoke>) => args[0] === 'file.pickFolder'
+        ? Promise.resolve({ path: dir }) : invoke.apply(bridge, args)) as typeof bridge.invoke;
+      el('export-btn').click();
+      const prefix = el('exp-prefix') as HTMLInputElement;
+      prefix.value = '../bad';
+      el('exp-run').click();
+      checks.badPrefix = !!el('exp-status').textContent && !el('exp-status').textContent?.includes('bad');
+      prefix.value = 'talk';
+      document.querySelector<HTMLInputElement>('input[name="bmexp"][value="both"]')!.checked = true;
+      el('exp-run').click();
+      checks.exportBusy = (el('exp-run') as HTMLButtonElement).disabled;
+      await waitFor(() => !(el('exp-run') as HTMLButtonElement).disabled, 60000);
+      report.export = el('exp-status').textContent;
+      checks.exported = String(report.export).includes('talk-projection (2).pdf') && String(report.export).includes('talk-speaker.pdf');
+      el('exp-cancel').click();
+      const { openAuthenticPdfTask } = await import('./pdf/pdfViewer');
+      for (const [name, speaker] of [['talk-projection (2).pdf', false], ['talk-speaker.pdf', true]] as const) {
+        const task = openAuthenticPdfTask(joinWinPath(dir, name));
+        try {
+          const doc = await task.promise;
+          const page = await doc.getPage(3);
+          const size = page.getViewport({ scale: 1 });
+          const words = (await page.getTextContent()).items.map(item => 'str' in item ? item.str : '').join('').replace(/\s/g, '');
+          checks[speaker ? 'speakerPdf' : 'projectionPdf'] = doc.numPages === 38 && words.includes('谱分解') &&
+            words.includes('解释第二步') === speaker && Math.abs(size.width / size.height - (speaker ? 32 : 16) / 9) < 0.01;
+        } finally { await task.destroy(); }
+      }
+    } finally { bridge.invoke = invoke; }
+    await sleep(230);
+    edit(notes, '未完成{');
+    row(2).click();
+    checks.protect = active() === 1 && notes.value === '未完成{' && text() === initial && !(await app.saveCurrentFile(true));
+    edit(notes, '讲解正交变换');
+    row(2).click();
+    checks.noteSpec = text() === initial.replace('解释第二步', '讲解正交变换') && active() === 2;
+    el('notes-btn').click();
+    undo(app.editor.view);
+    await sleep(250);
+    checks.undoNotes = text() === initial;
+    el('preamble').click();
+    row(3).click();
+    checks.scope = el('single').classList.contains('active');
+    key(el('frame-list'), 'ArrowDown');
+    checks.arrow = active() === 4 && document.activeElement === el('frame-list');
+    key(el('frame-list'), 'F2');
+    const rename = row(4).querySelector<HTMLInputElement>('input')!;
+    edit(rename, '候选词');
+    key(rename, 'Enter', { isComposing: true });
+    checks.ime = rename.isConnected && text() === initial;
+    key(rename, 'Escape');
+    row(3).click();
+    row(5).dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true }));
+    key(el('frame-list'), 'Delete');
+    checks.multi = !text().includes('{示例 4}') && !text().includes('{示例 6}') && text().includes('{示例 5}');
+    undo(app.editor.view);
+    await sleep(260);
+    checks.undoBatch = text() === initial;
+    row(3).click();
+    row(5).dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true }));
+    key(el('frame-list'), 'd', { ctrlKey: true });
+    checks.multiCopy = parseBeamerFrames(text()).length === 38;
+    undo(app.editor.view);
+    await sleep(230);
+    checks.undoCopy = text() === initial;
+    row(4).click();
+    key(el('frame-list'), 'ArrowUp', { altKey: true });
+    checks.reorder = parseBeamerFrames(text())[3].title === '示例 5' && active() === 3;
+    undo(app.editor.view);
+    await sleep(230);
+    checks.undoMove = text() === initial;
+    row(0).click();
+    key(el('frame-list'), 'Delete');
+    checks.reference = text() === initial;
+    row(6).click();
+    app.setFocusMode(true);
+    app.setFocusMode(false);
+    checks.resume = active() === 6;
+    await app.setBeamerMode(false);
+    checks.cleanup = !app.beamerCtrl?.isActive() && !document.querySelector('#beamer-preview-pane canvas, #bm-frame-list, #bm-ov-grid');
+  } catch (e) { report.error = String(e); }
+  finally {
+    await bridge.invoke('debug.writeText', { path: joinWinPath(dir, 'beamer.json'), text: JSON.stringify(report) });
+    await bridge.invoke('window.close');
+  }
+}
+
+async function verifyPdfReading(app: TeXlineAppInstance, dir: string): Promise<void> {
+  const checks: Record<string, boolean> = {};
+  const report: Record<string, unknown> = { checks };
+  const wait = async (ready: () => boolean) => {
+    for (let i = 0; i < 125 && !ready(); i++) await sleep(40);
+    return ready();
+  };
+  try {
+    const path = joinWinPath(dir, 'reading.tex');
+    const content = String.raw`% !TEX program = xelatex
+\documentclass[fontset=fandol]{ctexart}
+\pagestyle{empty}
+\begin{document}
+\section*{矩阵的谱分解}
+在相同的假设下，谱分解给出了一个正交基
+\par\vspace{12cm}
+利用谱\textbf{分解}，可以直接计算矩阵范数
+\newpage
+\section*{例子}
+下面考虑谱分解的一个应用
+\end{document}`;
+    const wr = await bridge.invoke('file.write', {path, content, expectedSha256: '__ABSENT__'});
+    if (!wr.ok || !await app.openFileByPath(path)) throw Error('Cannot create PDF fixture');
+    await app.setWindowLayoutMode('single', true);
+    const result = await app.compileCurrentFile(false, 'xelatex');
+    if (!result?.ok) throw Error('Compile ' + result?.log?.slice(-300));
+    report.durationMs = result.durationMs;
+    report.passes = result.passes;
+    const pane = await app.ensureEmbeddedPdfPane();
+    const viewer = (pane as any)?.viewer as import('./pdf/pdfViewer').PdfViewerController;
+    const sc = document.getElementById('emb-pdf-scroll')!;
+    const current = () => sc.querySelector<HTMLElement>('.pdf-find-hit.is-current');
+    const seen = () => {
+      const rect = current()?.getBoundingClientRect(), frame = sc.getBoundingClientRect();
+      return !!rect && rect.width > 0 && rect.top >= frame.top && rect.bottom <= frame.bottom;
+    };
+    checks.loaded = await wait(() => viewer.getNumPages() === 2 && !!sc.querySelector('.pdf-text-layer span'));
+    await viewer.setZoom(1.8);
+    await sleep(300);
+    viewer.goToPage(1, true);
+    const first = sc.querySelector('.pdf-text-layer')!;
+    const text = first.textContent;
+    const hits = [];
+    for (const direction of [1,1,1,1,1,-1] as const) {
+      const found = await viewer.findText('谱分解', direction);
+      const visible = await wait(seen);
+      const marks = sc.querySelectorAll('.pdf-find-hit.is-current');
+      hits.push({ page: found.currentPage, idx: found.currentIdx, count: found.matches, visible, fragments: marks.length });
+      if (hits.length === 3) {
+        checks.copyIntact = first.textContent === text;
+        const box = current()?.getBoundingClientRect();
+        checks.split = marks.length === 1 && !!box && box.width > 2.4 * box.height;
+        await bridge.invoke('debug.capturePng', { path: joinWinPath(dir, 'search.png'), target: 'editor' });
+      }
+    }
+    report.hits = hits;
+    checks.order = hits.map(h => h.idx).join() === '1,2,3,4,1,4';
+    checks.pages = hits.map(h => h.page).join() === '1,1,1,2,1,2';
+    checks.visible = hits.every(h => h.visible && h.count === 4);
+    await viewer.setZoom(1.3);
+    checks.zoom = await wait(() => !!current());
+    viewer.clearFindHighlights();
+    checks.cleared = !sc.querySelector('.pdf-find-hit');
+    const input = document.getElementById('emb-pdf-find-input') as HTMLInputElement;
+    const status = document.getElementById('emb-pdf-find-status')!;
+    input.value = '谱分解';
+    document.getElementById('emb-pdf-find-go')!.click();
+    checks.counter = await wait(() => !!status.textContent?.includes('4'));
+    const at = app.editor.getText().indexOf('一个应用');
+    app.editor.replaceRangeAtomic(at, at + 4, '另一个应用');
+    const repeat = await app.compileCurrentFile(false, 'xelatex');
+    report.repeatMs = repeat?.durationMs;
+    report.repeatPasses = repeat?.passes;
+    checks.refreshed = !!repeat?.ok && await wait(() => !status.textContent && !current()) && input.value === '谱分解';
+    const prior = viewer.loadPdf(result.pdfPath);
+    const newer = viewer.loadPdf(result.pdfPath);
+    checks.superseded = !await prior && await newer && viewer.getNumPages() === 2;
+    const closing = viewer.loadPdf(result.pdfPath);
+    viewer.clear();
+    checks.closed = !await closing && viewer.getNumPages() === 0 && !sc.querySelector('canvas');
+  } catch (err) { report.error = String(err); }
+  finally {
+    await bridge.invoke('debug.writeText', { path: joinWinPath(dir, 'reading-report.json'), text: JSON.stringify(report, null, 2) });
+    await bridge.invoke('window.close');
+  }
+}
+
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  if (app.currentFilePath.endsWith('citation-notebook.tex') && app.editor.getText().startsWith('% citation-reliability-fixture'))
+    return (await import('./verifyCitations')).verifyCitations(app, verifyDir);
+  if (app.currentFilePath.endsWith('canopy-fidelity.tex') && app.editor.getText().startsWith('% texline-fidelity-fixture'))
+    return (await import('./verifyFidelity')).verifyFidelity(app, verifyDir);
+  if (app.currentFilePath.endsWith('reading-fixture.tex') && app.editor.getText().startsWith('% reading-history-fixture'))
+    return (await import('./verifyReadingHistory')).verifyReadingHistory(app, verifyDir);
+  if (app.currentFilePath.endsWith('bib-rename-fixture.tex') && app.editor.getText().startsWith('% bib-rename-fixture'))
+    return (await import('./verifyBibRename')).verifyBibRename(app, verifyDir);
+  const mapRun = await bridge.invoke('file.read', {path: joinWinPath(verifyDir, 'PAPER_MAP_MODE.json')}).catch(() => null);
+  if (mapRun?.content) return (await import('./verifyPaperMap')).verifyPaperMap(app, verifyDir, JSON.parse(mapRun.content));
+  const stageRun = await bridge.invoke('file.read', {path: joinWinPath(verifyDir, 'STAGE_MODE.json')}).catch(() => null);
+  if (stageRun?.content) return (await import('./verifyContinuityStage')).verifyContinuityStage(app, verifyDir, JSON.parse(stageRun.content));
+  const performanceRun = await bridge.invoke('file.read', {path: joinWinPath(verifyDir, 'PERFORMANCE_MODE.json')}).catch(() => null);
+  if (performanceRun?.content) return (await import('./verifyPerformance')).verifyPerformance(app, verifyDir, JSON.parse(performanceRun.content));
+  const reading = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'PDF_READING_MODE.json') }).catch(() => null);
+  if (reading?.content) return verifyPdfReading(app, verifyDir);
+  const slides = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'BEAMER_MODE.json') }).catch(() => null);
+  if (slides?.content) return verifyBeamerStudio(app, verifyDir);
   const mcpTakeover = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'MCP_TAKEOVER_MODE.json') }).catch(() => null);
   if (mcpTakeover?.content) return verifyMcpTakeover(app, verifyDir);
   const geoMarker = await bridge.invoke('file.read', { path: joinWinPath(verifyDir, 'GEOMETRY_INVARIANTS_MODE.json') }).catch(() => null);
@@ -2982,7 +3502,7 @@ export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: s
   await sleep(60);
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await sleep(60);
-  const modalClosedOnlyOk = !topM.backdrop.isConnected && cdLayer.isVisible();
+  const modalClosedOnlyOk = !topM.isOpen() && topM.backdrop.inert && cdLayer.isVisible();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await sleep(60);
   const secondEscClosedDrawerOk = !cdLayer.isVisible();
@@ -4139,6 +4659,140 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
       await sleep(1280);
       ux.opticalTimeout = restarted && clean();
     } else ux.inverse = false;
+    const { mountModal, afterSurfaceExit } = await import('./ui/dom');
+    const opacityTransition = (el: HTMLElement) =>
+      el.getAnimations().find(a => 'transitionProperty' in a && a.transitionProperty === 'opacity');
+    const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches && !app.settings.reduceMotion;
+    const marker = (node: HTMLElement) => node.getAnimations({ subtree: true }).find(a => a.id === 'tl-selection');
+    const inkX = (node: HTMLElement) => {
+      const bounds = node.getBoundingClientRect(), m = getComputedStyle(node, '::after').transform;
+      return bounds.left + bounds.width / 2 + (m === 'none' ? 0 : new DOMMatrixReadOnly(m).e);
+    };
+    // Isolate tab presentation from the editor, file watcher and undo stacks.
+    const originalBuffers = app.openBuffers, originalId = app.activeBufferId;
+    try {
+      app.openBuffers = ['main.tex', 'spectrum.tex', 'appendix.tex'].map((filePath, i) =>
+        ({ ...originalBuffers[0], id: 'qa-' + i, filePath }));
+      const selectDoc = (index: number) => {
+        app.activeBufferId = app.openBuffers[index].id;
+        app.renderBufferTabs();
+        return tabs.querySelector<HTMLElement>('.buffer-tab.active')!;
+      };
+      const firstTab = selectDoc(0), start = inkX(firstTab), second = selectDoc(1);
+      const move = marker(second);
+      if (move) { move.pause(); move.currentTime = 0; }
+      ux.tabGlide = getComputedStyle(second).transform === 'none' && (!motion ||
+        (!!move && Math.abs(inkX(second) - start) < 1));
+      if (move) move.currentTime = 64;
+      const middle = inkX(second);
+      app.renderBufferTabs();
+      ux.tabReuse = tabs.children[1] === second && marker(second) === move;
+      const back = selectDoc(0), returning = marker(back);
+      if (returning) { returning.pause(); returning.currentTime = 0; }
+      ux.tabReverse = back === firstTab && (!motion || (!!returning && middle > start + 1 &&
+        Math.abs(inkX(back) - middle) < 1 && !marker(second)));
+      returning?.finish();
+      for (let i = 0; i < 24; ++i) selectDoc(i % 3);
+      await sleep(260);
+      ux.tabSettled = !tabs.getAnimations({ subtree: true }).some(a => a.id === 'tl-selection')
+        && tabs.querySelectorAll('[aria-selected=true]').length === 1 && tabs.children.length === 3;
+    } finally {
+      app.openBuffers = originalBuffers;
+      app.activeBufferId = originalId;
+      app.renderBufferTabs();
+    }
+    const dialog = mountModal({ html: '<button>OK</button>' });
+    dialog.box.querySelector('button')!.focus();
+    await sleep(230);
+    dialog.close();
+    ux.modalExit = !dialog.isOpen() && dialog.backdrop.inert
+      && (!motion || (!!opacityTransition(dialog.backdrop) && getComputedStyle(dialog.backdrop).pointerEvents === 'none'));
+    const modalFade = opacityTransition(dialog.backdrop);
+    if (modalFade) await Promise.race([modalFade.finished.catch(() => {}), sleep(500)]);
+    ux.modalRemoved = !dialog.backdrop.isConnected && Number(modalFade?.effect?.getTiming().duration ?? 0) <= 200;
+    await app.openFindBar(false);
+    const find = document.querySelector<HTMLElement>('.tl-find-bar')!;
+    await sleep(210);
+    app.findBar!.close();
+    const exit = opacityTransition(find);
+    ux.findExit = getComputedStyle(find).pointerEvents === 'none' && (!motion || !!exit);
+    if (exit) exit.currentTime = 40;
+    const midway = parseFloat(getComputedStyle(find).opacity);
+    let cleaned = false;
+    afterSurfaceExit(find, () => { cleaned = true; });
+    await app.openFindBar(false);
+    const reversed = parseFloat(getComputedStyle(find).opacity);
+    await sleep(210);
+    ux.findReverse = app.findBar!.isOpen() && (!motion || (!cleaned && midway > 0 && midway < 1
+      && Math.abs(midway - reversed) < .25)) && getComputedStyle(find).opacity === '1';
+    // Sample the real painted outlines with the animation clock paused. A
+    // second resize must start at the interpolated size, with unscaled ink.
+    const resize = async (host: HTMLElement, change: () => void) => {
+      const skin = host.querySelector<HTMLElement>('.bubble-glass')!;
+      const before = skin.getBoundingClientRect();
+      const previous = skin.getAnimations()[0];
+      change();
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const anim = skin.getAnimations().find(a => a !== previous);
+      if (anim) { anim.pause(); anim.currentTime = 0; }
+      const start = skin.getBoundingClientRect();
+      const end = host.getBoundingClientRect();
+      const continuous = !!anim && Math.abs(start.width - before.width) < 1 && Math.abs(start.height - before.height) < 1;
+      return { anim, skin, before, start, end, continuous };
+    };
+    const expand = find.querySelector<HTMLButtonElement>('#tl-find-toggle-rep')!;
+    const up = await resize(find, () => expand.click());
+    const field = find.querySelector<HTMLInputElement>('#tl-find-input')!;
+    const fieldRect = field.getBoundingClientRect();
+    ux.replaceGrow = up.end.height > up.before.height + 20 && Math.abs(up.start.top - up.end.top) < 1
+      && (!motion || up.continuous);
+    if (up.anim) up.anim.currentTime = 42;
+    const down = await resize(find, () => expand.click());
+    ux.replaceReverse = !motion || (down.continuous && down.before.height > down.end.height
+      && Math.abs(field.getBoundingClientRect().width - fieldRect.width) < 1);
+    down.anim?.finish();
+    await app.openFindBar(true);
+    const replace = find.querySelector<HTMLInputElement>('#tl-replace-input')!;
+    ux.findIme = ['Enter', 'Escape'].every(key => replace.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, isComposing: true, cancelable: true })
+    )) && app.findBar!.isOpen();
+    app.findBar!.close();
+    await sleep(160);
+    ux.findGone = getComputedStyle(find).display === 'none';
+    const root = document.documentElement;
+    const reducedBefore = root.classList.contains('reduce-motion');
+    root.classList.add('reduce-motion');
+    await app.openFindBar(false);
+    ux.findReduced = find.getAnimations().every(a => Number(a.effect?.getTiming().duration) <= 1);
+    ux.bubbleReduced = !(await resize(find, () => expand.click())).anim;
+    app.findBar!.close();
+    root.classList.toggle('reduce-motion', reducedBefore);
+    const dock = document.getElementById('emb-pdf-dock')!;
+    const pageInput = dock.querySelector<HTMLInputElement>('.pdf-page-input')!;
+    await sleep(260);
+    const openDock = await resize(dock, () => pageInput.focus({ preventScroll: true }));
+    ux.dockGrow = openDock.end.width > openDock.before.width + 80 && (!motion || (openDock.continuous
+      && Math.abs(openDock.start.bottom - openDock.end.bottom) < 1
+      && Math.abs(openDock.start.left + openDock.start.width / 2 - openDock.end.left - openDock.end.width / 2) < 1));
+    openDock.anim?.finish();
+    await capture('geo_dock.png', 225);
+    const closeDock = await resize(dock, () => pageInput.blur());
+    ux.dockContract = closeDock.end.width === 94 && (!motion || closeDock.continuous);
+    closeDock.anim?.finish();
+    const toast = document.getElementById('toast')!;
+    const note = document.querySelector<HTMLElement>('.status-note')!;
+    app.showToast('Saved');
+    (app as any).setStatus(() => 'Ready to edit');
+    await sleep(260);
+    const hint = await resize(toast, () => app.showToast('Saved to the project folder'));
+    const progress = await resize(note, () => (app as any).setStatus(() => 'Updating the PDF preview'));
+    ux.messageGrow = hint.end.width > hint.before.width && progress.end.width > progress.before.width
+      && (!motion || (hint.continuous && progress.continuous && Math.abs(progress.start.left - progress.end.left) < 1));
+    hint.anim?.finish();
+    progress.anim?.finish();
+    toast.classList.remove('visible');
+    (app as any).setStatus(() => '');
+
     const oldSize = app.settings.editorFontSize;
     await app.openSettings('writing');
     const input = document.querySelector<HTMLInputElement>('#settings-page input[type=number]')!;
@@ -4149,6 +4803,33 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     await capture('geo_writing.png', 0);
     document.getElementById('settings-revert')?.click();
     ux.revert = app.settings.editorFontSize === oldSize && document.getElementById('settings-revert')!.hidden;
+    const search = document.querySelector<HTMLInputElement>('#settings-search')!;
+    const frame = document.querySelector('.settings-box');
+    for (const query of ['P', 'PD', 'PDF', '']) {
+      search.value = query;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const pageEl = document.getElementById('settings-page')!;
+    ux.settingsStable = !pageEl.getAnimations({subtree: true}).some(a =>
+      'animationName' in a && a.animationName === 'settingsPageIn');
+    app.settingsModal!.setTab('general');
+    const rail = document.querySelector<HTMLElement>('#settings-rail .active')!;
+    ux.railMove = rail.dataset.tab === 'general' && (!motion || !!marker(rail)) && getComputedStyle(rail).transform === 'none';
+    const selectedOption = pageEl.querySelector<HTMLButtonElement>('.seg-control .active')!;
+    const otherOption = pageEl.querySelector<HTMLButtonElement>('.seg-control button:not(.active)')!;
+    otherOption.click();
+    ux.choiceMove = otherOption.getAttribute('aria-checked') === 'true' && selectedOption.getAttribute('aria-checked') === 'false'
+      && (!motion || !!marker(otherOption)) && getComputedStyle(otherOption).transform === 'none';
+    root.classList.add('reduce-motion');
+    selectedOption.click();
+    ux.choiceReduced = !marker(selectedOption) && !marker(otherOption) && selectedOption.classList.contains('active');
+    root.classList.toggle('reduce-motion', reducedBefore);
+    app.settingsModal!.setTab('pdf');
+    const swatches = pageEl.querySelectorAll<HTMLInputElement>('input[name=pdfPaperColor]');
+    const current = Array.from(swatches).find(s => s.checked)!;
+    Array.from(swatches).find(s => s !== current)!.click();
+    ux.settingsSwatch = !!frame?.isConnected && current.isConnected && !current.checked;
+    current.click();
     document.getElementById('settings-done')?.click();
 
     const oldStruct = app.articleStruct;
@@ -4229,6 +4910,22 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     const keptMiddle = await noTeardown();
     ux.sidebarScrolled = !!middle && Math.abs(list.scrollTop - 29000) < 1 && noSquash(true);
     ux.sidebarNoopSkip = keptReal && keptSmall && keptMiddle;
+    const filter = document.getElementById('sidebar-filter-input') as HTMLInputElement;
+    const filterBtn = document.getElementById('btn-sidebar-filter')!;
+    const baseTop = list.getBoundingClientRect().top;
+    filterBtn.click();
+    await sleep(245);
+    const closeGlyph = getComputedStyle(filterBtn.lastElementChild!);
+    ux.filterOpen = closeGlyph.stroke !== 'none' && closeGlyph.opacity === '1'
+      && document.activeElement === filter && filterBtn.getAttribute('aria-expanded') === 'true'
+      && list.getBoundingClientRect().top > baseTop + 26 && Math.abs(list.scrollTop - 29000) < 1 && noSquash(true);
+    filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }));
+    ux.filterIme = filterBtn.getAttribute('aria-expanded') === 'true';
+    filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await sleep(200);
+    ux.filterClose = filter.parentElement!.inert && filterBtn.getAttribute('aria-expanded') === 'false'
+      && document.activeElement === filterBtn && Math.abs(list.getBoundingClientRect().top - baseTop) < 1
+      && Math.abs(list.scrollTop - 29000) < 1 && noSquash(true);
     await waitScroll(0);
     ux.virtual = stats.virtualized && stats.totalItems === 2000 && stats.renderedButtons < 160;
     const firstExpand = list.querySelector<HTMLElement>('[data-sb-idx="1"] .ol-expand');
@@ -4248,6 +4945,36 @@ async function verifyGeometryInvariants(app: TeXlineAppInstance, verifyDir: stri
     (app as any).sidebarAutoHiddenBySingle = true;
     (app as any).updateSidebarVisibility();
     app.renderSidebar();
+    const agent = await app.ensureAgentDrawer();
+    agent.open('assist');
+    const prompt = document.querySelector<HTMLTextAreaElement>('#ag-prompt-in')!;
+    prompt.focus();
+    prompt.dispatchEvent(new CompositionEvent('compositionstart'));
+    prompt.value = '中文改稿';
+    prompt.dispatchEvent(new Event('input'));
+    agent.render();
+    const preserved = prompt.isConnected && prompt.value === '中文改稿';
+    prompt.dispatchEvent(new CompositionEvent('compositionend'));
+    await sleep(120);
+    const updated = document.querySelector<HTMLTextAreaElement>('#ag-prompt-in')!;
+    ux.composition = preserved && updated.value === prompt.value && updated !== prompt;
+    updated.value = '';
+    updated.dispatchEvent(new Event('input'));
+    const chat = agent as any;
+    const savedEntries = chat.entries;
+    try {
+      chat.entries = Array.from({length: 50}, (_, i) => ({id: String(i), role: 'user', text: 'Row ' + i}));
+      agent.render();
+      const feed = document.querySelector<HTMLElement>('#ag-feed')!;
+      feed.scrollTop = 45;
+      const top = feed.scrollTop;
+      agent.render();
+      const refreshed = document.querySelector<HTMLElement>('#ag-feed')!;
+      ux.chatReading = top > 0 && Math.abs(refreshed.scrollTop - top) < 1;
+    } finally {
+      chat.entries = savedEntries;
+      agent.close();
+    }
     const uxOk = Object.values(ux).every(value => typeof value === 'number' ? value < 2 : value);
     results.invariants.uxCraft = { ok: uxOk, ...ux };
 

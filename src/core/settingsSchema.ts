@@ -379,6 +379,10 @@ export const SETTINGS_SCHEMA = {
     type: 'boolean', default: true, section: 'compile', resetTabs: ['compile'],
     labelKey: 'liveTexPreview',
   },
+  localTimeline: {
+    type: 'boolean', default: true, section: 'general', resetTabs: ['general'],
+    labelKey: 'setLocalTimeline',
+  },
   rememberWorkspaceLayout: {
     type: 'boolean', default: true, section: 'general', resetTabs: ['general'],
     labelKey: 'setRememberLayout',
@@ -389,6 +393,9 @@ export const SETTINGS_SCHEMA = {
   },
   enabledExtensions: {
     type: 'boolRecord', default: {}, section: 'extensions', resetTabs: ['extensions'],
+  },
+  menuVisibility: {
+    type: 'boolRecord', default: {}, section: 'internal',
   },
   customCommands: {
     type: 'customCommands', default: [], section: 'internal',
@@ -597,9 +604,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
         if (val && typeof val === 'object' && !Array.isArray(val)) {
           let n = 0;
           for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+            if (key === 'menuVisibility' && !/^(?:context|edit|insert|slides):[a-zA-Z][a-zA-Z0-9._-]{0,63}$/.test(k)) continue;
             if (typeof v === 'boolean') {
               rec[k] = v;
-              if (++n >= 128) break;
+              if (++n >= (key === 'menuVisibility' ? 512 : 128)) break;
             }
           }
         }

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>TeXline — A LaTeX editor for research</title>
-  <meta name="description" content="Write and typeset papers in TeXline for Windows and Mac. Work with your AI assistant on revisions, check the PDF and choose which changes to keep.">
+  <meta name="description" content="Explore references with Paper Map, edit LaTeX tables in place and review AI suggestions beside the PDF. A local-first research editor for Windows, with a Mac preview.">
   <meta property="og:title" content="TeXline — A LaTeX editor for research">
-  <meta property="og:description" content="Write and typeset papers in TeXline for Windows and Mac. Work with your AI assistant on revisions, check the PDF and choose which changes to keep.">
+  <meta property="og:description" content="Explore references with Paper Map, edit LaTeX tables in place and review AI suggestions beside the PDF. A local-first research editor for Windows, with a Mac preview.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://texline.dev/assets/texline-review.png">
   <meta property="og:image:width" content="1280">
@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="styles/studio.css">
   <script defer src="scripts/showcase.js"></script>
   <script defer src="scripts/studio.js"></script>
+  <script defer src="scripts/atlas.js"></script>
 </head>
 <body data-page="home">
   <a class="skip-link" href="#main" data-zh="跳至正文">Skip to content</a>
@@ -34,6 +35,7 @@
       </a>
 
       <div class="nav-links">
+        <a href="#paper-map">Paper Map</a>
         <a href="#mcp">MCP</a>
         <a href="#writing" data-zh="写作">Writing</a>
         <a href="#features" data-zh="工作区">Workspace</a>
@@ -68,7 +70,53 @@
     </svg>
     <section class="intro" id="top" aria-labelledby="intro-title">
       <h1 id="intro-title">TeXline</h1>
-      <p class="lead" data-zh="从一行 LaTeX 到一页 PDF">From a line of LaTeX to a PDF.</p>
+      <p class="lead" data-zh="从一行 LaTeX，看见整篇论文">From one line of LaTeX to the whole paper.</p>
+      <section class="atlas" id="paper-map" aria-label="Paper Map">
+        <div class="atlas-tools">
+          <h2>Paper Map<a class="preview-note" href="https://github.com/novak382/TeXline/blob/main/docs/PAPER_MAP.md" data-zh="源码预览">Source preview</a></h2>
+          <div class="atlas-pick" role="group" aria-label="Paper Map">
+            <button type="button" aria-pressed="true" data-zh="关系">Links</button>
+            <button type="button" aria-pressed="false" data-zh="源码">Source</button>
+            <button type="button" aria-pressed="false" data-zh="全文">Outline</button>
+          </div>
+        </div>
+        <div class="atlas-frame">
+          <picture>
+            <source media="(max-width: 600px)" srcset="assets/map/narrow-relations.png">
+            <img src="assets/map/line-relations.png" width="1563" height="992" fetchpriority="high" alt="Paper Map · Local references" data-label-zh="Paper Map · 局部引用" aria-label="Paper Map · Local references">
+          </picture>
+          <picture hidden>
+            <source media="(max-width: 600px)" srcset="assets/map/narrow-row-b.png">
+            <img src="assets/map/line-source.png" width="1563" height="992" loading="lazy" alt="Paper Map · Source" data-label-zh="Paper Map · 源码定位" aria-label="Paper Map · Source">
+          </picture>
+          <picture hidden>
+            <source media="(max-width: 600px)" srcset="assets/map/narrow-overview.png">
+            <img src="assets/map/line-ecology.png" width="1563" height="992" loading="lazy" alt="Paper Map · Outline" data-label-zh="Paper Map · 全文" aria-label="Paper Map · Outline">
+          </picture>
+        </div>
+      </section>
+      <section class="precision">
+        <h2 data-zh="只改一个数，保留整张表">One cell changes. The rest stays.</h2>
+        <div class="cell-demo">
+          <table aria-label="Samples" data-label-zh="样本"><tbody>
+            <tr><td>A</td><td><button type="button" aria-label="Change A between 12 and 14" data-label-zh="在 12 和 14 间切换 A 的值" id="edit-cell" aria-pressed="false">12</button></td></tr>
+            <tr><td>B</td><td>13</td></tr>
+          </tbody></table>
+          <pre><code>\begin{table*}[t]
+  \caption{Two samples}
+  \label{tab:main}
+  \begin{tabular}{lr}
+    A &amp; <strong id="cell-value">12</strong> \\[4pt]
+    B &amp; 13 \\
+  \end{tabular}
+\end{table*}</code></pre>
+        </div>
+      </section>
+      <section class="panes">
+        <h2 data-zh="源码、PDF、地图，各有一窗">Source, PDF and map. Side by side.</h2>
+        <div><img src="assets/map/triple-editor.png" loading="lazy" width="915" height="1372" alt="LaTeX"><img src="assets/map/triple-pdf.png" loading="lazy" width="860" height="1372" alt="PDF"><img src="assets/map/triple-map.png" loading="lazy" width="732" height="1372" alt="Paper Map"></div>
+      </section>
+      <h2 class="review-title" data-zh="与 AI 改稿，逐处审阅">Review each edit with AI.</h2>
       <div class="sequence" id="mcp">
         <div class="pin">
           <div class="steps" role="group" aria-label="MCP demo on Windows" data-label-zh="Windows MCP 演示">
@@ -265,7 +313,7 @@
       <h2 data-zh="下载">Download</h2>
       <div class="systems"><a href="#download">Windows</a><span>·</span><a href="#download">macOS</a><span>·</span><a href="#devices">iPad</a><span>·</span><a href="#devices">iPhone</a></div>
       <div class="options">
-        <div><h3>Windows</h3><a data-dl="windows" href="/downloads/TeXline-2.3.0-Setup-x64.exe" download data-zh="安装程序 · 3.55 MB">Installer · 3.55 MB</a></div>
+        <div><h3>Windows</h3><a data-dl="windows" href="/downloads/TeXline-2.3.0-Setup-x64.exe" download data-zh="稳定版 2.3.0 · 3.55 MB">Stable 2.3.0 · 3.55 MB</a><a href="https://github.com/novak382/TeXline" data-zh="2.3.1 源码预览">2.3.1 source preview</a></div>
         <div>
           <h3>macOS</h3>
           <a data-dl="mac" href="/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg" download data-zh="Apple 芯片 · 3.74 MB">Apple silicon · 3.74 MB</a>

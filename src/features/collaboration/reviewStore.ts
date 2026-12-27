@@ -1,4 +1,5 @@
 import { bridge, CollabFileEntry } from '../../bridge/nativeBridge';
+import { t } from '../../ui/i18n';
 import {
   CommentThread,
   MilestoneFileRef,
@@ -23,11 +24,16 @@ interface LedgerSpec<T> {
 }
 
 function sanitizeList<T>(raw: unknown, fn: (item: unknown) => T | null): T[] {
-  if (!Array.isArray(raw)) return [];
+  if (!Array.isArray(raw)) throw new Error();
   const out: T[] = [];
+  const ids = new Set<string>();
   for (const item of raw) {
     const clean = fn(item);
-    if (clean) out.push(clean);
+    const id = (clean as { id?: string } | null)?.id;
+    // A partially readable ledger must never be rewritten as a shorter one.
+    if (!clean || !id || item.id !== id || ids.has(id)) throw new Error();
+    ids.add(id);
+    out.push(clean);
   }
   return out;
 }
@@ -50,6 +56,8 @@ function mergeSuggestions(localList: SuggestedEdit[], remoteList: SuggestedEdit[
   const map = new Map<string, SuggestedEdit>(remoteList.map((s) => [s.id, s]));
   for (const s of localList) {
     const ex = map.get(s.id);
+    if (ex && (ex.anchor.docRelPath !== s.anchor.docRelPath || ex.oldText !== s.oldText ||
+        (ex.replacement !== s.replacement && (ex.source !== 'author' || s.source !== 'author')))) throw new Error();
     if (!ex || s.updatedAt >= ex.updatedAt) map.set(s.id, s);
   }
   return Array.from(map.values()).sort((a, b) => b.at.localeCompare(a.at));
@@ -78,6 +86,7 @@ export class ReviewStore {
   private generation = 0;
   private sha: Record<LedgerKey, string> = { comments: ABSENT_SENTINEL, suggestions: ABSENT_SENTINEL, snapshots: ABSENT_SENTINEL };
   private corrupt: Record<LedgerKey, boolean> = { comments: false, suggestions: false, snapshots: false };
+  private writes = new Map<LedgerKey, Promise<{ ok: boolean; error?: string }>>();
 
   public threads: CommentThread[] = [];
   public suggestions: SuggestedEdit[] = [];
@@ -85,6 +94,7 @@ export class ReviewStore {
 
   public setDocDir(dir: string): void {
     this.generation++;
+    this.writes.clear();
     this.docDir = dir;
     this.sha = { comments: ABSENT_SENTINEL, suggestions: ABSENT_SENTINEL, snapshots: ABSENT_SENTINEL };
     this.corrupt = { comments: false, suggestions: false, snapshots: false };
@@ -118,12 +128,13 @@ export class ReviewStore {
     keys.forEach((k, i) => {
       const res = results[i];
       const spec = SPECS[k] as LedgerSpec<unknown>;
-      if (!res?.exists) { this.sha[k] = ABSENT_SENTINEL; this.corrupt[k] = false; return; }
+      if (res?.exists === false) { this.setList(k, []); this.sha[k] = ABSENT_SENTINEL; this.corrupt[k] = false; return; }
+      if (!res?.exists || !/^[a-f0-9]{64}$/i.test(res.sha256)) { this.corrupt[k] = true; return; }
       try {
         const parsed = JSON.parse(res.content) as Record<string, unknown>;
         if (parsed?.v === 1 && Array.isArray(parsed[spec.field])) {
           this.setList(k, sanitizeList(parsed[spec.field], spec.sanitize));
-          this.sha[k] = res.sha256 || '';
+          this.sha[k] = res.sha256;
           this.corrupt[k] = false;
         } else {
           this.corrupt[k] = true;
@@ -136,11 +147,24 @@ export class ReviewStore {
   }
 
   private async saveLedger<T>(key: LedgerKey): Promise<{ ok: boolean; error?: string }> {
+    // Serialize accept/undo/redo for the same ledger. Do not race our own
+    // compare-and-swap token or apply a queued write to a different project.
+    const gen = this.generation;
+    const previous = this.writes.get(key);
+    const task = previous ? previous.then(() => gen === this.generation
+      ? this.commitLedger<T>(key)
+      : { ok: false, error: t('review.sourceTextChanged') }) : this.commitLedger<T>(key);
+    this.writes.set(key, task);
+    try { return await task; }
+    finally { if (this.writes.get(key) === task) this.writes.delete(key); }
+  }
+
+  private async commitLedger<T>(key: LedgerKey): Promise<{ ok: boolean; error?: string }> {
     const dir = this.docDir;
     const gen = this.generation;
     const spec = SPECS[key] as unknown as LedgerSpec<T>;
     if (!bridge.isNative || !dir) return { ok: false, error: 'Project not saved to disk' };
-    if (this.corrupt[key]) return { ok: false, error: `Existing ${spec.file} is corrupt; refusing to overwrite` };
+    if (this.corrupt[key]) return { ok: false, error: t('review.ledgerUnavailable', { file: spec.file }) };
 
     const writeOnce = () =>
       bridge.invoke<{ ok: boolean; conflict?: boolean; sha256?: string; error?: string }>('collab.writeJson', {
@@ -156,7 +180,7 @@ export class ReviewStore {
     if (r?.conflict) {
       const latest = await bridge.invoke<{ exists: boolean; content: string; sha256: string }>('collab.readJson', { docDir: dir, relPath: spec.file }).catch(() => null);
       if (gen !== this.generation) return { ok: false, error: 'Project switched' };
-      if (latest?.exists && latest.content) {
+      if (latest?.exists && latest.content && /^[a-f0-9]{64}$/i.test(latest.sha256)) {
         try {
           const remote = JSON.parse(latest.content) as Record<string, unknown>;
           if (remote?.v !== 1 || !Array.isArray(remote[spec.field])) {
@@ -164,13 +188,13 @@ export class ReviewStore {
             return { ok: false, error: `Remote ${spec.file} has unsupported format` };
           }
           this.setList(key, spec.merge(this.getList<T>(key), sanitizeList(remote[spec.field], spec.sanitize)));
-          this.sha[key] = latest.sha256 || '';
+          this.sha[key] = latest.sha256;
         } catch {
           this.corrupt[key] = true;
           return { ok: false, error: `Remote ${spec.file} is corrupt` };
         }
       } else {
-        this.sha[key] = ABSENT_SENTINEL;
+        return { ok: false, error: t('review.ledgerUnavailable', { file: spec.file }) };
       }
       const r2 = await writeOnce();
       if (gen !== this.generation) return { ok: false, error: 'Project switched' };
@@ -301,8 +325,10 @@ export class ReviewStore {
       }
       const prevC = this.threads.length;
       const prevS = this.suggestions.length;
-      this.threads = mergeThreads(this.threads, sanitizeList(b.comments, sanitizeCommentThread));
-      this.suggestions = mergeSuggestions(this.suggestions, sanitizeList(b.suggestions, sanitizeSuggestedEdit));
+      const threads = mergeThreads(this.threads, sanitizeList(b.comments, sanitizeCommentThread));
+      const suggestions = mergeSuggestions(this.suggestions, sanitizeList(b.suggestions, sanitizeSuggestedEdit));
+      this.threads = threads;
+      this.suggestions = suggestions;
       const [sc, ss] = await Promise.all([this.saveComments(), this.saveSuggestions()]);
       if (!sc.ok || !ss.ok) {
         return { ok: false, addedComments: 0, addedSuggestions: 0, error: sc.error || ss.error || 'Failed persisting imported review bundle' };

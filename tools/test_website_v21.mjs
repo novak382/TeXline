@@ -27,7 +27,7 @@ const SITE_DIR = path.join(ROOT, 'website');
 
 const HTML_FILES = ['index.html', 'release.html', 'media.html'];
 const CSS_FILES = ['styles/site.css', 'styles/studio.css'];
-const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/showcase.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js'];
+const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/showcase.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js', 'scripts/atlas.js'];
 
 const htmlMap = new Map(
   HTML_FILES.map((name) => [name, fs.readFileSync(path.join(SITE_DIR, name), 'utf8')])
@@ -497,6 +497,16 @@ test('Both site.css and studio.css provide complete prefers-reduced-motion: redu
   assert.ok(studioCss.includes('prefers-reduced-motion:reduce') || studioCss.includes('prefers-reduced-motion: reduce'), 'studio.css missing reduced-motion block');
   assert.ok(studioCss.includes('#ink path'), 'studio.css must guard #ink path stroke animation under reduced motion');
   assert.ok(studioCss.includes('.folio .ghost-num {display:none}'), 'Focus mode .folio must hide .ghost-num');
+});
+
+test('Paper Map pairs wide and narrow views and keeps source edits local', () => {
+  const html = htmlMap.get('index.html');
+  assert.ok(html.indexOf('id="paper-map"') < html.indexOf('id="mcp"'));
+  const assets = [...html.matchAll(/(?:srcset|src)="(assets\/map\/[^"]+\.png)"/g)].map(m => m[1]);
+  assert.equal(new Set(assets).size, 9);
+  for (const asset of assets) assert.ok(fs.statSync(path.join(SITE_DIR,asset)).size > 1000);
+  assert.ok(html.includes('\\\\[4pt]') && html.includes('\\begin{table*}[t]'));
+  assert.ok(jsMap.get('scripts/atlas.js').includes("getElementById('cell-value')"));
 });
 
 console.log(`\nAll ${passed} TeXline v2.1 website QA tests PASSED.`);

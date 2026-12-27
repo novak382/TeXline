@@ -1,0 +1,32 @@
+.pm-flight, .pm-source-link {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+  fill: none;
+  stroke: var(--accent-cool);
+  stroke-width: 1.45;
+  stroke-linejoin: round;
+}
+.pm-flight {
+  position: fixed;
+  inset: auto;
+  z-index: 94;
+}
+/* Use CM's own line box as the ruler. The single SVG stroke supplies
+   the ink, including the original 16px, so fractional DPI never creates a seam. */
+.paper-map-open #editor-host .cm-lineNumbers .cm-activeLineGutter::before {
+  top: calc(var(--ms-row) * .91 - 1px);
+}
+#editor-host[data-pm-stroke] .cm-lineNumbers .cm-activeLineGutter::before {
+  background: transparent;
+}
+.focus-mode .pm-source-link, .no-hl-line .pm-source-link, .reduce-motion .pm-flight {
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-flight { visibility: hidden; }
+}

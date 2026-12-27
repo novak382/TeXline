@@ -38,6 +38,8 @@ export type RpcMethodName =
   | 'tex.stop'
   | 'tex.readAuxLabels'
   | 'tex.cleanCache'
+  | 'tex.historyPreview'
+  | 'tex.historyCancel'
   | 'tex.compileSnippet'
   | 'tex.diagnoseEnv'
   | 'tex.formatLatex'
@@ -86,6 +88,10 @@ export type RpcMethodName =
   | 'collab.writeJson'
   | 'collab.snapshotLatexdiff'
   | 'tool.runCustomCommand'
+  | 'window.openMap'
+  | 'window.closeMap'
+  | 'window.mapMessage'
+  | 'window.tilePaper'
   | 'window.openPdf'
   | 'window.closePdf'
   | 'window.close'
@@ -128,6 +134,8 @@ export type LocalOnlyRpcMethod =
   | 'file.revealInExplorer'
   | 'file.archiveConflictCopy'
   | 'pdf.print'
+  | 'tex.historyPreview'
+  | 'tex.historyCancel'
   | 'tex.compileSnippet'
   | 'tex.formatLatex'
   | 'tex.getLastPublishedSnapshot'
@@ -169,6 +177,10 @@ export type LocalOnlyRpcMethod =
   | 'collab.writeJson'
   | 'collab.snapshotLatexdiff'
   | 'tool.runCustomCommand'
+  | 'window.openMap'
+  | 'window.closeMap'
+  | 'window.mapMessage'
+  | 'window.tilePaper'
   | 'window.openPdf'
   | 'window.closePdf'
   | 'window.close'
@@ -238,7 +250,7 @@ export interface RpcRequestMap {
   'ipad.markup': { path?: string; page?: number; [key: string]: unknown };
   'display.present': { path: string; [key: string]: unknown };
   'display.forward': { path: string; page: number; x: number; y: number; w?: number; h?: number; [key: string]: unknown };
-  'file.read': { path: string; [key: string]: unknown };
+  'file.read': { path: string; approvedWorkspaceDir?: string; validateOnly?: boolean; [key: string]: unknown };
   'file.write': { path: string; content: string; expectedSha256?: string; expectedMtimeMs?: number; force?: boolean; preserveBom?: boolean; [key: string]: unknown };
   'file.stat': { path: string; [key: string]: unknown };
   'file.statMany': { paths: unknown[]; [key: string]: unknown };
@@ -269,6 +281,8 @@ export interface RpcRequestMap {
   'tex.stop': { [key: string]: unknown };
   'tex.readAuxLabels': { rootPath?: string; filePath?: string; docDir?: string; isolateCache?: boolean; [key: string]: unknown };
   'tex.cleanCache': { docDir: string; rootPath?: string; [key: string]: unknown };
+  'tex.historyPreview': { ticket: string; filePath: string; texSource: string; engine: string; [key: string]: unknown };
+  'tex.historyCancel': { ticket: string; [key: string]: unknown };
   'tex.compileSnippet': { workDir: string; texSource: string; engine?: string; [key: string]: unknown };
   'tex.diagnoseEnv': { [key: string]: unknown };
   'tex.formatLatex': { workDir?: string; content: string; indentWidth?: number; isolateCache?: boolean; [key: string]: unknown };
@@ -317,6 +331,10 @@ export interface RpcRequestMap {
   'collab.writeJson': { docDir: string; relPath: string; content: string; expectedSha256?: string; [key: string]: unknown };
   'collab.snapshotLatexdiff': { workDir?: string; oldContent?: string; newPath?: string; engine?: string; [key: string]: unknown };
   'tool.runCustomCommand': { workDir?: string; command?: string; args?: unknown[]; [key: string]: unknown };
+  'window.openMap': { focus?: boolean; [key: string]: unknown };
+  'window.closeMap': { generation?: number; [key: string]: unknown };
+  'window.mapMessage': { payload: string; generation?: number; [key: string]: unknown };
+  'window.tilePaper': { [key: string]: unknown };
   'window.openPdf': { pdfPath: string; title?: string; focus?: boolean; syncMeta?: Record<string, unknown>; [key: string]: unknown };
   'window.closePdf': { [key: string]: unknown };
   'window.close': { [key: string]: unknown };
@@ -386,6 +404,8 @@ export interface RpcResponseMap {
   'tex.stop': { ok?: boolean; [key: string]: unknown };
   'tex.readAuxLabels': { ok?: boolean; auxTexts?: unknown[]; [key: string]: unknown };
   'tex.cleanCache': { ok?: boolean; error?: string; [key: string]: unknown };
+  'tex.historyPreview': { ok?: boolean; pdfPath?: string; error?: string; unresolved?: boolean; [key: string]: unknown };
+  'tex.historyCancel': { ok?: boolean; [key: string]: unknown };
   'tex.compileSnippet': { ok?: boolean; pdfPath?: string; error?: string; [key: string]: unknown };
   'tex.diagnoseEnv': { binDir?: string; tools?: unknown[]; [key: string]: unknown };
   'tex.formatLatex': { ok?: boolean; usedExternal?: boolean; formatted?: string; [key: string]: unknown };
@@ -434,6 +454,10 @@ export interface RpcResponseMap {
   'collab.writeJson': { ok?: boolean; conflict?: boolean; sha256?: string; error?: string; [key: string]: unknown };
   'collab.snapshotLatexdiff': { ok?: boolean; pdfPath?: string; error?: string; [key: string]: unknown };
   'tool.runCustomCommand': { ok?: boolean; exitCode?: number; stdout?: string; stderr?: string; [key: string]: unknown };
+  'window.openMap': { ok: boolean; ready: boolean; generation: number; [key: string]: unknown };
+  'window.closeMap': { ok: boolean; [key: string]: unknown };
+  'window.mapMessage': { ok: boolean; [key: string]: unknown };
+  'window.tilePaper': { ok: boolean; reason?: string; [key: string]: unknown };
   'window.openPdf': { ok?: boolean; [key: string]: unknown };
   'window.closePdf': { ok?: boolean; [key: string]: unknown };
   'window.close': { ok?: boolean; [key: string]: unknown };
@@ -488,6 +512,8 @@ export type RpcEventName =
   | 'app.toolsReady'
   | 'settings.updated'
   | 'window.state'
+  | 'map.message'
+  | 'map.closed'
   | 'pdf.load'
   | 'pdf.highlightSync'
   | 'pdf.restoreState'
@@ -530,6 +556,8 @@ export interface RpcEventMap {
   'app.toolsReady': { texTools?: Record<string, unknown>; [key: string]: unknown };
   'settings.updated': { settings?: Record<string, unknown>; [key: string]: unknown };
   'window.state': { maximized?: boolean; fullscreen?: boolean; [key: string]: unknown };
+  'map.message': { payload: string; generation: number; [key: string]: unknown };
+  'map.closed': { generation: number; [key: string]: unknown };
   'pdf.load': { pdfPath?: string; title?: string; [key: string]: unknown };
   'pdf.highlightSync': { page?: number; x?: number; y?: number; w?: number; h?: number; [key: string]: unknown };
   'pdf.restoreState': { pdfPath?: string; pdfPage?: number; [key: string]: unknown };

@@ -9,6 +9,10 @@
  *  5. 1:1 macOS native menu parity check against `apple/macOS/TeXlineMacApp.swift` & `apple/Shared/AppleInteractions.swift`
  */
 import type { AppSettings, CustomCommandSpec } from './settingsSchema';
+export { CONTEXT_LABELS } from './menuPreferences';
+import {
+  configurable, menuDefault, menuVisible, SLIDE_ACTIONS, SLIDE_LABELS, type PersonalMenu, type SlideAction,
+} from './menuPreferences';
 import { tr, type Lang } from '../ui/i18n';
 import type { MessageKey } from '../ui/locales/zh-CN';
 
@@ -61,11 +65,14 @@ export interface CommandAppHost {
   openTemplates: () => void;
   openFileDialog: () => void;
   openCommandPalette: (mode: 'commands' | 'files') => void;
+  runSlideAction: (action: SlideAction) => void;
+  runClipboardAction: (action: 'copy' | 'cut' | 'paste') => void;
   saveCurrentFile: () => void;
   saveFileAs: () => void;
   closeBuffer: () => void;
   cycleBuffer: (delta: 1 | -1) => void;
   openProjectFiles: () => void;
+  openPaperTimeline: () => void;
   openCollabDrawer: (tab?: 'comments' | 'changes', focusComment?: boolean) => void;
   toggleCollabDrawer: () => void;
   openAgentDrawer: (view?: 'assist' | 'accounts') => void;
@@ -86,6 +93,7 @@ export interface CommandAppHost {
   deleteLine: () => void;
   formatCurrentDocument: () => void;
   gotoDefinitionAtCursor: () => void;
+  readingTravel: (delta: -1 | 1) => boolean;
   toggleMathMode: (toastOnMiss: boolean) => void;
   cycleDelimiterSize: (delta: 1 | -1) => void;
   togglePreambleFold: () => void;
@@ -96,6 +104,7 @@ export interface CommandAppHost {
 
   // Insert actions
   openBibliography: () => void;
+  insertResearchObject: (kind: 'footnote' | 'quote') => void;
   openTableEditor: () => void;
   openFormulaEditor: () => void;
   openFigureEditor: () => void;
@@ -109,6 +118,8 @@ export interface CommandAppHost {
   toggleFocusMode: () => void;
   toggleBeamerMode: () => void;
   toggleSidebar: () => void;
+  togglePaperMap: () => void;
+  readonly paperMapOpen: boolean;
   pinAtCursor: () => void;
   toggleBooleanEditorSetting: (
     key: 'mathPreviewEnabled' | 'showLineNumbers' | 'wordWrap' | 'spotlightEnabled' | 'typewriterMode',
@@ -132,7 +143,7 @@ export interface CommandAppHost {
   navigateReviewHunk: (delta: 1 | -1) => void;
   resolveActiveReviewHunk: (action: 'accept' | 'reject') => void;
   openOnboardingGuide: () => void;
-  openSettings: (tab?: 'general' | 'extensions' | 'aiLink') => void;
+  openSettings: (tab?: 'general' | 'extensions' | 'aiLink' | 'shortcuts') => void;
   openAppearanceThemes: () => void;
   openSnippetPacks: () => void;
   openWordCountModal: () => void;
@@ -323,6 +334,18 @@ export const COMMAND_REGISTRY: readonly CommandDef[] = [
     macMenuAction: 'projectMenu',
   },
   {
+    id: 'version-timeline',
+    labelKey: 'timeline.open',
+    keywords: 'local history restore versions 本地 历史 恢复 版本 时间轴',
+    category: 'review',
+    menuSlot: 'file',
+    menuOrder: 91,
+    showInPalette: true,
+    paletteOrder: 341,
+    enabledWhen: (ctx) => !ctx.isIpados,
+    run: (ctx) => ctx.openPaperTimeline(),
+  },
+  {
     id: 'collab',
     labelKey: 'app.reviewCollaboration2',
     menuLabelKey: 'app.reviewCollaboration',
@@ -392,6 +415,24 @@ export const COMMAND_REGISTRY: readonly CommandDef[] = [
   },
 
   // ---- Edit ----
+  ...(['copy', 'cut', 'paste'] as const).map((action): CommandDef => ({
+    id: 'edit.' + action,
+    labelKey: ({ copy: 'ctxCopy', cut: 'ctxCut', paste: 'ctxPaste' } as const)[action],
+    defaultShortcut: 'Ctrl+' + ({ copy: 'C', cut: 'X', paste: 'V' })[action],
+    keywords: action,
+    category: 'edit',
+    showInPalette: true,
+    run: ctx => ctx.runClipboardAction(action),
+  })),
+  ...SLIDE_ACTIONS.filter(id => id !== 'overlay').map((id): CommandDef => ({
+    id,
+    labelKey: SLIDE_LABELS[id],
+    category: 'edit',
+    keywords: 'beamer slide 幻灯片 ' + id,
+    showInPalette: true,
+    enabledWhen: ctx => ctx.isBeamerActive,
+    run: ctx => ctx.runSlideAction(id),
+  })),
   {
     id: 'edit.undo',
     labelKey: 'menuUndo',
@@ -662,13 +703,46 @@ export const COMMAND_REGISTRY: readonly CommandDef[] = [
     run: (ctx) => ctx.openBibliography(),
   },
   {
+    id: 'insert.footnote',
+    labelKey: 'insert.footnote',
+    keywords: 'footnote note 脚注 注释',
+    category: 'insert',
+    menuSlot: 'insert',
+    menuOrder: 12,
+    showInPalette: true,
+    paletteOrder: 311,
+    run: (ctx) => ctx.insertResearchObject('footnote'),
+  },
+  {
+    id: 'insert.quote',
+    labelKey: 'insert.quote',
+    keywords: 'quote quotation blockquote 引文 引用 摘录',
+    category: 'insert',
+    menuSlot: 'insert',
+    menuOrder: 14,
+    showInPalette: true,
+    paletteOrder: 312,
+    run: (ctx) => ctx.insertResearchObject('quote'),
+  },
+  {
+    id: 'figure',
+    labelKey: 'menuFigure',
+    keywords: 'figure image 多图 图片 插图',
+    category: 'insert',
+    menuSlot: 'insert',
+    menuOrder: 20,
+    menuSeparatorBefore: true,
+    showInPalette: true,
+    paletteOrder: 275,
+    run: (ctx) => ctx.openFigureEditor(),
+  },
+  {
     id: 'table',
     labelKey: 'menuTable',
     keywords: 'table tabular excel 表格',
     category: 'insert',
     menuSlot: 'insert',
-    menuOrder: 20,
-    menuSeparatorBefore: true,
+    menuOrder: 30,
     showInPalette: true,
     paletteOrder: 280,
     run: (ctx) => ctx.openTableEditor(),
@@ -679,21 +753,10 @@ export const COMMAND_REGISTRY: readonly CommandDef[] = [
     keywords: 'matrix formula align 公式 矩阵',
     category: 'insert',
     menuSlot: 'insert',
-    menuOrder: 30,
+    menuOrder: 40,
     showInPalette: true,
     paletteOrder: 290,
     run: (ctx) => ctx.openFormulaEditor(),
-  },
-  {
-    id: 'figure',
-    labelKey: 'menuFigure',
-    keywords: 'figure image 多图 图片',
-    category: 'insert',
-    menuSlot: 'insert',
-    menuOrder: 40,
-    showInPalette: true,
-    paletteOrder: 295,
-    run: (ctx) => ctx.openFigureEditor(),
   },
   {
     id: 'tikz',
@@ -791,6 +854,43 @@ export const COMMAND_REGISTRY: readonly CommandDef[] = [
     modKeySig: 'alt+b',
     checkedWhen: (ctx) => ctx.isBeamerActive,
     run: (ctx) => ctx.toggleBeamerMode(),
+  },
+  {
+    id: 'reading.back',
+    labelKey: 'reading.back',
+    defaultShortcut: 'Alt+←',
+    macShortcut: '⌥←',
+    category: 'view',
+    keywords: 'history navigation 历史 上个位置',
+    showInPalette: true, paletteOrder: 507, showInShortcutsSheet: true, shortcutsOrder: 117,
+    run: (ctx) => { ctx.readingTravel(-1); },
+  },
+  {
+    id: 'reading.forward',
+    labelKey: 'reading.forward',
+    defaultShortcut: 'Alt+→',
+    macShortcut: '⌥→',
+    category: 'view',
+    keywords: 'history navigation 历史 下个位置',
+    showInPalette: true, paletteOrder: 508, showInShortcutsSheet: true, shortcutsOrder: 118,
+    run: (ctx) => { ctx.readingTravel(1); },
+  },
+  {
+    id: 'paper-map',
+    labelKey: 'map.open',
+    keywords: 'Paper Map 论文地图 关系图 结构 引用网络 citations references',
+    defaultShortcut: 'Ctrl+Alt+G',
+    macShortcut: '⌥⌘G',
+    category: 'view',
+    menuSlot: 'view',
+    menuOrder: 59,
+    showInPalette: true,
+    paletteOrder: 509,
+    showInShortcutsSheet: true,
+    shortcutsOrder: 119,
+    modKeySig: 'alt+g',
+    checkedWhen: (ctx) => ctx.paperMapOpen,
+    run: (ctx) => ctx.togglePaperMap(),
   },
   {
     id: 'outline',
@@ -1161,6 +1261,14 @@ export const COMMAND_REGISTRY: readonly CommandDef[] = [
 
   // ---- Root Menu & Settings ----
   {
+    id: 'menu.customize',
+    labelKey: 'menus.customize',
+    keywords: 'menus settings visibility 自定义菜单 显示 隐藏 正文 右键 插入 编辑 幻灯片',
+    category: 'tools',
+    showInPalette: true,
+    run: ctx => ctx.openSettings('shortcuts'),
+  },
+  {
     id: 'commandPalette',
     labelKey: 'menuCommandPalette',
     keywords: 'command palette 命令 面板',
@@ -1489,7 +1597,7 @@ export function buildPaletteCommands(ctx: CommandAppHost): CommandItem[] {
   const l = ctx.lang;
   const items: CommandItem[] = COMMAND_REGISTRY
     .filter((cmd) => {
-      if (!cmd.showInPalette || !cmd.run) return false;
+      if (!cmd.run || !(cmd.showInPalette || cmd.menuSlot === 'edit' || cmd.menuSlot === 'insert')) return false;
       if (cmd.enabledWhen && !cmd.enabledWhen(ctx)) return false;
       return true;
     })
@@ -1525,10 +1633,31 @@ export function buildPaletteCommands(ctx: CommandAppHost): CommandItem[] {
   return items;
 }
 
+export function menuExtras(slot: PersonalMenu, ctx: CommandAppHost): CommandDef[] {
+  const prefs = ctx.settings?.menuVisibility;
+  if (!prefs) return [];
+  return COMMAND_REGISTRY.filter(cmd => prefs[slot + ':' + cmd.id] === true &&
+    configurable(cmd) && !menuDefault(slot, cmd) && (!cmd.enabledWhen || cmd.enabledWhen(ctx)));
+}
+
 export function getMenuSlotCommands(slot: MainMenuSlot, ctx: CommandAppHost): CommandDef[] {
-  return COMMAND_REGISTRY
-    .filter((cmd) => cmd.menuSlot === slot && Boolean(cmd.run) && (!cmd.enabledWhen || cmd.enabledWhen(ctx)))
+  const custom = slot === 'edit' || slot === 'insert';
+  const list = COMMAND_REGISTRY
+    .filter(cmd => cmd.menuSlot === slot && cmd.run && (!cmd.enabledWhen || cmd.enabledWhen(ctx)))
     .sort((a, b) => (a.menuOrder ?? 999) - (b.menuOrder ?? 999));
+  if (!custom) return list;
+  // A hidden first entry of a group should not also remove its separator.
+  const visible: CommandDef[] = [];
+  let divider = false;
+  for (const cmd of list) {
+    divider ||= !!cmd.menuSeparatorBefore;
+    if (!menuVisible(ctx.settings?.menuVisibility, slot, cmd)) continue;
+    visible.push(divider ? { ...cmd, menuSeparatorBefore: true } : cmd);
+    divider = false;
+  }
+  for (const [i, cmd] of menuExtras(slot, ctx).entries())
+    visible.push({ ...cmd, menuSeparatorBefore: i === 0 });
+  return visible;
 }
 
 const MOD_KEY_LOOKUP: ReadonlyMap<string, CommandDef> = (() => {
@@ -1551,6 +1680,14 @@ export function dispatchCaptureReviewKeydown(ev: KeyboardEvent, ctx: CommandAppH
   if (ctx.isModalVisible() || ctx.isPaletteVisible()) return;
   const tgt = ev.target as HTMLElement | null;
   if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT')) return;
+  if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+    if (tgt?.isContentEditable && !tgt.closest('#editor-host .cm-content')) return;
+    if (ctx.readingTravel(ev.key === 'ArrowLeft' ? -1 : 1)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    return;
+  }
   if (!ctx.hasPendingReviewHunks()) return;
   const keyLow = (ev.key || '').toLowerCase();
   if (ev.code === 'BracketRight' || ev.key === ']') {

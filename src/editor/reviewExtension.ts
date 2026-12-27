@@ -5,6 +5,8 @@ import {
 import { Decoration, DecorationSet, EditorView, GutterMarker, WidgetType, gutter } from '@codemirror/view';
 import { invertedEffects, isolateHistory } from '@codemirror/commands';
 import { SuggestionSource } from '../features/collaboration/reviewModel';
+import { checkedSourceEdits } from './sourceRanges';
+import { t } from '../ui/i18n';
 
 export interface ActiveSuggestionItem { id: string; from: number; to: number; oldText: string; replacement: string; source: SuggestionSource; author: string; note?: string; }
 export interface ActiveCommentMarker { id: string; from: number; to: number; resolved: boolean; author: string; count: number; }
@@ -30,7 +32,14 @@ export const reviewStateField = StateField.define<ReviewEditorState>({
     let { suggestions, comments, suggestingMode, activeId } = value, changed = false;
     if (tr.docChanged && (suggestions.length || comments.length)) {
       const n = tr.newDoc.length;
-      suggestions = suggestions.map((s) => ({ ...s, from: clampPos(tr.changes.mapPos(s.from, 1), n), to: clampPos(tr.changes.mapPos(s.to, -1), n) }));
+      const review = tr.effects.some(e => e.is(transitionSuggestionsEffect));
+      suggestions = suggestions.flatMap(s => {
+        if (s.from < 0 || s.to < s.from || s.to > tr.startState.doc.length ||
+            !Number.isSafeInteger(s.from) || !Number.isSafeInteger(s.to)) return [];
+        if (!review && tr.changes.touchesRange(s.from, s.to)) return [];
+        const from = tr.changes.mapPos(s.from, 1), to = tr.changes.mapPos(s.to, -1);
+        return to >= from ? [{ ...s, from, to }] : [];
+      });
       comments = comments.map((c) => ({ ...c, from: clampPos(tr.changes.mapPos(c.from, 1), n), to: clampPos(tr.changes.mapPos(c.to, -1), n) }));
       changed = true;
     }
@@ -253,40 +262,34 @@ export class ReviewExtensionHost {
 }
 
 export function acceptSingleSuggestion(view: EditorView, id: string): { ok: boolean; error?: string } {
-  const item = view.state.field(reviewStateField, false)?.suggestions.find((s) => s.id === id);
-  if (!item) return { ok: false, error: 'Suggestion not found' };
-  const from = clampPos(item.from, view.state.doc.length), to = clampPos(item.to, view.state.doc.length);
-  if (view.state.doc.sliceString(from, to) !== item.oldText) return { ok: false, error: 'Document changed around this suggestion; re-verify before accepting' };
-  view.dispatch({
-    changes: { from, to, insert: item.replacement },
-    effects: [transitionSuggestionsEffect.of({ ids: [id], prevStatus: 'pending', nextStatus: 'accepted', items: [{ ...item, from, to }] })],
-    annotations: [isolateHistory.of('full'), Transaction.userEvent.of('review.accept')],
-    selection: EditorSelection.cursor(from + view.state.toText(item.replacement).length),
-  });
-  return { ok: true };
+  const items = view.state.field(reviewStateField, false)?.suggestions.filter(s => s.id === id);
+  if (!items || items.length !== 1) return { ok: false, error: t('review.sourceTextChanged') };
+  return acceptChecked(view, items, true);
 }
 
 export function acceptAllSuggestionsAtomic(view: EditorView): { ok: boolean; count: number; ids: string[]; error?: string } {
-  const items = (view.state.field(reviewStateField, false)?.suggestions || []).slice().sort((a, b) => a.from - b.from || a.to - b.to);
+  const items = view.state.field(reviewStateField, false)?.suggestions || [];
   if (!items.length) return { ok: true, count: 0, ids: [] };
-  const doc = view.state.doc;
-  for (let i = 0; i < items.length; i++) {
-    const cur = items[i];
-    if (cur.from < 0 || cur.to > doc.length || cur.to < cur.from) return { ok: false, count: 0, ids: [], error: 'Invalid suggestion range' };
-    if (doc.sliceString(cur.from, cur.to) !== cur.oldText) return { ok: false, count: 0, ids: [], error: 'Source text drifted on at least one suggestion' };
-    if (i > 0) {
-      const prev = items[i - 1];
-      if (cur.from < prev.to || (cur.from === prev.to && cur.from === cur.to && prev.from === prev.to)) {
-        return { ok: false, count: 0, ids: [], error: 'Overlapping suggestions detected — review individually' };
-      }
-    }
-  }
-  const ids = items.map((s) => s.id);
-  view.dispatch({
-    changes: items.map((s) => ({ from: s.from, to: s.to, insert: s.replacement })),
-    effects: [transitionSuggestionsEffect.of({ ids, prevStatus: 'pending', nextStatus: 'accepted', items })],
+  return acceptChecked(view, items, false);
+}
+
+function acceptChecked(view: EditorView, pending: ActiveSuggestionItem[], moveCaret: boolean) {
+  const state = view.state;
+  const failed = () => ({ ok: false, count: 0, ids: [] as string[], error: t('review.sourceTextChanged') });
+  const items = checkedSourceEdits(state.doc, pending);
+  if (state.readOnly || !items || items.length !== pending.length) return failed();
+  const ids = items.map(s => s.id);
+  if (new Set(ids).size !== items.length) return failed();
+  const changes = state.changes(items.map(s => ({ from: s.from, to: s.to, insert: s.replacement })));
+  const transition = transitionSuggestionsEffect.of({ ids, prevStatus: 'pending', nextStatus: 'accepted', items });
+  const tx = state.update({
+    changes, effects: [transition],
+    selection: moveCaret ? EditorSelection.cursor(changes.mapPos(items[0].to, 1)) : undefined,
     annotations: [isolateHistory.of('full'), Transaction.userEvent.of('review.accept')],
   });
+  if (!tx.effects.includes(transition) || (tx.changes !== changes && !tx.newDoc.eq(changes.apply(state.doc)))) return failed();
+  view.dispatch(tx);
+  if (view.state.doc !== tx.newDoc) return failed();
   return { ok: true, count: items.length, ids };
 }
 

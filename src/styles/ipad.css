@@ -68,10 +68,10 @@
 .platform-ipados #shell :is(.tl-find-icon-btn,.tl-find-flag) { min-width:34px; min-height:34px }
 .platform-ipados #shell :is(.pdf-lp-jump,.pdf-lp-pin) { min-height:30px; padding:0 10px; font-size:12px }
 .platform-ipados #shell :is(.welcome-act-card,.welcome-recent-row) { min-height:44px }
-:root.platform-ipados:not(.theme-dark) :is(.pdf-float-dock,.emb-pdf-dock,.tl-diag-quickfix,.pdf-find-bar) {
+:root.platform-ipados:not(.theme-dark) :is(.pdf-float-dock > .bubble-glass,.tl-diag-quickfix,.pdf-find-bar) {
   box-shadow:0 10px 28px -8px rgba(13,15,18,0.18), 0 0 0 0.5px rgba(13,15,18,0.12), inset 0 1px 0 rgba(255,255,255,0.96);
 }
-:root.platform-ipados.theme-dark :is(.pdf-float-dock,.emb-pdf-dock,.tl-diag-quickfix,.pdf-find-bar) {
+:root.platform-ipados.theme-dark :is(.pdf-float-dock > .bubble-glass,.tl-diag-quickfix,.pdf-find-bar) {
   box-shadow:0 12px 32px -8px rgba(0,0,0,0.62), 0 0 0 0.5px rgba(255,255,255,0.16), inset 0 1px 0 rgba(255,255,255,0.14);
 }
 /* Reduced-Motion Parity for iPadOS Workspace & Floating Touch Surfaces */

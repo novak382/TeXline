@@ -39,6 +39,7 @@ export interface EmbeddedPdfCallbacks {
   onPatchSettings: (patch: Partial<AppSettings>) => void;
   onInverseSync: (file: string, line: number, col: number) => void;
   onSyncCancel: () => void;
+  onReadingJump?: () => void;
   onPointToCite?: (payload: PointToCitePayload) => Promise<PointToCiteResult>;
   onPinLinkDest?: (req: EmbeddedPdfPinLinkRequest) => void;
   onRequestCompile: () => void;
@@ -184,6 +185,11 @@ export class EmbeddedPdfPaneController {
         this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
       },
+      onFindReset: () => {
+        this.findStatusEl.textContent = '';
+        this.findStatusEl.classList.remove('is-empty');
+      },
+      onReadingJump: () => { if (!this.inRevisionDiff) this.cb.onReadingJump?.(); },
       onHistoryChange: (canBack) => {
         this.navBackBtn.disabled = !canBack;
         this.navBackBtn.classList.toggle('emb-auto-hide', !canBack);
@@ -313,6 +319,7 @@ export class EmbeddedPdfPaneController {
     this.prevPageBtn.addEventListener('click', () => this.viewer.goToPage(Math.max(1, this.viewer.getCurrentPageNumber() - 1), true));
     this.nextPageBtn.addEventListener('click', () => this.viewer.goToPage(Math.min(this.viewer.getNumPages(), this.viewer.getCurrentPageNumber() + 1), true));
     this.pageInputEl.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key !== 'Enter') return;
       const p = parseInt(this.pageInputEl.value, 10);
       if (!Number.isNaN(p)) this.viewer.goToPage(p, true);
@@ -321,6 +328,7 @@ export class EmbeddedPdfPaneController {
     this.pageInputEl.addEventListener('focus', () => this.pageInputEl.select());
 
     this.hostEl.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (!this.isHostVisible()) return;
       const mod = ev.ctrlKey || ev.metaKey;
       const k = ev.key.toLowerCase();
@@ -401,14 +409,11 @@ export class EmbeddedPdfPaneController {
         : (empty ? tr(this.lang, 'findNoMatch') : '');
     };
     this.findGoBtn.addEventListener('click', () => void runFind(1));
-    this.findInputEl.addEventListener('input', () => {
-      this.viewer.clearFindHighlights();
-      this.findStatusEl.textContent = '';
-      this.findStatusEl.classList.remove('is-empty');
-    });
+    this.findInputEl.addEventListener('input', () => this.viewer.clearFindHighlights());
     this.findInputEl.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') { ev.preventDefault(); void runFind(ev.shiftKey ? -1 : 1); }
-      if (ev.key === 'Escape') { ev.preventDefault(); this.toggleFindBar(false); }
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); this.toggleFindBar(false); }
     });
 
     this.loupeBtn.addEventListener('click', () => {
@@ -420,13 +425,12 @@ export class EmbeddedPdfPaneController {
 
     this.annOrigBtn.addEventListener('click', async () => {
       const lSeq = this.loadSeq, vSeq = ++this.annViewSeq, target = this.currentPdfPath;
+      if (!target) return;
+      const ok = await this.viewer.loadPdf(target);
+      if (lSeq !== this.loadSeq || vSeq !== this.annViewSeq) return;
+      if (!ok) { this.showTransientChip(tr(this.lang, 'pdfLoadErr')); return; }
+      this.displayedPdfPath = target;
       this.annManager.setViewMode('original');
-      if (target && this.displayedPdfPath !== target) {
-        const ok = await this.viewer.loadPdf(target);
-        if (lSeq !== this.loadSeq || vSeq !== this.annViewSeq) return;
-        if (ok) this.displayedPdfPath = target;
-      }
-      this.syncAnnotationUi();
     });
     this.annViewBtn.addEventListener('click', async () => {
       const lSeq = this.loadSeq, vSeq = ++this.annViewSeq;
@@ -434,11 +438,11 @@ export class EmbeddedPdfPaneController {
       const r = await this.annManager.buildAnnotatedPdf(this.settings.preferredEngine);
       if (lSeq !== this.loadSeq || vSeq !== this.annViewSeq) return;
       if (!r.ok || !r.pdfPath) { this.showTransientChip(r.error || (tr(this.lang, 'pdfPane.exportFailed'))); return; }
-      this.annManager.setViewMode('annotated');
       const ok = await this.viewer.loadPdf(r.pdfPath);
       if (lSeq !== this.loadSeq || vSeq !== this.annViewSeq) return;
-      if (ok) this.displayedPdfPath = r.pdfPath;
-      this.syncAnnotationUi();
+      if (!ok) { this.showTransientChip(tr(this.lang, 'pdfLoadErr')); return; }
+      this.displayedPdfPath = r.pdfPath;
+      this.annManager.setViewMode('annotated');
     });
 
     // Text selection pill
@@ -570,7 +574,8 @@ export class EmbeddedPdfPaneController {
         this.syncLightTableBadge();
         this.closePopovers();
       }
-      if (ev.altKey && ev.key === 'ArrowLeft' && this.lastPointerOverPdf) {
+      if (!ev.defaultPrevented && !ev.isComposing && ev.altKey && !ev.shiftKey && !ev.metaKey &&
+          !ev.ctrlKey && ev.key === 'ArrowLeft' && this.lastPointerOverPdf) {
         ev.preventDefault(); this.viewer.goBack();
       }
     });
@@ -734,6 +739,14 @@ export class EmbeddedPdfPaneController {
   public getOpticalImpactSummary(targetPages?: number[]): OpticalImpactSummary {
     return this.viewer.getOpticalImpactSummary(targetPages);
   }
+  getReadingCenter(path: string) {
+    if (!this.inRevisionDiff && path && this.loadedPdfPath === path) return this.viewer.getReadingCenter();
+  }
+
+  async restoreReadingCenter(path: string, center: import('../pdf/readingCenter').PdfReadingCenter) {
+    if (!this.inRevisionDiff && this.loadedPdfPath === path) await this.viewer.restoreReadingCenter(center);
+  }
+
   public getCurrentViewSummary(): { page: number; totalPages: number; zoom: number; stale: boolean } {
     const base = this.viewer.getCurrentViewSummary();
     return {
@@ -985,6 +998,7 @@ export class EmbeddedPdfPaneController {
     const logicalDocId = opts?.syncMeta?.logicalDocId;
     const isPathChange = !this.loadedPdfPath || !path || !this.viewer.isSameDocument(path, logicalDocId);
     if (isPathChange) {
+      this.toggleFindBar(false);
       this.annManager.closeComposerPopover(true);
       this.cancelMarquee();
       closeCiteCandidatePicker(this.stageEl);
@@ -1137,9 +1151,9 @@ export class EmbeddedPdfPaneController {
     this.pendingExternalReload = false;
     if (!this.watchingActive || !this.currentPdfPath || this.isCompiling || this.annManager.getViewMode() === 'annotated') return;
     const targetPath = this.currentPdfPath;
-    const seq = this.loadSeq;
+    const seq = this.loadSeq, view = ++this.annViewSeq;
     const ok = await this.viewer.loadPdf(targetPath);
-    if (ok && seq === this.loadSeq && targetPath === this.currentPdfPath) {
+    if (ok && seq === this.loadSeq && view === this.annViewSeq && targetPath === this.currentPdfPath) {
       this.lastLoadAt = Date.now();
       this.showTransientChip(tr(this.lang, 'pdfPane.updated'));
     }
@@ -1326,7 +1340,7 @@ export class EmbeddedPdfPaneController {
   private toggleFindBar(show: boolean): void {
     this.findBarEl.classList.toggle('visible', show);
     if (show) { this.findInputEl.focus(); this.findInputEl.select(); }
-    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; this.findStatusEl.classList.remove('is-empty'); }
+    else this.viewer.clearFindHighlights();
   }
 
   private syncAnnotationUi(): void {

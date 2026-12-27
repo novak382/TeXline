@@ -1,4 +1,5 @@
 import { bridge } from '../../bridge/nativeBridge';
+import { scanEntry } from './bibEntry';
 
 export type ParsedBibIdentifier =
   | { kind: 'arxiv'; id: string; baseId: string; version?: string; url: string }
@@ -84,7 +85,7 @@ function cleanTrailingDoiPunct(raw: string): string {
 
 export function parseIdentifier(input: string): ParsedBibIdentifier | null {
   const s = stripWrapperChars(input);
-  if (!s || /\s{2,}|\n/.test(s)) return null;
+  if (!s || s.length > 2048 || /\s{2,}|[\r\n\0]/.test(s)) return null;
 
   // 1. Explicit arXiv URL or arXiv: prefix (modern or legacy)
   const arxivPrefixed = /^(?:(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html|e-print)\/|arxiv\s*:\s*)(.+)$/i.exec(s);
@@ -114,15 +115,16 @@ export function parseIdentifier(input: string): ParsedBibIdentifier | null {
   // 2. Explicit DOI URL or doi: prefix
   const doiPrefixed = /^(?:(?:https?:\/\/)?(?:dx\.)?doi\.org\/|doi\s*:\s*)(10\.\d{4,9}\/[^\s"<>]+)$/i.exec(s);
   if (doiPrefixed) {
-    const doi = cleanTrailingDoiPunct(decodeSafe(doiPrefixed[1]));
-    if (doi) return { kind: 'doi', doi, url: `https://doi.org/${doi}` };
+    const path = /^doi\s*:/i.test(s) ? doiPrefixed[1] : doiPrefixed[1].replace(/[?#].*$/, '');
+    const doi = cleanTrailingDoiPunct(decodeSafe(path));
+    if (/^10\.\d{4,9}\/[^\s<>"\x00-\x1f]+$/.test(doi)) return { kind: 'doi', doi, url: `https://doi.org/${doi}` };
   }
 
   // 3. Bare DOI (10.xxxx/...)
   const bareDoi = /^(10\.\d{4,9}\/[^\s"<>]+)$/.exec(s);
   if (bareDoi) {
     const doi = cleanTrailingDoiPunct(bareDoi[1]);
-    if (doi) return { kind: 'doi', doi, url: `https://doi.org/${doi}` };
+    if (/^10\.\d{4,9}\/[^\s<>"\x00-\x1f]+$/.test(doi)) return { kind: 'doi', doi, url: `https://doi.org/${doi}` };
   }
 
   // 4. Bare modern arXiv ID (YYMM.NNNN or YYMM.NNNNN with optional vN)
@@ -343,7 +345,8 @@ export function arxivAtomXmlToBibtex(
 }
 
 function readBibField(rawBib: string, fieldName: string): string {
-  const re = new RegExp(`\\b${fieldName}\\s*=\\s*(?:\\{((?:\\\\.|[^{}]|\\{(?:\\\\.|[^{}])*\\})*)\\}|"((?:\\\\.|[^"])*)"|([A-Za-z0-9_]+))`, 'i');
+  // Bounded display fallback for malformed quoted remote values only.
+  const re = new RegExp(`\\b${fieldName}\\s*=\\s*(?:\\{([^{}]*)\\}|"((?:\\\\.|[^"\\\\])*)"|([A-Za-z0-9_]+))`, 'i');
   const m = re.exec(rawBib);
   return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/\s+/g, ' ').trim();
 }
@@ -355,7 +358,8 @@ export function normalizeFetchedBibtex(rawBib: string): {
   authors: string;
   year: string;
 } | null {
-  const trimmed = (rawBib || '').trim();
+  if (!rawBib || rawBib.length > 1_000_000) return null;
+  const trimmed = rawBib.trim();
   const head = /^@([a-zA-Z]+)\s*\{\s*([^,\s]+)\s*,/.exec(trimmed);
   if (!head) return null;
   let depth = 0;
@@ -380,7 +384,7 @@ export function normalizeFetchedBibtex(rawBib: string): {
       }
     }
   }
-  if (end < 0) return null;
+  if (end < 0 || end !== trimmed.length) return null;
   let block = trimmed.slice(0, end).trim();
   // Format compact single-line CrossRef transform responses onto clean readable lines
   if (!block.includes('\n')) {
@@ -420,13 +424,28 @@ export function normalizeFetchedBibtex(rawBib: string): {
     }
     block = out.replace(/,\n\s+\n\}$/, '\n}');
   }
+  // Parse nested fields once. Keep the loose quoted-text preview available
+  // for malformed remote records; the write path requires a full scan.
+  const parsed = scanEntry(block, 0);
+  const field = (name: string) => parsed?.entry ? (parsed.entry.fields[name] || '').replace(/\s+/g, ' ').trim()
+    : readBibField(block, name);
   return {
     bibtex: block,
     key: head[2].trim(),
-    title: readBibField(block, 'title'),
-    authors: readBibField(block, 'author'),
-    year: readBibField(block, 'year'),
+    title: field('title'),
+    authors: field('author'),
+    year: field('year'),
   };
+}
+
+function doiResponse(raw: string, requested: string, allowAbsent = false) {
+  const normalized = normalizeFetchedBibtex(raw);
+  if (!normalized) return null;
+  const entry = scanEntry(normalized.bibtex, 0)?.entry;
+  if (!entry || entry.expressions?.has('doi')) return null;
+  if (!entry.fields.doi && allowAbsent) return normalized;
+  const actual = parseIdentifier((entry.fields.doi || '').replace(/\\([_&#%])/g, '$1'));
+  return actual?.kind === 'doi' && actual.doi.toLowerCase() === requested.toLowerCase() ? normalized : null;
 }
 
 function defaultBibHttpInvoker(params: Record<string, unknown>): Promise<BibHttpResponse> {
@@ -483,7 +502,7 @@ export async function lookupBibtexByIdentifier(
     }).catch(() => ({ ok: false, body: '' } as BibHttpResponse));
 
     if (crossrefRes?.ok && crossrefRes.body) {
-      const norm = normalizeFetchedBibtex(crossrefRes.body);
+      const norm = doiResponse(crossrefRes.body, parsed.doi);
       if (norm) {
         return { ok: true, source: 'crossref', identifier: parsed, ...norm };
       }
@@ -500,7 +519,7 @@ export async function lookupBibtexByIdentifier(
     }).catch(() => ({ ok: false, body: '' } as BibHttpResponse));
 
     if (doiRes?.ok && doiRes.body) {
-      const norm = normalizeFetchedBibtex(doiRes.body);
+      const norm = doiResponse(doiRes.body, parsed.doi);
       if (norm) {
         return { ok: true, source: 'doi', identifier: parsed, ...norm };
       }
@@ -527,8 +546,8 @@ export async function lookupBibtexByIdentifier(
   }).catch(() => ({ ok: false, body: '' } as BibHttpResponse));
 
   if (nativeArxiv?.ok && nativeArxiv.body) {
-    const conv = arxivAtomXmlToBibtex(nativeArxiv.body, parsed.id);
-    if (conv) {
+    const conv = arxivAtomXmlToBibtex(nativeArxiv.body);
+    if (conv && conv.meta.baseId.toLowerCase() === parsed.baseId.toLowerCase() && (!parsed.version || conv.meta.version === parsed.version)) {
       return {
         ok: true,
         source: 'arxiv',
@@ -544,8 +563,8 @@ export async function lookupBibtexByIdentifier(
 
   const fetchArxiv = await fetchText(arxivUrl, 'application/atom+xml').catch(() => ({ ok: false, body: '' } as BibHttpResponse));
   if (fetchArxiv?.ok && fetchArxiv.body) {
-    const conv = arxivAtomXmlToBibtex(fetchArxiv.body, parsed.id);
-    if (conv) {
+    const conv = arxivAtomXmlToBibtex(fetchArxiv.body);
+    if (conv && conv.meta.baseId.toLowerCase() === parsed.baseId.toLowerCase() && (!parsed.version || conv.meta.version === parsed.version)) {
       return {
         ok: true,
         source: 'arxiv',
@@ -571,7 +590,7 @@ export async function lookupBibtexByIdentifier(
   }).catch(() => ({ ok: false, body: '' } as BibHttpResponse));
 
   if (doiFallback?.ok && doiFallback.body) {
-    const norm = normalizeFetchedBibtex(doiFallback.body);
+    const norm = doiResponse(doiFallback.body, '10.48550/arXiv.' + parsed.baseId, true);
     if (norm) {
       return { ok: true, source: 'arxiv', identifier: parsed, ...norm };
     }

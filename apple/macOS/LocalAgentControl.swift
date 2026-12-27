@@ -147,7 +147,7 @@ final class LocalAgentControl {
 
     private static func toolPhase(_ tool: String) -> String {
         switch tool {
-        case "get_workspace_state", "get_structure", "run_preflight": return "perceiving"
+        case "get_workspace_state", "get_structure", "get_paper_map", "run_preflight": return "perceiving"
         case "navigate": return "navigating"
         case "propose_edit", "revert_agent_turn": return "editing"
         case "compile": return "compiling"
@@ -172,6 +172,43 @@ final class LocalAgentControl {
         workspace = dir
         active = file
         return rpcOk(["workspaceGen": .number(Double(workspaceGen))])
+    }
+    func readPaperSource(_ p: [String: JSONValue]) throws -> JSONValue {
+        guard enabled, !paused else { throw RpcError.runtime("Local Agent Control is inactive") }
+        return try readCheckedSource(p, in: workspace, approved: p.string("approvedWorkspaceDir"))
+    }
+    func readRenameSource(_ p: [String: JSONValue]) throws -> JSONValue {
+        let root = p.string("renameProjectDir")
+        return try readCheckedSource(p, in: root, approved: root)
+    }
+    private func readCheckedSource(_ p: [String: JSONValue], in workspace: String, approved: String) throws -> JSONValue {
+        let path = p.string("path")
+        let denied = RpcError.runtime("Path outside approved workspace or inaccessible")
+        guard !workspace.isEmpty, approved.hasPrefix("/"),
+              path.utf8.starts(with: (approved == "/" ? "/" : approved + "/").utf8),
+              ["tex", "ltx", "bib"].contains(URL(fileURLWithPath: path).pathExtension.lowercased()),
+              let paths = LocalFiles.paths(path, in: workspace),
+              paths.root.utf8.elementsEqual(approved.utf8),
+              paths.target.utf8.elementsEqual(path.utf8) else { throw denied }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { throw denied }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        var resolved = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fstat(fd, &info) == 0, info.st_nlink == 1,
+              info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              fcntl(fd, F_GETPATH, &resolved) == 0,
+              String(cString: resolved).utf8.elementsEqual(path.utf8) else { throw denied }
+        if p["validateOnly"] == .bool(true) { return rpcOk(["path": .string(path)]) }
+        let limit = 32 * 1024 * 1024
+        guard info.st_size <= limit else { throw RpcError.runtime("File exceeds 32 MiB text read limit") }
+        let data = try file.read(upToCount: limit + 1) ?? Data()
+        let bom = data.starts(with: [0xEF, 0xBB, 0xBF])
+        guard data.count <= limit, let content = String(data: data.dropFirst(bom ? 3 : 0), encoding: .utf8)
+        else { throw RpcError.runtime("Invalid paper source") }
+        return rpcOk(["path": .string(path), "content": .string(content),
+                      "hasBom": .bool(bom), "sha256": .string(FileAndWatchService.sha256Hex(data))])
     }
     func control(_ p: [String: JSONValue], fromEditor: Bool) -> JSONValue {
         let op = p.string("op")
@@ -458,6 +495,10 @@ final class LocalAgentControl {
         guard let args = (body["args"] ?? .object([:])).objectValue else { return reject(400, "Invalid request") }
         let tool = body.string("tool")
         guard let schema = ProtocolBridge.schema(tool) else { return reject(400, "Unknown tool") }
+        if tool == "get_paper_map" {
+            guard let properties = schema["properties"]?.objectValue,
+                  args.keys.allSatisfy({ properties[$0] != nil }) else { return reject(400, "Invalid get_paper_map arguments") }
+        }
         if tool == "compile", let engine = args["engine"],
            schema["properties"]?["engine"]?["enum"]?.arrayValue?.contains(engine) != true {
             return reject(400, "Invalid engine")
@@ -765,10 +806,11 @@ private enum ProtocolBridge {
     {"name":"run_preflight","description":"Check the project for typesetting and reference issues.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
     {"name":"inspect_pdf_region","description":"Render a PNG around a source line using SyncTeX.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"dpi":{"type":"integer","minimum":72,"maximum":288,"default":168},"context_px":{"type":"integer","minimum":60,"maximum":900,"default":220},"reveal_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
     {"name":"render_pdf_page","description":"Render one PDF page as a PNG.","inputSchema":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"dpi":{"type":"integer","minimum":72,"maximum":240,"default":144},"reveal_pdf":{"type":"boolean","default":false}},"required":["page"],"additionalProperties":false}},
-    {"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"turn_id":{"type":"string"},"presentation":{"type":"string","enum":["auto","quiet"],"default":"auto"},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
-    {"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true},"focus_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
+    {"name":"propose_edit","description":"Queue exact source replacements for Track Changes review. Use document_version from the active workspace. A line_hint must match exactly. Auto-write requires explicit authorization.","inputSchema":{"type":"object","properties":{"document_version":{"type":"string","minLength":1,"maxLength":128},"file":{"type":"string"},"summary":{"type":"string"},"apply_and_diff":{"type":"boolean","default":false},"turn_id":{"type":"string"},"presentation":{"type":"string","enum":["auto","quiet"],"default":"auto"},"hunks":{"type":"array","minItems":1,"items":{"type":"object","properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1},"note":{"type":"string"}},"required":["old_text","new_text"],"additionalProperties":false}}},"required":["hunks"],"additionalProperties":false}},
+    {"name":"navigate","description":"Jump to a source line and optionally synchronize the PDF.","inputSchema":{"type":"object","properties":{"document_version":{"type":"string","minLength":1,"maxLength":128},"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"sync_pdf":{"type":"boolean","default":true},"focus_pdf":{"type":"boolean","default":false}},"required":["line"],"additionalProperties":false}},
     {"name":"trace_impact","description":"Inspect layout impact, diagnostics, aux label deltas and SyncTeX anchors for target lines.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1,"maximum":500000},"lines":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":1,"maximum":500000}},"include_diagnostics":{"type":"boolean","default":true},"include_aux":{"type":"boolean","default":true},"signal_source_if_defect":{"type":"boolean","default":true}},"additionalProperties":false}},
-    {"name":"revert_agent_turn","description":"Revert a previous agent turn by rejecting pending review hunks or restoring a clean auto-applied file.","inputSchema":{"type":"object","properties":{"turn_id":{"type":"string"}},"additionalProperties":false}}
+    {"name":"revert_agent_turn","description":"Revert a previous agent turn by rejecting pending review hunks or restoring a clean auto-applied file.","inputSchema":{"type":"object","properties":{"turn_id":{"type":"string"}},"additionalProperties":false}},
+    {"name":"get_paper_map","description":"Read the active project's Paper Map. Outline, objects and references list nodes. Structure shows containment. Links are explicit uses from source to target. Citations is a bibliography subset. Unresolved lists missing or ambiguous targets. No AI inference. Filter by exact key or incident node ID. Pass snapshot_id on subsequent pages and node queries. Restart after a change. Check coverage before inferring absence.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["project","compile"],"default":"project"},"snapshot_id":{"type":"string","minLength":1,"maxLength":128},"view":{"type":"string","enum":["outline","objects","references","structure","links","citations","unresolved"],"default":"outline"},"key":{"type":"string","minLength":1,"maxLength":512},"node_id":{"type":"string","minLength":1,"maxLength":256},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":100,"default":25}},"additionalProperties":false}}
     ]
     """#)?.arrayValue ?? []
     static func schema(_ name: String) -> JSONValue? {
@@ -899,7 +941,7 @@ private enum ProtocolBridge {
                 "protocolVersion": .string(params.string("protocolVersion", default: "2025-03-26")),
                 "capabilities": .object(["tools": .object([:])]),
                 "serverInfo": .object(["name": .string("texline"), "version": .string(TeXlineVersion.current)]),
-                "instructions": .string("Inspect the workspace and document structure, compile and run preflight, then inspect rendered PDF region PNGs or trace layout impact for defects. Propose edits to the Track Changes review queue and revert an agent turn cleanly if needed. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output.")])
+                "instructions": .string("Use get_paper_map for project structure and explicit references. Keep inferred dependencies separate. Compile, run preflight and inspect rendered PDF regions or trace layout impact. Propose edits to the Track Changes review queue and revert an agent turn cleanly if needed. Never silently overwrite .tex files. Navigate source and PDF together and verify the revised output.")])
         case "ping": out["result"] = .object([:])
         case "tools/list": out["result"] = .object(["tools": .array(tools)])
         case "tools/call": out["result"] = toolResult(params, session: session)
@@ -969,10 +1011,10 @@ private enum ProtocolBridge {
     static func cli(_ argv: [String]) -> JSONValue {
         let command = argv.first ?? "help"
         if command == "help" || command == "--help" {
-            return rpcOk(["usage": .string("texline ctl state | outline | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--reveal-pdf] [--out png] | page --page P [--dpi D] [--reveal-pdf] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] [--focus-pdf] | impact [--line N] [--file rel] | revert [--turn-id ID] | help | --help")])
+            return rpcOk(["usage": .string("texline ctl state | outline | map [--view name] [--key key] [--node-id ID] [--offset N] [--limit N] | compile [--engine auto|pdflatex|xelatex|lualatex|latexmk] | preflight | inspect --line N [--file rel] [--context px] [--dpi D] [--reveal-pdf] [--out png] | page --page P [--dpi D] [--reveal-pdf] [--out png] | propose [--file rel] [--summary text] [--apply-and-diff] (--json path | --stdin) | jump --line N [--file rel] [--no-sync] [--focus-pdf] | impact [--line N] [--file rel] | revert [--turn-id ID] | help | --help")])
         }
         let commandMap: [String: String] = [
-            "state": "get_workspace_state", "outline": "get_structure", "compile": "compile",
+            "state": "get_workspace_state", "outline": "get_structure", "map": "get_paper_map", "compile": "compile",
             "preflight": "run_preflight", "inspect": "inspect_pdf_region", "page": "render_pdf_page",
             "propose": "propose_edit", "jump": "navigate", "impact": "trace_impact", "revert": "revert_agent_turn"
         ]
@@ -992,13 +1034,13 @@ private enum ProtocolBridge {
             else {
                 guard option.hasPrefix("--"), i < argv.count else { return failure("Invalid option or missing value") }
                 let rawKey = String(option.dropFirst(2))
-                let key = rawKey == "context" ? "context_px" : (rawKey == "turn-id" ? "turn_id" : rawKey)
+                let key = rawKey == "context" ? "context_px" : (rawKey == "turn-id" ? "turn_id" : rawKey == "node-id" ? "node_id" : rawKey)
                 let value = argv[i]
                 i += 1
                 if key == "out", ["inspect", "page"].contains(command), !value.isEmpty { output = value }
                 else if command == "propose" && key == "json" { source = value }
                 else if let property = properties[key], property["type"] == .string("integer") {
-                    guard let n = Int32(value), n >= (key == "context_px" ? 0 : 1) else { return failure("Invalid number") }
+                    guard let n = Int32(value), n >= (key == "context_px" || key == "offset" ? 0 : 1) else { return failure("Invalid number") }
                     args[key] = .number(Double(n))
                 } else if properties[key]?["type"] == .string("string") {
                     if let values = properties[key]?["enum"]?.arrayValue, !values.contains(.string(value)) {

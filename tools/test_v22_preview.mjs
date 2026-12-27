@@ -75,6 +75,7 @@ const frame = tex`\begin{frame}<1-3>[fragile]{Topic}
 \end{frame}`;
 const slides = pre.replace('{article}', '{beamer}');
 assert.equal(extractPreamble(slides).slides, true);
+assert.equal(extractPreamble(pre.replace('{article}', '{ctexbeamer}')).slides, true);
 assert.equal(parse(frame, slides)?.source, frame.replace('|', ''));
 assert.equal(parse(frame, slides)?.kind, 'frame');
 for (const body of [
@@ -169,7 +170,9 @@ assert.equal(crop(rgba, 101, 80), null);
 console.log('PASS blocks, exclusions, prefix/aux counters, LRU, RGBA crop');
 
 async function testReload() {
-  const optical = load('src/pdf/pdfOpticalStage.ts', { './opticalDiffWorker': {} });
+  const optical = load('src/pdf/pdfOpticalStage.ts', {
+    './opticalDiffWorker': {}, './opticalDiffModel': load('src/pdf/opticalDiffModel.ts'),
+  });
   const pdfjs = { GlobalWorkerOptions: {} };
   const { PdfViewerController } = load('src/pdf/pdfViewer.ts', {
     'pdfjs-dist': pdfjs, 'pdfjs-dist/build/pdf.worker.min.mjs?url': {}, './pdfLinkPreview': {},
@@ -212,6 +215,37 @@ async function testReload() {
     assert.equal((await old).cancelled, true);
     assert.equal(v.findTextCache.size, 0);
     assert.deepEqual(revealed, [3,1,3]);
+  }
+  {
+    const v = Object.create(PdfViewerController.prototype);
+    const readPages = [];
+    const runs = [['实', ' ', '对称 复测复测'], ['复', '测', '   ', 'ﬁnite', ' ', 'sum'], ['实对称']];
+    Object.assign(v, {
+      doc: {numPages: 3}, findCache: { query: '', pages: [], idx: -1, total: 0 }, findGen: 0,
+      findChars: 0, findTextCache: new Map(), getCurrentPageNumber: () => 1,
+      goToPage() {}, applyFindSpanHighlights() {}, scrollEl: { querySelectorAll: () => [] },
+      getCachedPage: async (_, p) => ({ getTextContent: async () => {
+        readPages.push(p);
+        return {items: runs[p - 1].map(str => ({str}))};
+      } }),
+    });
+    const find = async (q, dir = 1) => {
+      const r = await v.findText(q,dir);
+      return [r.matches,r.currentIdx,r.currentPage];
+    };
+    assert.deepEqual(await find('复测'), [3,1,1]);
+    assert.deepEqual(await find('复测'), [3,2,1]);
+    assert.deepEqual(await find('复测'), [3,3,2]);
+    assert.deepEqual(await find('复测'), [3,1,1]);
+    assert.deepEqual(await find('复测',-1), [3,3,2]);
+    v.clearFindHighlights();
+    assert.deepEqual(await find('复测',-1), [3,2,1]);
+    assert.deepEqual(await find('实对称'), [2,1,1]);
+    assert.deepEqual(await find('finite   SUM'), [1,1,2]);
+    assert.deepEqual(await find('finitesum'), [0,0,0]);
+    assert.deepEqual(readPages, [1,2,3]);
+    v.dropPageText();
+    console.log('PASS occurrence navigation, split Chinese runs, ligatures, repeated keys and wrap');
   }
   let swaps = 0, replaced = 0, opt = 0;
   stage.onPageReloaded = (_meta, _canvas, reveal) => { if (reveal) opt++; };
@@ -266,7 +300,11 @@ for (const file of ['src/main.ts', 'src/editor/latexEditor.ts', 'src/ui/i18n.ts'
   'src/features/preview/liveTexPreview.ts', 'src/styles/theme.css', 'apple/macOS/TexEngineService.swift',
   'apple/Shared/RpcProtocol.swift', 'apple/macOS/RpcDispatcher.swift', 'apple/companion/server.mjs',
   'native/src/tex_engine.cpp', 'native/src/warm_document.inc', 'native/src/tex_engine.h', 'native/src/main.cpp', 'tools/v22_live_test.py', 'tools/test_v22_preview.mjs']) {
-  assert.doesNotMatch(read(file), /\u3002|[.]kbd-cap/, file);
+  // The takeover verifier explicitly asserts the absence of both forbidden tokens.
+  const source = file === 'src/verifySuite.ts' ? read(file)
+    .replace("!capsuleText.includes('\u3002')", '')
+    .replace("capsule.querySelectorAll('\x2ekbd-cap').length === 0", '') : read(file);
+  assert.doesNotMatch(source, /\u3002|[.]kbd-cap/, file);
 }
 assert.equal((read('src/styles/theme.css').match(/(?:-webkit-)?backdrop-filter\s*:/g) || []).length, 17);
 const main = read('src/main.ts');
@@ -288,7 +326,7 @@ async function testScheduler() {
     async invoke(name, payload) {
       calls.push({ name, payload });
       if (suspend) await suspend;
-      return { ok: true, preambleHash: 'sha', warmDocument: true };
+      return { ok: true, preambleHash: 'sha', warmDocument: !payload?.liveSlide, liveSlide: payload?.liveSlide };
     },
   };
   const rpc = { prepare: 'prepare', request: 'request', cancel: 'cancel', release: 'release' };
@@ -362,6 +400,55 @@ async function testScheduler() {
   assert.equal(app.previewPending, null);
   assert.equal(calls.filter(c => c.name === 'request').length, 1);
   console.log('PASS scheduler debounce, guards, release during prepare');
+
+  const header = pre.replace('{article}', '{ctexbeamer}');
+  const rawSource = tex`\begin{frame}{标题}正文\end{frame}`;
+  const deck = header + rawSource + tex`\end{document}`;
+  const at = deck.indexOf('正文');
+  const change = { from: at, to: at + 1 };
+  const slide = { index: 2, startOffset: header.length, rawSource };
+  app.editor.getText = () => deck;
+  view.state.doc.sliceString = (a, b) => deck.slice(a, b);
+  view.state.selection.main.head = at + 1;
+  mock.transport = 'webview2';
+  let eligible = true;
+  app.beamerCtrl = { isActive: () => true, slideEdit: () => eligible && { frame: slide, first: 5, version: 20 } };
+  calls.length = 0;
+  app.scheduleLivePreview();
+  await fire(0);
+  assert.equal(calls.length, 0, 'Opening a deck must not load the class');
+  app.scheduleLivePreview(undefined, true);
+  await fire(0);
+  assert.deepEqual(calls.map(c => c.name), ['prepare'], 'After build, prepare without rendering');
+  assert.equal(calls[0].payload.liveSlide, true);
+  assert.equal(calls[0].payload.warmSlide, true);
+  assert.equal(calls[0].payload.editing, false);
+  app.dismissPreview(true);
+  calls.length = 0;
+  app.settings.autoCompileMode = 'onPause';
+  app.scheduleLivePreview(undefined, true);
+  await fire(0);
+  app.scheduleLivePreview(change);
+  await fire(16);
+  assert.equal(timers.size + calls.length, 0, 'A scheduled full build has priority');
+  app.settings.autoCompileMode = 'manual';
+  for (let i = 0; i < 8; i++) { app.scheduleLivePreview(change); await fire(16); }
+  assert.equal(calls.length, 0, 'No dependency scan while typing');
+  await fire(80);
+  assert.deepEqual(calls.map(c => c.name), ['prepare', 'request']);
+  assert.equal(calls[0].payload.liveSlide, true);
+  assert.equal(calls[0].payload.warmSlide, false);
+  assert.equal(calls[0].payload.editing, false);
+  assert.equal(calls[1].payload.source, rawSource);
+  assert.equal(calls[1].payload.counters.framenumber, 1);
+  assert.equal(calls[1].payload.counters.page, 5);
+  eligible = false;
+  app.scheduleLivePreview(change);
+  await fire(16);
+  await fire(80);
+  assert.equal(calls.length, 2, 'Invalid frames leave the last PDF intact');
+  assert.equal(app.slidePending, undefined);
+  console.log('PASS live Beamer single-frame scheduling, counters and budget');
 }
 await testScheduler();
 
@@ -402,6 +489,47 @@ async function testBuildQueue() {
   console.log('PASS auto compile coalescing, version, mode, cancellation and dirty guards');
 }
 await testBuildQueue();
+
+{
+  // Force the slower annotated build to resolve after a return to the
+  // original or a document switch. The display and print paths must agree.
+  const src = read('src/ui/pdfWindow.ts');
+  const method = src.slice(src.indexOf('  private async showPdfVersion('), src.indexOf('  private async loadPdf(path:'));
+  const code = ts.transpileModule('class Pane {\n' + method + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const Pane = Function('tr', code + '\nreturn Pane;')((_, key) => key);
+  const loaded = [];
+  let resolve, mode = 'original', loadOk = true;
+  const pane = Object.assign(new Pane(), {
+    currentPdfPath: 'a.pdf', displayedPdfPath: 'a.pdf', annViewSeq: 0, loadSeq: 1,
+    settings: {}, statusLeftEl: {}, renderAnnotationBadges() {}, syncDockStatus() {},
+    viewer: { async loadPdf(path) { loaded.push(path); return loadOk; } },
+    annManager: {
+      buildAnnotatedPdf: () => new Promise(done => { resolve = done; }),
+      setViewMode: m => { mode = m; }, getAnnotations: () => [],
+    },
+  });
+  const note = {ok: true, pdfPath: 'notes.pdf'};
+  const slow = pane.showPdfVersion(true);
+  await pane.showPdfVersion(false);
+  resolve(note);
+  await slow;
+  const oldDoc = pane.showPdfVersion(true);
+  ++pane.loadSeq;
+  resolve(note);
+  await oldDoc;
+  assert.deepEqual(loaded, ['a.pdf']);
+  for (const ok of [false, true]) {
+    loadOk = ok;
+    const attempt = pane.showPdfVersion(true);
+    resolve(note);
+    await attempt;
+    assert.equal(mode, ok ? 'annotated' : 'original');
+    assert.equal(pane.displayedPdfPath, ok ? 'notes.pdf' : 'a.pdf');
+  }
+  console.log('PASS PDF version races, failed loads and print path');
+}
 
 const scratch = path.resolve('.tmp-v22');
 const created = !fs.existsSync(scratch);

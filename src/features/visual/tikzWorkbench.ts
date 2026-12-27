@@ -1,8 +1,11 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { openAuthenticPdfTask, renderPdfPageToCanvas } from '../../pdf/pdfViewer';
 import { renderMonoSvg } from '../../ui/icons';
-import { escHtml, mountModal, qs } from '../../ui/dom';
+import { escHtml, mountModal, qs, selectSegment } from '../../ui/dom';
 import { t } from '../../ui/i18n';
+import { completeTikzPicture, parseExistingTikz, reviseTikz, type TikzScene } from './tikzSource';
+import { curveArguments } from './tikzMath';
+export { parseExistingTikz, type TikzScene } from './tikzSource';
 
 const TIKZ_ICONS = {
   point: renderMonoSvg('<circle cx="8" cy="8" r="2"/><path d="M8 2v2m0 8v2M2 8h2m8 0h2"/>'),
@@ -24,23 +27,14 @@ export interface TikzPathObj {
   arrow?: 'none' | '->' | '<->'; dash: TikzDashStyle; customDash?: string; dashPhase?: string;
   tangentCurveId?: string; tangentParam?: number; tangentExternalPtId?: string; tangentBranch?: 0 | 1;
 }
-interface TikzScene { points: TikzPoint[]; paths: TikzPathObj[]; is3d: boolean; projAz: number; projEl: number; showGrid: boolean; }
-
 const fmtNum = (n: number) => Number(n.toFixed(3)).toString();
 
-function safeEvalMath(expr: string, varName: string, val: number): number {
-  try {
-    const clean = expr.replace(/\^/g, '**').replace(/\b(sin|cos|tan|exp|log|sqrt|abs)\b/g, 'Math.$1').replace(/\bpi\b/gi, 'Math.PI');
-    const out = Number(new Function(varName, `return (${clean});`)(val));
-    return Number.isFinite(out) ? out : NaN;
-  } catch { return NaN; }
-}
 
 function evalCurve(p: TikzPathObj, t: number): { x: number; y: number } {
   if (p.kind === 'circle') { const a = (t * Math.PI) / 180; return { x: (p.cx || 0) + (p.r || 1) * Math.cos(a), y: (p.cy || 0) + (p.r || 1) * Math.sin(a) }; }
   if (p.kind === 'ellipse') { const a = (t * Math.PI) / 180; return { x: (p.cx || 0) + (p.rx || 2) * Math.cos(a), y: (p.cy || 0) + (p.ry || 1) * Math.sin(a) }; }
-  if (p.kind === 'func') return { x: t, y: safeEvalMath(p.expr || '0.25*x^2', 'x', t) };
-  if (p.kind === 'param') { const [ex, ey] = (p.expr || '2*cos(t); sin(t)').split(';'); return { x: safeEvalMath(ex || 't', 't', t), y: safeEvalMath(ey || 't^2', 't', t) }; }
+  if (p.kind === 'func') return { x: t, y: curveArguments(p)[0]?.at(t) ?? NaN };
+  if (p.kind === 'param') { const [ex, ey] = curveArguments(p); return { x: ex?.at(t) ?? NaN, y: ey?.at(t) ?? NaN }; }
   return { x: 0, y: 0 };
 }
 
@@ -59,7 +53,7 @@ function samplePathPolyline(scene: TikzScene, p: TikzPathObj): { x: number; y: n
     return pts;
   }
   if (p.kind === 'func' || p.kind === 'param') {
-    const t0 = p.tMin ?? -2, t1 = p.tMax ?? 2;
+    const t0 = p.tMin ?? (p.kind === 'param' ? 0 : -2), t1 = p.tMax ?? (p.kind === 'param' ? 6.283 : 2);
     for (let i = 0; i <= 80; i++) { const v = evalCurve(p, t0 + ((t1 - t0) * i) / 80); if (Number.isFinite(v.x) && Number.isFinite(v.y)) pts.push(v); }
   }
   return pts;
@@ -115,26 +109,49 @@ function projectPoint(scene: TikzScene, pt: TikzPoint) {
 }
 
 export function generateTikzSource(scene: TikzScene): string {
+  const revised = reviseTikz(scene);
+  if (revised !== undefined) return revised;
   const lines = [`\\begin{tikzpicture}${scene.is3d ? '[line cap=round, line join=round]' : '[scale=1, line cap=round, line join=round]'}`];
   if (scene.showGrid) lines.push('  \\draw[very thin, gray!25] (-3,-2) grid (3,2);');
-  for (const pt of scene.points) {
+  const emitPoint = (pt: TikzPoint) => {
+    if (!Number.isFinite(pt.x + pt.y + (pt.z ?? 0))) throw Error('Invalid point');
     lines.push(pt.constructedSource ? `  ${pt.constructedSource}` : scene.is3d && pt.z != null ? `  \\coordinate (${pt.name}) at (${fmtNum(pt.x)}, ${fmtNum(pt.y)}, ${fmtNum(pt.z)});` : `  \\coordinate (${pt.name}) at (${fmtNum(pt.x)}, ${fmtNum(pt.y)});`);
     lines.push(`  \\fill (${pt.name}) circle (1.6pt);`);
     if (pt.label) lines.push(`  \\node${pt.labelDx || pt.labelDy ? `[xshift=${fmtNum(pt.labelDx)}pt, yshift=${fmtNum(pt.labelDy)}pt]` : ''} at (${pt.name}) {$${pt.label}$};`);
+  };
+  // Declare intersections only after both named paths, before any subsequent
+  // segment that consumes them. Plain drawings do not require intersections.
+  const pending = new Map<TikzPoint, string[]>();
+  const named = new Set<string>(), drawn = new Set<string>();
+  for (const pt of scene.points) {
+    if (!pt.constructedSource) { emitPoint(pt); continue; }
+    const deps = /of=([a-zA-Z0-9_-]+) and ([a-zA-Z0-9_-]+),/.exec(pt.constructedSource);
+    if (!deps) throw Error('Invalid intersection');
+    pending.set(pt, [deps[1], deps[2]]);
+    named.add(deps[1]); named.add(deps[2]);
   }
   for (const p of scene.paths) {
+    if (p.kind === 'circle' && p.r !== undefined && (!Number.isFinite(p.r) || p.r <= 0)) throw Error('Invalid circle radius');
+    if (p.kind === 'tangent' && !scene.paths.some(q => q.id === p.tangentCurveId)) throw Error('Missing tangent target');
+    if ((p.kind === 'segment' || p.kind === 'bezier') &&
+        (!scene.points.some(q => q.id === p.fromId) || !scene.points.some(q => q.id === p.toId))) throw Error('Missing point');
     const sp: string[] = [];
     if (p.arrow && p.arrow !== 'none') sp.push(p.arrow);
     if (p.dash === 'dashed' || p.dash === 'dotted') sp.push(p.dash);
     else if (p.dash === 'custom' && p.customDash) { sp.push(`dash pattern=${p.customDash}`); if (p.dashPhase) sp.push(`dash phase=${p.dashPhase}`); }
-    sp.push(`name path=${p.id}`); const st = `[${sp.join(', ')}]`;
+    if (named.has(p.id)) sp.push(`name path=${p.id}`);
+    const st = sp.length ? `[${sp.join(', ')}]` : '';
     const ptBy = (id?: string) => scene.points.find((q) => q.id === id);
     if (p.kind === 'segment') { const a = ptBy(p.fromId), b = ptBy(p.toId); if (a && b) lines.push(`  \\draw${st} (${a.name}) -- (${b.name});`); }
     else if (p.kind === 'circle') lines.push(`  \\draw${st} (${fmtNum(p.cx || 0)}, ${fmtNum(p.cy || 0)}) circle (${fmtNum(p.r || 1)});`);
     else if (p.kind === 'ellipse') lines.push(`  \\draw${st} (${fmtNum(p.cx || 0)}, ${fmtNum(p.cy || 0)}) ellipse (${fmtNum(p.rx || 2)} and ${fmtNum(p.ry || 1)});`);
     else if (p.kind === 'bezier') { const a = ptBy(p.fromId), b = ptBy(p.toId); if (a && b) lines.push(`  \\draw${st} (${a.name}) .. controls (${fmtNum(p.c1x ?? 0)}, ${fmtNum(p.c1y ?? 1)}) and (${fmtNum(p.c2x ?? 1)}, ${fmtNum(p.c2y ?? 1)}) .. (${b.name});`); }
-    else if (p.kind === 'func') lines.push(`  \\draw${st} plot[domain=${fmtNum(p.tMin ?? -2)}:${fmtNum(p.tMax ?? 2)}, samples=60] (\\x, {${(p.expr || '0.25*x^2').replace(/\bx\b/g, '(\\x)')}});`);
-    else if (p.kind === 'param') { const [ex, ey] = (p.expr || '2*cos(t r); sin(t r)').split(';'); lines.push(`  \\draw${st} plot[domain=${fmtNum(p.tMin ?? 0)}:${fmtNum(p.tMax ?? 6.283)}, samples=60] ({${(ex || 't').replace(/\bt\b/g, '(\\x)')}}, {${(ey || 't').replace(/\bt\b/g, '(\\x)')}});`); }
+    else if (p.kind === 'func' || p.kind === 'param') {
+      const pair = p.kind === 'param', [a,b] = curveArguments(p);
+      if (!a || (pair && !b)) throw Error('Invalid curve');
+      const coordinates = pair ? `{${a.pgf}}, {${b!.pgf}}` : `\\x, {${a.pgf}}`;
+      lines.push(`  \\draw${st} plot[domain=${fmtNum(p.tMin ?? (pair ? 0 : -2))}:${fmtNum(p.tMax ?? (pair ? 6.283 : 2))}, samples=60] (${coordinates});`);
+    }
     else if (p.kind === 'tangent' && p.tangentCurveId) {
       const c = scene.paths.find((q) => q.id === p.tangentCurveId);
       if (c) {
@@ -143,30 +160,28 @@ export function generateTikzSource(scene: TikzScene): string {
         lines.push(`  \\draw${st} (${fmtNum(pt.x - ux)}, ${fmtNum(pt.y - uy)}) -- (${fmtNum(pt.x + ux)}, ${fmtNum(pt.y + uy)});`);
       }
     }
+    drawn.add(p.id);
+    for (const [pt, deps] of pending) if (deps.every(id => drawn.has(id))) {
+      emitPoint(pt);
+      pending.delete(pt);
+    }
   }
+  if (pending.size) throw Error('Missing intersection path');
   lines.push('\\end{tikzpicture}\n');
-  return lines.join('\n');
+  const result = lines.join('\n');
+  if (!completeTikzPicture(result)) throw Error('Invalid picture');
+  return result;
 }
 
-export function parseExistingTikz(src: string): TikzScene | null {
-  if (!/\\begin\{tikzpicture\}/.test(src)) return null;
-  const scene: TikzScene = { points: [], paths: [], is3d: false, projAz: 35, projEl: 25, showGrid: /grid/.test(src) };
-  for (const m of src.matchAll(/\\coordinate\s*\(([^)]+)\)\s*at\s*\(\s*([-0-9.]+)\s*,\s*([-0-9.]+)(?:\s*,\s*([-0-9.]+))?\s*\)/g)) {
-    if (m[4] !== undefined) scene.is3d = true;
-    scene.points.push({ id: `pt_${scene.points.length + 1}`, name: m[1].trim(), x: parseFloat(m[2]), y: parseFloat(m[3]), z: m[4] !== undefined ? parseFloat(m[4]) : undefined, label: m[1].trim(), labelDx: 8, labelDy: 8 });
-  }
-  for (const m of src.matchAll(/\\draw(?:\[([^\]]*)\])?\s*\(([^)]+)\)\s*--\s*\(([^)]+)\)/g)) {
-    const a = scene.points.find((p) => p.name === m[2].trim()), b = scene.points.find((p) => p.name === m[3].trim()), opt = m[1] || '';
-    if (a && b) scene.paths.push({ id: `p_${scene.paths.length + 1}`, kind: 'segment', fromId: a.id, toId: b.id, arrow: opt.includes('<->') ? '<->' : opt.includes('->') ? '->' : 'none', dash: opt.includes('dashed') ? 'dashed' : opt.includes('dotted') ? 'dotted' : 'solid' });
-  }
-  for (const m of src.matchAll(/\\draw(?:\[([^\]]*)\])?\s*\(\s*([-0-9.]+)\s*,\s*([-0-9.]+)\s*\)\s*circle\s*\(\s*([-0-9.]+)\s*\)/g)) {
-    scene.paths.push({ id: `p_${scene.paths.length + 1}`, kind: 'circle', cx: parseFloat(m[2]), cy: parseFloat(m[3]), r: parseFloat(m[4]), dash: (m[1] || '').includes('dashed') ? 'dashed' : 'solid' });
-  }
-  return scene;
-}
 
-export function openTikzWorkbench(opts: { existingSource?: string; workDir: string; engine: string; onApply: (latex: string) => void }): void {
-  const scene: TikzScene = (opts.existingSource && parseExistingTikz(opts.existingSource)) || {
+// The native snippet target is reused. Never race a previous invocation still
+// finishing after its window closed with a newer request for that same file.
+let previewBusy = false;
+let nextPreview: (() => void) | undefined;
+
+export function openTikzWorkbench(opts: { existingSource?: string; workDir: string; engine: string; current?: () => boolean; onApply: (latex: string) => void }): void {
+  const existing = opts.existingSource !== undefined;
+  const scene: TikzScene = existing ? parseExistingTikz(opts.existingSource!) : {
     points: [{ id: 'pt_1', name: 'A', x: -1.6, y: -0.6, label: 'A', labelDx: -10, labelDy: -10 }, { id: 'pt_2', name: 'B', x: 1.6, y: 0.8, label: 'B', labelDx: 10, labelDy: 8 }],
     paths: [{ id: 'p_1', kind: 'segment', fromId: 'pt_1', toId: 'pt_2', arrow: '->', dash: 'solid' }, { id: 'p_2', kind: 'circle', cx: 0, cy: 0, r: 1.2, dash: 'dashed' }],
     is3d: false, projAz: 35, projEl: 25, showGrid: true,
@@ -175,6 +190,9 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
   let dragMode: null | { kind: 'point' | 'label'; id: string; startX: number; startY: number; origX: number; origY: number } = null;
   const undoStack: string[] = [];
   const pushUndo = () => { undoStack.push(JSON.stringify(scene)); if (undoStack.length > 40) undoStack.shift(); };
+  let cancelPreview = () => {};
+  const listeners: (() => void)[] = [];
+  let rendered = '', manual = false, valid = true;
 
   const onMove = (ev: MouseEvent) => {
     if (!dragMode) return;
@@ -187,12 +205,17 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
     } else { const pos = fromSvg(ev.clientX, ev.clientY); pt.x = Math.round(pos.x * 20) / 20; pt.y = Math.round(pos.y * 20) / 20; }
     renderCanvas();
   };
-  const onUp = () => { dragMode = null; };
+  const onUp = () => { if (dragMode) renderInspector(); dragMode = null; };
   window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
 
-  const { box, close } = mountModal({
+  const { box, close, isOpen } = mountModal({
     boxStyle: 'width:948px;height:664px',
-    onClose: () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); },
+    onClose: () => {
+      cancelPreview();
+      for (const off of listeners) off();
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    },
     html: `<div class="workbench-head"><strong style="font-size:13.2px;font-weight:600;color:var(--ink-primary)">${t('tikz.tikzDrawing')}</strong><div class="seg-control" role="tablist"><button type="button" class="active" id="tk-tab-canvas">${t('tikz.canvas')}</button><button type="button" id="tk-tab-source">${t('pdfSourceBtn')}</button><button type="button" id="tk-tab-pdf">${t('tikz.preview')}</button></div></div>
       <div class="workbench-subbar"><div class="studio-dock">
         <button class="studio-tool-btn" id="tk-add-pt">${TIKZ_ICONS.point}<span>${t('tikz.point')}</span></button><button class="studio-tool-btn" id="tk-add-seg">${TIKZ_ICONS.segment}<span>${t('tikz.segment')}</span></button><button class="studio-tool-btn" id="tk-add-circ">${TIKZ_ICONS.circle}<span>${t('tikz.circle')}</span></button><button class="studio-tool-btn" id="tk-add-func">${TIKZ_ICONS.curve}<span>${t('tikz.curve')}</span></button><span class="studio-dock-sep" aria-hidden="true"></span>
@@ -204,6 +227,32 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
   });
 
   const svgEl = box.querySelector('#tk-svg') as SVGSVGElement, coordBadge = qs(box, '#tk-coord-badge'), srcEl = qs<HTMLTextAreaElement>(box, '#tk-src'), pdfBox = qs(box, '#tk-pdf-box'), inspEl = qs(box, '#tk-insp'), statusEl = qs(box, '#tk-status');
+  const apply = qs<HTMLButtonElement>(box, '#tk-apply');
+  const canvasTab = qs<HTMLButtonElement>(box, '#tk-tab-canvas');
+  const pdfTab = qs<HTMLButtonElement>(box, '#tk-tab-pdf');
+  const toolbar = qs(box, '.workbench-subbar');
+  const current = () => isOpen() && (opts.current?.() ?? true);
+  qs(box, '#tk-cancel').onclick = close;
+  if (scene.readOnly) {
+    for (const el of [canvasTab, pdfTab, svgEl, coordBadge, toolbar, inspEl, apply]) el.style.display = 'none';
+    selectSegment(qs(box, '#tk-tab-source'));
+    srcEl.readOnly = true;
+    srcEl.style.display = '';
+    srcEl.value = opts.existingSource!;
+    statusEl.textContent = t('tikz.sourceOnly');
+    return;
+  }
+  if (existing) {
+    for (const el of toolbar.querySelectorAll<HTMLElement>('button:not(#tk-undo), .studio-dock-sep')) el.style.display = 'none';
+  }
+  const check = () => {
+    const stale = !current();
+    apply.disabled = !valid || stale;
+    pdfTab.disabled = apply.disabled || activeTab === 'pdf';
+    canvasTab.disabled = manual;
+    statusEl.textContent = stale ? t('tikz.stale') : !valid ? t('tikz.invalid') : statusHint;
+    qs<HTMLButtonElement>(box, '#tk-undo').disabled = !undoStack.length;
+  };
   const SCALE = 58, toSvg = (x: number, y: number) => ({ sx: x * SCALE, sy: -y * SCALE });
   const clientToSvg = (cx: number, cy: number) => {
     const ctm = svgEl.getScreenCTM();
@@ -239,13 +288,19 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
       html += `<circle data-pt="${pt.id}" cx="${s.sx}" cy="${s.sy}" r="${sel ? 5.5 : 4}" fill="${sel ? '#c2410c' : '#18181b'}" style="cursor:move"/>`;
       if (pt.label) html += `<text data-lbl="${pt.id}" x="${s.sx + pt.labelDx}" y="${s.sy - pt.labelDy}" font-size="13" font-family="KaTeX_Math, serif" font-style="italic" fill="${sel ? '#c2410c' : '#18181b'}" style="cursor:grab;user-select:none">${escHtml(pt.label)}</text>`;
     }
-    svgEl.innerHTML = html; srcEl.value = generateTikzSource(scene); statusEl.textContent = statusHint;
+    svgEl.innerHTML = html;
+    try { rendered = generateTikzSource(scene); valid = true; }
+    catch { valid = false; }
+    srcEl.value = rendered;
+    srcEl.readOnly = !valid;
+    check();
   };
 
   const renderInspector = () => {
     inspEl.innerHTML = `<div class="settings-section"><div class="settings-group-title">${t('tikz.canvasProjection')}</div><div class="settings-card"><div class="settings-card-row"><label class="toggle-row"><span>${t('tikz.showGrid')}</span><input type="checkbox" id="tki-grid" ${scene.showGrid ? 'checked' : ''} /></label></div><div class="settings-card-row"><label class="toggle-row"><span>${t('tikz.3dXyzProjection')}</span><input type="checkbox" id="tki-3d" ${scene.is3d ? 'checked' : ''} /></label></div></div></div>`;
     qs<HTMLInputElement>(inspEl, '#tki-grid').onchange = (e) => { scene.showGrid = (e.target as HTMLInputElement).checked; renderCanvas(); };
     qs<HTMLInputElement>(inspEl, '#tki-3d').onchange = (e) => { scene.is3d = (e.target as HTMLInputElement).checked; renderCanvas(); renderInspector(); };
+    if (existing) qs(inspEl, '.settings-section').style.display = 'none';
     const pt = selectedPtId ? scene.points.find((q) => q.id === selectedPtId) : null;
     const pa = !pt && selectedPathId ? scene.paths.find((q) => q.id === selectedPathId) : null;
     if (pt) {
@@ -264,14 +319,21 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
         ${scene.is3d ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">Z</span><input type="number" step="0.2" class="settings-num" id="pt-z" value="${fmtNum(pt.z ?? 0)}" /></div>` : ''}
         ${pt.onCurveId ? `<div class="settings-field-row"><span class="settings-field-label" style="width:58px;flex-basis:58px">${t('tikz.param')}</span><input type="number" step="5" class="settings-num" id="pt-t" value="${fmtNum(pt.curveParam ?? 0)}" /></div>` : ''}
         <button class="btn-subtle" id="pt-del" style="color:var(--accent-danger)">${t('tikz.deletePoint')}</button>`;
+      if (existing) {
+        if (!pt.label) qs(sec, '#pt-lbl').parentElement!.style.display = 'none';
+        qs(sec, '#pt-del').style.display = 'none';
+      }
       qs<HTMLInputElement>(sec, '#pt-lbl').oninput = (e) => { pt.label = (e.target as HTMLInputElement).value; renderCanvas(); };
-      qs<HTMLInputElement>(sec, '#pt-x').oninput = (e) => { pt.x = parseFloat((e.target as HTMLInputElement).value) || 0; renderCanvas(); };
-      qs<HTMLInputElement>(sec, '#pt-y').oninput = (e) => { pt.y = parseFloat((e.target as HTMLInputElement).value) || 0; renderCanvas(); };
+      for (const axis of ['x', 'y'] as const) {
+        const field = qs<HTMLInputElement>(sec, '#pt-' + axis);
+        field.value = String(pt[axis]);
+        field.oninput = () => { pt[axis] = field.valueAsNumber; renderCanvas(); };
+      }
       sec.querySelector<HTMLInputElement>('#pt-z')?.addEventListener('input', (e) => { pt.z = parseFloat((e.target as HTMLInputElement).value) || 0; renderCanvas(); });
       sec.querySelector<HTMLInputElement>('#pt-t')?.addEventListener('input', (e) => { pt.curveParam = parseFloat((e.target as HTMLInputElement).value) || 0; renderCanvas(); });
       qs(sec, '#pt-del').onclick = () => { pushUndo(); scene.points = scene.points.filter((q) => q.id !== pt.id); scene.paths = scene.paths.filter((p) => p.fromId !== pt.id && p.toId !== pt.id); selectedPtId = null; renderCanvas(); renderInspector(); };
       inspEl.appendChild(sec);
-    } else if (pa) {
+    } else if (pa && (!existing || pa.kind === 'circle')) {
       const sec = document.createElement('div'); sec.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:10px';
       sec.innerHTML = `
         <div class="settings-group-title">${t('tikz.path')} (${escHtml(pa.kind)})</div>
@@ -290,24 +352,39 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
         <button class="btn-subtle" id="pa-del" style="color:var(--accent-danger)">${t('tikz.deletePath')}</button>`;
       qs<HTMLSelectElement>(sec, '#pa-dash').onchange = (e) => { pa.dash = (e.target as HTMLSelectElement).value as TikzDashStyle; renderCanvas(); renderInspector(); };
       sec.querySelector<HTMLInputElement>('#pa-cdash')?.addEventListener('input', (e) => { pa.customDash = (e.target as HTMLInputElement).value; renderCanvas(); });
-      sec.querySelector<HTMLInputElement>('#pa-r')?.addEventListener('input', (e) => { pa.r = Math.max(0.1, parseFloat((e.target as HTMLInputElement).value) || 1); renderCanvas(); });
+      if (existing) {
+        qs(sec, '#pa-dash').parentElement!.style.display = 'none';
+        qs(sec, '#pa-del').style.display = 'none';
+      }
+      sec.querySelector<HTMLInputElement>('#pa-r')?.addEventListener('input', (e) => { pa.r = (e.target as HTMLInputElement).valueAsNumber; renderCanvas(); });
       sec.querySelector<HTMLInputElement>('#pa-expr')?.addEventListener('input', (e) => { pa.expr = (e.target as HTMLInputElement).value; renderCanvas(); });
       qs(sec, '#pa-del').onclick = () => { pushUndo(); scene.paths = scene.paths.filter((q) => q.id !== pa.id); selectedPathId = null; renderCanvas(); renderInspector(); };
       inspEl.appendChild(sec);
     }
   };
 
+  inspEl.addEventListener('focusin', ev => {
+    if (ev.target instanceof HTMLInputElement && ev.target.type !== 'checkbox') pushUndo();
+  });
   svgEl.addEventListener('mousemove', (ev) => { const p = fromSvg(ev.clientX, ev.clientY); coordBadge.textContent = `x ${p.x.toFixed(2)} · y ${p.y.toFixed(2)}`; });
   svgEl.addEventListener('mousedown', (ev) => {
     const t = ev.target as Element, lblId = t.getAttribute('data-lbl'), ptId = t.getAttribute('data-pt'), pathId = t.getAttribute('data-path');
+    if (existing && lblId) { selectedPtId = lblId; selectedPathId = null; renderInspector(); return; }
     if (lblId) { const pt = scene.points.find((q) => q.id === lblId); if (!pt) return; pushUndo(); selectedPtId = pt.id; selectedPathId = null; const u = clientToSvg(ev.clientX, ev.clientY); dragMode = { kind: 'label', id: pt.id, startX: u.sx, startY: u.sy, origX: pt.labelDx, origY: pt.labelDy }; }
     else if (ptId) { const pt = scene.points.find((q) => q.id === ptId); if (!pt) return; pushUndo(); selectedPtId = pt.id; selectedPathId = null; if (!pt.isReadOnly) dragMode = { kind: 'point', id: pt.id, startX: ev.clientX, startY: ev.clientY, origX: pt.x, origY: pt.y }; }
     else if (pathId) { selectedPathId = pathId; selectedPtId = null; } else return;
     renderCanvas(); renderInspector();
   });
 
-  const nextName = () => String.fromCharCode(65 + (scene.points.length % 26)) + (scene.points.length >= 26 ? Math.floor(scene.points.length / 26) : '');
-  const pickCurve = () => scene.paths.find((p) => p.id === selectedPathId) || scene.paths.find((p) => p.kind === 'circle' || p.kind === 'ellipse' || p.kind === 'func' || p.kind === 'param');
+  const nextName = () => {
+    const used = new Set(scene.points.map(p => p.name));
+    for (let i = 0; ; i++) {
+      const name = String.fromCharCode(65 + i % 26) + (i >= 26 ? Math.floor(i / 26) : '');
+      if (!used.has(name)) return name;
+    }
+  };
+  const curve = (p: TikzPathObj) => p.kind === 'circle' || p.kind === 'ellipse' || p.kind === 'func' || p.kind === 'param';
+  const pickCurve = () => scene.paths.find(p => p.id === selectedPathId && curve(p)) || scene.paths.find(curve);
   qs(box, '#tk-add-pt').onclick = () => { pushUndo(); const name = nextName(), pt: TikzPoint = { id: `pt_${Date.now()}`, name, x: 0.4 * (scene.points.length % 4), y: 0.5, z: scene.is3d ? 0.5 : undefined, label: name, labelDx: 8, labelDy: 8 }; scene.points.push(pt); selectedPtId = pt.id; selectedPathId = null; renderCanvas(); renderInspector(); };
   qs(box, '#tk-add-seg').onclick = () => { if (scene.points.length < 2) { statusHint = t('tikz.createAtLeastTwo'); renderCanvas(); return; } pushUndo(); const p: TikzPathObj = { id: `p_${Date.now()}`, kind: 'segment', fromId: scene.points[scene.points.length - 2].id, toId: scene.points[scene.points.length - 1].id, arrow: 'none', dash: 'solid' }; scene.paths.push(p); selectedPathId = p.id; selectedPtId = null; renderCanvas(); renderInspector(); };
   qs(box, '#tk-add-circ').onclick = () => { pushUndo(); const p: TikzPathObj = { id: `p_${Date.now()}`, kind: 'circle', cx: 0, cy: 0, r: 1.4, dash: 'solid' }; scene.paths.push(p); selectedPathId = p.id; selectedPtId = null; renderCanvas(); renderInspector(); };
@@ -334,22 +411,95 @@ export function openTikzWorkbench(opts: { existingSource?: string; workDir: stri
   };
   qs(box, '#tk-undo').onclick = () => { const prev = undoStack.pop(); if (prev) { Object.assign(scene, JSON.parse(prev)); renderCanvas(); renderInspector(); } };
 
-  const setTab = async (tab: 'canvas' | 'source' | 'pdf') => {
-    activeTab = tab;
-    (['canvas', 'source', 'pdf'] as const).forEach((t) => qs(box, `#tk-tab-${t}`).classList.toggle('active', t === tab));
-    svgEl.style.display = tab === 'canvas' ? '' : 'none'; srcEl.style.display = tab === 'source' ? '' : 'none'; pdfBox.style.display = tab === 'pdf' ? 'flex' : 'none';
-    if (tab === 'pdf') {
-      pdfBox.innerHTML = `<span style="color:var(--ink-muted);font-size:12.5px">${t('tikz.compilingTikzPreview')}</span>`;
-      const res = await bridge.invoke<{ ok: boolean; pdfPath?: string }>('tex.compileSnippet', { workDir: opts.workDir, texSource: `\\documentclass[tikz,border=6pt]{standalone}\n\\usetikzlibrary{calc,intersections}\n\\begin{document}\n${srcEl.value}\n\\end{document}\n`, engine: opts.engine, jobTag: 'tikz_preview', baseName: 'tikz_prev' });
-      if (!res?.ok || !res.pdfPath) { pdfBox.innerHTML = `<span style="color:var(--accent-danger);font-size:12.5px">${t('tikz.tikzPreviewFailedCheck')}</span>`; return; }
-      const doc = await openAuthenticPdfTask(res.pdfPath).promise, cv = await renderPdfPageToCanvas(await doc.getPage(1), 1.8);
-      doc.destroy(); pdfBox.innerHTML = ''; pdfBox.appendChild(cv);
-    }
+  srcEl.oninput = () => {
+    manual = srcEl.value !== rendered.replace(/\r\n?/g, '\n');
+    valid = completeTikzPicture(srcEl.value);
+    check();
   };
-  qs(box, '#tk-tab-canvas').onclick = () => void setTab('canvas');
-  qs(box, '#tk-tab-source').onclick = () => void setTab('source');
-  qs(box, '#tk-tab-pdf').onclick = () => void setTab('pdf');
-  qs(box, '#tk-cancel').onclick = close;
-  qs(box, '#tk-apply').onclick = () => { opts.onApply(activeTab === 'source' ? srcEl.value : generateTikzSource(scene)); close(); };
+  const source = () => manual ? srcEl.value : rendered;
+  const setTab = (tab: 'canvas' | 'source' | 'pdf') => {
+    if (tab === 'canvas' && manual || tab === 'pdf' && (!current() || !valid)) { check(); return; }
+    cancelPreview();
+    dragMode = null;
+    activeTab = tab;
+    selectSegment(qs(box, `#tk-tab-${tab}`));
+    toolbar.inert = inspEl.inert = tab !== 'canvas';
+    svgEl.style.display = coordBadge.style.display = tab === 'canvas' ? '' : 'none';
+    srcEl.style.display = tab === 'source' ? '' : 'none';
+    pdfBox.style.display = tab === 'pdf' ? 'flex' : 'none';
+    check();
+    if (tab !== 'pdf') return;
+
+    const latex = source();
+    const task = new AbortController();
+    const active = () => !task.signal.aborted && current() && source() === latex;
+    let shown: HTMLCanvasElement | undefined;
+    cancelPreview = () => {
+      task.abort();
+      if (nextPreview === start) nextPreview = undefined;
+      if (shown) shown.width = shown.height = 0;
+      shown = undefined;
+      pdfBox.replaceChildren();
+      cancelPreview = () => {};
+    };
+    pdfBox.textContent = t('tikz.compilingTikzPreview');
+    const run = async () => {
+      if (!active()) return;
+      const res = await bridge.invoke<{ ok: boolean; pdfPath?: string }>('tex.compileSnippet', {
+        workDir: opts.workDir, engine: opts.engine, jobTag: 'tikz_preview', baseName: 'tikz_prev',
+        texSource: `\\documentclass[tikz,border=6pt]{standalone}\n\\usetikzlibrary{calc,intersections}\n\\begin{document}\n${latex}\n\\end{document}\n`,
+      });
+      if (!active()) return;
+      if (!res?.ok || !res.pdfPath) throw Error('TikZ compilation failed');
+      const job = openAuthenticPdfTask(res.pdfPath);
+      let destroyed: Promise<void> | undefined;
+      const release = () => { destroyed ??= job.destroy().catch(() => {}); };
+      task.signal.addEventListener('abort', release, { once: true });
+      try {
+        const pdf = await job.promise;
+        if (!active()) return;
+        const page = await pdf.getPage(1);
+        if (!active()) return;
+        const cv = await renderPdfPageToCanvas(page, 1.8, task.signal);
+        if (!active()) { cv.width = cv.height = 0; return; }
+        shown = cv;
+        pdfBox.replaceChildren(cv);
+      } finally {
+        task.signal.removeEventListener('abort', release);
+        release();
+        await destroyed;
+      }
+    };
+    const start = () => {
+      previewBusy = true;
+      void run().catch(() => {
+        if (active()) pdfBox.textContent = t('tikz.tikzPreviewFailedCheck');
+      }).finally(() => {
+        previewBusy = false;
+        if (!task.signal.aborted && isOpen() && !current()) setTab('source');
+        const next = nextPreview;
+        nextPreview = undefined;
+        next?.();
+      });
+    };
+    if (previewBusy) nextPreview = start;
+    else start();
+  };
+  const invalidate = () => {
+    if (!isOpen()) return;
+    if (activeTab === 'pdf') setTab('source');
+    check();
+  };
+  listeners.push(bridge.on('file.externalChanged', invalidate), bridge.on('file.conflictDetected', invalidate));
+  canvasTab.onclick = () => setTab('canvas');
+  qs(box, '#tk-tab-source').onclick = () => setTab('source');
+  pdfTab.onclick = () => setTab('pdf');
+  apply.onclick = () => {
+    if (!valid || !current()) { check(); return; }
+    const latex = source();
+    if (!completeTikzPicture(latex)) { valid = false; check(); return; }
+    if (latex !== opts.existingSource) opts.onApply(latex);
+    close();
+  };
   renderCanvas(); renderInspector();
 }

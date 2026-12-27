@@ -214,15 +214,22 @@ export function extractVerifiedAgentEdits(rawOutput: string, docText: string, sc
   const matches = Array.from(rawOutput.matchAll(/```texline-edits\s*([\s\S]*?)```/gi), (m) => m[1].trim());
   const cleanExplanation = rawOutput.replace(/```texline-edits[\s\S]*?```/gi, '').trim();
   if (!matches.length) return { patches: [], rejectedCount: 0, cleanExplanation };
-  const cf = Math.max(0, Math.min(scopeFrom, docText.length)), ct = Math.max(cf, Math.min(scopeTo, docText.length)), slice = docText.slice(cf, ct);
+  if (!Number.isSafeInteger(scopeFrom) || !Number.isSafeInteger(scopeTo) || scopeFrom < 0 || scopeTo < scopeFrom || scopeTo > docText.length)
+    return { patches: [], rejectedCount: matches.length, cleanExplanation };
+  const cf = scopeFrom, slice = docText.slice(cf, scopeTo);
   const patches: VerifiedAgentPatch[] = [], used: { from: number; to: number }[] = [];
-  let rejectedCount = 0;
+  // An interrupted final block must not make the preceding edits look like a
+  // complete, independently applicable response.
+  let rejectedCount = Math.max(0, (rawOutput.match(/```texline-edits\b/gi)?.length || 0) - matches.length);
 
   for (const jsonStr of matches) {
     let parsed: any;
     try { parsed = JSON.parse(jsonStr); } catch { rejectedCount++; continue; }
-    for (const raw of Array.isArray(parsed?.edits) ? parsed.edits : Array.isArray(parsed) ? parsed : []) {
+    const edits = Array.isArray(parsed?.edits) ? parsed.edits : Array.isArray(parsed) ? parsed : null;
+    if (!edits) { rejectedCount++; continue; }
+    for (const raw of edits) {
       if (!raw || typeof raw.old !== 'string' || typeof raw.replacement !== 'string' || !raw.old || raw.old === raw.replacement) { rejectedCount++; continue; }
+      if (/[\u0000\uD800-\uDFFF]/u.test(raw.old) || /[\u0000\uD800-\uDFFF]/u.test(raw.replacement)) { rejectedCount++; continue; }
       const first = slice.indexOf(raw.old);
       if (first < 0 || slice.indexOf(raw.old, first + 1) !== -1) { rejectedCount++; continue; }
       const from = cf + first, to = from + raw.old.length;

@@ -212,7 +212,8 @@ export function openAuthenticPdfTask(filePath: string, preview = false): pdfjsLi
   });
 }
 
-export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: number): Promise<HTMLCanvasElement> {
+export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: number, signal?: AbortSignal, thumbnail = false): Promise<HTMLCanvasElement> {
+  signal?.throwIfAborted();
   const dpr = Math.max(1, window.devicePixelRatio || 1);
   const cssVp = page.getViewport({ scale });
   const renderDpr = computeCappedRenderDpr(cssVp.width, cssVp.height, dpr);
@@ -221,10 +222,22 @@ export async function renderPdfPageToCanvas(page: pdfjsLib.PDFPageProxy, scale: 
   cv.width = renderDpr < dpr ? Math.max(1, Math.floor(vp.width)) : Math.max(1, Math.round(vp.width));
   cv.height = renderDpr < dpr ? Math.max(1, Math.floor(vp.height)) : Math.max(1, Math.round(vp.height));
   cv.style.width = `${Math.round(cssVp.width)}px`; cv.style.height = `${Math.round(cssVp.height)}px`;
-  const ctx = cv.getContext('2d', { alpha: false })!;
+  // Short-lived thumbnails should not allocate a GPU surface per page.
+  const ctx = cv.getContext('2d', thumbnail ? { alpha: false, willReadFrequently: true } : { alpha: false })!;
   ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cv.width, cv.height);
-  await page.render({ canvasContext: ctx, viewport: vp, canvas: cv } as any).promise;
-  return cv;
+  const task = page.render({ canvasContext: ctx, viewport: vp, canvas: cv } as any);
+  const stop = () => task.cancel();
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    await task.promise;
+    signal?.throwIfAborted();
+    return cv;
+  } catch (error) {
+    cv.width = cv.height = 0;
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
 }
 
 export interface PdfViewerCallbacks {
@@ -235,6 +248,8 @@ export interface PdfViewerCallbacks {
   onOpticalDeltaChange?: (delta: OpticalBuildDelta, hasReflow: boolean) => void;
   onStatusChange: (currentPage: number, numPages: number, zoomPercent: number) => void;
   onHistoryChange?: (canBack: boolean) => void;
+  onReadingJump?: () => void;
+  onFindReset?: () => void;
   onOpenExternalUrl?: (url: string) => void;
   onPinLinkDest?: (req: PdfLinkPinRequest) => void;
   onPageGeometryChange?: (pageNum: number, meta: PageMeta) => void;
@@ -267,6 +282,33 @@ export interface PageMeta {
   lastUsedSeq?: number;
 }
 
+interface PdfFindPage { page: number; count: number; before: number }
+
+// PDF extraction often splits a Chinese word into different text runs and
+// inserts spacing between ideographs. Keep real Latin word boundaries.
+function foldPdfText(raw: string, positions?: number[]): string {
+  if (!positions && !/[^\x20-\x7e]|  /u.test(raw)) return raw.toLowerCase();
+  let result = '', space = -1, han = false;
+  for (let i = 0; i < raw.length;) {
+    const ch = String.fromCodePoint(raw.codePointAt(i)!);
+    const at = i;
+    i += ch.length;
+    if (ch === '\u00ad' || ch === '\u200b') continue;
+    if (/\s/u.test(ch)) { if (space < 0) space = at; continue; }
+    const isHan = /\p{Script=Han}/u.test(ch);
+    if (space >= 0 && !(han && isHan)) {
+      result += ' ';
+      positions?.push(space);
+    }
+    space = -1;
+    han = isHan;
+    const folded = (ch >= '\ufb00' && ch <= '\ufb06' ? ch.normalize('NFKC') : ch).toLowerCase();
+    result += folded;
+    if (positions) for (let j = 0; j < folded.length; j++) positions.push(at + Math.min(j, ch.length - 1));
+  }
+  return result;
+}
+
 export class PdfViewerController {
   private static readonly MAX_HYDRATED_PAGES = getMaxHydratedPdfPages();
   private static readonly MAX_PAGE_CACHE = 36;
@@ -280,6 +322,15 @@ export class PdfViewerController {
   private activeScale = 1.15;
   private renderToken = 0;
   private loadToken = 0;
+  private pendingLoad?: pdfjsLib.PDFDocumentLoadingTask;
+
+  // Only the unpublished candidate belongs to this slot. The visible PDF
+  // remains usable while a replacement reads its first page.
+  private cancelCandidate(): void {
+    const task = this.pendingLoad;
+    this.pendingLoad = undefined;
+    if (task) void task.destroy().catch(() => {});
+  }
   private pageUseSeq = 0;
   private contentBounds: PdfContentBounds | null = null;
   private contentBoundsDoc: pdfjsLib.PDFDocumentProxy | null = null;
@@ -299,7 +350,10 @@ export class PdfViewerController {
   private hydrateDoneSeq = 0;
   private resizeTimer: number | null = null;
   private historyStack: number[] = [];
-  private findCache: { query: string; pages: number[]; idx: number } = { query: '', pages: [], idx: -1 };
+  private findCache = { query: '', pages: [] as PdfFindPage[], idx: -1, total: 0 };
+  private activeFindRank = 0;
+  private pendingFindReveal = 0;
+  private drawnFind?: WeakMap<HTMLElement, number>;
   private findGen = 0;
   private findTextCache = new Map<number, string>();
   private findChars = 0;
@@ -412,6 +466,7 @@ export class PdfViewerController {
   }
 
   destroy(): void {
+    this.cancelCandidate();
     this.dropPageText();
     this.clearSyncBox();
     this.clearAiInspectionReticle();
@@ -431,7 +486,10 @@ export class PdfViewerController {
     window.removeEventListener('mousemove', this.onWinMouseMove);
     window.removeEventListener('mouseup', this.onWinMouseUp);
     this.zoomStageEl = null;
-    this.pageCache.clear(); this.doc?.destroy(); this.doc = null; this.pages = [];
+    this.pageCache.clear(); void this.doc?.destroy().catch(() => {}); this.doc = null;
+    for (const p of this.pages) p.canvas.width = p.canvas.height = 0;
+    this.pages = [];
+    this.scrollEl.replaceChildren();
   }
 
   private isReduceMotion(): boolean {
@@ -732,6 +790,7 @@ export class PdfViewerController {
     this.cancelPendingZoomGesture(true, true);
     const token = this.renderToken;
     this.linkPopover.hideNow();
+    this.callbacks.onReadingJump?.();
     this.pushHistory();
     void (async () => {
       if (!meta.geometryVerified) await this.ensurePageGeometry(doc, meta, token);
@@ -844,6 +903,44 @@ export class PdfViewerController {
   zoomIn(): void { void this.setZoom(this.activeScale * 1.15); }
   zoomOut(): void { void this.setZoom(this.activeScale / 1.15); }
 
+  getReadingCenter(): import('./readingCenter').PdfReadingCenter | undefined {
+    const viewport = this.scrollEl.getBoundingClientRect();
+    if (!this.doc || !this.pages.length || !viewport.width || !viewport.height) return;
+    const x = viewport.left + this.scrollEl.clientWidth / 2;
+    const y = viewport.top + this.scrollEl.clientHeight / 2;
+    let page = this.getCurrentPageNumber();
+    // The status indicator samples the upper third. The reader may be looking
+    // one page further down or across a gap at a low zoom.
+    let box = this.pages[page - 1]?.wrap.getBoundingClientRect();
+    while (box && box.bottom < y && page < this.pages.length) box = this.pages[page++]?.wrap.getBoundingClientRect();
+    if (!box?.width || !box.height) return;
+    return { page, x: (x - box.left) / box.width, y: (y - box.top) / box.height,
+      fit: this.fitMode, scale: this.activeScale };
+  }
+
+  async restoreReadingCenter(center: import('./readingCenter').PdfReadingCenter): Promise<void> {
+    const doc = this.doc;
+    if (!doc || !this.pages.length) return;
+    this.cancelPendingZoomGesture(true, true);
+    if (center.fit === 'actual' && (this.fitMode !== 'actual' || Math.abs(center.scale - this.activeScale) > .0001))
+      await this.setZoom(center.scale);
+    else if (this.fitMode !== center.fit) await this.setFitMode(center.fit);
+    if (this.doc !== doc || this.destroyed) return;
+    const page = this.pages[Math.min(this.pages.length, center.page) - 1], token = this.renderToken;
+    if (!page) return;
+    if (!page.geometryVerified) await this.ensurePageGeometry(doc, page, token);
+    if (this.doc !== doc || this.destroyed || token !== this.renderToken || !page.wrap.isConnected) return;
+    const box = page.wrap.getBoundingClientRect(), viewport = this.scrollEl.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    this.scrollEl.scrollTo({
+      left: this.scrollEl.scrollLeft + box.left - viewport.left + center.x * box.width - this.scrollEl.clientWidth / 2,
+      top: this.scrollEl.scrollTop + box.top - viewport.top + center.y * box.height - this.scrollEl.clientHeight / 2,
+      behavior: 'instant',
+    });
+    this.reportCurrentPage();
+    this.scheduleHydrateWindow();
+  }
+
   canGoBack(): boolean { return this.historyStack.length > 0; }
   pushHistory(): void {
     const top = this.scrollEl.scrollTop;
@@ -865,6 +962,7 @@ export class PdfViewerController {
   goToPage(pageNum: number, instant = false): void {
     if (!this.pages.length) return;
     this.cancelPendingZoomGesture(true, true);
+    if (!instant && pageNum !== this.getCurrentPageNumber()) this.callbacks.onReadingJump?.();
     this.pushHistory();
     const meta = this.pages[Math.max(1, Math.min(pageNum, this.pages.length)) - 1];
     if (meta) {
@@ -909,83 +1007,165 @@ export class PdfViewerController {
     if (this.loupeTask) { try { this.loupeTask.cancel(); } catch { /* ignore */ } this.loupeTask = null; }
     const rect = meta.wrap.getBoundingClientRect(), relX = clientX - rect.left, relY = clientY - rect.top;
     const effScale = meta.scale * (this.zoomGesture ? this.zoomGesture.ratio : 1);
+    const doc = this.doc;
     let page = this.pageCache.get(meta.pageNum);
     if (!page) {
-      try { page = await this.doc.getPage(meta.pageNum); if (reqId !== this.loupeReqId || this.destroyed) return { ok: false, pageNum: meta.pageNum }; this.pageCache.set(meta.pageNum, page); }
+      try { page = await this.getCachedPage(doc, meta.pageNum, reqId); }
       catch { return { ok: false, pageNum: meta.pageNum }; }
+      if (reqId !== this.loupeReqId || this.destroyed || doc !== this.doc) return { ok: false, pageNum: meta.pageNum };
     }
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const tw = Math.max(1, Math.round((targetCanvas.clientWidth || 240) * dpr)), th = Math.max(1, Math.round((targetCanvas.clientHeight || 170) * dpr));
     if (targetCanvas.width !== tw || targetCanvas.height !== th) { targetCanvas.width = tw; targetCanvas.height = th; }
-    const ctx = targetCanvas.getContext('2d', { alpha: false }), off = document.createElement('canvas');
-    off.width = tw; off.height = th; const offCtx = off.getContext('2d', { alpha: false });
-    if (!ctx || !offCtx) return { ok: false, pageNum: meta.pageNum };
-    offCtx.fillStyle = '#ffffff'; offCtx.fillRect(0, 0, tw, th);
-    const zs = effScale * mag * dpr, vp = page.getViewport({ scale: zs });
-    const tx = tw / 2 - (relX / effScale) * zs, ty = th / 2 - (relY / effScale) * zs;
-    const task = page.render({ canvasContext: offCtx, viewport: vp, transform: [1, 0, 0, 1, tx, ty], canvas: off } as any);
-    this.loupeTask = task;
+    const ctx = targetCanvas.getContext('2d', { alpha: false });
+    if (!ctx) return { ok: false, pageNum: meta.pageNum };
+    const off = document.createElement('canvas');
+    let task: pdfjsLib.RenderTask | undefined;
     try {
+      off.width = tw; off.height = th;
+      const offCtx = off.getContext('2d', { alpha: false });
+      if (!offCtx) return { ok: false, pageNum: meta.pageNum };
+      offCtx.fillStyle = '#ffffff'; offCtx.fillRect(0, 0, tw, th);
+      const zs = effScale * mag * dpr, vp = page.getViewport({ scale: zs });
+      const tx = tw / 2 - (relX / effScale) * zs, ty = th / 2 - (relY / effScale) * zs;
+      task = page.render({ canvasContext: offCtx, viewport: vp, transform: [1, 0, 0, 1, tx, ty], canvas: off } as any);
+      this.loupeTask = task;
       await task.promise;
-      if (reqId !== this.loupeReqId || this.destroyed) return { ok: false, pageNum: meta.pageNum };
+      if (reqId !== this.loupeReqId || this.destroyed || doc !== this.doc) return { ok: false, pageNum: meta.pageNum };
       ctx.drawImage(off, 0, 0);
       return { ok: true, pageNum: meta.pageNum };
     } catch { return { ok: false, pageNum: meta.pageNum }; }
-    finally { if (this.loupeTask === task) this.loupeTask = null; }
+    finally {
+      if (this.loupeTask === task) this.loupeTask = null;
+      off.width = off.height = 0;
+    }
   }
 
   clearFindHighlights(): void {
     this.findGen++;
-    this.findCache = { query: '', pages: [], idx: -1 };
+    this.findCache = { query: '', pages: [], idx: -1, total: 0 };
     this.activeFindQuery = ''; this.activeFindPage = 0;
-    this.scrollEl.querySelectorAll('.pdf-find-hit').forEach((n) => n.classList.remove('pdf-find-hit', 'is-current'));
+    this.activeFindRank = this.pendingFindReveal = 0;
+    this.drawnFind = undefined;
+    this.callbacks?.onFindReset?.();
+    this.scrollEl.querySelectorAll('.pdf-find-hit').forEach(n => n.remove());
   }
 
+  // PDF.js exposes the same item sequence in getTextContent and TextLayer,
+  // including spaces with no painted glyph. Map a hit back to those text
+  // nodes only for mounted pages. Do not split spans or alter copy/selection.
   private applyFindSpanHighlightsForPage(meta: PageMeta, needle: string, activePage: number): void {
-    meta.wrap.querySelectorAll('.pdf-find-hit').forEach((n) => n.classList.remove('pdf-find-hit', 'is-current'));
-    if (!needle) return;
-    const spans = meta.wrap.querySelectorAll<HTMLElement>('.pdf-text-layer span');
-    let markedActive = false;
-    for (const sp of spans) {
-      if ((sp.textContent || '').toLowerCase().includes(needle)) {
-        sp.classList.add('pdf-find-hit');
-        if (meta.pageNum === activePage && !markedActive) { sp.classList.add('is-current'); markedActive = true; }
+    const layer = meta.textLayer;
+    const host = meta.wrap.querySelector<HTMLElement>('.pdf-text-layer');
+    if (!needle || !host || !layer?.textContentItemsStr?.length) return;
+    const current = meta.pageNum === activePage ? this.activeFindRank : -1;
+    const key = current;
+    if (this.drawnFind?.get(host) === key) return;
+    host.querySelectorAll('.pdf-find-hit').forEach(n => n.remove());
+    const items = layer.textContentItemsStr, spans = layer.textDivs;
+    const positions: number[] = [];
+    const text = foldPdfText(items.join(''), positions);
+    const parent = host.getBoundingClientRect();
+    if (!parent.width || !parent.height) return;
+    const scaleX = host.offsetWidth / parent.width, scaleY = host.offsetHeight / parent.height;
+    const range = document.createRange();
+    const frag = document.createDocumentFragment();
+    // Keep even very common single-character queries bounded. Cycle through
+    // all matches, centering the window of painted marks on the selected one.
+    let item = 0, offset = 0, ordinal = 0, marks = 0;
+    const first = Math.max(0, current - 96);
+    for (let pos = text.indexOf(needle); pos >= 0 && ordinal < first + 192;
+        pos = text.indexOf(needle, pos + needle.length), ordinal++) {
+      if (ordinal < first || (marks >= 256 && ordinal !== current)) continue;
+      const start = positions[pos], end = positions[pos + needle.length - 1] + 1;
+      while (item < items.length && offset + items[item].length <= start) offset += items[item++].length;
+      let base = offset;
+      // A font switch often creates adjacent text runs in a single word.
+      // Join only touching boxes on the same baseline, never across hits.
+      let last: { left: number; right: number; top: number; bottom: number } | undefined;
+      const paint = (box: NonNullable<typeof last>) => {
+        const mark = document.createElement('i');
+        mark.className = 'pdf-find-hit' + (ordinal === current ? ' is-current' : '');
+        mark.setAttribute('aria-hidden', 'true');
+        mark.style.cssText = `left:${(box.left - parent.left) * scaleX}px;top:${(box.top - parent.top) * scaleY}px;width:${(box.right - box.left) * scaleX}px;height:${(box.bottom - box.top) * scaleY}px`;
+        frag.appendChild(mark);
+      };
+      for (let i = item; i < items.length && base < end && marks < 320; base += items[i++].length) {
+        const node = spans[i]?.firstChild;
+        if (!node || node.nodeType !== Node.TEXT_NODE) continue;
+        const lo = Math.max(0, start - base), hi = Math.min(end - base, node.textContent?.length || 0);
+        if (lo >= hi || (marks >= 256 && ordinal !== current)) continue;
+        range.setStart(node, lo);
+        range.setEnd(node, hi);
+        const rect = range.getBoundingClientRect();
+        if (!rect.width || !rect.height) continue;
+        const tolerance = rect.height * 0.2;
+        if (last && Math.abs(last.top - rect.top) < tolerance && Math.abs(last.bottom - rect.bottom) < tolerance &&
+            rect.left <= last.right + tolerance && rect.right >= last.left - tolerance) {
+          last.left = Math.min(last.left, rect.left);
+          last.right = Math.max(last.right, rect.right);
+          last.top = Math.min(last.top, rect.top);
+          last.bottom = Math.max(last.bottom, rect.bottom);
+        } else {
+          if (last) paint(last);
+          last = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+        }
+        marks++;
       }
+      if (last) paint(last);
     }
+    host.appendChild(frag);
+    (this.drawnFind ??= new WeakMap()).set(host, key);
+    if (current >= 0) this.revealFindMark(meta);
+  }
+
+  private revealFindMark(meta: PageMeta): void {
+    if (!meta || this.pendingFindReveal !== meta.pageNum) return;
+    const mark = meta.wrap.querySelector('.pdf-find-hit.is-current');
+    if (!mark) return;
+    this.pendingFindReveal = 0;
+    const box = this.scrollEl.getBoundingClientRect(), r = mark.getBoundingClientRect();
+    const dy = r.top < box.top + 44 || r.bottom > box.bottom - 64 ? r.top - box.top - box.height * 0.35 : 0;
+    const dx = r.left < box.left + 12 || r.right > box.right - 12 ? r.left - box.left - box.width * 0.3 : 0;
+    if (dy || dx) this.scrollEl.scrollBy({ top: dy, left: dx, behavior: 'instant' });
   }
 
   private applyFindSpanHighlights(needle: string, activePage: number): void {
-    this.activeFindQuery = needle; this.activeFindPage = activePage;
-    this.scrollEl.querySelectorAll('.pdf-find-hit').forEach((n) => n.classList.remove('pdf-find-hit', 'is-current'));
-    if (!needle) return;
+    if (!needle) {
+      this.scrollEl.querySelectorAll('.pdf-find-hit').forEach(n => n.remove());
+      this.drawnFind = undefined;
+      return;
+    }
     for (const meta of this.pages) {
       if (meta.hydrated) this.applyFindSpanHighlightsForPage(meta, needle, activePage);
     }
+    if (activePage) this.revealFindMark(this.pages[activePage - 1]);
   }
 
   async findText(query: string, direction: 1 | -1 = 1, progress?: (hits: number) => void) {
-    const doc = this.doc, needle = query.trim().toLowerCase();
+    const doc = this.doc, needle = foldPdfText(query.trim());
     const empty = { matches: 0, currentIdx: 0, currentPage: 0, firstPage: 0, cancelled: false };
     if (!doc || !needle) { this.clearFindHighlights(); return empty; }
     const gen = ++this.findGen;
     const stale = () => gen !== this.findGen || doc !== this.doc || this.destroyed;
     const cancelled = { ...empty, cancelled: true };
-    const reveal = (page: number) => {
+    const reveal = (page: number, rank: number) => {
+      this.callbacks?.onReadingJump?.();
       this.activeFindQuery = needle;
-      this.activeFindPage = page;
-      this.goToPage(page);
+      this.activeFindPage = this.pendingFindReveal = page;
+      this.activeFindRank = rank;
+      if (!this.pages?.[page - 1]?.hydrated) this.goToPage(page, true);
       this.applyFindSpanHighlights(needle, page);
     };
-    let pages = this.findCache.pages;
-    let target = 0;
     window.clearTimeout(this.findExpiry);
     try {
       if (this.findCache.query !== needle) {
-        pages = [];
-        this.activeFindQuery = ''; this.activeFindPage = 0;
+        const pages: PdfFindPage[] = [];
+        this.findCache = { query: '', pages: [], idx: -1, total: 0 };
+        this.activeFindQuery = ''; this.activeFindPage = this.pendingFindReveal = 0;
         this.applyFindSpanHighlights('', 0);
         const start = this.getCurrentPageNumber() || 1;
-        let slice = performance.now();
+        let slice = performance.now(), total = 0;
         for (let i = 0; i < doc.numPages; ++i) {
           const p = (start - 1 + direction * i + doc.numPages) % doc.numPages + 1;
           if (stale()) return cancelled;
@@ -995,29 +1175,39 @@ export class PdfViewerController {
             if (stale()) return cancelled;
             const tc = await page.getTextContent();
             if (stale()) return cancelled;
-            text = tc.items.map((it: any) => it.str || '').join('').toLowerCase();
+            text = foldPdfText(tc.items.map(it => 'str' in it ? it.str : '').join(''));
             this.rememberPageText(p, text);
           }
-          if (text.includes(needle)) {
-            pages.push(p);
-            if (!target) { target = p; reveal(p); progress?.(1); }
+          let count = 0;
+          for (let j = text.indexOf(needle); j !== -1; j = text.indexOf(needle, j + needle.length)) ++count;
+          if (count) {
+            pages.push({ page: p, count, before: 0 });
+            total += count;
+            if (pages.length === 1) { reveal(p, direction > 0 ? 0 : count - 1); progress?.(count); }
           }
           if (performance.now() - slice >= 12) {
-            progress?.(pages.length);
+            progress?.(total);
             await new Promise<void>(resolve => window.setTimeout(resolve, 0));
             slice = performance.now();
           }
         }
         if (stale()) return cancelled;
-        pages.sort((a,b) => a - b);
-        this.findCache = { query: needle, pages, idx: pages.indexOf(target) };
-      } else if (pages.length) {
-        this.findCache.idx = (this.findCache.idx + direction + pages.length) % pages.length;
-        target = pages[this.findCache.idx];
-        reveal(target);
+        pages.sort((a,b) => a.page - b.page);
+        let before = 0;
+        for (const page of pages) { page.before = before; before += page.count; }
+        this.findCache = { query: needle, pages, idx: pages.findIndex(p => p.page === this.activeFindPage), total };
+      } else if (this.findCache.total) {
+        const cache = this.findCache, pages = cache.pages;
+        let rank = this.activeFindRank + direction;
+        if (rank < 0 || rank >= pages[cache.idx].count) {
+          cache.idx = (cache.idx + direction + pages.length) % pages.length;
+          rank = direction > 0 ? 0 : pages[cache.idx].count - 1;
+        }
+        reveal(pages[cache.idx].page, rank);
       }
-      if (!target) return empty;
-      return { matches: pages.length, currentIdx: this.findCache.idx + 1, currentPage: target, firstPage: pages[0], cancelled: false };
+      const { pages, idx, total } = this.findCache;
+      if (idx < 0) return empty;
+      return { matches: total, currentIdx: pages[idx].before + this.activeFindRank + 1, currentPage: pages[idx].page, firstPage: pages[0].page, cancelled: false };
     } catch (error) {
       if (stale()) return cancelled;
       throw error;
@@ -1030,10 +1220,11 @@ export class PdfViewerController {
   }
 
   clear(emptyMessage = ''): void {
+    this.cancelCandidate();
     this.dropPageText();
     this.clearSyncBox();
     this.clearAiInspectionReticle();
-    this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.findGen++; this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
+    this.renderToken++; this.loadToken++; this.pendingOpticalToken = -1; this.clearFindHighlights(); this.hydrateDirty = false; this.cancelLoupe(); this.cancelAllTextLayers(); this.linkPopover.hideNow();
     this.cancelPendingZoomGesture(true, true);
     this.hideZoomHudNow(false);
     this.scrollDir = 1; this.lastScrollTop = 0;
@@ -1043,11 +1234,11 @@ export class PdfViewerController {
     this.callbacks.onOpticalDeltaChange?.(this.opticalStage.getBuildDelta(), false);
     if (this.hydrateRaf !== null) { window.cancelAnimationFrame(this.hydrateRaf); this.hydrateRaf = null; }
     this.historyStack = []; this.callbacks.onHistoryChange?.(false);
-    this.findCache = { query: '', pages: [], idx: -1 };
-    this.activeFindQuery = ''; this.activeFindPage = 0;
     this.currentPath = ''; this.logicalDocId = ''; this.pageCache.clear();
     this.contentBounds = null; this.contentBoundsDoc = null;
-    this.doc?.destroy(); this.doc = null; this.pages = [];
+    void this.doc?.destroy().catch(() => {}); this.doc = null;
+    for (const p of this.pages) p.canvas.width = p.canvas.height = 0;
+    this.pages = [];
     this.zoomStageEl = null;
     this.scrollEl.innerHTML = '';
     const emptyEl = document.createElement('div');
@@ -1073,35 +1264,29 @@ export class PdfViewerController {
   async loadPdf(filePath: string, opts?: { opticalReveal?: boolean; logicalDocId?: string }): Promise<boolean> {
     this.clearSyncBox();
     this.clearAiInspectionReticle();
+    if (this.destroyed) return false;
     if (!filePath) { this.clear(); return false; }
+    this.cancelCandidate();
     this.cancelPendingZoomGesture(true, true);
     const loadId = ++this.loadToken;
     const isReload = this.isSameDocument(filePath, opts?.logicalDocId);
     const logicalDocId = opts?.logicalDocId || (isReload ? this.logicalDocId : '');
     const prevPagesCount = this.pages.length;
-    this.findGen++;
-    this.findCache = { query: '', pages: [], idx: -1 };
-    this.activeFindQuery = ''; this.activeFindPage = 0;
+    // Search stays usable on the visible document until a replacement is committed.
     if (!isReload) { this.scrollDir = 1; this.lastScrollTop = 0; this.historyStack = []; this.callbacks.onHistoryChange?.(false); }
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
-      loadingTask = pdfjsLib.getDocument({
-        url: buildPdfResourceUrl(filePath),
-        cMapUrl: new URL('/pdfjs/cmaps/', window.location.href).href, cMapPacked: true,
-        standardFontDataUrl: new URL('/pdfjs/standard_fonts/', window.location.href).href,
-        useSystemFonts: false, disableFontFace: false, useWorkerFetch: false, isEvalSupported: false,
-      });
+      const loadingTask = this.pendingLoad = openAuthenticPdfTask(filePath);
       const nextDoc = await loadingTask.promise;
-      if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
+      if (loadId !== this.loadToken || this.destroyed) return false;
       this.cancelPendingZoomGesture(true, true);
       if (this.fitMode === 'fitContent') {
         await this.ensureContentBoundsMeasured(nextDoc, loadId);
-        if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
+        if (loadId !== this.loadToken || this.destroyed) return false;
       }
       // Keep the live document (including links and scroll) intact until staging succeeds.
       const staged = isReload && prevPagesCount !== nextDoc.numPages
         ? await this.stageReflow(nextDoc, loadId) : null;
-      if (loadId !== this.loadToken || this.destroyed) { nextDoc.destroy().catch(() => {}); return false; }
+      if (loadId !== this.loadToken || this.destroyed) return false;
       this.currentPath = filePath;
       this.logicalDocId = logicalDocId;
       const wantOptical = isReload && opts?.opticalReveal !== false;
@@ -1121,6 +1306,7 @@ export class PdfViewerController {
         this.contentBounds = null;
         this.contentBoundsDoc = null;
       }
+      this.pendingLoad = undefined;
       this.doc = nextDoc;
       try {
         if (staged) staged(wantOptical);
@@ -1129,7 +1315,13 @@ export class PdfViewerController {
       if (this.destroyed || loadId !== this.loadToken) return false;
       this.callbacks.onOpticalDeltaChange?.(this.opticalStage.getBuildDelta(), this.opticalStage.hasReflow());
       this.reportCurrentPage(); return true;
-    } catch (err) { loadingTask?.destroy().catch(() => {}); console.error('PDF load failed:', err); return false; }
+    } catch (err) {
+      if (loadId === this.loadToken && !this.destroyed) {
+        this.cancelCandidate();
+        console.error('PDF load failed:', err);
+      }
+      return false;
+    }
   }
 
   private async stageReflow(doc: pdfjsLib.PDFDocumentProxy, id: number): Promise<((optical: boolean) => void) | null> {
@@ -1146,17 +1338,21 @@ export class PdfViewerController {
         prepared.set(n, { page, canvas });
         return Math.max(1, Math.round(vp.height));
       };
+      const discard = () => {
+        for (const { canvas } of prepared.values()) canvas.width = canvas.height = 0;
+        prepared.clear();
+      };
       // Cover even a bottom-clamped viewport after the former last page disappears.
       await prepare(anchor);
       for (const dir of [-1, 1]) {
         let remaining = this.scrollEl.clientHeight || 720;
         for (let n = anchor + dir; remaining > 0 && n >= 1 && n <= doc.numPages; n += dir) {
-          if (this.destroyed || id !== this.loadToken) return null;
+          if (this.destroyed || id !== this.loadToken) { discard(); return null; }
           remaining -= await prepare(n);
         }
       }
-      if (this.destroyed || id !== this.loadToken) return null;
-      if (prev !== this.getCurrentPageNumber() || scale !== this.computeScale(base.width, base.height)) continue;
+      if (this.destroyed || id !== this.loadToken) { discard(); return null; }
+      if (prev !== this.getCurrentPageNumber() || scale !== this.computeScale(base.width, base.height)) { discard(); continue; }
       const old = this.pages[prev - 1];
       const delta = (this.scrollEl.scrollTop - this.getPageOffsetTop(old.wrap)) / old.scale;
       const stage = document.createElement('div');
@@ -1201,13 +1397,14 @@ export class PdfViewerController {
     return null;
   }
 
-  private async getCachedPage(doc: pdfjsLib.PDFDocumentProxy, pageNum: number): Promise<pdfjsLib.PDFPageProxy> {
+  private async getCachedPage(doc: pdfjsLib.PDFDocumentProxy, pageNum: number, loupeRequest?: number): Promise<pdfjsLib.PDFPageProxy> {
     if (doc === this.doc) {
       const hit = this.pageCache.get(pageNum);
       if (hit) return hit;
     }
     const page = await doc.getPage(pageNum);
-    if (doc === this.doc) {
+    if (doc === this.doc && !this.destroyed && (loupeRequest === undefined || loupeRequest === this.loupeReqId)) {
+      if (this.pageCache.has(pageNum)) return page;
       if (this.pageCache.size >= PdfViewerController.MAX_PAGE_CACHE) {
         const oldestKey = this.pageCache.keys().next().value;
         if (oldestKey !== undefined && oldestKey !== pageNum) {
@@ -1386,7 +1583,11 @@ export class PdfViewerController {
     off.width = renderDpr < dpr ? Math.max(1, Math.floor(cssW * renderDpr)) : Math.max(1, Math.round(cssW * renderDpr));
     off.height = renderDpr < dpr ? Math.max(1, Math.floor(cssH * renderDpr)) : Math.max(1, Math.round(cssH * renderDpr));
     const ctx = off.getContext('2d', { alpha: false });
-    if (ctx) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, off.width, off.height); await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: scale * renderDpr }), canvas: off } as any).promise; }
+    if (ctx) {
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, off.width, off.height);
+      try { await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: scale * renderDpr }), canvas: off } as any).promise; }
+      catch (err) { off.width = off.height = 0; throw err; }
+    }
     return off;
   }
 
@@ -1411,10 +1612,17 @@ export class PdfViewerController {
     } catch { /* ignore cancelled text layer */ }
     if (token !== this.renderToken || this.destroyed || !meta.wrap.isConnected) return;
 
+    if (!tlHost.isConnected) return;
+    if (this.activeFindQuery) {
+      this.drawnFind?.delete(tlHost);
+      this.applyFindSpanHighlightsForPage(meta, this.activeFindQuery, this.activeFindPage);
+    }
+
     // 2. Hyperlink Layer (click jump + cropped authentic TeX hover preview + Ctrl+Shift+Click Point-to-Cite)
     await mountPdfLinkLayer({
       doc, page, wrap: meta.wrap, scale: meta.scale,
       popover: this.linkPopover,
+      isCurrent: () => token === this.renderToken && !this.destroyed && meta.wrap.isConnected,
       onJumpDest: (d) => this.goToDest(d),
       onOpenExternal: (u) => this.callbacks.onOpenExternalUrl?.(u),
       onPointToCiteLink: (destName, ev) => {
@@ -1432,7 +1640,6 @@ export class PdfViewerController {
       isPointToCiteArmed: () => this.pointToCiteArmed,
       isSuppressed: () => this.grabMode || this.pointToCiteArmed || Boolean(this.callbacks.isOverlaySuppressed?.()) || this.callbacks.isHoverPreviewEnabled?.() === false,
     });
-    if (this.activeFindQuery) this.applyFindSpanHighlightsForPage(meta, this.activeFindQuery, this.activeFindPage);
   }
 
   private getWindowPageOrder(bufferPages = 2): { order: number[]; keepSet: Set<number> } {

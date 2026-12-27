@@ -16,7 +16,7 @@ export function openEnvDiagnosticsModal(): void {
   const listEl = qs(modal.box, '#env-list'), binEl = qs(modal.box, '#env-bindir');
 
   const render = (data: { binDir: string; tools: DiagTool[] }) => {
-    if (!modal.backdrop.isConnected) return;
+    if (!modal.isOpen()) return;
     binEl.textContent = data.binDir ? `${t('envDiag.texBin')}${data.binDir}` : t('envDiag.texDistributionFolderNot');
     const tools = data.tools || [];
     if (!tools.length) { listEl.innerHTML = `<div class="wb-empty">${t('envDiag.noDiagnosticItemsReturned')}</div>`; return; }
@@ -32,17 +32,17 @@ export function openEnvDiagnosticsModal(): void {
   };
 
   bridge.invoke<{ binDir: string; tools: DiagTool[] }>('tex.diagnoseEnv').then(render).catch((err) => {
-    if (!modal.backdrop.isConnected) return;
+    if (!modal.isOpen()) return;
     binEl.textContent = t('envDiag.checkFailed');
     listEl.innerHTML = `<div class="wb-empty" style="color:var(--accent-danger)">${t('envDiag.failedToReadLocal')}${escHtml(String(err?.message || err || t('envDiag.unknownError')))}</div>`;
   });
 
   qs(modal.box, '#env-pick-dir').addEventListener('click', async () => {
     const picked = await bridge.invoke<{ path: string }>('file.pickFolder', { title: t('envDiag.selectTexBinFolder') }).catch(() => ({ path: '' }));
-    if (!modal.backdrop.isConnected) return;
+    if (!modal.isOpen()) return;
     if (picked?.path) {
       const updated = await bridge.invoke<{ binDir: string; tools: DiagTool[] }>('tex.setBinDir', { dir: picked.path }).catch(() => null);
-      if (!modal.backdrop.isConnected) return;
+      if (!modal.isOpen()) return;
       if (updated) render(updated);
       else binEl.textContent = t('envDiag.failedToSetTex');
     }

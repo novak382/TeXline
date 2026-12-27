@@ -1,16 +1,47 @@
 import { bridge, CustomCommandSpec } from '../../bridge/nativeBridge';
 import { createModalShell, escHtml } from '../../ui/dom';
 import { type Lang, tr } from '../../ui/i18n';
+import { filterOutput } from './sourceRewrite';
 
 export interface CustomCommandRunContext {
   filePath: string;
   docDir: string;
   selectionText: string;
   docText: string;
-  onReplaceSelection: (text: string) => boolean | void;
-  onReplaceDocument: (text: string) => boolean | void;
+  onReplaceSelection: (text: string) => boolean | void | Promise<boolean>;
+  onReplaceDocument: (text: string) => boolean | void | Promise<boolean>;
+  current?: () => boolean;
   onToast: (msg: string) => void;
   lang: Lang;
+}
+
+function reviewFilter(name: string, lang: Lang, source: string, output: string): Promise<boolean> {
+  return new Promise(resolve => {
+    let accepted = false;
+    const modal = createModalShell({
+      title: name, width: 694,
+      bodyHtml: `<div style="display:flex;gap:12px">${(['before', 'after'] as const).map(id =>
+        `<label style="flex:1;min-width:0;color:var(--ink-muted)">${tr(lang, `sourceEdit.${id}`)}
+          <textarea class="settings-search" readonly spellcheck="false" style="display:block;width:100%;height:38vh;resize:none;padding:10px;margin-top:6px;font:12px/1.65 var(--font-mono-geist)"></textarea></label>`
+      ).join('')}</div>`,
+      footerHtml: `<button class="btn-subtle" data-close>${tr(lang, 'setCancel')}</button>
+                   <button class="btn-save">${tr(lang, 'sourceEdit.apply')}</button>`,
+      onClose() { resolve(accepted); },
+    });
+    const [left, right] = modal.body.querySelectorAll('textarea');
+    left.value = source;
+    right.value = output;
+    let start = 0;
+    while (start < Math.min(source.length, output.length) && source[start] === output[start]) start++;
+    for (const input of [left, right]) {
+      input.setSelectionRange(start, start + 1);
+      input.focus({ preventScroll: true });
+    }
+    modal.footer.querySelector<HTMLButtonElement>('.btn-save')!.onclick = () => {
+      accepted = true;
+      modal.close();
+    };
+  });
 }
 
 export async function runCustomCommandSpec(spec: CustomCommandSpec, ctx: CustomCommandRunContext): Promise<boolean> {
@@ -37,16 +68,20 @@ export async function runCustomCommandSpec(spec: CustomCommandSpec, ctx: CustomC
     ctx.onToast(res?.stderr?.trim() || res?.error || (tr(en ? 'en' : 'zh', 'customCmd.customCommandFailed')));
     return false;
   }
-  if (spec.replaceOutput) {
+  if (spec.replaceOutput && (spec.scope === 'selection' || spec.scope === 'document')) {
     if (res.stdoutUtf8Valid === false || typeof res.stdout !== 'string') {
       ctx.onToast(tr(en ? 'en' : 'zh', 'customCmd.outputIsNotValid'));
       return false;
     }
+    const output = filterOutput(stdin, res.stdout);
+    if (output === null) { ctx.onToast(tr(ctx.lang, 'sourceEdit.invalidOutput')); return false; }
+    if (output === stdin) { ctx.onToast(tr(ctx.lang, 'customCmd.finished', { name: spec.name })); return true; }
+    if (ctx.current && !ctx.current()) return false;
+    if (!await reviewFilter(spec.name, ctx.lang, stdin, output)) return false;
+    if (ctx.current && !ctx.current()) return false;
     const applied = spec.scope === 'selection'
-      ? ctx.onReplaceSelection(res.stdout)
-      : spec.scope === 'document'
-        ? ctx.onReplaceDocument(res.stdout)
-        : true;
+      ? await ctx.onReplaceSelection(output)
+      : await ctx.onReplaceDocument(output);
     if (applied === false) return false;
     ctx.onToast(tr(en ? 'en' : 'zh', 'customCmd.applied', { name: spec.name }));
   } else {

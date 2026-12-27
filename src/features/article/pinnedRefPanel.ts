@@ -2,6 +2,7 @@ import { bridge } from '../../bridge/nativeBridge';
 import { dirnamePath } from '../../bridge/platform';
 import { parseAuxLabels, type AuxLabelRecord } from '../../pdf/pointToCite';
 import { t } from '../../ui/i18n';
+import { afterSurfaceExit } from '../../ui/dom';
 import type { ArticleTheoremObj } from './articleManager';
 
 export interface PinnedRefTarget {
@@ -185,6 +186,20 @@ export class PinnedReferencePanel {
   public isOpen(): boolean { return this.rootEl.classList.contains('visible'); }
   public getTarget(): PinnedRefTarget | null { return this.target; }
 
+  public matchTheorem(items: readonly ArticleTheoremObj[]): ArticleTheoremObj | null {
+    const target = this.target;
+    if (!target) return null;
+    let match: ArticleTheoremObj | null = null;
+    for (const item of items) {
+      if (item.filePath !== target.filePath) continue;
+      if (target.label ? item.label !== target.label : item.displayKind !== target.kind ||
+          item.title !== target.title || !target.sourceExcerpt || item.sourceExcerpt !== target.sourceExcerpt) continue;
+      if (match) return null;
+      match = item;
+    }
+    return match;
+  }
+
   public setAuxLabels(auxLabels: PinnedAuxMapInput): void {
     this.auxLabels = auxLabels ?? null;
     if (this.target?.label) {
@@ -200,6 +215,7 @@ export class PinnedReferencePanel {
     this.resolvedAuxNumber = '';
     this.unbindEscListener();
     this.rootEl.classList.remove('visible');
+    afterSurfaceExit(this.rootEl, () => { this.bodyEl.innerHTML = ''; });
     document.getElementById('editor-pane')?.classList.toggle('has-pinned-ref', false);
   }
 
@@ -250,6 +266,9 @@ export class PinnedReferencePanel {
 
   public updateOnSourceEdit(updatedObj: ArticleTheoremObj | null): void {
     if (!this.isOpen() || !this.target) return;
+    if (updatedObj && !this.jumpBtn.disabled && updatedObj.sourceExcerpt === this.target.sourceExcerpt
+        && updatedObj.startLine === this.target.startLine && updatedObj.endLine === this.target.endLine
+        && updatedObj.filePath === this.target.filePath && updatedObj.label === this.target.label) return;
     this.renderToken++;
     if (!updatedObj) {
       this.badgeEl.textContent = t('pinRef.unavailable');
@@ -258,6 +277,8 @@ export class PinnedReferencePanel {
       return;
     }
     Object.assign(this.target, {
+      filePath: updatedObj.filePath,
+      title: updatedObj.title,
       startLine: updatedObj.startLine,
       endLine: updatedObj.endLine,
       sourceExcerpt: updatedObj.sourceExcerpt,
@@ -276,8 +297,12 @@ export class PinnedReferencePanel {
   ): Promise<void> {
     if (!this.isOpen() || !this.target) return;
     if (auxLabels !== undefined) this.auxLabels = auxLabels ?? null;
+    if (!updatedObj && this.jumpBtn.disabled) return;
     if (updatedObj) {
+      this.jumpBtn.disabled = false;
       Object.assign(this.target, {
+        filePath: updatedObj.filePath,
+        title: updatedObj.title,
         startLine: updatedObj.startLine,
         endLine: updatedObj.endLine,
         sourceExcerpt: updatedObj.sourceExcerpt,
@@ -286,7 +311,7 @@ export class PinnedReferencePanel {
     }
     this.resolvedAuxNumber = resolvePinnedAuxNumber(this.target.label, this.auxLabels, this.target.kind);
     this.syncHeaderDom();
-    await this.refreshContent(pdfPath, true, auxLabels === undefined);
+    await this.refreshContent(pdfPath, true, auxLabels === undefined, true);
   }
 
   private async fetchLiveAuxNumber(pdfPath: string, token: number): Promise<void> {
@@ -310,14 +335,18 @@ export class PinnedReferencePanel {
     } catch { /* ignore unavailable .aux */ }
   }
 
-  private async refreshContent(pdfPath: string, isCertifiedClean: boolean, shouldFetchAux = false): Promise<void> {
+  private async refreshContent(pdfPath: string, isCertifiedClean: boolean, shouldFetchAux = false, refreshing = false): Promise<void> {
     if (!this.target) return;
     const token = ++this.renderToken;
-    this.showSourceFallback(t('pdfSourceBtn'));
+    const retain = refreshing && isCertifiedClean && !!pdfPath && bridge.isNative
+      && !!this.bodyEl.querySelector('.pinned-ref-card');
+    if (!retain) this.showSourceFallback(t('pdfSourceBtn'));
     if (shouldFetchAux && this.target.label) {
       void this.fetchLiveAuxNumber(pdfPath, token);
     }
     if (!isCertifiedClean || !pdfPath || !bridge.isNative) return;
+    let task: import('pdfjs-dist').PDFDocumentLoadingTask | undefined;
+    let replaced = false;
     try {
       const startL = Math.max(1, this.target.startLine), endL = Math.max(startL, this.target.endLine);
       const excerptLines = (this.target.sourceExcerpt || '').split('\n');
@@ -364,22 +393,26 @@ export class PinnedReferencePanel {
       const boxBotPt = Math.max(...useHits.map((h) => h.y));
 
       const { openAuthenticPdfTask, renderPdfPageToCanvas } = await import('../../pdf/pdfViewer');
-      const doc = await openAuthenticPdfTask(pdfPath).promise;
-      if (token !== this.renderToken) { doc.destroy(); return; }
-      const page = await doc.getPage(targetPage), vp1 = page.getViewport({ scale: 1.0 });
+      if (token !== this.renderToken) return;
+      task = openAuthenticPdfTask(pdfPath);
+      const doc = await task.promise;
+      if (token !== this.renderToken) return;
+      const page = await doc.getPage(targetPage);
+      if (token !== this.renderToken) return;
+      const vp1 = page.getViewport({ scale: 1.0 });
       const rawTopPt = Math.max(8, boxTopPt - 10);
       const rawBotPt = Math.min(vp1.height - 8, boxBotPt + 5);
-      if (rawBotPt - rawTopPt < 14 || rawBotPt - rawTopPt > vp1.height * 0.72) { doc.destroy(); return; }
+      if (rawBotPt - rawTopPt < 14 || rawBotPt - rawTopPt > vp1.height * 0.72) return;
 
       const scale = Math.min(1.65, Math.max(320, this.bodyEl.clientWidth - 48) / (vp1.width * 0.86));
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
       const off = await renderPdfPageToCanvas(page, scale);
-      doc.destroy();
       if (token !== this.renderToken) return;
 
-      const ptPx = scale * dpr;
+      // The viewer caps canvas pixels on large pages and high-DPI screens.
+      const ptPx = off.height / vp1.height;
+      const dpr = ptPx / scale;
       const ctx = off.getContext('2d', { alpha: false, willReadFrequently: true });
-      const marginX = Math.round(vp1.width * 0.05 * ptPx);
+      const marginX = Math.round(off.width * 0.05);
       let cropY0 = Math.max(0, Math.round(rawTopPt * ptPx));
       let cropY1 = Math.min(off.height - 1, Math.round(rawBotPt * ptPx));
       let cropX0 = marginX, cropX1 = Math.max(marginX + 100, off.width - marginX);
@@ -427,13 +460,19 @@ export class PinnedReferencePanel {
       const octx = out.getContext('2d', { alpha: false })!;
       octx.fillStyle = '#ffffff'; octx.fillRect(0, 0, cropW, cropH);
       octx.drawImage(off, cropX0, cropY0, cropW, cropH, 0, 0, cropW, cropH);
+      off.width = off.height = 0;
       const card = document.createElement('div'); card.className = 'pinned-ref-card';
       card.dataset.cropPage = String(targetPage);
       card.dataset.cropYtop = String(Math.round(cropY0 / ptPx));
       card.dataset.cropYbot = String(Math.round(cropY1 / ptPx));
       card.appendChild(out);
       this.badgeEl.textContent = 'PDF'; this.bodyEl.innerHTML = ''; this.bodyEl.appendChild(card);
+      replaced = true;
     } catch { /* keep clean source fallback */ }
+    finally {
+      if (task) void task.destroy().catch(() => {});
+      if (retain && !replaced && token === this.renderToken) this.showSourceFallback(t('pdfSourceBtn'));
+    }
   }
 
   private showSourceFallback(badge: string): void {

@@ -1,9 +1,11 @@
 import { bridge } from '../../bridge/nativeBridge';
 import { IS_WINDOWS, joinPlatformPath } from '../../bridge/platform';
-import { mountModal, qs } from '../../ui/dom';
+import { mountModal, qs, selectSegment } from '../../ui/dom';
 import { t } from '../../ui/i18n';
 import { computeLineDiffHunks, buildMergedFromHunks, HunkChoice } from './hunkDiff';
 import { escHtml } from './reviewModel';
+import { formatLikeDisk } from '../../editor/sourceBytes';
+import { validSourceText } from '../../editor/sourceRanges';
 
 interface GitFileStatus { xy: string; path: string; staged: boolean; unstaged: boolean; conflict: boolean; }
 interface DiffHunk { header: string; lines: string[]; rawPatch: string; }
@@ -39,7 +41,7 @@ function parseDiffHunks(diffText: string): { fileHeader: string; hunks: DiffHunk
 
 export function openGitCollaborationModal(opts: {
   workDir: string;
-  hasUnsavedEdits: () => boolean;
+  hasUnsavedEdits: (repoRoot?: string) => boolean;
   onAfterCheckoutOrMerge: () => void;
 }): void {
   let activeTab: 'changes' | 'history' | 'branches' | 'merge' = 'changes';
@@ -82,15 +84,15 @@ export function openGitCollaborationModal(opts: {
   const statusEl = qs(modal.box, '#gt-status');
 
   const git = (args: string[], stdin = '', cwd = repoRoot) =>
-    bridge.invoke<{ ok: boolean; exitCode: number; stdout: string; stderr: string }>('git.run', { workDir: cwd, args, stdin });
+    bridge.invoke<{ ok: boolean; exitCode: number; stdout: string; stdoutUtf8Valid?: boolean; stderr: string }>('git.run', { workDir: cwd, args, stdin });
 
   const loadStatus = async (seq: number): Promise<boolean> => {
     const topR = await git(['rev-parse', '--show-toplevel'], '', opts.workDir);
-    if (seq !== renderSeq || !modal.backdrop.isConnected) return false;
+    if (seq !== renderSeq || !modal.isOpen()) return false;
     const rawRoot = topR.ok && topR.stdout.trim() ? topR.stdout.trim() : '';
     repoRoot = rawRoot ? (IS_WINDOWS ? rawRoot.replace(/\//g, '\\') : rawRoot) : opts.workDir;
     const r = await git(['status', '--porcelain=v1', '-z', '-uall']);
-    if (seq !== renderSeq || !modal.backdrop.isConnected) return false;
+    if (seq !== renderSeq || !modal.isOpen()) return false;
     if (!r.ok) {
       bodyEl.innerHTML = `<div style="padding:28px;display:flex;flex-direction:column;gap:12px">
         <div style="font-size:13.5px;font-weight:600">${t('git.notAGitRepository')}</div>
@@ -185,7 +187,7 @@ export function openGitCollaborationModal(opts: {
 
   const renderHistory = async (seq: number) => {
     const r = await git(['log', '-n', '40', '--pretty=format:%h\t%ad\t%an\t%s', '--date=short']);
-    if (seq !== renderSeq || !modal.backdrop.isConnected) return;
+    if (seq !== renderSeq || !modal.isOpen()) return;
     bodyEl.innerHTML = `<div style="flex:1;overflow:auto;padding:12px" id="gt-hist-list"></div>`;
     const list = qs(bodyEl, '#gt-hist-list');
     if (!r.ok || !r.stdout.trim()) { list.textContent = t('git.noCommitHistory'); return; }
@@ -200,7 +202,7 @@ export function openGitCollaborationModal(opts: {
 
   const renderBranches = async (seq: number) => {
     const r = await git(['branch', '--format=%(HEAD)\t%(refname:short)']);
-    if (seq !== renderSeq || !modal.backdrop.isConnected) return;
+    if (seq !== renderSeq || !modal.isOpen()) return;
     bodyEl.innerHTML = `<div style="flex:1;padding:16px;display:flex;flex-direction:column;gap:10px;overflow:auto">
       <div style="display:flex;gap:8px"><input class="settings-search" id="gb-new" placeholder="${t('git.newBranchName')}" /><button class="btn-save" id="gb-create">${t('git.createSwitch')}</button></div>
       <div id="gb-list"></div></div>`;
@@ -214,7 +216,7 @@ export function openGitCollaborationModal(opts: {
       row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-bottom:1px solid var(--border)';
       row.innerHTML = `<span style="font-weight:${isCur ? '600' : '400'}">${isCur ? '✓ ' : ''}${escHtml(name)}</span>${isCur ? `<span style="font-size:12px;color:var(--ink-muted)">${t('git.current')}</span>` : `<button class="btn-subtle" style="height:24px;font-size:12px">${t('git.switch')}</button>`}`;
       row.querySelector('button')?.addEventListener('click', async () => {
-        if (opts.hasUnsavedEdits()) { statusEl.textContent = t('git.savePendingEditsBefore2'); return; }
+        if (opts.hasUnsavedEdits(repoRoot)) { statusEl.textContent = t('git.savePendingEditsBefore2'); return; }
         if (name.startsWith('-')) { statusEl.textContent = t('git.invalidBranchName'); return; }
         const sw = await git(['switch', name]);
         statusEl.textContent = sw.ok ? t('git.switchedTo', { name }) : sw.stderr;
@@ -225,7 +227,7 @@ export function openGitCollaborationModal(opts: {
     qs(bodyEl, '#gb-create').addEventListener('click', async () => {
       const name = qs<HTMLInputElement>(bodyEl, '#gb-new').value.trim();
       if (!name || name.startsWith('-')) return;
-      if (opts.hasUnsavedEdits()) { statusEl.textContent = t('git.savePendingEditsBefore3'); return; }
+      if (opts.hasUnsavedEdits(repoRoot)) { statusEl.textContent = t('git.savePendingEditsBefore3'); return; }
       const sw = await git(['checkout', '-b', name]);
       statusEl.textContent = sw.ok ? t('git.createdAndSwitchedTo', { name }) : sw.stderr;
       if (sw.ok) renderActiveTab();
@@ -245,14 +247,22 @@ export function openGitCollaborationModal(opts: {
     const fullPath = joinPlatformPath(repoRoot, target);
     const [baseR, oursR, theirsR, workFileR] = await Promise.all([
       git(['show', `:1:${target}`]), git(['show', `:2:${target}`]), git(['show', `:3:${target}`]),
-      bridge.invoke<{ content: string; sha256?: string }>('file.read', { path: fullPath }).catch(() => null),
+      bridge.invoke<{ content: string; sha256?: string; hasBom?: boolean }>('file.read', { path: fullPath }).catch(() => null),
     ]);
-    if (seq !== renderSeq || !modal.backdrop.isConnected) return;
-    if ([baseR.stdout, oursR.stdout, theirsR.stdout, workFileR?.content || ''].some((s) => s.includes('\0'))) {
+    if (seq !== renderSeq || !modal.isOpen()) return;
+    if (!workFileR?.sha256 || !/^[a-f0-9]{64}$/i.test(workFileR.sha256)) {
+      bodyEl.textContent = t('git.fileChangedOnDisk');
+      return;
+    }
+    if ([baseR, oursR, theirsR].some(r => r.stdoutUtf8Valid === false || !validSourceText(r.stdout)) ||
+        !validSourceText(workFileR.content)) {
       bodyEl.innerHTML = `<div style="padding:24px;font-size:13px;color:var(--ink-secondary)">${t('git.nonTextFileCode', { v0: escHtml(target) })}</div>`;
       return;
     }
-    const workingSha = workFileR?.sha256 || '__ABSENT__';
+    // Git returns the blob with its leading signature, file.read separates it.
+    // Only the working tree decides whether the resolved file carries a BOM.
+    for (const result of [baseR, oursR, theirsR]) result.stdout = result.stdout.replace(/^\uFEFF/, '');
+    const workingSha = workFileR.sha256;
     const isDeleteModify = !oursR.ok || !theirsR.ok;
     const taStyle = 'border:1px solid var(--border);border-radius:6px;padding:6px;font-family:var(--editor-font);font-size:11.5px;background:var(--bg-sidebar);color:var(--ink-primary)';
     bodyEl.innerHTML = `<div style="flex:1;padding:12px;display:flex;flex-direction:column;gap:8px;min-height:0">
@@ -277,21 +287,50 @@ export function openGitCollaborationModal(opts: {
     qs<HTMLTextAreaElement>(bodyEl, '#gm-ours-ta').value = oursR.ok ? oursR.stdout : t('git.deletedOrUnreadableIn');
     qs<HTMLTextAreaElement>(bodyEl, '#gm-theirs-ta').value = theirsR.ok ? theirsR.stdout : t('git.deletedOrUnreadableIn2');
     const resTa = qs<HTMLTextAreaElement>(bodyEl, '#gm-result');
-    resTa.value = oursR.ok ? oursR.stdout : theirsR.ok ? theirsR.stdout : (workFileR?.content || '');
+    resTa.value = workFileR.content;
+    const save = qs(bodyEl, '#gm-save') as HTMLButtonElement;
+    let saving = false;
+    save.disabled = true;
+    const choose = (content: string) => {
+      if (saving) return;
+      resTa.value = content;
+      save.disabled = !validSourceText(content);
+    };
+    resTa.addEventListener('input', () => { save.disabled = saving || !validSourceText(resTa.value); });
 
-    qs(bodyEl, '#gm-ours').addEventListener('click', () => { if (oursR.ok) resTa.value = oursR.stdout; });
-    qs(bodyEl, '#gm-theirs').addEventListener('click', () => { if (theirsR.ok) resTa.value = theirsR.stdout; });
+    qs(bodyEl, '#gm-ours').addEventListener('click', () => { if (oursR.ok) choose(oursR.stdout); });
+    qs(bodyEl, '#gm-theirs').addEventListener('click', () => { if (theirsR.ok) choose(theirsR.stdout); });
     qs(bodyEl, '#gm-both').addEventListener('click', () => {
       if (isDeleteModify) return;
       const sum = computeLineDiffHunks(oursR.stdout, theirsR.stdout, 0);
-      resTa.value = buildMergedFromHunks(sum, new Map(sum.hunks.map((h) => [h.id, 'both' as HunkChoice])));
+      choose(buildMergedFromHunks(sum, new Map(sum.hunks.map((h) => [h.id, 'both' as HunkChoice]))));
     });
-    qs(bodyEl, '#gm-save').addEventListener('click', async () => {
-      if (opts.hasUnsavedEdits()) { statusEl.textContent = t('git.saveOrDiscardPending'); return; }
-      const wr = await bridge.invoke<{ ok?: boolean; conflict?: boolean }>('file.write', { path: fullPath, content: resTa.value, expectedSha256: workingSha })
-        .catch(() => ({ ok: false, conflict: false }));
+    save.addEventListener('click', async () => {
+      const current = () => seq === renderSeq && modal.isOpen();
+      if (save.disabled || saving || !current() || !validSourceText(resTa.value)) return;
+      if (opts.hasUnsavedEdits(repoRoot)) { statusEl.textContent = t('git.saveOrDiscardPending'); return; }
+      saving = save.disabled = true;
+      resTa.readOnly = true;
+      const content = formatLikeDisk(workFileR.content, resTa.value);
+      const wr: { ok?: boolean; conflict?: boolean; sha256?: string } | null = content === workFileR.content
+        ? { ok: true, sha256: workingSha }
+        : await bridge.invoke<{ ok?: boolean; conflict?: boolean; sha256?: string }>('file.write', {
+        path: fullPath, content, expectedSha256: workingSha, preserveBom: Boolean(workFileR.hasBom),
+      }).catch(() => null);
       if (wr?.conflict) { statusEl.textContent = t('git.fileChangedOnDisk'); return; }
-      if (wr?.ok === false) { statusEl.textContent = t('git.failedWritingMergedFile', { target }); return; }
+      if (!wr?.ok || !wr.sha256) {
+        statusEl.textContent = t('git.failedWritingMergedFile', { target });
+        saving = save.disabled = false;
+        resTa.readOnly = false;
+        return;
+      }
+      if (!current()) return;
+      const latest = await bridge.invoke<{ sha256?: string }>('file.read', { path: fullPath }).catch(() => null);
+      if (!current()) return;
+      if (opts.hasUnsavedEdits(repoRoot) || latest?.sha256 !== wr.sha256) {
+        statusEl.textContent = t('git.fileChangedOnDisk');
+        return;
+      }
       const addR = await git(['add', '--', target]);
       if (!addR.ok) { statusEl.textContent = t('git.stageFailed', { stdout: addR.stderr || addR.stdout }); return; }
       statusEl.textContent = t('git.resolvedAndStaged', { target });
@@ -302,7 +341,7 @@ export function openGitCollaborationModal(opts: {
 
   const renderActiveTab = () => {
     const seq = ++renderSeq;
-    (['changes', 'history', 'branches', 'merge'] as const).forEach((t) => qs(modal.box, `#gt-${t}`).classList.toggle('active', t === activeTab));
+    selectSegment(qs(modal.box, `#gt-${activeTab}`));
     if (activeTab === 'changes') void renderChanges(seq);
     else if (activeTab === 'history') void renderHistory(seq);
     else if (activeTab === 'branches') void renderBranches(seq);
@@ -320,7 +359,7 @@ export function openGitCollaborationModal(opts: {
     ['#gt-stash', ['stash', 'push'], t('git.stashedChanges'), t('git.savePendingEditsBefore5')],
   ] as const) {
     qs(modal.box, id).addEventListener('click', async () => {
-      if (opts.hasUnsavedEdits()) { statusEl.textContent = dirtyMsg; return; }
+      if (opts.hasUnsavedEdits(repoRoot)) { statusEl.textContent = dirtyMsg; return; }
       const r = await git([...args]);
       statusEl.textContent = r.ok ? okMsg : r.stderr;
       if (r.ok) opts.onAfterCheckoutOrMerge();
@@ -341,7 +380,10 @@ export function openExternalMergeModal(opts: {
 }): void {
   const isReview = opts.mode === 'review-synced';
   const summary = computeLineDiffHunks(opts.currentText, opts.diskText, 2);
-  const choices = new Map<number, HunkChoice>(summary.hunks.map((h) => [h.id, 'next']));
+  // A conflict has two independently modified inputs. Require an explicit
+  // choice for every hunk, including hunks left off screen in a long paper.
+  const choices = new Map<number, HunkChoice>();
+  if (isReview) for (const h of summary.hunks) choices.set(h.id, 'next');
 
   const modal = mountModal({
     boxStyle: 'width:920px;height:620px',
@@ -369,10 +411,12 @@ export function openExternalMergeModal(opts: {
   const lineHtml = (lines: string[], cls: string, sig: string) =>
     lines.map((l) => `<div class="hunk-line ${cls}"><span class="hunk-sig">${sig}</span><span>${escHtml(l) || ' '}</span></div>`).join('');
 
+  const apply = qs(modal.box, '#em-apply') as HTMLButtonElement;
   const renderHunks = () => {
+    apply.disabled = choices.size !== summary.hunks.length;
     if (!summary.hunks.length) { listEl.innerHTML = `<div style="padding:36px;text-align:center;color:var(--ink-muted);font-size:13px">${t('git.noDifferences')}</div>`; return; }
     listEl.innerHTML = summary.hunks.map((h) => {
-      const ch = choices.get(h.id) || 'next';
+      const ch = choices.get(h.id);
       return `<div class="hunk-card" data-hid="${h.id}">
         <div class="hunk-card-head">
           <button type="button" class="hunk-loc-btn" data-jump="${h.nextStart}">${t('git.changeLine', { id: h.id, nextStart: h.nextStart, count: h.removed.length, count2: h.added.length })}</button>
@@ -392,6 +436,11 @@ export function openExternalMergeModal(opts: {
   qs(modal.box, '#em-use-disk').addEventListener('click', () => { summary.hunks.forEach((h) => choices.set(h.id, 'next')); renderHunks(); });
   qs(modal.box, '#em-use-cur').addEventListener('click', () => { summary.hunks.forEach((h) => choices.set(h.id, 'base')); renderHunks(); });
   qs(modal.box, '#em-cancel').addEventListener('click', modal.close);
-  qs(modal.box, '#em-apply').addEventListener('click', () => { opts.onApplyMerged(buildMergedFromHunks(summary, choices)); modal.close(); });
+  apply.addEventListener('click', () => {
+    if (apply.disabled || choices.size !== summary.hunks.length) return;
+    apply.disabled = true;
+    opts.onApplyMerged(buildMergedFromHunks(summary, choices));
+    modal.close();
+  });
   renderHunks();
 }

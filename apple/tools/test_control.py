@@ -55,9 +55,12 @@ def exercise(binary, root, env, main, cli):
                         print('PASS',name)
                         return blocks
                     assert request('initialize',protocolVersion='2024-11-05')['serverInfo']['version']
-                    assert len(request('tools/list')['tools'])==8
+                    names = [tool['name'] for tool in request('tools/list')['tools']]
+                    assert len(names) == 11 and names[-1] == 'get_paper_map'
                     call('get_workspace_state')
                     call('get_structure')
+                    paper = json.loads(call('get_paper_map', view='outline')[0]['text'])
+                    assert paper['inferred_included'] is False and paper['nodes'][0]['kind'] == 'document'
                     call('compile',engine='pdflatex')
                     png=base64.b64decode(call('inspect_pdf_region',line=3)[1]['data'],validate=True)
                     assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png)>100

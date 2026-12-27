@@ -9,11 +9,13 @@ import {
   escHtml,
   formatRelativeTime,
   makeReviewId,
+  resolveSuggestionAnchor,
   resolveTextAnchor,
 } from './reviewModel';
 import { ReviewStore, sha256HexBytes } from './reviewStore';
 import { pickAfterResolveHunkId, pickNextReviewHunkId, sortReviewHunksByOffset } from './hunkDiff';
 import type { ActiveCommentMarker, ActiveSuggestionItem, CapturedSuggestChange } from '../../editor/reviewExtension';
+import { checkedSourceEdits } from '../../editor/sourceRanges';
 
 export type CollabTab = 'comments' | 'changes' | 'timeline' | 'sync';
 
@@ -23,12 +25,16 @@ export interface CollabDrawerHost {
   getDocDir: () => string;
   getDocGen: () => number;
   getDocVersion: () => number;
+  canReview?: () => boolean;
+  validateReviewSource?: () => Promise<boolean>;
+  getMappedSuggestions?: () => readonly ActiveSuggestionItem[];
   getCurrentFilePath: () => string;
   getDocRelPath: () => string;
   getText: () => string;
   isDirty: () => boolean;
   saveBeforeMilestone: () => Promise<boolean>;
   getSelection: () => { from: number; to: number; text: string };
+  openPaperTimeline?: () => void;
   getPreferredEngine: () => string;
   jumpToOffset: (from: number, to: number) => void;
   onScopedReview?: (id: string) => void;
@@ -60,6 +66,7 @@ export class CollabDrawerController {
   private busyMsg = '';
   private remoteReqSeq = 0;
   private lastTypedSuggestionId: string | null = null;
+  private projectLoad?: Promise<void>;
 
   constructor(container: HTMLElement, host: CollabDrawerHost) {
     this.host = host;
@@ -90,9 +97,21 @@ export class CollabDrawerController {
   }
 
   public async loadForCurrentProject(): Promise<void> {
+    const load = this.fetchProject();
+    this.projectLoad = load;
+    try { await load; }
+    finally { if (this.projectLoad === load) this.projectLoad = undefined; }
+  }
+
+  public async ready(): Promise<void> {
+    while (this.projectLoad) await this.projectLoad;
+  }
+
+  private async fetchProject(): Promise<void> {
     this.remoteUrlCache = '';
     this.remoteBranchCache = '';
     this.lastTypedSuggestionId = null;
+    this.activeId = null;
     this.store.setDocDir(this.host.getDocDir());
     if (!(await this.store.loadAll()) && this.host.getDocDir()) return;
     this.syncDecorations();
@@ -105,14 +124,18 @@ export class CollabDrawerController {
     const normRel = newRelPath.replace(/\\/g, '/');
     this.lastTypedSuggestionId = null;
     this.store.setDocDir(newDocDir);
-    await this.store.loadAll();
+    const generation = this.host.getDocGen();
+    const current = () => this.host.getDocGen() === generation && this.store.getDocDir() === newDocDir;
+    if (!await this.store.loadAll() || !current()) return;
     if (prevThreads.length) {
       for (const t of prevThreads) { t.anchor = { ...t.anchor, docRelPath: normRel }; this.store.threads.unshift(t); }
       await this.store.saveComments();
+      if (!current()) return;
     }
     if (prevSugs.length) {
       for (const s of prevSugs) { s.anchor = { ...s.anchor, docRelPath: normRel }; this.store.suggestions.unshift(s); }
       await this.store.saveSuggestions();
+      if (!current()) return;
     }
     this.syncDecorations();
     if (this.visible) this.render();
@@ -132,9 +155,9 @@ export class CollabDrawerController {
   public getPendingHunksForCurrentDoc(): { item: SuggestedEdit; id: string; from: number; to: number; line: number; anchored: boolean }[] {
     const docText = this.host.getText();
     const rel = this.host.getDocRelPath();
-    const pending = this.store.suggestions.filter((s) => s.status === 'pending' && (!rel || s.anchor.docRelPath === rel));
+    const pending = this.store.suggestions.filter((s) => s.status === 'pending' && s.anchor.docRelPath === rel);
     const resolved = pending.map((item) => {
-      const r = resolveTextAnchor(docText, item.anchor);
+      const r = resolveSuggestionAnchor(docText, item);
       if (r.status === 'anchored') {
         return { item, id: item.id, from: r.from, to: r.to, line: r.line, anchored: true };
       }
@@ -185,6 +208,8 @@ export class CollabDrawerController {
   }
 
   public async resolveActiveHunk(decision: 'accept' | 'reject'): Promise<{ ok: boolean; remaining: number }> {
+    const generation = this.host.getDocGen();
+    const version = this.host.getDocVersion();
     const ordered = this.getPendingHunksForCurrentDoc();
     if (!ordered.length) return { ok: false, remaining: 0 };
     const target = ordered.find((h) => h.id === this.activeId) || ordered[0];
@@ -192,7 +217,13 @@ export class CollabDrawerController {
     const nextActiveId = pickAfterResolveHunkId(ordered, target.id);
 
     if (decision === 'accept') {
-      if (!target.anchored || resolveTextAnchor(this.host.getText(), target.item.anchor).status !== 'anchored') {
+      const { oldText, replacement, anchor } = target.item;
+      const selected = this.activeId;
+      if (!target.anchored || await this.host.validateReviewSource?.() === false || this.host.canReview?.() === false ||
+          generation !== this.host.getDocGen() || version !== this.host.getDocVersion() || target.item.status !== 'pending' ||
+          selected !== this.activeId || target.item.oldText !== oldText || target.item.replacement !== replacement || target.item.anchor !== anchor ||
+          !this.store.suggestions.includes(target.item) ||
+          resolveSuggestionAnchor(this.host.getText(), target.item).status !== 'anchored') {
         this.host.showToast(tr(en ? 'en' : 'zh', 'review.suggestionDriftedFromSource'));
         return { ok: false, remaining: ordered.length };
       }
@@ -211,6 +242,7 @@ export class CollabDrawerController {
       await this.finishSuggestionTransition([target.id], 'rejected');
     }
 
+    if (generation !== this.host.getDocGen()) return { ok: true, remaining: 0 };
     const after = this.getPendingHunksForCurrentDoc();
     if (nextActiveId) {
       const nextHit = after.find((h) => h.id === nextActiveId);
@@ -239,7 +271,9 @@ export class CollabDrawerController {
 
   private async persistSuggestions(rollbackIds?: string[]): Promise<{ ok: boolean; error?: string }> {
     if (!this.host.getDocDir()) return { ok: true };
+    const generation = this.host.getDocGen();
     const saved = await this.store.saveSuggestions();
+    if (generation !== this.host.getDocGen()) return { ok: false, error: tr(this.host.getLang(), 'review.sourceTextChanged') };
     if (!saved.ok) {
       if (rollbackIds) {
         const drop = new Set(rollbackIds);
@@ -254,7 +288,11 @@ export class CollabDrawerController {
   public async addAuthorSuggestedEdits(edits: CapturedSuggestChange[]): Promise<void> {
     if (!edits.length) return;
     const docText = this.host.getText();
-    if (edits[0].docSnapshot !== docText) return;
+    if (edits.some(e => e.docSnapshot !== docText) || checkedSourceEdits(docText, edits)?.length !== edits.length) return;
+    if (edits.some(e => e.oldText.length > 262144 || e.replacement.length > 262144)) {
+      this.host.showToast(tr(this.host.getLang(), 'review.suggestedEditExceedsMax'));
+      return;
+    }
     const rel = this.host.getDocRelPath();
     const now = new Date().toISOString();
     const actor = this.host.getAuthor();
@@ -286,10 +324,6 @@ export class CollabDrawerController {
     this.lastTypedSuggestionId = null;
     const addedIds: string[] = [];
     for (const e of edits) {
-      if (e.oldText.length > 262144 || e.replacement.length > 262144) {
-        this.host.showToast(tr(en ? 'en' : 'zh', 'review.suggestedEditExceedsMax'));
-        return;
-      }
       const item: SuggestedEdit = {
         id: makeReviewId('chg'), source: 'author', actor, at: now, updatedAt: now,
         anchor: createTextAnchor(docText, e.from, e.to, rel), oldText: e.oldText, replacement: e.replacement, status: 'pending',
@@ -312,11 +346,17 @@ export class CollabDrawerController {
   ): Promise<{ ok: boolean; count: number; ids?: string[]; error?: string }> {
     const docText = this.host.getText();
     const rel = this.host.getDocRelPath();
+    const generation = this.host.getDocGen();
+    if (this.host.canReview?.() === false || this.store.getDocDir() !== this.host.getDocDir() ||
+        !items.length || items.some(i => typeof i.oldText !== 'string') || checkedSourceEdits(docText, items)?.length !== items.length) {
+      return { ok: false, count: 0, error: tr(this.host.getLang(), 'review.sourceTextChanged') };
+    }
     const now = new Date().toISOString();
     this.lastTypedSuggestionId = null;
     const created: SuggestedEdit[] = [];
     for (const it of items) {
-      if (it.oldText.length > 262144 || it.replacement.length > 262144) return { ok: false, count: 0, error: 'Patch exceeds maximum suggestion size' };
+      if (it.oldText.length > 262144 || it.replacement.length > 262144)
+        return { ok: false, count: 0, error: tr(this.host.getLang(), 'review.suggestedEditExceedsMax') };
       created.push({
         id: makeReviewId('chg'), source, actor, at: now, updatedAt: now,
         anchor: createTextAnchor(docText, it.from, it.to, rel), oldText: it.oldText, replacement: it.replacement, note: it.note, status: 'pending',
@@ -326,6 +366,8 @@ export class CollabDrawerController {
     for (let i = created.length - 1; i >= 0; i--) this.store.suggestions.unshift(created[i]);
     const saved = await this.persistSuggestions(createdIds);
     if (!saved.ok) return { ok: false, count: 0, error: saved.error };
+    if (generation !== this.host.getDocGen() || rel !== this.host.getDocRelPath())
+      return { ok: false, count: 0, error: tr(this.host.getLang(), 'review.sourceTextChanged') };
     this.syncDecorations();
     if (opts?.presentation === 'quiet') {
       if (this.visible) this.render();
@@ -342,6 +384,23 @@ export class CollabDrawerController {
     void this.persistStatusTransitions(transitions);
   }
 
+  // Only a local review transaction or its inverse is allowed to update the
+  // context of a neighbouring, previously verified edit. Never infer this map
+  // from a search for the old text elsewhere in the document.
+  private captureMappedAnchors(): void {
+    const mapped = this.host.getMappedSuggestions?.();
+    if (!mapped?.length) return;
+    const byId = new Map(mapped.map(m => [m.id, m]));
+    const rel = this.host.getDocRelPath(), doc = this.host.getText();
+    for (const item of this.store.suggestions) {
+      const m = byId.get(item.id);
+      if (!m || item.status !== 'pending' || item.anchor.docRelPath !== rel || m.oldText !== item.oldText ||
+          m.replacement !== item.replacement || m.from < 0 || m.to < m.from || m.to > doc.length ||
+          doc.slice(m.from, m.to) !== item.oldText) continue;
+      item.anchor = createTextAnchor(doc, m.from, m.to, rel);
+    }
+  }
+
   public async persistStatusTransitions(
     transitions: { id: string; status: 'pending' | 'accepted' | 'rejected' }[],
   ): Promise<{ ok: boolean; error?: string }> {
@@ -353,6 +412,7 @@ export class CollabDrawerController {
       if (s && s.status !== tr.status) { s.status = tr.status; s.updatedAt = now; dirty = true; }
     }
     if (!dirty) return { ok: true };
+    this.captureMappedAnchors();
     this.syncDecorations();
     this.emitCounts();
     if (this.visible) this.render();
@@ -366,6 +426,7 @@ export class CollabDrawerController {
     for (const item of suggestions) {
       if (selected.has(item.id)) { item.status = status; item.updatedAt = now; }
     }
+    if (status === 'accepted') this.captureMappedAnchors();
     this.lastTypedSuggestionId = null;
     this.syncDecorations();
     this.render();
@@ -387,7 +448,7 @@ export class CollabDrawerController {
 
     for (const s of this.store.suggestions) {
       if (s.status !== 'pending' || s.anchor.docRelPath !== rel) continue;
-      const r = resolveTextAnchor(docText, s.anchor);
+      const r = resolveSuggestionAnchor(docText, s);
       if (r.status === 'anchored') {
         activeSug.push({ id: s.id, from: r.from, to: r.to, oldText: s.oldText, replacement: s.replacement, source: s.source, author: s.actor.display, note: s.note });
       }
@@ -558,7 +619,14 @@ export class CollabDrawerController {
 
   private renderChangesTab(body: HTMLElement, en: boolean, rel: string, docText: string): void {
     const ordered = this.getPendingHunksForCurrentDoc();
+    const generation = this.host.getDocGen();
+    const current = () => generation === this.host.getDocGen() && rel === this.host.getDocRelPath();
     const pending = ordered.map((o) => o.item);
+    const shown = new Map(pending.map(item => [item, { oldText: item.oldText, replacement: item.replacement, anchor: item.anchor }]));
+    const unchanged = (item: SuggestedEdit) => {
+      const original = shown.get(item);
+      return original && original.oldText === item.oldText && original.replacement === item.replacement && original.anchor === item.anchor;
+    };
     const activeIdx = this.activeId ? ordered.findIndex((o) => o.id === this.activeId) : -1;
     const srcLabel = (src: SuggestedEdit['source']) =>
       src === 'agent' ? (tr(en ? 'en' : 'zh', 'review.agent')) : src === 'external' || src === 'git' ? (tr(en ? 'en' : 'zh', 'review.external')) : (tr(en ? 'en' : 'zh', 'review.suggestion'));
@@ -607,8 +675,14 @@ export class CollabDrawerController {
     });
 
     const bulkApply = async (accept: boolean) => {
+      if (accept && await this.host.validateReviewSource?.() === false) {
+        this.host.showToast(tr(this.host.getLang(), 'review.sourceTextChanged'));
+        return;
+      }
       const ids = pending.filter((s) => s.status === 'pending').map((s) => s.id);
-      if (accept && this.syncDecorations() !== ids.length) {
+      const live = this.getPendingHunksForCurrentDoc();
+      if (!current() || live.length !== pending.length || !live.every((h, i) => h.item === pending[i] && unchanged(h.item)) ||
+          (accept && (this.host.canReview?.() === false || this.syncDecorations() !== ids.length))) {
         this.host.showToast(tr(en ? 'en' : 'zh', 'review.someSuggestionsNoLonger'));
         return;
       }
@@ -624,14 +698,16 @@ export class CollabDrawerController {
 
     body.querySelectorAll<HTMLButtonElement>('[data-cact]').forEach((b) => b.addEventListener('click', async () => {
       const item = this.store.suggestions.find((x) => x.id === b.dataset.sid && x.status === 'pending');
-      if (!item) return;
+      if (!current() || !item || !pending.includes(item) || item.anchor.docRelPath !== rel) return;
       if (b.dataset.cact === 'jump') {
         this.activeId = item.id;
-        const r = resolveTextAnchor(this.host.getText(), item.anchor);
+        const r = resolveSuggestionAnchor(this.host.getText(), item);
         if (r.status === 'anchored') this.host.jumpToOffset(r.from, r.to);
         this.syncDecorations(); this.render();
       } else if (b.dataset.cact === 'accept') {
-        if (resolveTextAnchor(this.host.getText(), item.anchor).status !== 'anchored') {
+        if (await this.host.validateReviewSource?.() === false || !current() || this.host.canReview?.() === false ||
+            item.status !== 'pending' || !this.store.suggestions.includes(item) || !unchanged(item) ||
+            resolveSuggestionAnchor(this.host.getText(), item).status !== 'anchored') {
           this.host.showToast(tr(en ? 'en' : 'zh', 'review.suggestionDriftedFromSource'));
           return;
         }
@@ -668,12 +744,23 @@ export class CollabDrawerController {
         }).join('')}
       </div>`;
 
+    if (this.host.openPaperTimeline) {
+      const history = document.createElement('button');
+      history.type = 'button';
+      history.className = 'btn-subtle';
+      history.textContent = tr(lang, 'timeline.open');
+      history.onclick = () => { this.close(); this.host.openPaperTimeline?.(); };
+      body.prepend(history);
+    }
+
     const doSave = async () => {
+      const generation = this.host.getDocGen();
       const msName = (body.querySelector('#cl-ms-name') as HTMLInputElement).value.trim();
       if (this.host.isDirty() && !(await this.host.saveBeforeMilestone())) {
         this.host.showToast(tr(en ? 'en' : 'zh', 'review.saveYourCurrentFile'));
         return;
       }
+      if (generation !== this.host.getDocGen() || rel !== this.host.getDocRelPath() || this.host.isDirty()) return;
       this.busyMsg = tr(en ? 'en' : 'zh', 'review.savingProjectMilestone');
       this.render();
       const r = await this.store.createMilestone(rel || 'main.tex', msName, this.host.getAuthor());
@@ -709,13 +796,24 @@ export class CollabDrawerController {
         }
         const unchanged = () => this.host.getDocGen() === expGen && this.host.getCurrentFilePath() === expPath && this.host.getDocVersion() === expVer;
         if (!unchanged()) { this.host.showToast(tr(en ? 'en' : 'zh', 'review.documentChangedWhileLoading')); return; }
-        const decoded = new TextDecoder().decode(bytes);
+        let decoded: string;
+        try {
+          decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          if (decoded.includes('\0')) throw new Error();
+        } catch {
+          this.host.showToast(tr(lang, 'review.corruptSnapshotData'));
+          return;
+        }
         if (act === 'restore') {
+          if (await this.host.validateReviewSource?.() === false || !unchanged()) {
+            this.host.showToast(tr(lang, 'review.documentChangedWhileLoading'));
+            return;
+          }
           this.host.restoreFileAtomic(decoded);
           this.host.showToast(tr(en ? 'en' : 'zh', 'review.restoredCtrlZTo', { name: ms.name }));
         } else {
-          this.host.openDiffPreview(ms.name, decoded, this.host.getText(), (merged) => {
-            if (unchanged()) this.host.restoreFileAtomic(merged);
+          this.host.openDiffPreview(ms.name, decoded, this.host.getText(), async (merged) => {
+            if (unchanged() && await this.host.validateReviewSource?.() !== false && unchanged()) this.host.restoreFileAtomic(merged);
             else this.host.showToast(tr(en ? 'en' : 'zh', 'review.documentEditedWhileDiff'));
           });
         }

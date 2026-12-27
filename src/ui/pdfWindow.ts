@@ -1,4 +1,5 @@
 import { readingDock } from './pdfReadingDock';
+import { readingCenter, type PdfReadingCenter } from '../pdf/readingCenter';
 import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { pdfSyncBeam } from './syncOptics';
 import { PdfViewerController, type AiInspectionReticleSpec } from '../pdf/pdfViewer';
@@ -29,7 +30,7 @@ const PDF_ICONS = {
   close: `<svg viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>`,
 };
 
-interface PdfSavedReadingState { pdfPage?: number; pdfScrollTop?: number; pdfFitMode?: PdfFitMode; pdfScale?: number; pdfPaperColor?: PdfPaperColor; }
+interface PdfSavedReadingState { pdfPage?: number; pdfScrollTop?: number; pdfFitMode?: PdfFitMode; pdfScale?: number; pdfPaperColor?: PdfPaperColor; pdfCenter?: PdfReadingCenter; }
 
 export class PdfWindowApp {
   private settings: AppSettings = { ...DEFAULT_SETTINGS };
@@ -38,6 +39,7 @@ export class PdfWindowApp {
   private currentPdfPath = '';
   private loadedPdfPath = '';
   private loadSeq = 0;
+  private annViewSeq = 0;
   private displayedPdfPath = '';
   private isCompiling = false;
   private isStale = false;
@@ -150,6 +152,11 @@ export class PdfWindowApp {
         this.nextPageBtn.disabled = total <= 0 || cur >= total;
         this.scheduleReportReadingState();
       },
+      onFindReset: () => {
+        this.findStatusEl.textContent = '';
+        this.findStatusEl.classList.remove('is-empty');
+      },
+      onReadingJump: () => this.reportReadingEvent('jump'),
       onHistoryChange: (canBack) => {
         this.navBackBtn.disabled = !canBack;
         this.navBackBtn.classList.toggle('pdf-toolbar-auto-hide', !canBack);
@@ -501,8 +508,9 @@ export class PdfWindowApp {
     this.pendingExternalReload = false;
     if (!this.currentPdfPath || this.isCompiling || this.annManager.getViewMode() === 'annotated') return;
     const targetPath = this.currentPdfPath;
+    const seq = this.loadSeq, view = ++this.annViewSeq;
     const ok = await this.viewer.loadPdf(targetPath);
-    if (ok && targetPath === this.currentPdfPath) {
+    if (ok && seq === this.loadSeq && view === this.annViewSeq && targetPath === this.currentPdfPath) {
       this.lastLoadAt = Date.now();
       this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.updated');
       window.setTimeout(() => this.syncDockStatus(), 1800);
@@ -531,6 +539,7 @@ export class PdfWindowApp {
 
   private async handleInverseSync(page: number, xPt: number, yPt: number): Promise<void> {
     if (!this.currentPdfPath) return;
+    this.reportReadingEvent('sync');
     this.pendingForwardSync = null;
     const current = this.viewer.beginInverseSync();
     // Negative IDs keep inverse clicks distinct from editor-originated jumps.
@@ -572,6 +581,12 @@ export class PdfWindowApp {
         : tr(this.lang, 'pdfCompiling');
     } else if (!showStale) this.statusLeftEl.textContent = this.currentPdfPath ? tr(this.lang, 'pdfSynced') : '';
   }
+  private reportReadingEvent(readingEvent: 'jump' | 'sync' | 'back' | 'forward'): void {
+    const pdfCenter = this.viewer.getReadingCenter();
+    if (!this.loadedPdfPath || !pdfCenter) return;
+    void bridge.invoke('window.pdfReportState', { pdfPath: this.loadedPdfPath, pdfCenter, readingEvent }).catch(() => {});
+  }
+
   private scheduleReportReadingState(): void {
     if (!this.loadedPdfPath || this.viewer.getNumPages() <= 0) return;
     const snapPdfPath = this.loadedPdfPath;
@@ -583,11 +598,18 @@ export class PdfWindowApp {
         pdfPath: snapPdfPath,
         totalPages: this.viewer.getNumPages(), pdfPage: this.viewer.getCurrentPageNumber(), pdfScrollTop: Math.round(this.viewer.getScrollTop()),
         pdfFitMode: this.viewer.getFitMode(), pdfScale: Math.round(this.viewer.getActiveScale() * 1000) / 1000,
+        pdfCenter: this.viewer.getReadingCenter(),
         pdfPaperColor: this.settings.pdfPaperColor || 'white',
       }).catch(() => {});
     }, 450);
   }
   private async applySavedReadingState(st: PdfSavedReadingState): Promise<void> {
+    const center = readingCenter(st.pdfCenter);
+    if (center) {
+      await this.viewer.restoreReadingCenter(center);
+      this.reportReadingEvent('sync');
+      return;
+    }
     if (st.pdfPaperColor && (st.pdfPaperColor === 'white' || st.pdfPaperColor === 'warm' || st.pdfPaperColor === 'cool' || st.pdfPaperColor === 'sage' || st.pdfPaperColor === 'night')) {
       this.settings.pdfPaperColor = st.pdfPaperColor;
       this.applyPaperColor(st.pdfPaperColor);
@@ -1093,14 +1115,8 @@ export class PdfWindowApp {
     this.recompileBtn.onclick = triggerCompile; this.stalePillBtn.onclick = triggerCompile;
     this.moreBtn.onclick = (e) => { e.stopPropagation(); this.openMoreMenu(e.currentTarget as HTMLElement); };
 
-    this.annOrigBtn.onclick = async () => { this.annManager.setViewMode('original'); if (this.currentPdfPath) { this.displayedPdfPath = this.currentPdfPath; await this.viewer.loadPdf(this.currentPdfPath); this.renderAnnotationBadges(); } };
-    this.annViewBtn.onclick = async () => {
-      this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.buildingAnnotatedPdf');
-      const built = await this.annManager.buildAnnotatedPdf(this.settings.preferredEngine);
-      if (!built.ok || !built.pdfPath) { this.statusLeftEl.textContent = built.error || (tr(this.lang, 'pdfWin.failed')); return; }
-      this.annManager.setViewMode('annotated'); this.displayedPdfPath = built.pdfPath; await this.viewer.loadPdf(built.pdfPath);
-      this.statusLeftEl.textContent = tr(this.lang, 'pdfWin.annotated', { count: this.annManager.getAnnotations().length });
-    };
+    this.annOrigBtn.onclick = () => void this.showPdfVersion(false);
+    this.annViewBtn.onclick = () => void this.showPdfVersion(true);
 
     const scrollEl = document.getElementById('pdf-scroll')!;
     scrollEl.addEventListener('scroll', () => this.hideSelectionPill(), { passive: true });
@@ -1185,8 +1201,6 @@ export class PdfWindowApp {
       const q = this.findInputEl.value;
       if (!q.trim()) {
         this.viewer.clearFindHighlights();
-        this.findStatusEl.textContent = '';
-        this.findStatusEl.classList.remove('is-empty');
         return;
       }
       const r = await this.viewer.findText(q, dir, hits => {
@@ -1200,17 +1214,19 @@ export class PdfWindowApp {
         : tr(this.lang, 'findNoMatch');
     };
     on('pdf-find-go', 'click', () => void runFind(1));
-    this.findInputEl.addEventListener('input', () => {
-      this.viewer.clearFindHighlights();
-      this.findStatusEl.textContent = '';
-      this.findStatusEl.classList.remove('is-empty');
-    });
+    this.findInputEl.addEventListener('input', () => this.viewer.clearFindHighlights());
     this.findInputEl.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); void runFind(e.shiftKey ? -1 : 1); }
-      if (e.key === 'Escape') this.toggleFindBar(false);
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.toggleFindBar(false); }
     });
     on('pdf-find-close', 'click', () => this.toggleFindBar(false));
-    this.pageInputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const n = parseInt(this.pageInputEl.value, 10); if (!Number.isNaN(n)) this.viewer.goToPage(n); this.pageInputEl.blur(); } });
+    this.pageInputEl.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
+      const n = parseInt(this.pageInputEl.value, 10);
+      if (!Number.isNaN(n)) this.viewer.goToPage(n);
+      this.pageInputEl.blur();
+    });
     window.addEventListener('mousedown', (e) => {
       const t = e.target as Node;
       if (this.activePopover && !this.activePopover.contains(t)) this.closePopovers();
@@ -1219,6 +1235,7 @@ export class PdfWindowApp {
       if (annPop && !annPop.contains(t)) this.annManager.closeComposerPopover(true);
     });
     window.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
       const editable = this.isEditableTarget(ev.target);
       if (ev.key === 'Alt' && !ev.ctrlKey && !ev.shiftKey && !ev.repeat) { this.altHeld = true; this.viewer.hideLinkPreview(); this.hideSelectionPill(); if (this.lastPointerOverPdf) this.updateLoupeAt(this.lastPointerX, this.lastPointerY); }
@@ -1261,7 +1278,14 @@ export class PdfWindowApp {
         this.marqueeArmed = false; scrollEl.classList.remove('marquee-active');
       }
       if (ev.key === 'F11') { ev.preventDefault(); bridge.invoke('window.setFullscreen', { enabled: !this.isFullscreen }).catch(() => {}); }
-      if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); this.viewer.goBack(); }
+      if (ev.altKey && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.defaultPrevented && !ev.isComposing &&
+          !(ev.target as Element | null)?.closest?.('input, textarea, select, [contenteditable=true]') &&
+          (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+        ev.preventDefault();
+        if (!this.syncMeta?.docDir || !bridge.isNative) {
+          if (ev.key === 'ArrowLeft') this.viewer.goBack();
+        } else if (!ev.repeat) this.reportReadingEvent(ev.key === 'ArrowLeft' ? 'back' : 'forward');
+      }
       if (mod && k === 'c' && this.pendingSelection && !this.isCompiling && !this.isStale) {
         this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.copied');
         window.setTimeout(() => this.syncDockStatus(), 1200);
@@ -1288,8 +1312,35 @@ export class PdfWindowApp {
     window.addEventListener('blur', () => { endAlt(); endBlink(); });
   }
 
+  private async showPdfVersion(annotated: boolean): Promise<void> {
+    const original = this.currentPdfPath;
+    if (!original || this.loadingPdf) return;
+    const doc = this.loadSeq, view = ++this.annViewSeq;
+    const current = () => doc === this.loadSeq && view === this.annViewSeq && original === this.currentPdfPath;
+    let target = original;
+    if (annotated) {
+      this.statusLeftEl.textContent = tr(this.lang, 'pdfPane.buildingAnnotatedPdf');
+      const built = await this.annManager.buildAnnotatedPdf(this.settings.preferredEngine);
+      if (!current()) return;
+      if (!built.ok || !built.pdfPath) {
+        this.statusLeftEl.textContent = built.error || tr(this.lang, 'pdfWin.failed');
+        return;
+      }
+      target = built.pdfPath;
+    }
+    const ok = await this.viewer.loadPdf(target);
+    if (!current()) return;
+    if (!ok) { this.statusLeftEl.textContent = tr(this.lang, 'pdfLoadErr'); return; }
+    this.displayedPdfPath = target;
+    this.annManager.setViewMode(annotated ? 'annotated' : 'original');
+    this.renderAnnotationBadges();
+    if (annotated) this.statusLeftEl.textContent = tr(this.lang, 'pdfWin.annotated', { count: this.annManager.getAnnotations().length });
+    else this.syncDockStatus();
+  }
+
   private async loadPdf(path: string, title?: string, initialSync?: AppInitPayload['pendingForwardSync']): Promise<void> {
     const seq = ++this.loadSeq;
+    ++this.annViewSeq;
     this.loadingPdf = true;
     this.pendingForwardSync = initialSync ?? null;
     try {
@@ -1306,6 +1357,7 @@ export class PdfWindowApp {
     const logicalDocId = this.syncMeta?.logicalDocId;
     const isPathChange = !this.loadedPdfPath || !path || !this.viewer.isSameDocument(path, logicalDocId);
     if (isPathChange) {
+      this.toggleFindBar(false);
       this.annManager?.closeComposerPopover(true);
       this.hideSelectionPill();
       closeCiteCandidatePicker(this.bodyEl);
@@ -1355,6 +1407,10 @@ export class PdfWindowApp {
     }
     if (seq !== this.loadSeq) return;
     if (this.pendingForwardSync?.page) void this.showForwardSync(this.pendingForwardSync);
+    this.reportReadingEvent('sync');
+    // Initial status can arrive before loadedPdfPath is committed. Publish
+    // the page count even if a newly detached reader never scrolls.
+    this.scheduleReportReadingState();
     this.statusLeftEl.textContent = tr(this.lang, 'pdfSynced');
   }
 
@@ -1399,7 +1455,7 @@ export class PdfWindowApp {
   private toggleFindBar(show: boolean): void {
     this.findBarEl.classList.toggle('visible', show);
     if (show) { this.findInputEl.focus(); this.findInputEl.select(); }
-    else { this.viewer.clearFindHighlights(); this.findStatusEl.textContent = ''; this.findStatusEl.classList.remove('is-empty'); }
+    else this.viewer.clearFindHighlights();
   }
   private closePopovers(): void { [this.viewPopover, this.morePopover].forEach((p) => p.classList.remove('visible')); this.activePopover = null; }
   private placePopover(pop: HTMLElement, anchor: HTMLElement, alignRight = false): void {

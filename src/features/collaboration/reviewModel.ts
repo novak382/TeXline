@@ -1,4 +1,5 @@
 import { tr } from '../../ui/i18n';
+import { validSourceText } from '../../editor/sourceRanges';
 export interface ReviewActor { id: string; display: string; }
 export interface TextAnchor {
   docRelPath: string;
@@ -130,8 +131,15 @@ export function sanitizeCommentThread(raw: unknown): CommentThread | null {
 export function sanitizeSuggestedEdit(raw: unknown): SuggestedEdit | null {
   const o = asObj(raw);
   if (!o) return null;
+  const source = asObj(o.anchor);
   const anchor = sanitizeTextAnchor(o.anchor);
-  if (!anchor || typeof o.oldText !== 'string' || typeof o.replacement !== 'string') return null;
+  if (!source || !anchor || typeof o.oldText !== 'string' || typeof o.replacement !== 'string' ||
+      o.oldText.length > 262144 || o.replacement.length > 262144 ||
+      !validSourceText(o.oldText) || !validSourceText(o.replacement) ||
+      source.from !== anchor.from || source.to !== anchor.to || !Number.isSafeInteger(anchor.to) ||
+      source.quote !== o.oldText || anchor.to - anchor.from !== o.oldText.length ||
+      source.prefix !== anchor.prefix || source.suffix !== anchor.suffix ||
+      !VALID_STATUSES.includes(o.status as SuggestedEdit['status'])) return null;
   const at = cleanIso(o.at, new Date().toISOString());
   return {
     id: sanitizeReviewId(o.id, 'chg'),
@@ -140,10 +148,10 @@ export function sanitizeSuggestedEdit(raw: unknown): SuggestedEdit | null {
     at,
     updatedAt: cleanIso(o.updatedAt, at),
     anchor,
-    oldText: o.oldText.slice(0, 262144),
-    replacement: o.replacement.slice(0, 262144),
+    oldText: o.oldText,
+    replacement: o.replacement,
     note: typeof o.note === 'string' ? o.note.slice(0, 240) : undefined,
-    status: VALID_STATUSES.includes(o.status as SuggestedEdit['status']) ? (o.status as SuggestedEdit['status']) : 'pending',
+    status: o.status as SuggestedEdit['status'],
   };
 }
 
@@ -190,6 +198,20 @@ export function createTextAnchor(docText: string, from: number, to: number, docR
     suffix: docText.slice(b, Math.min(docText.length, b + 48)),
     lineHint: lineNumberAtOffset(docText, a),
   };
+}
+
+// Fuzzy anchors are useful for reading comments. A proposed source edit needs
+// its entire recorded context, including both sides of an insertion, exactly once.
+export function resolveSuggestionAnchor(docText: string, item: SuggestedEdit): ResolvedAnchor {
+  const { anchor, oldText } = item;
+  const detached: ResolvedAnchor = { status: 'detached', from: -1, to: -1, line: anchor.lineHint };
+  if (anchor.quote !== oldText || anchor.to - anchor.from !== oldText.length) return detached;
+  const block = anchor.prefix + oldText + anchor.suffix;
+  const first = docText.indexOf(block);
+  if (first < 0 || docText.indexOf(block, first + 1) >= 0 && block.length > 0) return detached;
+  const from = first + anchor.prefix.length, to = from + oldText.length;
+  if ((!anchor.prefix && from !== 0) || (!anchor.suffix && to !== docText.length)) return detached;
+  return { status: 'anchored', from, to, line: lineNumberAtOffset(docText, from) };
 }
 
 function matchRun(docText: string, idx: number, expected: string, backward: boolean): number {
