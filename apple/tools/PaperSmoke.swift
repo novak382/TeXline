@@ -1,0 +1,85 @@
+import WebKit
+import AppKit
+
+// Only ever linked into a disposable GitHub-hosted runner's test app.
+extension MacSmoke {
+    static func nativePaper(_ host: TeXlineMacController, output: String) async throws {
+        guard let slot = host.editorSlot else { throw RpcError.runtime("editor missing") }
+        let w = slot.webView
+        let win = slot.window
+        win.setContentSize(NSSize(width:1080,height:740))
+        win.center()
+        win.orderFrontRegardless()
+        defer { win.orderOut(nil) }
+        func check(_ name:String,_ js:String) async throws {
+            try await expect(name) { try await w.evaluateJavaScript(js) as? Bool == true }
+        }
+        func captureWindow(_ name:String) async throws {
+            try await Task.sleep(for:.milliseconds(520))
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath:"/usr/sbin/screencapture")
+            process.arguments = ["-x","-o","-l",String(win.windowNumber), output + "/" + name + ".png"]
+            try process.run()
+            process.waitUntilExit()
+            if process.terminationStatus != 0 { throw RpcError.runtime("window capture") }
+        }
+        func step(_ value:CGFloat) async throws {
+            let js = """
+            (()=>{const el=document.querySelector('[data-paper-ink=live]');
+            const r=el.getBoundingClientRect(); return [r.left+r.width/2,r.top+r.height/2]})()
+            """
+            guard let center = try await w.evaluateJavaScript(js) as? [Double], center.count == 2 else { throw RpcError.runtime("point") }
+            let point = CGPoint(x:center[0],y:center[1])
+            AppleInteractions.gesture(w,kind:"begin",point:point)
+            AppleInteractions.gesture(w,kind:"change",point:point,scale:value)
+            AppleInteractions.gesture(w,kind:"end",point:point)
+        }
+        try await check("cycle fixture", "document.querySelector('.cm-content')?.innerText.includes('(Pf)')")
+        let count = w.subviews.count
+        do {
+            _ = try await w.evaluateJavaScript("""
+              (() => {
+                const text=document.querySelector('.cm-content');
+                const line=[...text.querySelectorAll('.cm-line')].find(el=>el.textContent.includes('(Pf)'));
+                text.focus(); window.getSelection().collapse(line,line.childNodes.length);
+                document.dispatchEvent(new Event('selectionchange'));
+              })()
+              """)
+            try await Task.sleep(for:.milliseconds(500))
+            _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
+            let single = "document.querySelectorAll('[data-paper-ink=live]').length===1"
+            let eq = single+" && !!document.querySelector('.pm-focus[data-kind=equation][data-paper-ink=live]') && !!document.querySelector('.pm-connections[data-paper-wires=live]')"
+            try await check("native overview",eq)
+            try await captureWindow("Paper-Overview")
+            try await step(1.25)
+            try await check("native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
+            try await captureWindow("Paper-Relations")
+            try await step(1.25)
+            let live = single+" && !!document.querySelector('.tex-preview-lens[data-paper-ink=live]')"
+            try await check("native formula",live)
+            try await captureWindow("Paper-Equation")
+            try await step(0.8)
+            try await check("reverse to native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
+            win.setContentSize(NSSize(width:780,height:650))
+            try await Task.sleep(for:.milliseconds(420))
+            try await check("live resize",eq)
+            try await captureWindow("Paper-Narrow")
+            _ = try await w.evaluateJavaScript("document.querySelector('.pm-node:not(.pm-focus)').click()")
+            try await check("change selection",single+" && !!document.querySelector('.pm-focus:not([data-kind=equation])[data-paper-ink=live]')")
+            try await captureWindow("Paper-Select")
+            _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
+            try await check("map closed", "!document.querySelector('.paper-map-open,[data-paper-ink]')")
+            try await expect("surface unmounted") { w.subviews.count <= count }
+            try await check("no JavaScript errors","!window.testErrors.length")
+        } catch {
+            let state = try? await w.evaluateJavaScript("""
+              JSON.stringify({hidden:document.hidden,viewport:[innerWidth,innerHeight],depth:document.querySelector('.paper-map')?.dataset.level,
+              nodes:[...document.querySelectorAll('.pm-node,.tex-preview-lens')].map(n=>[n.className,n.dataset,n.getBoundingClientRect()]),
+              menus:document.querySelectorAll('.modal-backdrop.visible,.popover.visible,.pm-actions').length,errors:window.testErrors})
+              """)
+            record("Native projection state \(String(describing:state)) \(w.bounds)")
+            try? await captureWindow("Paper-Error")
+            throw error
+        }
+    }
+}

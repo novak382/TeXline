@@ -11,6 +11,11 @@ on:
           - macos-15
   push:
     branches: ['apple/2.3.1', 'apple/glass']
+    paths-ignore:
+      - 'apple/tools/probe_glass.py'
+      - 'apple/tools/GlassProbe.swift'
+      - '.github/workflows/glass.yml'
+      - '**/*.md'
 permissions:
   contents: read
 concurrency:
@@ -59,6 +64,11 @@ jobs:
           npm ci --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit
           npm run build
           python3 apple/tools/sync_dist_to_apple.py
+      - name: Verify composited AppKit window
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          mkdir -p evidence/mac
+          TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py paper 2>&1 | tee evidence/mac/paper.log
       - name: Install LaTeX for isolated test documents
         id: tex
         if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
@@ -93,7 +103,7 @@ jobs:
           name: Mac-screens
           path: |
             evidence/mac/*.log
-            evidence/mac/Paper-Map.png
+            evidence/mac/Paper-*.png
             evidence/mac/Editor-*.png
             evidence/mac/PDF-*.png
           if-no-files-found: ignore

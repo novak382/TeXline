@@ -10,7 +10,7 @@ const channel = nativePaper ? (window as PaperRoot).webkit?.messageHandlers?.tex
 const send = (data: object) => channel?.postMessage({ paperSurface: data });
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches ||
   !!document.querySelector('#shell.reduce-motion');
-type Frame = { el: HTMLElement; map: boolean; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
+type Frame = { el: HTMLElement; map: boolean; fallback?: () => void; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
 let map: Frame | undefined, lens: Frame | undefined, current: Frame | undefined;
 let revision = 0, paint = 0, guard = 0, leave = 0;
 let events: AbortController | undefined;
@@ -18,6 +18,7 @@ let resize: ResizeObserver | undefined, media: MutationObserver | undefined;
 let size = '';
 let last = '', pending = false, needsInk = false;
 let travel: number[] | undefined;
+let prior: Map<string, DOMRect> | undefined;
 const pathFor = (f?: Frame) => f?.map ? f.el.closest('.pm-scene')?.querySelector<SVGSVGElement>('.pm-connections') : null;
 function restore(f?: Frame) {
   if (!f) return;
@@ -39,7 +40,10 @@ function stop() {
 }
 
 function drop() {
+  const fallback = current?.fallback;
   stop();
+  prior = undefined;
+  fallback?.();
   travel = undefined;
   clearTimeout(leave);
   send({ action:'hide', revision: ++revision, reduce: reduced() });
@@ -115,6 +119,9 @@ function use(f?: Frame) {
     const svg = pathFor(f);
     if (svg) svg.dataset.paperWires = 'live';
   }, { signal });
+  const theme = new MutationObserver(() => raster(true));
+  theme.observe(document.documentElement,{attributes:true,attributeFilter:['class']});
+  signal.addEventListener('abort', () => theme.disconnect(),{once:true});
   window.addEventListener('texline-appearance', () => raster(true), { signal });
   window.addEventListener('resize', () => raster(true), { signal });
   window.addEventListener('pagehide', drop, { signal });
@@ -135,7 +142,10 @@ function use(f?: Frame) {
       if (!link || !svg || link.dataset.origin === 'inferred') return;
       const r = svg.getBoundingClientRect();
       travel = cubicPath(link.getAttribute('d') || '',r.left,r.top);
-      if (travel && link.dataset.pmFrom !== el.dataset.pmNode) {
+      // Edge semantics can run opposite to the order of the drawn path.
+      const b = el.getBoundingClientRect();
+      const distance = (x:number,y:number) => Math.hypot(x-b.left-b.width/2, y-b.top-b.height/2);
+      if (travel && distance(travel[0],travel[1]) > distance(travel[travel.length-2],travel[travel.length-1])) {
         const reversed: number[] = [];
         for (let i=travel.length-2; i>=0; i-=2) reversed.push(travel[i],travel[i+1]);
         travel = reversed;
@@ -149,12 +159,45 @@ function use(f?: Frame) {
   raster(true);
 }
 
-export function projectMap(el:HTMLElement) {
-  const f = map = {el,map:true};
+// Keep a single layout's visible rectangles only during the synchronous swap.
+function positions(el: HTMLElement) {
+  const boxes = new Map<string,DOMRect>();
+  const scene = el.closest('.pm-scene');
+  if (scene && !reduced()) for (const n of scene.querySelectorAll<HTMLElement>('[data-pm-node]')) {
+    if (boxes.size >= 48) break;
+    boxes.set(n.dataset.pmNode!,n.getBoundingClientRect());
+  }
+  return boxes;
+}
+
+export function projectMap(el:HTMLElement, fallback: () => () => void) {
+  let release: (() => void) | undefined;
+  const f = map = {el,map:true,fallback: () => { if (el.isConnected) release ??= fallback(); }};
   if (lens) el.dataset.paperBare = '';
+  const scene = el.closest('.pm-scene');
+  if (scene && prior && !reduced()) {
+    const next = positions(el);
+    for (const n of scene.querySelectorAll<HTMLElement>('[data-pm-node]')) {
+      if (n === el) continue;
+      const old = prior.get(n.dataset.pmNode!), r = next.get(n.dataset.pmNode!);
+      if (!r) continue;
+      const dx = old ? (old.left+old.width/2-r.left-r.width/2) : 0;
+      const dy = old ? (old.top+old.height/2-r.top-r.height/2) : 0;
+      const k = Math.min(1, 38/Math.max(1,Math.hypot(dx,dy)));
+      n.animate([{transform:'translate('+dx*k+'px,'+dy*k+'px)',opacity:old ? .65 : 0},
+        {transform:'none',opacity:1}],{duration:235,easing:'cubic-bezier(.2,.76,.22,1)'});
+    }
+  }
+  prior = undefined;
   use(lens ?? f);
   return () => {
-    if (f === map) { map = undefined; use(lens); }
+    release?.();
+    if (f === map) {
+      prior = positions(el);
+      map = undefined;
+      use(lens);
+      queueMicrotask(() => { if (!map) { prior = undefined; travel = undefined; } });
+    }
   };
 }
 export function projectFormula(el:HTMLElement, anchor: Frame['anchor']) {

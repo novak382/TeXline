@@ -183,7 +183,7 @@ export function mountScene(host: HTMLElement, opts: SceneOptions) {
   root.append(connectors(plan));
   if (plan.pages > 1) root.append(pager(plan, opts));
   host.append(root);
-  const release = nativePaper ? projectMap(focus) : mountMapLens(root, focus);
+  const release = nativePaper ? projectMap(focus, () => mountMapLens(root, focus)) : mountMapLens(root, focus);
   return {
     selected: focus, origin, pages: plan.pages,
     dispose() {

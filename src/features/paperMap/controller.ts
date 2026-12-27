@@ -453,7 +453,7 @@ export class PaperMapController {
   async close() {
     if (this.closing) return;
     this.closing = true;
-    try { await this.flight.leave(this.root, this.scene?.origin); }
+    try { if (!nativePaper) await this.flight.leave(this.root, this.scene?.origin); }
     finally {
       if (!this.abort.signal.aborted) {
         this.dispose();
@@ -465,6 +465,7 @@ export class PaperMapController {
   dispose() {
     if (this.abort.signal.aborted) return;
     this.closing = true;
+    if (nativePaper && this.level === 'source') this.host.dismissPreview();
     this.abort.abort();
     this.observer.disconnect();
     cancelAnimationFrame(this.frame);

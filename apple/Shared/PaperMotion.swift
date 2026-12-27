@@ -77,12 +77,16 @@ struct PaperMotion: View, Animatable {
     }
 
     private var frame: CGRect {
-        guard let ink, let curve = ink.travel, let start = curve.currentPoint else { return box }
-        let t = min(1,max(0,ink.end-progress))
-        guard t > 0 && t < 1, let tip = curve.trimmedPath(from: 0,to: 1-t).currentPoint else { return box }
+        guard let ink, let curve = ink.travel else { return box }
+        let t = min(1,max(0,1 + progress - ink.end))
+        guard t > 0 && t < 1, let tip = curve.trimmedPath(from:0,to:t).currentPoint else { return box }
         let weight = sin(.pi*t)
+        // The active spot moves toward the picked endpoint while the graph
+        // recentres. Curve direction comes from geometry, not citation order.
+        let dx = max(-170,min(170,tip.x-box.midX))
+        let dy = max(-120,min(120,tip.y-box.midY))
         return box.insetBy(dx: box.width * 0.036 * weight,dy: box.height * 0.04 * weight)
-            .offsetBy(dx: (tip.x-start.x)*weight*0.35,dy: (tip.y-start.y)*weight*0.35)
+            .offsetBy(dx: dx*weight*0.57,dy: dy*weight*0.57)
     }
 
     @ViewBuilder private func material(_ shape: RoundedRectangle, _ rect: CGRect) -> some View {
@@ -126,6 +130,7 @@ struct PaperMotion: View, Animatable {
                 Canvas { ctx,_ in
                     let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
                     let blue = ink.dark ? Color(red:0.39,green:0.67,blue:1) : Color(red:0.145,green:0.388,blue:0.922)
+                    let fraction = min(1,max(0,1 + progress - ink.end))
                     for line in ink.strokes {
                         let path = line.path(movement)
                         let color = line.tone == 0 ? blue : Color.secondary.opacity(line.tone == 1 ? 0.62 : 0.35)
@@ -133,7 +138,9 @@ struct PaperMotion: View, Animatable {
                             ctx.fill(path,with:.color(color))
                         } else {
                             let width: CGFloat = line.primary ? 1.45 : (line.tone == 2 ? 0.9 : 1.13)
-                            ctx.stroke(path,with:.color(color),style:StrokeStyle(lineWidth:width*ink.scale,lineCap:.round,lineJoin:.round,dash:line.dashed ? [3,5] : []))
+                            let visible = line.primary && fraction < 1
+                                ? path.trimmedPath(from:0,to:max(0.15,fraction)) : path
+                            ctx.stroke(visible,with:.color(color),style:StrokeStyle(lineWidth:width*ink.scale,lineCap:.round,lineJoin:.round,dash:line.dashed ? [3,5] : []))
                         }
                     }
                 }

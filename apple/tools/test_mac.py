@@ -45,6 +45,12 @@ def run(root, mode, cli=None):
                            CFBundleName="TeXlineSmoke", CFBundlePackageType="APPL",
                            CFBundleExecutable="TeXlineSmoke", LSUIElement=True, LSMinimumSystemVersion="14.0"), stream)
     files = sorted(build.glob("Shared/*.swift")) + sorted(build.glob("macOS/*.swift"))
+    if mode == "paper":
+        if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not env.get("TEXLINE_SHOTS"):
+            raise RuntimeError("Paper window captures require an isolated hosted runner")
+        shutil.copyfile(SAMPLE / "cycle.tex", main)
+        swift += ["-D", "TEXLINE_PAPER_TEST"]
+        files.append(build / "tools/PaperSmoke.swift")
     binary = contents / "MacOS/TeXlineSmoke"
     if mode == "sandbox":
         shutil.copytree(main.parent, contents / "Resources/Sample")
@@ -77,7 +83,7 @@ def run(root, mode, cli=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["services", "smoke", "sandbox", "direct", "bundle"], default="services", nargs="?")
+    parser.add_argument("mode", choices=["services", "smoke", "sandbox", "direct", "paper", "bundle"], default="services", nargs="?")
     parser.add_argument("--cli", type=Path)
     args = parser.parse_args()
     if args.mode == "bundle":

@@ -53,8 +53,12 @@ struct MacSmoke {
         host.start()
         Task { @MainActor in
             do {
+                #if TEXLINE_PAPER_TEST
+                try await nativePaper(host, output: ProcessInfo.processInfo.environment["TEXLINE_SHOTS"]!)
+                #else
                 try await run(host)
                 try await splitPreview(host)
+                #endif
                 record("PASS Mac AppKit + WKWebView")
                 #if TEXLINE_STORE
                 try? FileManager.default.removeItem(at: root)

@@ -12,7 +12,7 @@ import WebKit
     func show(_ frame: CGRect, anchor: CGPoint, tracking: Bool = false) {
         let start = !visible
         if start && !reduce { self.frame = CGRect(x: anchor.x - 6, y: anchor.y - 2, width: 12, height: 4) }
-        withAnimation(reduce || tracking ? nil : .spring(duration: start ? 0.30 : 0.26, bounce: 0.09)) {
+        withAnimation(reduce || tracking ? nil : .spring(duration: start ? 0.30 : (ink?.travel != nil ? 0.42 : 0.26), bounce: 0.09)) {
             if !tracking { phase += 1 }
             self.visible = true
             self.frame = frame
