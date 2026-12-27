@@ -65,6 +65,7 @@ struct PaperMotion: View, Animatable {
     nonisolated var box: CGRect
     nonisolated var progress: CGFloat
     let ink: PaperProjection?
+    let carriesInk: Bool
     let traced: Set<Int>
     let identity: Namespace.ID
     @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -149,7 +150,7 @@ struct PaperMotion: View, Animatable {
                 .overlay(shape.strokeBorder(Color(red:0.49,green:0.61,blue:0.84).opacity(0.28), lineWidth:0.8))
                 .shadow(color:Color(red:0.11,green:0.18,blue:0.33).opacity(0.09),radius:10,y:4)
                 .overlay {
-                    if let ink {
+                    if let ink, carriesInk {
                         Image(decorative:ink.image,scale:1)
                             .resizable().interpolation(.high)
                             .frame(width:ink.rect.width,height:ink.rect.height)
@@ -158,7 +159,7 @@ struct PaperMotion: View, Animatable {
                     }
                 }
                 .position(x:rect.midX,y:rect.midY)
-            if let ink, !ink.strokes.isEmpty {
+            if let ink, carriesInk, !ink.strokes.isEmpty {
                 let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
                 let fraction = min(1,max(0,1 + progress - ink.end))
                 #if os(macOS) && arch(x86_64)

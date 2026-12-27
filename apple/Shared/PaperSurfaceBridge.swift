@@ -55,7 +55,11 @@ import WebKit
         pending = nil
         removal?.cancel()
         removal = nil
-        if p.string("action") == "hide" {
+        if p.string("action") == "handoff" {
+            // Do not let the old glyph run compete with the new HTML node.
+            // Position, material identity and spring state stay intact.
+            host?.model.carriesInk = false
+        } else if p.string("action") == "hide" {
             guard let host else { return }
             host.model.reduce = p.bool("reduce")
             host.model.retract(to: anchor)
@@ -151,6 +155,7 @@ import WebKit
         }
         if !model.traced.isEmpty { model.traced.removeAll() }
         model.ink = PaperProjection(rect:rect,image:ink,strokes:lines,scale:scale,dark:dark,travel:travel,end:model.phase+1,revision:n)
+        if !model.carriesInk { model.carriesInk = true }
         model.show(rect,anchor:anchor)
         return .ready
     }

@@ -128,6 +128,11 @@ function raster(invalidate = false) {
 
 function use(f?: Frame) {
   clearTimeout(leave);
+  // WebKit paints the incoming glyphs while capturing their foreground.
+  // Relinquish the previous projection before that paint, keeping its glass.
+  if (current && current !== f && (current.map || f?.map) && (pending || current.el.dataset.paperInk === 'live')) {
+    send({action:'handoff',revision:++revision});
+  }
   if (!f) {
     // Disposing one map scene and mounting the next are a single transaction.
     stop();
