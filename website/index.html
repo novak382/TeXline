@@ -102,14 +102,14 @@
             <tr><td>A</td><td><button type="button" aria-label="Change A between 12 and 14" data-label-zh="在 12 和 14 间切换 A 的值" id="edit-cell" aria-pressed="false">12</button></td></tr>
             <tr><td>B</td><td>13</td></tr>
           </tbody></table>
-          <pre><code>\begin{table*}[t]
-  \caption{Two samples}
-  \label{tab:main}
-  \begin{tabular}{lr}
+          <pre><code><span class="env">\begin{table*}[t]</span>
+  <span class="cmd">\caption</span>{Two samples}
+  <span class="cmd">\label</span>{tab:main}
+  <span class="env">\begin{tabular}</span>{lr}
     A &amp; <strong id="cell-value">12</strong> \\[4pt]
     B &amp; 13 \\
-  \end{tabular}
-\end{table*}</code></pre>
+  <span class="env">\end{tabular}</span>
+<span class="env">\end{table*}</span></code></pre>
         </div>
       </section>
       <section class="panes">
