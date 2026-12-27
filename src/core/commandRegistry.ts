@@ -888,6 +888,7 @@ export const COMMAND_REGISTRY: readonly CommandDef[] = [
     paletteOrder: 509,
     showInShortcutsSheet: true,
     shortcutsOrder: 119,
+    macMenuAction: 'paperMap',
     modKeySig: 'alt+g',
     checkedWhen: (ctx) => ctx.paperMapOpen,
     run: (ctx) => ctx.togglePaperMap(),
