@@ -27,7 +27,7 @@ const SITE_DIR = path.join(ROOT, 'website');
 
 const HTML_FILES = ['index.html', 'release.html', 'media.html'];
 const CSS_FILES = ['styles/site.css', 'styles/studio.css'];
-const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/showcase.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js', 'scripts/table-core.js', 'scripts/atlas.js'];
+const ACTIVE_JS_FILES = ['scripts/i18n.js', 'scripts/showcase.js', 'scripts/studio.js', 'scripts/pages.js', 'scripts/orbit.js', 'scripts/table-core.js', 'scripts/atlas.js', 'scripts/paper-map.js'];
 
 const htmlMap = new Map(
   HTML_FILES.map((name) => [name, fs.readFileSync(path.join(SITE_DIR, name), 'utf8')])
@@ -520,6 +520,13 @@ test('Paper Map pairs wide and narrow views and keeps source edits local', () =>
   assert.equal(patchTableSource(model, [{...changes[0], insert:'X & Y'}]), null);
   assert.ok(!canEditTable(parseTableSource(raw + raw)));
   assert.ok(jsMap.get('scripts/atlas.js').includes('patchTableSource(model, edits)'));
+  assert.ok(html.includes('class="map-stage"') && html.includes('<template id="map-stills">'));
+  assert.ok(html.includes('scripts/paper-map.js') && html.includes('styles/paper-map.css'));
+  const map = jsMap.get('scripts/paper-map.js');
+  for (const key of ['thm:weyl','lem:minmax','lem:rayleigh','def:matrix','def:norm'])
+    assert.ok(map.includes(key), key);
+  assert.ok(!/setInterval\(|fetch\(|XMLHttpRequest/.test(map));
+  assert.ok(Buffer.byteLength(map) < 48000);
 });
 
 console.log(`\nAll ${passed} TeXline v2.1 website QA tests PASSED.`);

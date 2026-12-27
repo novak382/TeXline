@@ -31,15 +31,58 @@ def verify(browser, width, lang):
         loc(".open-nav").click()
         loc('#site-links a[href="#table-editor"]').click()
         assert not loc("#site-links").is_visible()
+    stage = loc(".map-stage")
+    stage.scroll_into_view_if_needed()
+    loc(".pm-number").wait_for()
+    assert not page.evaluate("performance.getEntriesByType('resource').some(r=>r.name.includes('/assets/map/line-'))")
+    assert loc(".pm-number").inner_text() == "137"
+    loc(".pm-node").filter(has_text="Rayleigh").first.click()
+    assert loc(".pm-number").inner_text() == "22"
+    loc(".pm-node").filter(has_text="Operator norm").first.click()
+    assert loc(".pm-number").inner_text() == "15"
+    loc(".pm-focus").click()
+    assert "def:norm" in loc(".map-current").inner_text()
+    loc(".map-reset").click()
+    for i, name in enumerate(["overview", "relations", "source"]):
+        loc(".atlas-pick button").nth(i).click()
+        assert stage.get_attribute("data-level") == name
+        assert loc(".pm-focus").count() == loc(".pm-lens").count() == 1
+        assert loc(".pm-number").inner_text() == "137"
+        assert stage.evaluate("""el=>{
+          const area=el.getBoundingClientRect();
+          const nodes=[...el.querySelectorAll('.pm-node')];
+          const path=el.querySelector('[data-pm-link]'), pt=path.getPointAtLength(0);
+          const start=new DOMPoint(pt.x,pt.y).matrixTransform(path.getScreenCTM());
+          const number=el.querySelector('.pm-number').getBoundingClientRect();
+          return Math.abs(start.x-number.right)<1 && Math.abs(start.y-number.bottom+4)<1 &&
+            nodes.every(n=>{const r=n.getBoundingClientRect();
+              return r.left>=area.left-1&&r.right<=area.right+1&&r.top>=area.top&&r.bottom<=area.bottom});
+        }"""), name
+    assert loc(".map-current span").inner_text() == "137"
+    assert stage.evaluate("""el=>{
+      const path=el.querySelector('.map-route path');
+      const bounds=path.getBBox();
+      const tip=path.getPointAtLength(path.getTotalLength());
+      const point=new DOMPoint(tip.x,tip.y).matrixTransform(path.getScreenCTM());
+      const port=el.querySelector('.pm-port').getBoundingClientRect();
+      return bounds.x>=0 && bounds.y>=0 && bounds.x+bounds.width<=el.clientWidth &&
+        Math.hypot(port.left+port.width/2-point.x,port.top+port.height/2-point.y)<1;
+    }""")
+    loc(".map-code button").first.click()
+    assert loc(".map-current span").inner_text() == "19"
+    assert "lem:minmax" in loc(".map-current").inner_text()
+    page.keyboard.press("Escape")
+    loc(".map-reset").click()
+    # Desktop captures remain available independently from the interactive map.
     for i, name in enumerate(["outline", "relations", "source"]):
         loc(".atlas-pick button").nth(i).click()
-        page.wait_for_function("(i)=>document.querySelectorAll('.atlas-frame picture')[i].hidden===false", arg=i)
-        image = loc(".atlas-frame img:visible")
-        assert image.count() == 1
-        file = image.evaluate("img=>img.currentSrc.split('/').pop()")
-        expected = ["narrow-overview.png", "narrow-relations.png", "triple-editor.png"]
+        loc("#open-still").click()
+        loc("dialog img").evaluate("node=>node.decode()")
+        expected = ["narrow-overview.png", "narrow-relations.png", "line-source.png"]
+        file = loc("dialog img").evaluate("img=>img.currentSrc.split('/').pop()")
         assert file == (expected[i] if width <= 600 else f"line-{name}.png")
-    loc(".atlas-frame").click()
+        if i < 2:
+            page.keyboard.press("Escape")
     loc("dialog img").evaluate("node=>node.decode()")
     assert loc("dialog img").get_attribute("src").endswith("line-source.png")
     page.keyboard.press("ArrowLeft")
@@ -86,6 +129,7 @@ def verify(browser, width, lang):
         target = link.get_attribute("href")
         assert target != "#download" and page.url.endswith(target)
         assert loc(target + " [data-dl]").count() >= 1
+    assert loc(".map-stage canvas").count() == 0
     assert not errors, errors
     print(f"PASS {width} {lang}")
     page.close()

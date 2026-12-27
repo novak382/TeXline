@@ -15,6 +15,9 @@ function createShowcase(svg, scene, lang) {
   const serif = 'Cambria,Georgia,serif', mono = 'Consolas,monospace';
   const panel = (x,y,w,h,c=white,r=11) =>
     repeat(5,i=>rect(x-i*2,y-i+3,w+4*i,h+3*i,'#0f1f3906',r+i*2))+rect(x,y,w,h,c,r,line);
+  const crystal=(w,h,r)=>panel(0,0,w,h,'url(#layout-glass)',r)+
+      rect(.65,.65,w-1.3,h-1.3,'none',r-.65,'url(#layout-rim)')+
+      path('M'+r+' 2H'+(w-r),'#ffffff85',1.1);
   const btn = (x,y,w,title,on=false) => rect(x,y,w,21,on?ink:white,5,line)+center(x+w/2,y+14,title,9,on?white:ink,500);
   const tracks = [];
   // Each track uses the same clock, in seconds from the start of the clip.
@@ -54,7 +57,7 @@ function createShowcase(svg, scene, lang) {
       rect(w-4,30,3,h*.47,line,2)+'</svg>';
   }
   function tools(x,y,zoom) {
-    return group(x,y,panel(0,0,210,27,chrome,14)+center(105,18,'‹     1  /  1     ›     −     '+zoom+'%     +     '+L('已同步','Synced'),9));
+    return group(x,y,crystal(210,27,14)+center(105,18,'‹     1  /  1     ›     −     '+zoom+'%     +     '+L('已同步','Synced'),9));
   }
   const paperInk='#202229';
   const formula='det(I − uB) = (1 − u²)ᵐ⁻ⁿ det(I − uA + u²(D − I))';
@@ -194,7 +197,6 @@ function createShowcase(svg, scene, lang) {
       '<clipPath id="layout-lens">'+rect(0,0,188,134,'white',14)+'</clipPath></defs>';
     const crop=(w,h,x,y,k=1)=>'<svg width="'+w+'" height="'+h+'" viewBox="'+
       [x,y,w/k,h/k].join(' ')+'" overflow="hidden">'+rect(0,0,382,410,'white')+'<use href="#layout-page"/></svg>';
-    const glass='color-mix(in srgb, var(--demo-sheet) 95%, transparent)';
     function search(x,y,c=muted) {
       return group(x,y,'<circle r="4" stroke="'+c+'" fill="none" stroke-width="1.25"/>'+path('M3 3l4 4',c,1.25));
     }
@@ -212,7 +214,7 @@ function createShowcase(svg, scene, lang) {
       return text(11,h-7,L('就绪','Ready'),9.5,muted)+
         text(w-141,h-7,L('AI     │    自动    │   行 28 / 36','AI    │    Auto    │   Ln 28 / 36'),9.5,muted);
     }
-    const pdfBar=group(549,438,panel(0,0,259,32,glass,16)+
+    const pdfBar=group(549,438,crystal(259,32,16)+
       text(14,20,'‹',14,muted)+text(47,20,'1  /  1',10)+text(88,20,'›',14,muted)+
       path('M106 9v14 M154 9v14',line)+text(120,20,'70%',10)+search(169,15)+
       layer(circle(193,16,12,'#2563eb19'),3.95)+search(193,15)+path('M191 15h4 M193 13v4',blue)+
@@ -221,12 +223,12 @@ function createShowcase(svg, scene, lang) {
       rect(88,70,388,413,white,12,line)+group(88,70,layoutSource(false))+
       rect(485,70,387,413,'white',11,line)+group(485,70,crop(382,407,0,0))+
       rect(867,77,3,301,'#d9dee4',2)+pdfBar+
-      (cn?'':group(756,79,panel(0,0,106,24,'white',12)+center(53,15,'Updated · Typeset',9,'#2563eb',500)));
+      (cn?'':group(756,79,crystal(106,24,12)+center(53,15,'Updated · Typeset',9,'#2563eb',500)));
     const px=cn?225:313;
-    const pop=group(px,181,panel(0,0,340,87,glass,15)+text(11,21,L('公式','Equation')+' · eq:ihara',10.5,ink,600)+
+    const pop=group(px,181,crystal(340,87,15)+text(11,21,L('公式','Equation')+' · eq:ihara',10.5,ink,600)+
       btn(290,8,40,L('转到','Go to'))+rect(10,32,320,48,'white',10,line)+
       group(17,40,crop(305,24,94,cn?162:166,1.57))+rect(22,64,294,3,'#d8dce1',2));
-    const peek=group(88,333,rect(0,0,388,150,chrome,10,line)+path('M0 30H388',line)+
+    const peek=group(88,333,crystal(388,150,10)+path('M0 30H388',line)+
       text(11,20,L('查阅 · 定理 (谱半径界) · thm:spectral','Ref · Theorem (Bulk Spectral Bound) · thm:sp…'),10,ink,500)+
       rect(cn?194:257,8,29,16,line,4)+text(cn?199:262,19,'PDF',9)+
       text(cn?290:292,20,L('转到源码','Source'),10)+text(350,20,L('关闭','Close'),10)+
@@ -239,7 +241,7 @@ function createShowcase(svg, scene, lang) {
         group(18,52,crop(372,330,4,0))+path('M21 66V55h6',muted,1.5)+rect(408,35,3,343,line,2)+tools(92,344,79));
     const lens=group(627,cn?164:168,panel(0,0,188,134,'white',14)+
       '<g clip-path="url(#layout-lens)">'+crop(188,134,160,cn?152.2:156.2,2.5)+'</g>'+
-      path('M89 67h10M94 62v10','#80adff',.8)+rect(156,117,26,13,'#141923d8',3)+text(160,126,'2.5×',8,'white',600));
+      rect(.75,.75,186.5,132.5,'none',14,'url(#layout-rim)')+path('M89 67h10M94 62v10','#80adff',.8)+rect(156,117,26,13,'#141923d8',3)+text(160,126,'2.5×',8,'white',600));
     const refX=cn?232:321;
     return defs+layer(joined,0,5.84,0)+layer(pop,1.94,3.86)+layer(peek,3.99,5.78,3)+
       layer(separate,5.84,0,0)+layer(lens,6.11,0,3)+
@@ -260,7 +262,7 @@ function createShowcase(svg, scene, lang) {
       text(81,332,'\\begin{align}\\label{eq:ihara}',10,muted,400,mono)+text(81,347,formula,10,muted,400,serif)+
       rect(56,373,418,34,white,9,line)+text(67,394,L('改动 #2 · 第 30 行','Change #2 · Line 30')+'   (−1 / +1)')+
       btn(371,417,41,L('关闭','Close'))+btn(417,417,62,L('应用合并','Merge'),true);
-    const note=panel(616,291,278,130,chrome,13)+text(630,313,L('添加批注','Add comment'),10,ink,600)+rect(627,323,256,60,white,5)+
+    const note=group(616,291,crystal(278,130,13))+text(630,313,L('添加批注','Add comment'),10,ink,600)+rect(627,323,256,60,white,5)+
       text(638,345,L('请核对公式 (1) 中的指数','Check the exponent in (1).'),11)+btn(792,391,43,L('关闭','Close'))+btn(840,391,43,L('保存','Save'),true);
     return spread(true)+layer(merge,.84,2.98)+layer(note,5.97)+
       cursor([[0,148,214,0],[1.25,230,254],[2.73,441,429],[3.28,441,429],[5.83,694,295],[6.31,694,295,0]]);
@@ -317,7 +319,7 @@ function createShowcase(svg, scene, lang) {
         group(204,36,code(lines,322,428,i?60:53,11.6,0))+text(539,55,(i+1)+'   '+titles[i],10,ink,500)+
         group(543,164,slide(i))+text(542,454,'←    '+(i+1)+' / 4    →',10)+text(755,454,L('逐步显示    备注    导出','Steps   Notes   Export'),9);
     }
-    const overview=panel(112,74,736,405,'color-mix(in srgb, var(--demo-sheet) 89%, transparent)',15)+text(130,100,L('幻灯片总览（共 4 页）','Slide overview   ·   4 slides'),12,ink,600)+
+    const overview=group(112,74,crystal(736,405,15))+text(130,100,L('幻灯片总览（共 4 页）','Slide overview   ·   4 slides'),12,ink,600)+
       btn(783,84,51,L('关闭','Close'))+rect(305,123,168,122,'none',5,blue)+
       titles.map((s,i)=>group(135+175*i,130,group(0,0,slide(i),.5)+text(1,104,(i+1)+'   '+s,9))).join('');
     return editor(47,28,866,484,'astro_'+lang+'.tex',sidebar+layer(page(0),0,1.96,0)+layer(page(1),1.96,0,0))+
@@ -327,6 +329,11 @@ function createShowcase(svg, scene, lang) {
   const durations = {tables:7.7,beamer:7,sync:8.17,workspace:8.43};
   const seconds = durations[scene];
   svg.innerHTML = '<defs>'+
+      '<linearGradient id="layout-glass" x2="0" y2="1"><stop stop-color="var(--demo-sheet)" stop-opacity=".98"/>'+
+      '<stop offset=".55" stop-color="var(--demo-sheet)" stop-opacity=".84"/>'+
+      '<stop offset="1" stop-color="var(--demo-sheet)" stop-opacity=".96"/></linearGradient>'+
+      '<linearGradient id="layout-rim" x2=".4" y2="1"><stop stop-color="#fff"/><stop offset=".52" stop-color="#c0d5ef" stop-opacity=".5"/>'+
+      '<stop offset="1" stop-color="#7496cd" stop-opacity=".55"/></linearGradient>'+
     '<radialGradient id="demo-bronze"><stop stop-color="#a1724e"/><stop offset=".38" stop-color="#2d453d"/><stop offset=".83" stop-color="#614935"/><stop offset="1" stop-color="#2c3737"/></radialGradient>'+
     '<radialGradient id="demo-galaxy"><stop stop-color="white"/><stop offset=".35" stop-color="#ffbf9ecc"/><stop offset="1" stop-color="#899cf400"/></radialGradient>'+
     '<linearGradient id="demo-sky" x2=".65" y2="1"><stop stop-color="#020616"/><stop offset=".57" stop-color="#184771"/><stop offset=".65" stop-color="#df9058"/><stop offset=".86" stop-color="#78372a"/><stop offset="1" stop-color="#321a22"/></linearGradient>'+

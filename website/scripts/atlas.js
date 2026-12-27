@@ -1,42 +1,32 @@
 (() => {
   const choices = [...document.querySelectorAll('.atlas-pick button')];
-  const frames = [...document.querySelectorAll('.atlas-frame picture')];
-  let request = 0;
-  choices.forEach((button, index) => button.addEventListener('click', async () => {
-    const token = ++request;
-    const image = frames[index].querySelector('img');
-    image.loading = 'eager';
-    try { await image.decode(); } catch { if (!image.naturalWidth) return; }
-    if (request !== token) return;
-    choices.forEach((choice, i) => {
-      choice.setAttribute('aria-pressed', String(i === index));
-      frames[i].hidden = i !== index;
-    });
-  }));
+  const frames = [...document.querySelector('#map-stills').content.querySelectorAll('picture')];
   const get = id => document.getElementById(id);
   const zoom = document.querySelector('.zoom');
   const enlarged = zoom.querySelector('img');
   const [prev, next, close] = zoom.querySelectorAll('button');
   const windows = [...document.querySelectorAll('.windows button')];
-  const atlas = document.querySelector('.atlas-frame');
+  const atlas = get('open-still');
   let group, index;
   function display(i) {
     index = (i + group.length) % group.length;
     const map = group === choices;
     const img = (map ? frames[index] : group[index]).querySelector('img');
     get('zoom-title').textContent = group[index].textContent.trim();
-    enlarged.alt = img.getAttribute('aria-label') || img.alt;
+    enlarged.alt = map && document.documentElement.lang.startsWith('zh') ? img.dataset.labelZh : img.getAttribute('aria-label') || img.alt;
     // Use the wide, linked source view when enlarged, even on phones.
     const source = map && !frames[index].classList.contains('map-source') &&
       [...frames[index].querySelectorAll('source')].find(item => matchMedia(item.media).matches);
     enlarged.setAttribute('aria-pressed','false');
-    enlarged.src = source ? source.srcset : img.src;
+    enlarged.src = source ? source.srcset : img.getAttribute('src');
     enlarged.parentElement.scrollTo(0,0);
     if (!zoom.open) zoom.showModal();
   }
   atlas.onclick = () => {
     group = choices;
-    display(frames.findIndex(frame => !frame.hidden));
+    get('map-stills').content.querySelector('#night-map').media =
+      document.documentElement.classList.contains('theme-dark') ? 'all' : 'not all';
+    display(choices.findIndex(button => button.getAttribute('aria-pressed') === 'true'));
   };
   windows.forEach((button,i) => button.onclick = () => { group = windows; display(i); });
   prev.onclick = () => display(index - 1);
