@@ -54,6 +54,8 @@
   const themeBtn = $('#theme-toggle-btn');
   function applyDark(dark, persist) {
     root.classList.toggle('theme-dark', dark);
+    const night = $('#night-map');
+    if (night) night.media = dark ? 'all' : 'not all';
     const meta = $('meta[name="theme-color"]');
     if (meta) meta.content = dark ? '#111317' : '#ffffff';
     if (themeBtn) themeBtn.setAttribute('aria-pressed', String(dark));
@@ -99,6 +101,10 @@
         showScene((index + 1) % choices.length, true);
       } else playback(false);
     };
+    if (reduced.matches && !autoplay) {
+      // A still frame should show the result even before Play is pressed.
+      for (const track of tracks) track.currentTime = track.effect.getComputedTiming().endTime * .74;
+    }
     playback(autoplay);
   }
   function resumePreview() {
@@ -345,5 +351,13 @@
         if (devices) devices.classList.add('in-view');
       }
     });
+  }
+
+  if (location.hostname === 'texline.dev' || location.hostname.endsWith('.texline.dev')) {
+    const s = document.createElement('script');
+    s.defer = true;
+    s.src = 'https://static.cloudflareinsights.com/beacon.min.js';
+    s.dataset.cfBeacon = '{"token":"07e2ea53ea644522b10c6917b1aea066"}';
+    document.body.appendChild(s);
   }
 }());

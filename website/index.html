@@ -35,8 +35,10 @@
         <span>TeXline</span>
       </a>
 
-      <div class="nav-links">
+      <button class="open-nav" aria-controls="site-links" aria-expanded="false" aria-label="Sections" data-label-zh="页面导航"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+      <div class="nav-links" id="site-links">
         <a href="#paper-map">Paper Map</a>
+        <a href="#table-editor" data-zh="表格">Tables</a>
         <a href="#mcp">MCP</a>
         <a href="#writing" data-zh="写作">Writing</a>
         <a href="#features" data-zh="工作区">Workspace</a>
@@ -71,34 +73,35 @@
     </svg>
     <section class="intro" id="top" aria-labelledby="intro-title">
       <h1 id="intro-title">TeXline</h1>
-      <p class="lead" data-zh="从一行 LaTeX，看见整篇论文">From one line of LaTeX to the whole paper.</p>
+      <p class="lead" data-zh="从一行 LaTeX，看见整篇论文">A LaTeX editor, from one line to the whole paper.</p>
       <section class="atlas" id="paper-map" aria-label="Paper Map">
         <div class="atlas-tools">
-          <h2>Paper Map<a class="preview-note" href="https://github.com/novak382/TeXline/blob/main/docs/PAPER_MAP.md" data-zh="源码预览">Source preview</a></h2>
+          <h2>Paper Map<a class="preview-note" href="https://github.com/novak382/TeXline/blob/main/docs/PAPER_MAP.md" data-zh="2.3.1 源码预览">2.3.1 source preview</a></h2>
           <div class="atlas-pick" role="group" aria-label="Paper Map">
-            <button type="button" aria-pressed="true" data-zh="关系">Links</button>
-            <button type="button" aria-pressed="false" data-zh="源码">Source</button>
             <button type="button" aria-pressed="false" data-zh="全文">Outline</button>
+            <button type="button" aria-pressed="true" data-zh="关系">Relations</button>
+            <button type="button" aria-pressed="false" data-zh="源码">Source</button>
           </div>
         </div>
-        <div class="atlas-frame">
-          <picture>
-            <source media="(max-width: 600px)" srcset="assets/map/narrow-relations.png">
-            <img src="assets/map/line-relations.png" width="1563" height="992" fetchpriority="high" alt="Paper Map · Local references" data-label-zh="Paper Map · 局部引用" aria-label="Paper Map · Local references">
-          </picture>
-          <picture hidden>
-            <source media="(max-width: 600px)" srcset="assets/map/narrow-row-b.png">
-            <img src="assets/map/line-source.png" width="1563" height="992" loading="lazy" alt="Paper Map · Source" data-label-zh="Paper Map · 源码定位" aria-label="Paper Map · Source">
-          </picture>
+        <button type="button" class="atlas-frame" aria-haspopup="dialog" aria-label="Enlarge Paper Map" data-label-zh="放大 Paper Map">
           <picture hidden>
             <source media="(max-width: 600px)" srcset="assets/map/narrow-overview.png">
-            <img src="assets/map/line-ecology.png" width="1563" height="992" loading="lazy" alt="Paper Map · Outline" data-label-zh="Paper Map · 全文" aria-label="Paper Map · Outline">
+            <img src="assets/map/line-outline.png" width="1563" height="992" loading="lazy" alt="Paper Map · Outline" data-label-zh="Paper Map · 全文" aria-label="Paper Map · Outline">
           </picture>
-        </div>
+          <picture>
+            <source media="(max-width: 600px)" srcset="assets/map/narrow-relations.png">
+            <source id="night-map" media="not all" srcset="assets/map/line-dark.png">
+            <img src="assets/map/line-relations.png" width="1563" height="992" fetchpriority="high" alt="Paper Map · Local references" data-label-zh="Paper Map · 局部引用" aria-label="Paper Map · Local references">
+          </picture>
+          <picture class="map-source" hidden>
+            <source media="(max-width: 600px)" srcset="assets/map/triple-editor.png">
+            <img src="assets/map/line-source.png" width="1563" height="992" loading="lazy" alt="Paper Map · Source" data-label-zh="Paper Map · 源码定位" aria-label="Paper Map · Source">
+          </picture>
+        </button>
       </section>
       <section class="precision" id="table-editor">
-        <h2 data-zh="把 LaTeX 源码变回表格">Turn LaTeX into an editable table.</h2>
-        <p class="lead" data-zh="改内容，保留排版、标签和注释">Edit cells in place. Keep your layout, labels and comments.</p>
+        <h2 data-zh="把 LaTeX 源码变回表格">Edit LaTeX as a table.</h2>
+        <p class="lead" data-zh="编辑单元格，查看源码里的每一处改动">Edit a cell and see exactly which LaTeX changes.</p>
         <div class="cell-demo">
           <div class="grid-side">
             <div class="cell-head">
@@ -108,8 +111,9 @@
             </div>
             <div class="grid-scroll" id="table-grid"></div>
             <div class="cell-foot">
-              <button id="undo-table" data-zh="撤销修改">Undo edits</button>
-              <button id="redo-table" hidden data-zh="恢复修改">Redo edits</button>
+              <button id="undo-table" data-zh="还原全部">Reset all</button>
+              <button id="redo-table" hidden data-zh="恢复修改">Restore edits</button>
+              <span id="paste-warning" role="status" hidden data-zh="请一次粘贴一个单元格">Paste one cell at a time</span>
               <span id="cell-warning" role="status" hidden data-zh="无法安全写回，请检查单元格">Check the cell before applying</span>
             </div>
           </div>
@@ -117,6 +121,8 @@
             <div class="cell-head">
               <h3>LaTeX</h3>
               <button id="copy-table" data-zh="复制源码">Copy LaTeX</button>
+              <button id="compare-table" type="button" aria-pressed="false" data-zh="对比原稿">Compare</button>
+              <span id="copy-manual" hidden role="status" data-zh="已选中，请手动复制">Selection ready to copy</span>
               <span id="table-copied" role="status" hidden data-zh="已复制">Copied</span>
             </div>
             <pre><code id="table-code">\begin{table*}[t]
@@ -142,19 +148,33 @@
             </div>
             <textarea id="table-input" aria-label="LaTeX" autocomplete="off" spellcheck="false" placeholder="\begin{tabular}…" autocapitalize="off"></textarea>
             <div class="cell-foot">
-              <span id="local-table" data-zh="仅在此页面解析">Processed locally</span>
-              <span id="table-error" hidden role="alert" data-zh="请使用单张简单表格">Try one simple table</span>
+              <span id="table-limit" hidden role="alert" data-zh="限 40 行、10 列、12,000 字符">Limit: 40 rows, 10 columns, 12,000 characters</span>
+              <span id="local-table" data-zh="本地解析 · 最多 40 行、10 列">Local only · Up to 40 rows, 10 columns</span>
+              <span id="table-error" hidden role="alert" data-zh="请粘贴单个可编辑的表格环境">Paste one supported table environment</span>
               <button data-zh="打开表格">Open table</button>
             </div>
           </form>
         </div>
       </section>
       <section class="three-up">
-        <h2 data-zh="源码、PDF、地图，各有一窗">Source, PDF and map. Side by side.</h2>
-        <div><img src="assets/map/triple-editor.png" loading="lazy" width="915" height="1372" alt="LaTeX"><img src="assets/map/triple-pdf.png" loading="lazy" width="860" height="1372" alt="PDF"><img src="assets/map/triple-map.png" loading="lazy" width="732" height="1372" alt="Paper Map"></div>
+        <h2 data-zh="三窗并排，各自独立">Three independent windows.</h2>
+        <div class="windows">
+          <button type="button" aria-haspopup="dialog" aria-label="Enlarge source" data-label-zh="放大源码"><img src="assets/map/triple-editor.png" loading="lazy" width="915" height="1372" alt="LaTeX"><span data-zh="源码">Source</span></button>
+          <button type="button" aria-haspopup="dialog" aria-label="Enlarge PDF" data-label-zh="放大 PDF"><img src="assets/map/triple-pdf.png" loading="lazy" width="860" height="1372" alt="PDF"><span>PDF</span></button>
+          <button type="button" aria-haspopup="dialog" aria-label="Enlarge map" data-label-zh="放大地图"><img src="assets/map/triple-map.png" loading="lazy" width="732" height="1372" alt="Paper Map"><span>Paper Map</span></button>
+        </div>
       </section>
-      <h2 class="review-title" data-zh="与 AI 改稿，逐处审阅">Review each edit with AI.</h2>
-      <div class="sequence" id="mcp">
+      <dialog class="zoom" aria-labelledby="zoom-title">
+        <div>
+          <button type="button" aria-label="Previous" data-label-zh="上一张">‹</button>
+          <span id="zoom-title"></span>
+          <button type="button" aria-label="Next" data-label-zh="下一张">›</button>
+          <button type="button" aria-label="Close" data-label-zh="关闭" autofocus>×</button>
+        </div>
+        <figure><img alt="" role="button" tabindex="0" aria-pressed="false"></figure>
+      </dialog>
+      <h2 class="review-title" id="mcp" data-zh="与 AI 逐处改稿">Review AI edits in context.</h2>
+      <div class="sequence">
         <div class="pin">
           <div class="steps" role="group" aria-label="MCP demo on Windows" data-label-zh="Windows MCP 演示">
             <button type="button" data-step="source" aria-pressed="true" data-zh="原稿">Original</button>
@@ -220,7 +240,7 @@
         <section class="cover" aria-labelledby="control-title">
           <div class="review-spread">
             <div class="control-copy">
-              <h2 id="control-title"><span data-zh="和 AI 改稿">Revise with AI.</span> <span data-zh="逐行核对">Review line by line.</span></h2>
+              <h2 id="control-title"><span data-zh="拖动对比">Slide to compare</span> <span data-zh="修改前后">both PDFs.</span></h2>
             </div>
             <div class="compare">
               <div class="compare-labels"><span data-zh="原稿">Original</span><span data-zh="改稿后">Revised</span></div>
@@ -238,7 +258,7 @@
               </div>
             </div>
           </div>
-          <p class="clients">Windows MCP &nbsp;·&nbsp; Codex &nbsp;·&nbsp; Claude Code &nbsp;·&nbsp; Claude Desktop &nbsp;·&nbsp; Cursor &nbsp;·&nbsp; Antigravity</p>
+          <p class="clients"><strong>Windows MCP</strong> <span>Codex</span> <span>Claude Code</span> <span>Claude Desktop</span> <span>Cursor</span> <span>Antigravity</span></p>
         </section>
       </div>
     </section>
@@ -348,10 +368,10 @@
     </section>
     <section id="download" class="get" data-reveal>
       <h2 data-zh="下载">Download</h2>
-      <div class="systems"><a href="#download">Windows</a><span>·</span><a href="#download">macOS</a><span>·</span><a href="#devices">iPad</a><span>·</span><a href="#devices">iPhone</a></div>
+      <div class="systems"><a href="#windows">Windows</a><span>·</span><a href="#mac">macOS</a><span>·</span><a href="#mobile">iPad</a><span>·</span><a href="#mobile">iPhone</a></div>
       <div class="options">
-        <div><h3>Windows</h3><a data-dl="windows" href="/downloads/TeXline-2.3.0-Setup-x64.exe" download data-zh="稳定版 2.3.0 · 3.55 MB">Stable 2.3.0 · 3.55 MB</a><a href="https://github.com/novak382/TeXline" data-zh="2.3.1 源码预览">2.3.1 source preview</a></div>
-        <div>
+        <div id="windows" tabindex="-1"><h3>Windows</h3><a data-dl="windows" href="/downloads/TeXline-2.3.0-Setup-x64.exe" download data-zh="稳定版 2.3.0 · 3.55 MB">Stable 2.3.0 · 3.55 MB</a><a href="https://github.com/novak382/TeXline/blob/main/docs/V2.3.1_PREVIEW.md" data-zh="2.3.1 源码预览">2.3.1 source preview</a><small data-zh="Paper Map 与表格编辑需从源码构建">Build from source for Paper Map and the table editor</small></div>
+        <div id="mac" tabindex="-1">
           <h3>macOS</h3>
           <a data-dl="mac" href="/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg" download data-zh="Apple 芯片 · 3.74 MB">Apple silicon · 3.74 MB</a>
           <small>
@@ -360,7 +380,7 @@
             <span data-zh="系统设置 → 隐私与安全性 → 仍要打开">System&nbsp;Settings → Privacy&nbsp;&amp;&nbsp;Security → Open&nbsp;Anyway</span>
           </small>
         </div>
-        <div>
+        <div id="mobile" tabindex="-1">
           <h3>iPad &amp; iPhone</h3>
           <a data-dl="remote" href="/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip" download data-zh="Xcode 源码 · 3.59 MB">Xcode source · 3.59 MB</a>
           <small data-zh="iOS / iPadOS 17+ 测试版 · 尚未上架 App Store">iOS &amp; iPadOS 17+ · Beta</small>
