@@ -26,6 +26,8 @@ GitHub Actions 提供测试构建。Mac 包使用临时签名，未经 Apple 公
 
 Write LaTeX in one window and review the PDF in another. The Mac host uses Swift 6, AppKit and WebKit. The PDF viewer and CodeMirror editor run locally. The preview requires macOS 14 or newer on Apple silicon or Intel.
 
+<p><img src="../docs/media/remote/mac-map.png" width="40%" alt="Paper Map in a separate Mac window" /> <img src="../docs/media/remote/ipad-map.png" width="32%" alt="Paper Map on a connected iPad" /></p>
+
 ## Mac guide
 
 Press ⌘K and search for **Get Started** or **入门指南**. Six bilingual walkthroughs show the editor and PDF side by side, AI review, external changes, table editing, Beamer and focus mode. Press ⇧⌘F to switch focus mode on macOS.
@@ -87,10 +89,10 @@ PDF 默认显示原色。Mac 在「设置 → PDF」中选择纸色。iPad 本�
 
 **TeXline Remote 2.3.1 (11)** · [Swift source](iPadOS) · [Pairing instructions](../docs/IPAD_REMOTE.md) · [Privacy and support](SUPPORT.md)
 
-The iPhone and iPad share one target. Open a PDF offline or connect to a computer. On iPhone, use the page control for bookmarks, the outline and notes. Select text before highlighting it. On iPad, use Pencil to mark up the page or choose which device shows the source. The screenshots below show an earlier preview with an example project in the simulator.
+The iPhone and iPad share one target. Open a PDF offline or connect to a computer. On iPhone, use the page control for bookmarks, the outline and notes. Select text before highlighting it. On iPad, use Pencil to mark up the page or choose which device shows the source. The [2.3.1 captures](https://github.com/novak382/TeXline/actions/runs/52102311936) use synthetic example documents in a Mac WebKit window and the iPhone 17 Pro Max and iPad Pro 13-inch simulators on 26.2.
 
 <p><img src="../docs/media/remote/iphone-home.png" width="23%" alt="Open a PDF or connect" /> <img src="../docs/media/remote/iphone-pair.png" width="28%" alt="Pairing instructions" /> <img src="../docs/media/remote/iphone-reader.png" width="28%" alt="Highlight and note on iPhone" /></p>
-<p><img src="../docs/media/remote/ipad-source.png" width="44%" alt="Editing on iPad" /> <img src="../docs/media/remote/ipad-reading.png" width="44%" alt="Dark controls with white paper on iPad" /></p>
+<p><img src="../docs/media/remote/ipad-source.png" width="31%" alt="Editing on iPad" /> <img src="../docs/media/remote/ipad-reading.png" width="31%" alt="Dark controls with white paper on iPad" /> <img src="../docs/media/remote/ipad-pencil.png" width="31%" alt="Annotating the revised PDF with PencilKit" /></p>
 
 构建 11 使用同一个 App、应用标识和 Xcode 方案。iPhone 使用原生 PDFKit，iPad 保留完整工作区和手写功能，分屏不会切换设备模式。两端均可在「… → PDF 显示」中独立设置纸色。
 

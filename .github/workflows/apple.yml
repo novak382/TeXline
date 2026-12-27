@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-verification-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
+  group: apple-preview-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: false
 jobs:
   preview:

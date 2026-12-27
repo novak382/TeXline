@@ -458,6 +458,27 @@ struct MacSmoke {
                     """) as? Bool == true
             }
         }
+        func verifyInk(_ dark: Bool) async throws {
+            let js = """
+            (() => {
+              const line = document.querySelector('#editor-host .cm-content .cm-line');
+              const pane = document.querySelector('#editor-pane');
+              if (!line || !pane) return false;
+              const luminance = color => {
+                const channels = color.match(/[0-9.]+/g).slice(0,3).map(s=>Number(s)/255);
+                return channels.reduce((sum, c, i) => sum + [0.2126,0.7152,0.0722][i] *
+                  (c<=0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4),0);
+              };
+              for (const a of pane.getAnimations()) if (a.transitionProperty==='background-color') a.finish();
+              const bg = luminance(getComputedStyle(pane).backgroundColor);
+              const fg = luminance(getComputedStyle(line).color);
+              return (fg>bg)===\(dark) && (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05)>=4.5;
+            })()
+            """
+            try await expect("editor prose contrast, dark=\(dark)") {
+                try await w.evaluateJavaScript(js) as? Bool == true
+            }
+        }
         try choose("跟随系统")
         for slot in [editor, host.pdfSlot].compactMap({$0}) { slot.window.appearance = NSAppearance(named: .darkAqua) }
         try await colors("system dark on both windows leaves page white", true, false)
@@ -472,10 +493,12 @@ struct MacSmoke {
         try await colors("white paper stays white in manual dark", true, false)
         try await capture(w, "Editor-Dark")
         try await capture(pdf, "PDF-Dark")
+        try await verifyInk(true)
         try choose("浅色")
         try await colors("manual light restores both windows", false, false)
         try await capture(w, "Editor-Light")
         try await capture(pdf, "PDF-Light")
+        try await verifyInk(false)
         try choose("跟随系统")
         _ = try await w.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:\"'\",metaKey:true,cancelable:true}))")
         try await expect("forward SyncTeX highlight") {

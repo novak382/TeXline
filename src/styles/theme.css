@@ -1100,6 +1100,12 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
 }
 #editor-host .cm-content.cm-lineWrapping { flex: 1 1 0%; min-inline-size: 0; max-inline-size: none; }
 #editor-host .cm-line { padding: 0 24px 0 var(--ms-inset); }
+/* Re-resolve unstyled text at the editable line when WKWebView changes appearance.
+   Syntax spans retain their own ink. No DOM walks or editor reconstruction. */
+:root.apple-appearance.theme-dark #editor-host .cm-line { color: var(--ink-primary); }
+:root.apple-appearance.theme-dark #chrome-top :is(#btn-sidebar[aria-pressed="true"], #btn-file-tree, #btn-compile-main:not(.is-compiling)) {
+  color: var(--ink-primary);
+}
 #editor-host .cm-gutters {
   background: transparent !important; border-right: none !important; color: var(--tex-comment);
   padding-inline: 2px 0; font-variant-numeric: tabular-nums;
