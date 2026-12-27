@@ -47,34 +47,32 @@ function compose(signal: AbortSignal) {
       });
       if (displayMode) {
         if (nativePaper && host.closest('.pm-focus')) {
-          // Fit the KaTeX run itself. An intrinsic grid track can report the
-          // clipped size, and older WebKit snapshots can miss a translation.
-          host.style.position = 'relative';
-          host.style.height = 'var(--po-h)';
+          // One scale only. WebKit can report the old intrinsic size in the
+          // same turn as a font change. A residual transform then shrinks the
+          // settled DOM again, shifting its hit geometry away from the ink.
           const run = span.querySelector<HTMLElement>('.katex');
           if (!run) return;
-          Object.assign(span.style, {position:'absolute', left:'0', top:'0', transformOrigin:'center'});
+          Object.assign(host.style, {display:'flex',justifyContent:'center',alignItems:'center',height:'var(--po-h)'});
+          span.style.flex = 'none';
           const fit = () => {
-            if (signal.aborted || !span.isConnected) return;
-            const before = span.style.cssText + run.style.fontSize;
-            run.style.removeProperty('font-size');
-            span.style.transform = 'none';
-            const ratio = () => Math.min(1, (host.clientWidth-6)/span.offsetWidth, (host.clientHeight-8)/span.offsetHeight);
-            const k = ratio();
-            if (k > 0 && k < 1) {
-              const size = parseFloat(getComputedStyle(run).fontSize);
-              run.style.fontSize = Math.floor(size*k*10)/10 + 'px';
-              const residual = ratio();
-              if (residual > 0 && residual < 1) span.style.transform = 'scale(' + residual + ')';
-            }
-            span.style.left = (host.clientWidth-span.offsetWidth)/2 + 'px';
-            span.style.top = (host.clientHeight-span.offsetHeight)/2 + 'px';
-            if (before !== span.style.cssText + run.style.fontSize && host.closest('[data-paper-ink]')) {
-              host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
-            }
+            if (signal.aborted || !span.isConnected || !host.clientWidth || !host.clientHeight) return;
+            const ratio = Math.min(1, (host.clientWidth-6)/span.offsetWidth, (host.clientHeight-8)/span.offsetHeight);
+            if (!(ratio > 0 && ratio < 1)) return;
+            const size = parseFloat(getComputedStyle(run).fontSize);
+            run.style.fontSize = Math.max(1, Math.floor(size*ratio*10)/10) + 'px';
           };
           fit();
-          if (document.fonts.status === 'loading') void document.fonts.ready.then(fit);
+          // The original font, its math extenders and the first layout may
+          // settle separately. Recapture once even if the font size is equal.
+          void document.fonts.ready.then(() => {
+            if (signal.aborted || !span.isConnected) return;
+            const frame = requestAnimationFrame(() => {
+              if (signal.aborted || !span.isConnected) return;
+              fit();
+              if (host.closest('[data-paper-ink]')) host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
+            });
+            signal.addEventListener('abort', () => cancelAnimationFrame(frame), {once:true});
+          });
           return;
         }
         const scale = Math.min(1, host.clientWidth / span.offsetWidth, host.clientHeight / span.offsetHeight);
