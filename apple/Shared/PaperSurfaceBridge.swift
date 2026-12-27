@@ -10,6 +10,7 @@ import WebKit
     private var anchor = CGPoint.zero
     private var pending: [String:JSONValue]?
     private var capturing = false
+    private var exchanging = false
     private var removal: Task<Void,Never>?
     init(_ view: WKWebView) { web = view }
 
@@ -18,6 +19,7 @@ import WebKit
         removal = nil
         pending = nil
         latest = 0
+        exchanging = false
         host?.detach()
         host = nil
     }
@@ -56,10 +58,11 @@ import WebKit
         removal?.cancel()
         removal = nil
         if p.string("action") == "handoff" {
-            // Do not let the old glyph run compete with the new HTML node.
-            // Position, material identity and spring state stay intact.
-            host?.model.carriesInk = false
+            // Invalidate outgoing captures now, but keep the last complete
+            // frame while WebKit is still laying out the next scene.
+            exchanging = true
         } else if p.string("action") == "hide" {
+            exchanging = false
             guard let host else { return }
             host.model.reduce = p.bool("reduce")
             host.model.retract(to: anchor)
@@ -71,6 +74,12 @@ import WebKit
                 self.removal = nil
             }
         } else if p.string("action") == "show" {
+            // Show comes from the incoming scene's first paint callback.
+            // Only now can its DOM glyphs replace the outgoing native ink.
+            if exchanging {
+                host?.model.carriesInk = false
+                exchanging = false
+            }
             pending = p
             pump()
         }

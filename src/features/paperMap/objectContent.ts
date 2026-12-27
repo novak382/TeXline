@@ -47,31 +47,21 @@ function compose(signal: AbortSignal) {
       });
       if (displayMode) {
         if (nativePaper && host.closest('.pm-focus')) {
-          // One scale only. WebKit can report the old intrinsic size in the
-          // same turn as a font change. A residual transform then shrinks the
-          // settled DOM again, shifting its hit geometry away from the ink.
-          const run = span.querySelector<HTMLElement>('.katex');
-          if (!run) return;
+          // Keep intrinsic KaTeX layout intact. A font-size mutation can
+          // reach the WK snapshot one frame after the rest of the card. Fit
+          // with one centered transform shared by DOM and compositor.
           Object.assign(host.style, {display:'flex',justifyContent:'center',alignItems:'center',height:'var(--po-h)'});
-          span.style.flex = 'none';
+          Object.assign(span.style, {flex:'none',transformOrigin:'center'});
           const fit = () => {
             if (signal.aborted || !span.isConnected || !host.clientWidth || !host.clientHeight) return;
             const ratio = Math.min(1, (host.clientWidth-6)/span.offsetWidth, (host.clientHeight-8)/span.offsetHeight);
-            if (!(ratio > 0 && ratio < 1)) return;
-            const size = parseFloat(getComputedStyle(run).fontSize);
-            run.style.fontSize = Math.max(1, Math.floor(size*ratio*10)/10) + 'px';
+            span.style.transform = ratio > 0 && ratio < 1 ? 'scale(' + ratio + ')' : 'none';
           };
           fit();
-          // The original font, its math extenders and the first layout may
-          // settle separately. Recapture once even if the font size is equal.
-          void document.fonts.ready.then(() => {
+          if (document.fonts.status === 'loading') void document.fonts.ready.then(() => {
             if (signal.aborted || !span.isConnected) return;
-            const frame = requestAnimationFrame(() => {
-              if (signal.aborted || !span.isConnected) return;
-              fit();
-              if (host.closest('[data-paper-ink]')) host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
-            });
-            signal.addEventListener('abort', () => cancelAnimationFrame(frame), {once:true});
+            fit();
+            if (host.closest('[data-paper-ink]')) host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
           });
           return;
         }
