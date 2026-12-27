@@ -352,12 +352,4 @@
       }
     });
   }
-
-  if (location.hostname === 'texline.dev' || location.hostname.endsWith('.texline.dev')) {
-    const s = document.createElement('script');
-    s.defer = true;
-    s.src = 'https://static.cloudflareinsights.com/beacon.min.js';
-    s.dataset.cfBeacon = '{"token":"07e2ea53ea644522b10c6917b1aea066"}';
-    document.body.appendChild(s);
-  }
 }());
