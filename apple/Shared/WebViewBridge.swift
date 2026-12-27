@@ -134,6 +134,11 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
     public let generation: UInt64
     public var isReady: Bool = false
     let menuPresenter = AppleMenuPresenter()
+    private var paperSurface: PaperSurfaceBridge?
+    func releasePaperSurface() {
+        paperSurface?.reset()
+        paperSurface = nil
+    }
     var onChrome: (([String: JSONValue]) -> Void)?
     private var pendingEvents: [(String, JSONValue)] = []
     private let onRpc: @MainActor (RpcRequest, TeXlineWebViewBridge) async throws -> JSONValue
@@ -172,6 +177,7 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
         #endif
         let bootJs = """
         window.__TEXLINE_APPEARANCE__ = \(JSONValue.string(AppleAppearance.current.rawValue).toJSONString());
+        window.__TEXLINE_PAPER__ = \(bridge.role == "editor" || bridge.role == "map" ? "true" : "false");
         window.__TEXLINE_STORE__ = \(store);
         window.__TEXLINE_PLATFORM__ = \(JSONValue.string(platform).toJSONString());
         window.__TEXLINE_NATIVE_GLASS__ = \(nativeGlass ? "true" : "false");
@@ -199,6 +205,11 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
             menuPresenter.present(menu, in: webView)
             return
         }
+        if let paper = obj["paperSurface"]?.objectValue, let webView, role == "editor" || role == "map" {
+            if paperSurface == nil { paperSurface = PaperSurfaceBridge(webView) }
+            paperSurface?.receive(paper)
+            return
+        }
         if let chrome = obj["appleChrome"]?.objectValue {
             onChrome?(chrome)
             return
@@ -208,6 +219,7 @@ public final class TeXlineWebViewBridge: NSObject, WKScriptMessageHandler {
             return
         }
         let params = obj["params"]?.objectValue ?? [:]
+        if method == "app.init" { releasePaperSurface() }
         let req = RpcRequest(id: id, method: method, params: params)
 
         Task { @MainActor [weak self] in

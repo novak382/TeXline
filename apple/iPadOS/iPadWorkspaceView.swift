@@ -271,6 +271,7 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
+        coordinator.bridge?.releasePaperSurface()
         coordinator.bridge?.menuPresenter.dismiss()
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "texline")

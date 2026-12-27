@@ -683,6 +683,12 @@ class TeXEditorApp {
       };
     }
 
+    if (IS_MACOS || IS_IPADOS) window.addEventListener('texline-paper-step', event => {
+      if ((event as CustomEvent<number>).detail < 0 && this.previewVisible && !this.paperMap &&
+          !this.mapRequest && !this.focusMode && !this.beamerCtrl?.isActive()) {
+        void this.openPaperMap(undefined, 'relations');
+      }
+    });
     this.editor.view.contentDOM.addEventListener('keydown', e => {
       if (e.altKey && e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
           !e.repeat && !e.isComposing && this.previewAllowed()) {
@@ -4151,6 +4157,10 @@ class TeXEditorApp {
         onFail: () => this.showToast(tr(this.lang, 'map.unavailable')),
         reveal: (node, mode, root) => this.revealPaperNode(node, mode, root),
         dismissPreview: () => this.dismissPreview(true),
+        previewEquation: () => {
+          const pos = this.editor.view.state.selection.main.head;
+          this.scheduleLivePreview({ from: pos, to: pos, manual: true, navigation: true });
+        },
       });
       map.open(nodeId, level);
       this.watchPaper(graph);

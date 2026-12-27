@@ -1,4 +1,5 @@
 import './scene.css';
+import { nativePaper, projectMap } from '../../ui/applePaper';
 import { tr } from '../../ui/i18n';
 import { mountMapLens } from './staticLens';
 import { layoutScene, mapFontSize, mapTitle, type MapItem, type MapLayout } from './layout';
@@ -182,7 +183,7 @@ export function mountScene(host: HTMLElement, opts: SceneOptions) {
   root.append(connectors(plan));
   if (plan.pages > 1) root.append(pager(plan, opts));
   host.append(root);
-  const release = mountMapLens(root, focus);
+  const release = nativePaper ? projectMap(focus) : mountMapLens(root, focus);
   return {
     selected: focus, origin, pages: plan.pages,
     dispose() {

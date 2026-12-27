@@ -1,3 +1,4 @@
+import { nativePaper } from '../../ui/applePaper';
 import { bindMapNodes } from './interactions';
 import { containsCursor, cursorLine, retainedNode, sameCursor, type Cursor } from './cursor';
 import { tr } from '../../ui/i18n';
@@ -19,6 +20,7 @@ interface Host {
   refresh(signal: AbortSignal): Promise<PaperGraph>;
   measure(): void;
   dismissPreview(): void;
+  previewEquation?(): void;
   onClose(): void;
   onFail(): void;
 }
@@ -143,6 +145,11 @@ export class PaperMapController {
       this.wheelAt = now;
       if (quiet && Math.abs(e.deltaY) >= (e.ctrlKey ? .1 : 1)) this.step(e.deltaY < 0 ? 1 : -1);
     }, { signal, passive: false });
+    if (nativePaper) window.addEventListener('texline-paper-step', e => {
+      if (!this.panel.hasAttribute('data-find') && !this.panel.querySelector('.pm-actions')) {
+        this.step((e as CustomEvent<number>).detail);
+      }
+    }, { signal });
     this.show(level, start);
     if (!this.abort.signal.aborted) {
       this.observer.observe(this.board);
@@ -192,6 +199,13 @@ export class PaperMapController {
     });
     this.scale.style.setProperty('--pm-depth', String(index));
     this.draw(start === undefined ? 'zoom' : 'enter', start, previous);
+    if (nativePaper && level === 'source' && !this.host.companion && this.selected.kind === 'equation') {
+      const node = this.selected;
+      requestAnimationFrame(() => {
+        if (this.selected === node && !this.closing && !this.stale && !this.abort.signal.aborted &&
+            this.level === 'source' && containsCursor(node, this.host.cursor())) this.host.previewEquation?.();
+      });
+    }
   }
 
   private draw(mode: 'zoom' | 'enter' | 'still', source?: FlightPoint | null, previous?: FlightPoint | null) {
@@ -245,6 +259,7 @@ export class PaperMapController {
     }
     this.host.changed?.(selected, this.level, this.pinned);
     if (this.level === 'source' && !this.host.companion) this.detach = this.flight.attach(this.root, scene.selected);
+    if (nativePaper) return;
     if (mode === 'zoom') void this.flight.zoom(this.root, scene.origin, previous);
     else if (mode === 'enter') void this.flight.enter(this.root, scene.origin, source);
   }

@@ -1,0 +1,17 @@
+/* Keep original buttons, text and pointer targets in WebKit. Only the
+   composited foreground changes ownership after native acknowledgement. */
+.pm-scene .pm-focus[data-paper-ink],
+.pm-scene .pm-focus[data-paper-bare],
+.tex-preview-lens[data-paper-ink] {
+  isolation: isolate;
+  outline-color: transparent;
+  box-shadow: none;
+  background: transparent;
+  transition: none;
+}
+[data-paper-ink=day] { background: white !important; }
+[data-paper-ink=night] { background: black !important; }
+.tex-preview-lens[data-paper-ink] .preview-glass,
+.tex-preview-lens[data-paper-ink]::before,
+.tex-preview-lens[data-paper-ink]::after { display: none !important; }
+[data-paper-ink=live], [data-paper-wires] { opacity: 0 !important; }

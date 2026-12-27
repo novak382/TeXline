@@ -510,6 +510,7 @@ public final class TeXlineMacController: NSObject {
             self.mapReady = false
             self.mapSlot = nil
             slot.webView.stopLoading()
+            slot.bridge.releasePaperSurface()
             slot.webView.configuration.userContentController.removeScriptMessageHandler(forName: "texline")
             self.emitToEditor(event: "map.closed", data: .object(["generation": .number(Double(closed))]))
         }

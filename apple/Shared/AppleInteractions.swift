@@ -15,13 +15,23 @@ enum AppleInteractions {
         if (!hit || hit.closest('.modal-backdrop,.popover,button,input,textarea')) return null;
         return hit.closest('#pdf-scroll,#emb-pdf-scroll');
       };
-      let zoomTarget, baseline = 1;
+      let zoomTarget, paperZoom, baseline = 1;
       window.__texlineGesture = (kind, x, y, scale) => {
         if (kind === 'begin') {
-          zoomTarget = pdfAt(x,y);
+          const hit = document.elementFromPoint(x,y);
+          paperZoom = window.__TEXLINE_PAPER__ && !!hit?.closest('.pm-scene,.tex-preview-lens,.pm-board');
+          zoomTarget = paperZoom ? null : pdfAt(x,y);
           baseline = 1;
         }
-        if (kind === 'end') { zoomTarget = null; return; }
+        if (kind === 'end') { zoomTarget = null; paperZoom = false; return; }
+        if (paperZoom && kind === 'change' && Number.isFinite(scale) && scale > 0) {
+          if (Math.abs(Math.log(scale / baseline)) >= 0.15) {
+            const delta = scale > baseline ? 1 : -1;
+            baseline = scale;
+            window.dispatchEvent(new CustomEvent('texline-paper-step',{detail:delta}));
+          }
+          return;
+        }
         if (kind === 'fit') {
           const target = pdfAt(x,y);
           if (target) byId(target.id === 'pdf-scroll' ? 'pdf-zoom-label' : 'emb-zoom-label')?.click();

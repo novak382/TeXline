@@ -170,12 +170,45 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("window.__texlineCommand('source'); window.__texlineCommand('compile')")
             try await wait("Code only", "document.querySelector('#editor-pane').offsetWidth>innerWidth*0.9 && document.querySelector('[data-pad=source]').getAttribute('aria-pressed')==='true'")
             try await checkpoint("Code")
+            _ = try await web.evaluateJavaScript("""
+                (() => {
+                  const text=document.querySelector('.cm-content');
+                  const line=[...text.querySelectorAll('.cm-line')].find(el=>el.textContent.includes('(Pf)'));
+                  if(!line) throw new Error('fixture equation not visible');
+                  text.focus(); window.getSelection().collapse(line,line.childNodes.length);
+                  document.dispatchEvent(new Event('selectionchange'));
+                  window.paperStep = delta => {
+                    const el=document.querySelector('.tex-preview-lens[data-paper-ink=live],.pm-focus[data-paper-ink=live]');
+                    const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+                    window.__texlineGesture('begin',x,y,1);
+                    window.__texlineGesture('change',x,y,delta>0?1.24:0.8);
+                    window.__texlineGesture('end',x,y,1);
+                  };
+                })()
+                """)
+            try await Task.sleep(for:.milliseconds(450))
             _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
             try await wait("Map overview", "!!document.querySelector('.paper-map-open [data-pm-node]')")
-            _ = try await web.evaluateJavaScript("document.querySelector('[data-pm-depth=relations]').click()")
+            let projected = "document.querySelectorAll('[data-paper-ink=live]').length===1 && !!document.querySelector('.pm-focus[data-kind=equation][data-paper-ink=live]') && !!document.querySelector('.pm-connections[data-paper-wires=live]')"
+            try await wait("Projected overview", projected)
+            try await checkpoint("Overview")
+            _ = try await web.evaluateJavaScript("window.paperStep(1)")
             try await wait("Map relations", "!!document.querySelector('.paper-map[data-level=relations] [data-pm-node]')")
             try await Task.sleep(for: .milliseconds(600))
+            try await wait("Projected relations", projected)
             try await checkpoint("Map")
+            _ = try await web.evaluateJavaScript("window.paperStep(1)")
+            try await wait("Native formula", "document.querySelectorAll('[data-paper-ink=live]').length===1 && !!document.querySelector('.paper-map-near .tex-preview-lens[data-paper-ink=live], body:has(.paper-map-near) .tex-preview-lens[data-paper-ink=live]')")
+            try await checkpoint("Equation")
+            _ = try await web.evaluateJavaScript("window.paperStep(-1)")
+            try await wait("Reverse handoff", projected + " && !!document.querySelector('.paper-map[data-level=relations]')")
+            try await Task.sleep(for:.milliseconds(420))
+            _ = try await web.evaluateJavaScript("window.paperStep(-1)")
+            try await wait("Reverse overview", projected + " && !!document.querySelector('.paper-map[data-level=overview]')")
+            try await Task.sleep(for:.milliseconds(420))
+            _ = try await web.evaluateJavaScript("document.querySelector('.pm-node:not(.pm-focus)').click()")
+            try await wait("Node changed", "!!document.querySelector('.pm-focus:not([data-kind=equation])[data-paper-ink=live]')")
+            try await checkpoint("ChangedNode")
             _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
             try await wait("Map closed", "!document.querySelector('.paper-map-open')")
             // The runner releases this checkpoint only after the desktop PDF has rendered.

@@ -1,6 +1,6 @@
 """Launch a unique headless iPad and an isolated loopback Companion. No personal Keychain."""
 from pathlib import Path
-import argparse, os, shutil, subprocess, tempfile, time, uuid, platform
+import argparse, os, signal, shutil, subprocess, tempfile, time, uuid, platform
 
 APPLE = Path(__file__).resolve().parents[1]
 BUNDLE = "dev.texline.smoke.ipad"
@@ -123,7 +123,19 @@ process.on('SIGTERM',async()=>{await server.stop();process.exit(0)});
                 wait(lambda:(root/"displayLoaded").exists(),16)
                 if args.screenshot: shutil.copyfile(root/"Desktop.jpg",args.screenshot.resolve().with_name("Desktop.jpg"))
                 checkpoint("Code")
-                checkpoint("Map")
+                expect("Overview")
+                movie = None
+                try:
+                    if args.screenshot:
+                        movie = subprocess.Popen(["xcrun","simctl","io",device,"recordVideo","--codec=h264",
+                                                  args.screenshot.resolve().with_name("Line.mov")])
+                    for label in ["Overview","Map","Equation","ChangedNode"]:
+                        expect(label)
+                        checkpoint(label)
+                finally:
+                    if movie:
+                        movie.send_signal(signal.SIGINT)
+                        movie.wait(timeout=60)
                 inbox = list((sample/"TeXline Reviews").glob("*.pdf"))
                 assert len(inbox)==1 and b"/Ink" in inbox[0].read_bytes()
                 if args.screenshot: shutil.copyfile(inbox[0], args.screenshot.resolve().with_name("synced.pdf"))

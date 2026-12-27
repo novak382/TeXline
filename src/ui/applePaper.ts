@@ -1,0 +1,167 @@
+import { cubicPath, paperStrokes } from './paperGeometry';
+import './paperSurface.css';
+
+type PaperRoot = Window & {
+  __TEXLINE_PAPER__?: boolean;
+  webkit?: { messageHandlers?: { texline?: { postMessage(message: unknown): void } } };
+};
+export const nativePaper = typeof window !== 'undefined' && !!(window as PaperRoot).__TEXLINE_PAPER__;
+const channel = nativePaper ? (window as PaperRoot).webkit?.messageHandlers?.texline : undefined;
+const send = (data: object) => channel?.postMessage({ paperSurface: data });
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches ||
+  !!document.querySelector('#shell.reduce-motion');
+type Frame = { el: HTMLElement; map: boolean; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
+let map: Frame | undefined, lens: Frame | undefined, current: Frame | undefined;
+let revision = 0, paint = 0, guard = 0, leave = 0;
+let events: AbortController | undefined;
+let resize: ResizeObserver | undefined, media: MutationObserver | undefined;
+let size = '';
+let last = '', pending = false, needsInk = false;
+let travel: number[] | undefined;
+const pathFor = (f?: Frame) => f?.map ? f.el.closest('.pm-scene')?.querySelector<SVGSVGElement>('.pm-connections') : null;
+function restore(f?: Frame) {
+  if (!f) return;
+  f.el.removeAttribute('data-paper-ink');
+  pathFor(f)?.removeAttribute('data-paper-wires');
+}
+
+function stop() {
+  events?.abort(); events = undefined;
+  media?.disconnect(); media = undefined;
+  resize?.disconnect(); resize = undefined;
+  cancelAnimationFrame(paint);
+  clearTimeout(guard);
+  paint = guard = 0;
+  pending = needsInk = false;
+  last = '';
+  restore(current);
+  current = undefined;
+}
+
+function drop() {
+  stop();
+  travel = undefined;
+  clearTimeout(leave);
+  send({ action:'hide', revision: ++revision, reduce: reduced() });
+}
+
+function raster(invalidate = false) {
+  needsInk ||= invalidate;
+  if (paint || !current) return;
+  paint = requestAnimationFrame(() => {
+    paint = 0;
+    const f = current;
+    if (!f || !f.el.isConnected || f.el.hidden || f.el.inert) return drop();
+    const el = f.el, r = el.getBoundingClientRect();
+    const key = [r.left,r.top,r.width,r.height,innerWidth,innerHeight].join('/');
+    const extent = [r.width,r.height,innerWidth,innerHeight].join('/');
+    needsInk ||= extent !== size;
+    size = extent;
+    const body = el.querySelector<HTMLElement>('.preview-content');
+    if (!r.width || !r.height || r.width*r.height > 525000 ||
+        r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ||
+        (body && (body.scrollWidth > body.clientWidth+1 || body.scrollHeight > body.clientHeight+1)) ||
+        document.hidden || document.querySelector('.modal-backdrop.visible,.popover.visible,.pm-actions')) return drop();
+    const rect = { x:r.left, y:r.top, w:r.width, h:r.height, viewport:innerWidth, height:innerHeight };
+    if (!needsInk && last === key) return;
+    if (!needsInk && !pending && !f.map && last && el.dataset.paperInk === 'live') {
+      last = key;
+      send({action:'track',revision,...rect});
+      return;
+    }
+    last = key;
+    needsInk = false;
+    const svg = pathFor(f);
+    const lines = svg ? paperStrokes(svg) : [];
+    if (!lines) return drop();
+    pending = true;
+    clearTimeout(guard);
+    const anchor = f.anchor?.();
+    const dark = f.map ? document.documentElement.classList.contains('theme-dark') : el.dataset.paper === 'night';
+    el.dataset.paperInk = dark ? 'night' : 'day';
+    if (svg) svg.dataset.paperWires = 'capture';
+    const rev = ++revision;
+    const pictures = Array.from(el.querySelectorAll('.pm-media img,.pm-media canvas'), image => {
+      const b = image.getBoundingClientRect();
+      return {x:(b.left-r.left)/r.width,y:(b.top-r.top)/r.height,w:b.width/r.width,h:b.height/r.height};
+    });
+    send({action:'show',revision:rev, ...rect, map:f.map, lines, pictures, ...(travel ? {travel} : {}), dark, reduce: reduced(),
+      ax:anchor?.left ?? r.left+r.width/2, ay:anchor?.bottom ?? r.top+r.height/2});
+    travel = undefined;
+    guard = window.setTimeout(() => { if (revision===rev && pending) drop(); }, 850);
+  });
+}
+
+function use(f?: Frame) {
+  clearTimeout(leave);
+  if (!f) {
+    // Disposing one map scene and mounting the next are a single transaction.
+    stop();
+    leave = window.setTimeout(drop, reduced() ? 0 : 85);
+    return;
+  }
+  if (f === current) return;
+  stop();
+  current = f;
+  const el = f.el;
+  events = new AbortController();
+  const { signal } = events;
+  window.addEventListener('texline-ink', e => {
+    const data = (e as CustomEvent).detail;
+    if (data?.revision !== revision || (!pending && data.ok)) return;
+    if (!data.ok || !el.isConnected) return drop();
+    clearTimeout(guard); pending = false;
+    el.dataset.paperInk = 'live';
+    const svg = pathFor(f);
+    if (svg) svg.dataset.paperWires = 'live';
+  }, { signal });
+  window.addEventListener('texline-appearance', () => raster(true), { signal });
+  window.addEventListener('resize', () => raster(true), { signal });
+  window.addEventListener('pagehide', drop, { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) drop(); }, { signal });
+  resize = new ResizeObserver(() => raster());
+  resize.observe(el);
+  if (f.map) {
+    media = new MutationObserver(() => raster(true));
+    media.observe(el,{ childList:true, subtree:true, characterData:true });
+    el.addEventListener('load', () => raster(true), {signal,capture:true});
+    el.closest('.pm-scene')?.addEventListener('click', e => {
+      const node = (e.target as HTMLElement).closest<HTMLElement>('[data-pm-node]');
+      if (!node || node === el || reduced()) return;
+      const svg = pathFor(f);
+      const link = Array.from(svg?.querySelectorAll('path') ?? []).find(p =>
+        (p.dataset.pmFrom === node.dataset.pmNode && p.dataset.pmTo === el.dataset.pmNode) ||
+        (p.dataset.pmTo === node.dataset.pmNode && p.dataset.pmFrom === el.dataset.pmNode));
+      if (!link || !svg || link.dataset.origin === 'inferred') return;
+      const r = svg.getBoundingClientRect();
+      travel = cubicPath(link.getAttribute('d') || '',r.left,r.top);
+      if (travel && link.dataset.pmFrom !== el.dataset.pmNode) {
+        const reversed: number[] = [];
+        for (let i=travel.length-2; i>=0; i-=2) reversed.push(travel[i],travel[i+1]);
+        travel = reversed;
+      }
+    },{signal,capture:true});
+  } else {
+    const style = new MutationObserver(() => raster());
+    style.observe(el,{attributes:true,attributeFilter:['style','hidden','inert']});
+    signal.addEventListener('abort', () => style.disconnect(),{once:true});
+  }
+  raster(true);
+}
+
+export function projectMap(el:HTMLElement) {
+  const f = map = {el,map:true};
+  if (lens) el.dataset.paperBare = '';
+  use(lens ?? f);
+  return () => {
+    if (f === map) { map = undefined; use(lens); }
+  };
+}
+export function projectFormula(el:HTMLElement, anchor: Frame['anchor']) {
+  const f = lens = {el,anchor,map:false};
+  if (map) map.el.dataset.paperBare = '';
+  use(f);
+  return () => {
+    if (lens === f) { lens = undefined; if (map) delete map.el.dataset.paperBare; use(map); }
+  };
+}
