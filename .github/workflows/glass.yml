@@ -11,7 +11,13 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: macos-26, platform: mac }
+          - { host: macos-15, platform: ipad }
+    runs-on: ${{ matrix.host }}
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
@@ -21,16 +27,23 @@ jobs:
         with:
           python-version: '3.12'
       - run: |
-          xcodebuild -version
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, re
+          apps = [a for a in Path('/Applications').glob('Xcode_26*.app') if re.fullmatch(r'Xcode_26(?:\.\d+)*\.app', a.name)]
+          if apps:
+              app = max(apps, key=lambda a: tuple(map(int, a.stem.split('_')[1].split('.'))))
+              with open(os.environ['GITHUB_ENV'], 'a') as env:
+                  print(f'DEVELOPER_DIR={app}/Contents/Developer', file=env)
+          PY
           python3 -m pip install Pillow
-      - name: Capture the isolated Mac window
-        run: python3 -u apple/tools/probe_glass.py mac
-      - name: Capture a disposable iPad simulator
-        if: ${{ !cancelled() }}
-        run: python3 -u apple/tools/probe_glass.py ipad
+      - name: Capture the disposable test surface
+        run: |
+          xcodebuild -version
+          python3 -u apple/tools/probe_glass.py ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: Glass-probe
+          name: Glass-probe-${{ matrix.platform }}
           path: evidence
           retention-days: 7
