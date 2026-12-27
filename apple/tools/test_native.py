@@ -35,7 +35,9 @@ with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
                 payload=res.read()
                 conn.close()
                 return payload
-            assert b'2.2.0' in request_http('/api/health',200)
+            version = json.loads((apple.parent / 'package.json').read_text())['version']
+            health = json.loads(request_http('/api/health',200))
+            assert health.get('data', health).get('version') == version, health
             assert request_http('/',200)
             request_http('/api/pdf?path=cycle.pdf',401,auth='wrong')
             request_http('/api/pdf?path=../../outside.pdf',403)
