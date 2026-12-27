@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - { host: macos-26, platform: mac }
-          - { host: macos-15, platform: ipad }
+          - { host: macos-26, platform: ipad }
     runs-on: ${{ matrix.host }}
     timeout-minutes: 24
     steps:

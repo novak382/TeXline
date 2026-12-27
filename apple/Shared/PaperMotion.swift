@@ -61,13 +61,13 @@ struct PaperProjection {
 // Keep the glyph run at final resolution. Animate only the material and the
 // path origin. The hidden HTML button still handles focus, keyboard and clicks.
 struct PaperMotion: View, Animatable {
-    var box: CGRect
-    var progress: CGFloat
+    nonisolated var box: CGRect
+    nonisolated var progress: CGFloat
     let ink: PaperProjection?
     let identity: Namespace.ID
     @Environment(\.accessibilityReduceTransparency) private var opaque
     typealias Pair = AnimatablePair<CGFloat, CGFloat>
-    var animatableData: AnimatablePair<AnimatablePair<Pair, Pair>, CGFloat> {
+    nonisolated var animatableData: AnimatablePair<AnimatablePair<Pair, Pair>, CGFloat> {
         get { .init(.init(.init(box.minX,box.minY), .init(box.width,box.height)), progress) }
         set {
             let v = newValue.first
