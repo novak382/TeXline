@@ -189,8 +189,12 @@ function raster(invalidate = false) {
     if (document.hidden && f.map && !tablet && !last) return drop('hidden');
     if (document.hidden || document.querySelector('.pm-panel[data-find],.pm-actions')) return reconcile();
     const el = f.el, r = el.getBoundingClientRect();
-    const key = [r.left,r.top,r.width,r.height,innerWidth,innerHeight].join('/');
-    const extent = [r.width,r.height,innerWidth,innerHeight].join('/');
+    // Only a map's vectors use absolute viewport geometry. Reuse live
+    // formula ink when tiling windows or raising a keyboard on the same
+    // display. A changed backing density still needs a fresh snapshot.
+    const {innerWidth,innerHeight,devicePixelRatio} = window;
+    const extent = [r.width,r.height,devicePixelRatio,f.map ? innerWidth : 0,f.map ? innerHeight : 0].join('/');
+    const key = r.left + '/' + r.top + '/' + extent;
     needsInk ||= extent !== size;
     size = extent;
     const body = el.querySelector<HTMLElement>('.preview-content');
@@ -348,7 +352,7 @@ function use(f?: Frame) {
   theme.observe(document.documentElement,{attributes:true,attributeFilter:['class']});
   signal.addEventListener('abort', () => theme.disconnect(),{once:true});
   window.addEventListener('texline-appearance', () => raster(true), { signal });
-  window.addEventListener('resize', () => raster(true), { signal });
+  window.addEventListener('resize', () => raster(), { signal });
   window.addEventListener('pagehide', () => drop(), { signal });
   document.addEventListener('visibilitychange', reconcile, { signal });
   const panel = document.querySelector('.pm-panel');

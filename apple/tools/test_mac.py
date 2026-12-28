@@ -50,7 +50,10 @@ def run(root, mode, cli=None):
             raise RuntimeError("Paper window captures require an isolated hosted runner")
         shutil.copyfile(SAMPLE / "cycle.tex", main)
         swift += ["-D", "TEXLINE_PAPER_TEST"]
-        files += [build / "tools/PaperSmoke.swift", build / "tools/qa_continuity.swift"]
+        files += [build / "tools/PaperSmoke.swift", build / "tools/qa_continuity.swift",
+                  build / "tools/footprint_scenario.swift"]
+        if env.get("TEXLINE_TREE"):
+            swift += ["-O"]
     binary = contents / "MacOS/TeXlineSmoke"
     if mode == "sandbox":
         shutil.copytree(main.parent, contents / "Resources/Sample")
@@ -70,7 +73,11 @@ def run(root, mode, cli=None):
         print(app)
         return
     try:
-        if cli:
+        if mode == "paper" and env.get("TEXLINE_TREE"):
+            from tree_memory import sample
+            sample(binary, root, env)
+            assert main.read_bytes() == (SAMPLE / "cycle.tex").read_bytes()
+        elif cli:
             from test_control import exercise
             assert mode == "direct"
             exercise(binary, root, env, main, cli.resolve())

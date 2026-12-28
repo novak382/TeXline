@@ -1,0 +1,71 @@
+name: Apple process footprint
+on:
+  workflow_dispatch:
+  push:
+    branches: ['apple/footprint']
+permissions:
+  contents: read
+jobs:
+  memory:
+    runs-on: macos-26
+    timeout-minutes: 38
+    env:
+      PYTHONUNBUFFERED: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      BASELINE: 96f1fe3babb86ec1cc9b6286e7d3e2ef8af0110f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare isolated MacTeX
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          python3 apple/tools/tree_memory.py
+          xcodebuild -version
+          brew install --cask basictex
+          echo /Library/TeX/texbin >> "$GITHUB_PATH"
+          sudo /Library/TeX/texbin/tlmgr update --self
+          sudo /Library/TeX/texbin/tlmgr install latexmk xcolor geometry amsfonts amsmath hyperref
+          for key in reduceTransparency reduceMotion; do
+            defaults write com.apple.universalaccess "$key" -bool false || true
+          done
+      - name: Build identical fixture for both revisions
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/before"
+          git archive "$BASELINE" | tar -x -C "$RUNNER_TEMP/before"
+          cmp package-lock.json "$RUNNER_TEMP/before/package-lock.json"
+          cp apple/tools/{test_mac.py,tree_memory.py,footprint_scenario.swift,PaperSmoke.swift,qa_continuity.swift} "$RUNNER_TEMP/before/apple/tools/"
+          npm ci --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/before/node_modules"
+          for root in "$RUNNER_TEMP/before" "$PWD"; do
+            (cd "$root" && npm run build && python3 apple/tools/sync_dist_to_apple.py)
+          done
+      - name: Run before and after on the same Mac
+        run: |
+          set -eo pipefail
+          export TEXLINE_TREE=1
+          export SWIFT_MODULECACHE_PATH="$RUNNER_TEMP/modules"
+          mkdir -p "$SWIFT_MODULECACHE_PATH"
+          for trial in before-1 after-1 after-2 before-2; do
+            root="$PWD"
+            if [[ $trial = before-* ]]; then root="$RUNNER_TEMP/before"; fi
+            echo "MEASURE $trial"
+            export TEXLINE_SHOTS="$PWD/evidence/$trial"
+            mkdir -p "$TEXLINE_SHOTS"
+            (cd "$root" && python3 apple/tools/test_mac.py paper) 2>&1 | tee "$TEXLINE_SHOTS/run.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Apple-memory
+          path: evidence/
+          retention-days: 14

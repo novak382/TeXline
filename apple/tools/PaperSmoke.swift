@@ -66,6 +66,10 @@ extension MacSmoke {
         win.center()
         win.orderFrontRegardless()
         defer { win.orderOut(nil) }
+        if ProcessInfo.processInfo.environment["TEXLINE_TREE"] == "1" {
+            try await footprintScenario(host,w)
+            return
+        }
         func check(_ name:String,_ js:String) async throws {
             try await expect(name) { try await w.evaluateJavaScript(js) as? Bool == true }
         }

@@ -22,11 +22,12 @@ const doc = Object.assign(new EventTarget(), {
 });
 const win = Object.assign(new EventTarget(),{
   __TEXLINE_PAPER__:true,
+  innerWidth:1440,innerHeight:900,devicePixelRatio:1,
   webkit:{messageHandlers:{texline:{postMessage(p){events.push(structuredClone(p.paperSurface));}}}},
   setTimeout:enqueue(timers)
 });
 const runtime = {
-  window:win,document:doc,innerWidth:1440,innerHeight:900,matchMedia:()=>({matches:reduced}),
+  window:win,document:doc,matchMedia:()=>({matches:reduced}),
   ResizeObserver:Observer,MutationObserver:Observer,
   requestAnimationFrame:enqueue(frames),cancelAnimationFrame:id=>frames.delete(id),
   clearTimeout:id=>timers.delete(id),
@@ -71,6 +72,23 @@ assert.notEqual(second.dataset.paperInk,'live');
 ack(b.revision);
 assert.equal(second.dataset.paperInk,'live');
 assert.equal(events.filter(e=>e.action==='hide').length,0);
+// Live resize and iPad keyboard changes can emit repeated viewport
+// notifications without changing any formula glyphs or the display density.
+const resizing = events.length;
+for(let n=0;n<48;n++) {
+  win.innerHeight -= 1;
+  win.dispatchEvent(new Event('resize'));
+  drain(frames);
+  if(events.at(-1).action==='show') ack(events.at(-1).revision);
+}
+assert.equal(events.slice(resizing).filter(e=>e.action==='show').length,0);
+assert.equal(events.length,resizing);
+second.top++;
+win.dispatchEvent(new Event('resize'));
+drain(frames);
+assert.equal(events.at(-1).action,'track');
+assert.equal(events.at(-1).height,win.innerHeight);
+assert.equal(events.at(-1).revision,b.revision);
 const before=events.length;
 for(let i=0;i<30;i++){
   second.top++;
@@ -81,6 +99,12 @@ assert.equal(events.length,before+1);
 assert.equal(events.at(-1).action,'track');
 assert.equal(events.at(-1).revision,b.revision);
 assert.equal('lines' in events.at(-1),false);
+win.devicePixelRatio=2;
+win.dispatchEvent(new Event('resize'));
+drain(frames);
+assert.equal(events.at(-1).action,'show');
+ack(events.at(-1).revision);
+assert.equal(second.dataset.paperInk,'live');
 second.width=270;
 change();
 assert.equal(events.at(-1).action,'show');
@@ -119,6 +143,13 @@ for (const scenario of ['recover','cancel','exhaust']) {
 let page=el(), fallback=0;
 const map=projectMap(page,()=>{fallback++;return ()=>fallback--;});
 drain(frames);ack(events.at(-1).revision);
+assert.equal(page.dataset.paperInk,'live');
+win.innerHeight++;
+win.dispatchEvent(new Event('resize'));
+drain(frames);
+assert.equal(events.at(-1).action,'show');
+assert.equal(events.at(-1).height,win.innerHeight);
+ack(events.at(-1).revision);
 assert.equal(page.dataset.paperInk,'live');
 const zoom = amount => win.dispatchEvent(Object.assign(new Event('texline-glass-zoom'), {detail:{amount}}));
 const pointer = (target,type,x=110,id=1) => {
@@ -317,3 +348,4 @@ checkEmpty();
 assert.ok(events.every(e=>!('source' in e || 'formula' in e || 'graph' in e)));
 console.log('PASS projection ownership, stale replies, scroll coalescing, size invalidation, timeout, fallback and cleanup');
 console.log('PASS glass contact, bounded drag, continuous zoom, release, reduced motion and no extra snapshots');
+console.log('PASS 48 viewport-only lens resizes without recapture, position tracking and density/map invalidation');

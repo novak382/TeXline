@@ -6,10 +6,12 @@ struct PaperStroke {
     let tone: Int
     let primary, dashed, spine: Bool
     let radius: CGFloat
+    private var stationary: Path?
 
     init?(_ fields: [String: JSONValue], scale: CGFloat) {
         guard let raw = fields["points"]?.arrayValue, raw.count <= 92, raw.count % 2 == 0 else { return nil }
         var points = [CGPoint]()
+        points.reserveCapacity(raw.count / 2)
         for i in stride(from: 0,to: raw.count,by: 2) {
             guard case let .number(x) = raw[i], case let .number(y) = raw[i+1],
                   abs(x) < 32769, abs(y) < 32769 else { return nil }
@@ -24,9 +26,13 @@ struct PaperStroke {
         primary = fields.bool("primary")
         dashed = fields.bool("dashed")
         radius = r*scale
+        // Only the underline and its tangent follow contact or travel.
+        // Retain static geometry for the lifetime of this projection.
+        if !primary { stationary = path() }
     }
 
     func path(_ offset: CGSize = .zero, retract: CGFloat = 0) -> Path {
+        if let stationary { return stationary }
         var p = Path()
         if radius > 0 {
             let c = points[0]
@@ -168,15 +174,17 @@ struct PaperMotion: View, Animatable {
             if let ink, !ink.strokes.isEmpty {
                 let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
                 let fraction = min(1,max(0,1 + progress - ink.end))
-                #if os(macOS) && arch(x86_64)
-                // Canvas can abort in MTLLoader on Intel Macs without a GPU.
-                // Use the same paths with SwiftUI's retained shape renderer.
-                ForEach(ink.strokes.indices.filter { !ink.strokes[$0].primary }, id: \.self) { i in
-                    let item = stroke(ink,i,movement,fraction)
-                    if ink.strokes[i].radius > 0 {
-                        item.path.fill(item.color)
-                    } else {
-                        item.path.stroke(item.color,style:item.style)
+                #if os(macOS)
+                // Avoid a viewport-sized Canvas backing store on Retina Macs.
+                // This also keeps the Intel fallback independent of MTLLoader.
+                ForEach(ink.strokes.indices, id: \.self) { i in
+                    if !ink.strokes[i].primary {
+                        let item = stroke(ink,i,movement,fraction)
+                        if ink.strokes[i].radius > 0 {
+                            item.path.fill(item.color)
+                        } else {
+                            item.path.stroke(item.color,style:item.style)
+                        }
                     }
                 }
                 #else

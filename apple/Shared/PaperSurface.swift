@@ -35,8 +35,8 @@ struct PaperContact: Equatable {
         if start && !reduce { self.frame = CGRect(x: anchor.x - 6, y: anchor.y - 2, width: 12, height: 4) }
         withAnimation(reduce || tracking ? nil : .spring(duration: start ? 0.30 : (ink?.travel != nil ? 0.42 : 0.26), bounce: 0.09)) {
             if !tracking { phase += 1 }
-            self.visible = true
-            self.frame = frame
+            if start { self.visible = true }
+            if self.frame != frame { self.frame = frame }
         }
     }
 
@@ -117,6 +117,7 @@ private final class PaperHosting: NSHostingView<ProjectedPaperPane> {
     }
 
     func detach() {
+        model.ink = nil
         #if os(macOS)
         host.removeFromSuperview()
         #else

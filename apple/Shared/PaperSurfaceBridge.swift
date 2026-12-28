@@ -112,7 +112,11 @@ import WebKit
             let width = max(from.width,target.width)
             let height = max(from.height,target.height)
             let step = CGRect(x:target.midX-width/2,y:target.midY-height/2,width:width,height:height)
-            withAnimation(.spring(duration:0.24,bounce:0.03),completionCriteria:.logicallyComplete) {
+            // Shorter transfers in split windows need less travel time.
+            // Keep the original spring for long cross-window transitions.
+            let distance = hypot(target.midX - from.midX, target.midY - from.midY)
+            let duration = min(0.24, 0.17 + Double(distance) * 0.00012)
+            withAnimation(.spring(duration:duration,bounce:0.03),completionCriteria:.logicallyComplete) {
                 // Advance past this projection's end to retract the old
                 // network into its underline as the glyphs leave the node.
                 model.phase += 1
@@ -249,13 +253,14 @@ import WebKit
             space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:info), let bytes = ctx.data else { return nil }
         ctx.draw(source,in:CGRect(x:0,y:0,width:w,height:h))
         let pixels = bytes.assumingMemoryBound(to:UInt8.self)
-        let keep = protected.map { $0.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral }
+        // Sort the protected spans once. Scanning only the gaps avoids a
+        // temporary array per row and a rectangle search for every pixel.
+        let bounds = CGRect(x:0,y:0,width:w,height:h)
+        let keep = protected.map { $0.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral.intersection(bounds) }
+            .filter { !$0.isEmpty }.sorted { $0.minX < $1.minX }
         var visible = false
-        for y in 0..<h {
-            if y % 16 == 0 && Task.isCancelled { return nil }
-            let row = keep.isEmpty ? [] : keep.filter { $0.minY <= CGFloat(y) && CGFloat(y) < $0.maxY }
-            for x in 0..<w {
-                if !row.isEmpty && row.contains(where:{ $0.minX <= CGFloat(x) && CGFloat(x) < $0.maxX }) { continue }
+        func unmatte(_ y: Int, _ start: Int, _ end: Int) {
+            for x in start..<end {
                 let ptr = pixels.advanced(by:4*(y*w+x))
                 if dark {
                     ptr[3] = max(ptr[0],ptr[1],ptr[2])
@@ -268,6 +273,16 @@ import WebKit
                 }
                 if !visible && ptr[3] > 48 { visible = true }
             }
+        }
+        for y in 0..<h {
+            if y % 16 == 0 && Task.isCancelled { return nil }
+            var start = 0
+            for area in keep where area.minY <= CGFloat(y) && CGFloat(y) < area.maxY {
+                let left = Int(area.minX)
+                if start < left { unmatte(y,start,left) }
+                start = max(start,Int(area.maxX))
+            }
+            if start < w { unmatte(y,start,w) }
         }
         if let exit {
             // CSS uses a top-left origin, bitmap drawing uses bottom-left.
