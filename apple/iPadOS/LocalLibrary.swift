@@ -164,11 +164,14 @@ final class LocalLibrary: ObservableObject {
 
 extension PaperReview {
     func syncCopy(_ transport: RemoteRpcTransport, to approved: DesktopTarget, workspace: UUID) async throws {
-        guard !sending, var item = local, flush(), hasInk else { throw RpcError.runtime("请先保存批注") }
+        guard !sending, flush(), hasInk, let loaded = local else { throw RpcError.runtime("请先保存批注") }
+        var item = try LocalPaper.read(loaded.folder)
+        guard item.revision == loaded.revision else { throw RpcError.runtime(String(localized:"ink.unavailable")) }
         guard approved == DesktopTarget(transport), workspace == transport.workspaceID,
               transport.connectionState == .connected else { throw RpcError.runtime("连接已更改，请重新确认电脑") }
         guard item.origin == nil || item.origin == approved else { throw RpcError.runtime("请连接原电脑和项目，或使用共享") }
         let stamp = digest(try Data(contentsOf: item.ink))
+        guard stamp == savedStamp else { throw RpcError.runtime(String(localized:"ink.conflict")) }
         if item.receipt == stamp, item.destination == approved { notice = "已同步"; return }
         sending = true
         defer { sending = false }

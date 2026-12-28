@@ -79,6 +79,7 @@ final class TeXlineWindowSlot: NSObject, NSWindowDelegate {
     let bridge: TeXlineWebViewBridge
     var onClosed: ((UInt64) -> Void)?
     var onStateChanged: ((String, Bool, Bool) -> Void)?
+    private var sentWindowState: (zoomed:Bool, full:Bool)?
 
     init(
         role: String,
@@ -143,23 +144,34 @@ final class TeXlineWindowSlot: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        bridge.onChrome = nil
         bridge.releasePaperSurface()
         bridge.menuPresenter.dismiss()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "texline")
+        window.contentView = nil
         onClosed?(generation)
+        onClosed = nil
+        onStateChanged = nil
+    }
+
+    private func publishState(full:Bool) {
+        let zoomed = window.isZoomed
+        guard sentWindowState?.zoomed != zoomed || sentWindowState?.full != full else { return }
+        sentWindowState = (zoomed,full)
+        onStateChanged?(role,zoomed,full)
     }
 
     func windowDidResize(_ notification: Notification) {
-        onStateChanged?(role, window.isZoomed, window.styleMask.contains(.fullScreen))
+        publishState(full:window.styleMask.contains(.fullScreen))
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
-        onStateChanged?(role, window.isZoomed, true)
+        publishState(full:true)
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        onStateChanged?(role, window.isZoomed, false)
+        publishState(full:false)
     }
 }
 
@@ -204,8 +216,10 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
     private var initialFile: String = ""
     private var activePdfPath: String = ""
     private var sourcePath = ""
-    private var previewPanel: SavedFilePreview?
-    private var priorFrames: [UInt64: NSRect] = [:]
+    private(set) var previewPanel: SavedFilePreview?
+    private var priorFrames: [UInt64: (frame:NSRect, minimized:Bool)] = [:]
+    private var tabList = [WorkspaceTab]()
+    private var tabMenuItem: NSMenuItem?
     private var slots: [TeXlineWindowSlot] { [editorSlot, pdfSlot, mapSlot].compactMap { $0 } }
     private var activePdfTitle: String = "PDF"
     private var pdfAwaitingRender = false
@@ -239,13 +253,8 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         installMainMenu()
         NotificationCenter.default.addObserver(self, selector: #selector(refreshAppearanceMenu),
                                                name: AppleAppearance.changed, object: nil)
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.rescueOffscreenWindows() }
-        }
+        NotificationCenter.default.addObserver(self, selector:#selector(displayChanged(_:)),
+            name:NSApplication.didChangeScreenParametersNotification, object:nil)
         if editorSlot == nil { openEditorWindow() }
     }
 
@@ -296,6 +305,8 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
             self.previewPanel?.close()
             self.priorFrames.removeAll()
             self.sourcePath = ""
+            self.tabList.removeAll()
+            self.refreshTabMenu()
             self.localAgent.stop()
             self.ipadSharing.stop()
             self.texService.cancelHistory()
@@ -310,9 +321,19 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
                 "fullscreen": .bool(full),
             ]))
         }
-        slot.bridge.onChrome = { [weak slot] state in
+        slot.bridge.onChrome = { [weak slot, weak self] state in
+            guard let self, let slot, self.editorSlot === slot else { return }
+            if let metadata = state["tabs"]?.arrayValue {
+                let next = metadata.compactMap(WorkspaceTab.init)
+                if next != self.tabList {
+                    self.tabList = next
+                    self.refreshTabMenu()
+                }
+                let edited = state.bool("edited")
+                if edited != slot.window.isDocumentEdited { slot.window.isDocumentEdited = edited }
+            }
             for button: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
-                slot?.window.standardWindowButton(button)?.isHidden = state.bool("focus")
+                slot.window.standardWindowButton(button)?.isHidden = state.bool("focus")
             }
         }
         editorSlot = slot
@@ -344,7 +365,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
             } else if !pdfPath.isEmpty {
                 pdfDockState.hasPreviousBuild = pdfDockState.totalPages > 0 && pdfPath == previousPath
                 pdfDockState.isStale = false
-                pdfGlassDockHost?.rootView = makePdfDockView()
+                refreshPdfDock()
                 pdfAwaitingRender = true
                 pendingForwardSync = nil
                 var loadPayload: [String: JSONValue] = ["pdfPath": .string(pdfPath), "title": .string(title)]
@@ -385,10 +406,13 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         slot.onClosed = { [weak self] closedGen in
             guard let self, self.pdfSlot?.generation == closedGen else { return }
             self.previewPanel?.close()
-            self.priorFrames.removeAll()
+            self.priorFrames.removeValue(forKey:closedGen)
             self.ipadSharing.pdfClosed()
             self.pdfSlot = nil
+            self.pdfGlassDockHost?.removeFromSuperview()
             self.pdfGlassDockHost = nil
+            self.pendingPdfRestore = nil
+            self.pendingPdfSyncMeta = nil
             self.pendingForwardSync = nil
             self.pdfAwaitingRender = false
         }
@@ -402,7 +426,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
             guard let self, self.pdfSlot?.generation == gen else { return }
             self.pdfDockState.citeArmed = state.bool("cite")
             self.pdfDockState.diffActive = state.bool("diff")
-            self.pdfGlassDockHost?.rootView = self.makePdfDockView()
+            self.refreshPdfDock()
         }
         pdfSlot = slot
         configureFrame(slot)
@@ -424,6 +448,11 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
             host.bottomAnchor.constraint(equalTo: slot.webView.bottomAnchor, constant: -16),
         ])
         pdfGlassDockHost = host
+    }
+
+    private func refreshPdfDock() {
+        guard let host = pdfGlassDockHost, host.rootView.state != pdfDockState else { return }
+        host.rootView = makePdfDockView()
     }
 
     private func makePdfDockView() -> NativePdfLiquidGlassDock {
@@ -536,7 +565,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
             guard let self, closed == self.mapSlot?.generation else { return }
             self.mapReady = false
             self.mapSlot = nil
-            self.priorFrames.removeAll()
+            self.priorFrames.removeValue(forKey:closed)
             self.emitToEditor(event: "map.closed", data: .object(["generation": .number(Double(closed))]))
         }
         slot.onStateChanged = { [weak self] _, zoomed, full in
@@ -591,7 +620,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
               zip(panes, frames).allSatisfy({ $0.0.window.minSize.width <= $0.1.width &&
                                                $0.0.window.minSize.height <= $0.1.height }) else { return fail("space") }
         if zip(panes, frames).allSatisfy({ $0.0.window.frame == $0.1 && !$0.0.window.isMiniaturized }) { return rpcOk() }
-        priorFrames = Dictionary(uniqueKeysWithValues: panes.map { ($0.generation, $0.window.frame) })
+        priorFrames = Dictionary(uniqueKeysWithValues: panes.map { ($0.generation, ($0.window.frame,$0.window.isMiniaturized)) })
         for (slot, frame) in zip(panes, frames) {
             let window = slot.window
             if window.isMiniaturized { window.deminiaturize(nil) }
@@ -753,7 +782,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
 
     public func notifyPdfStale(params: [String: JSONValue]) -> JSONValue {
         pdfDockState.isStale = params.bool("stale", default: true)
-        pdfGlassDockHost?.rootView = makePdfDockView()
+        refreshPdfDock()
         pdfSlot?.bridge.emit(event: "pdf.stale", data: .object(params))
         return rpcOk()
     }
@@ -774,7 +803,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         if let h = params["hasPreviousBuild"]?.boolValue { pdfDockState.hasPreviousBuild = h }
         if let d = params["diffActive"]?.boolValue { pdfDockState.diffActive = d }
         if let c = params["citeArmed"]?.boolValue { pdfDockState.citeArmed = c }
-        pdfGlassDockHost?.rootView = makePdfDockView()
+        refreshPdfDock()
         editorSlot?.bridge.emit(event: "pdf.stateChanged", data: .object(params))
         return rpcOk()
     }
@@ -871,6 +900,8 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         settings = parsed
     }
 
+    @objc private func displayChanged(_ note: Notification) { rescueOffscreenWindows() }
+
     private func rescueOffscreenWindows() {
         let screens = NSScreen.screens
         for slot in slots where !slot.window.styleMask.contains(.fullScreen) {
@@ -893,6 +924,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         if path != sourcePath {
             previewPanel?.close()
             sourcePath = path
+            editorSlot?.window.representedURL = path.hasPrefix("/") ? URL(fileURLWithPath:path) : nil
         }
     }
 
@@ -910,7 +942,9 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
                                            title:label("磁盘版本", "Saved Version")) else { NSSound.beep(); return }
         previewPanel = panel
         panel.delegate = self
+        #if !TEXLINE_SMOKE
         panel.makeKeyAndOrderFront(nil)
+        #endif
     }
 
     private var recentMenu = NSMenu()
@@ -934,6 +968,31 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         guard let path = sender.representedObject as? String, path.hasPrefix("/"),
               settings.stringArray("recentFiles").contains(path) else { return }
         openExternalFile(path:path)
+    }
+
+    private func refreshTabMenu() {
+        guard let chooser = tabMenuItem else { return }
+        chooser.isHidden = tabList.isEmpty
+        guard !tabList.isEmpty else { chooser.submenu = nil; return }
+        let menu = NSMenu(title:chooser.title)
+        for (index, tab) in tabList.enumerated() {
+            let item = menu.addItem(withTitle:tab.title + (tab.dirty ? " •" : ""),
+                action:#selector(selectSourceTab(_:)), keyEquivalent:index < 9 ? String(index + 1) : "")
+            item.keyEquivalentModifierMask = .command
+            item.state = tab.active ? .on : .off
+            item.representedObject = tab.id
+            item.target = self
+            if tab.dirty { item.toolTip = label("未保存", "Unsaved") }
+        }
+        chooser.submenu = menu
+    }
+
+    @objc private func selectSourceTab(_ sender: NSMenuItem) {
+        guard let editor = editorSlot, sender.menu === tabMenuItem?.submenu,
+              let id = sender.representedObject as? String, tabList.contains(where:{ $0.id == id }) else { return }
+        editor.present(focus:true)
+        editor.webView.callAsyncJavaScript("return window.__texlineSelectTab?.(id)",
+            arguments:["id":id], in:nil, in:.page, completionHandler:nil)
     }
 
     // These affect only AppKit windows. No editor command or JavaScript messages are sent.
@@ -975,8 +1034,12 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         case .restoreWorkspace:
             guard !slots.contains(where:{ $0.window.styleMask.contains(.fullScreen) }) else { return }
             for slot in slots {
-                guard let frame = priorFrames[slot.generation] else { continue }
-                slot.window.setFrame(constrained(frame, for:slot.window), display:true, animate:false)
+                guard let saved = priorFrames[slot.generation] else { continue }
+                let window = slot.window
+                window.setFrame(constrained(saved.frame, for:window), display:true, animate:false)
+                if saved.minimized != window.isMiniaturized {
+                    if saved.minimized { window.miniaturize(nil) } else { window.deminiaturize(nil) }
+                }
             }
             priorFrames.removeAll()
         }
@@ -990,11 +1053,9 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
             if mapSlot?.window.isKeyWindow == true { mapSlot?.window.performClose(nil); return }
             if currentPDF { pdfSlot?.window.performClose(nil); return }
             guard let editor = editorSlot else { return }
-            editor.webView.evaluateJavaScript("!!document.querySelector('#buffer-tabs .buffer-tab')") { [weak editor] value, _ in
-                guard let editor else { return }
-                if value as? Bool == true {
-                    editor.webView.evaluateJavaScript("window.__texlineCommand?.('closeTab')", completionHandler: nil)
-                } else { editor.window.performClose(nil) }
+            editor.webView.evaluateJavaScript("window.__texlineCloseTab?.()") { [weak editor, weak self] value, error in
+                guard error == nil, value as? Bool == true, let editor, self?.editorSlot === editor else { return }
+                editor.window.performClose(nil)
             }
             return
         }
@@ -1150,6 +1211,9 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         let windowMenu = NSMenu(title: label("窗口", "Window"))
         windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(.separator())
+        let chooser = windowMenu.addItem(withTitle:label("打开的标签页", "Open Tabs"), action:nil, keyEquivalent:"")
+        chooser.representedObject = "openTabs"
+        tabMenuItem = chooser
         addWorkspaceAction(windowMenu, label("源码", "Source"), .focusSource, "1")
         addWorkspaceAction(windowMenu, "PDF", .focusPDF, "2")
         addWorkspaceAction(windowMenu, "Paper Map", .focusMap, "3")
@@ -1162,6 +1226,7 @@ public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindo
         mainMenu.addItem(windowItem)
 
         if settings.string("language") == "en" { WorkspaceMenu.english(mainMenu) }
+        refreshTabMenu()
         refreshRecentMenu()
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu

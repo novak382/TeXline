@@ -6,36 +6,47 @@ export type PeekLink = {
   text: string;
   filePath: string;
   line: number;
+  column?: number;
+  nodeId?: string;
 };
 
 // Two short branches, never the whole project. Follow an incoming edge to
 // the actual citation site, and an outgoing one to its definition.
-export function peekLinks(graph: PaperGraph, id: string, lang: PaperLang): PeekLink[] {
-  const order = new Map<string, boolean>();
-  const sites = new Map<string, { filePath: string; line: number }>();
+export function peekLinks(graph: PaperGraph, id: string, lang: PaperLang, exact = false): PeekLink[] {
+  const sites: Array<{ id: string; filePath: string; line: number; column?: number }> = [];
+  const definitions = new Set<string>();
   for (const edge of graph.edges) {
     if (edge.origin !== 'explicit' || edge.from === edge.to || edge.kind === 'contains') continue;
-    const incoming = edge.to === id;
-    if (!incoming && edge.from !== id) continue;
-    const other = incoming ? edge.from : edge.to;
-    if (order.has(other) || (incoming ? sites.size : order.size - sites.size) >= 3) continue;
-    order.set(other, incoming);
-    if (incoming) sites.set(other, { filePath: edge.filePath, line: edge.line });
-    if (order.size === 6) break;
+    // Multiple references in a single paragraph can have the same owning
+    // node and line. Keep distinct command sites, even across input files.
+    if (edge.to === id && sites.length < 3 && edge.filePath && edge.line > 0 &&
+        !sites.some(s => s.filePath === edge.filePath && s.line === edge.line && s.column === edge.column)) {
+      sites.push({ id: edge.from, filePath: edge.filePath, line: edge.line, column: edge.column });
+    }
+    if (edge.from === id && definitions.size < 3) definitions.add(edge.to);
+    if (sites.length + definitions.size === 6) break;
   }
-  if (!order.size) return [];
+  const count = sites.length + definitions.size;
+  if (!count) return [];
   const links: PeekLink[] = [];
   for (const node of graph.nodes) {
-    const incoming = order.get(node.id);
-    if (incoming === undefined) continue;
-    const site = sites.get(node.id);
-    const line = site?.line ?? node.startLine, filePath = site?.filePath ?? node.filePath;
-    if (!filePath || line < 1) continue;
+    const outgoing = definitions.has(node.id);
+    if (!outgoing && !sites.some(site => site.id === node.id)) continue;
     const name = nodeLabel(node, lang);
     const title = node.title || node.label || node.key;
     const text = node.number || !title || title === name ? name : title.slice(0, 128);
-    links.push({ incoming, filePath, line, text });
-    if (links.length === order.size) break;
+    const add = (incoming: boolean, filePath: string, line: number, column?: number) => {
+      if (!filePath || !Number.isSafeInteger(line) || line < 1) return;
+      const link: PeekLink = { incoming, filePath, line, text };
+      if (exact) {
+        link.nodeId = node.id;
+        if (column && Number.isSafeInteger(column) && column > 0) link.column = column;
+      }
+      links.push(link);
+    };
+    for (const site of sites) if (site.id === node.id) add(true, site.filePath, site.line, site.column);
+    if (outgoing) add(false, node.filePath, node.startLine, node.startColumn);
+    if (links.length === count) break;
   }
   return links;
 }
@@ -60,5 +71,5 @@ export function peekPath(card: Rect, jump: Rect, text: Rect): string {
   }
   const run = Math.min(22, (x - tx) / 2);
   return `M${sx} ${sy} Q${x + 3} ${sy} ${x + 3} ${sy + d * elbow} V${y - d * elbow} Q${x + 3} ${y} ${x - run} ${y}` +
-    ` H${tx + run} C${tx} ${y} ${tx + run} ${ty} ${tx} ${ty} h-${extent}`;
+    ` H${tx + run} C${tx + run / 2} ${y} ${tx + run / 2} ${ty} ${tx} ${ty} h-${extent}`;
 }

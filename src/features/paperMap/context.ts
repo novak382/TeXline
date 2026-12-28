@@ -57,11 +57,11 @@ export function makeObjectTooltip(
         map.insertAdjacentHTML('beforeend', branch);
       } else head.textContent = label;
       const file = node.filePath.split(/[\\/]/).pop();
-      const jump = () => provider.onJumpToLine(provider.getPath?.() ? node.filePath : '', node.startLine);
+      const jump = () => provider.onJumpToLine(provider.getPath?.() ? node.filePath : '', node.startLine,
+        interaction ? node.startColumn : undefined);
       const jumpButton = button('po-jump', [tr(lang, 'peekJump'), file, node.startLine].join(' '),
         String(node.startLine), jump);
       let pinned: { top: number; left: number; bottom: number; right: number } | undefined;
-      let scrolled = false;
       let line: SVGPathElement | undefined;
       let queued = 0;
       const trace = () => {
@@ -73,9 +73,10 @@ export function makeObjectTooltip(
           const source = first && last && last.top < first.bottom
             ? { left: first.left, right: last.right, top: last.top, bottom: last.bottom } : view.coordsAtPos(anchor);
           const bounds = view.scrollDOM.getBoundingClientRect();
-          const d = source && !scrolled && source.top >= bounds.top && source.bottom <= bounds.bottom &&
+          const d = source && source.top >= bounds.top && source.bottom <= bounds.bottom &&
             source.right <= bounds.right && source.left >= bounds.left
             ? peekPath(dom.getBoundingClientRect(), jumpButton.getBoundingClientRect(), source) : '';
+          if (line.getAttribute('d') === d) return;
           line.setAttribute('d', d);
           dom.classList.toggle('po-traced', !!d);
         });
@@ -111,15 +112,32 @@ export function makeObjectTooltip(
         for (const target of interaction.links) {
           const link = document.createElement('button');
           link.type = 'button';
-          link.textContent = (target.incoming ? '← ' : '→ ') + target.text;
-          link.title = [tr(lang, 'peekJump'), target.filePath.split(/[\\/]/).pop(), target.line].join(' ');
+          const location = target.line + (target.column ? ':' + target.column : '');
+          const repeated = interaction.links.some(other => other !== target &&
+            other.text === target.text && other.incoming === target.incoming);
+          const shortFile = target.filePath.split(/[\\/]/).pop();
+          const detail = repeated ? (target.filePath !== node.filePath ? shortFile + ':' : '') + location + ' · ' : '';
+          link.textContent = (target.incoming ? '← ' : '→ ') + detail + target.text;
+          link.title = [tr(lang, 'peekJump'), target.filePath, location].join(' ');
+          if (provider.onOpenPaperMap && target.nodeId) link.title += '\n⌘ ' + tr(lang, 'map.open');
           link.addEventListener('mousedown', e => e.preventDefault(), { signal });
-          link.addEventListener('click', () => {
+          link.addEventListener('click', e => {
             close();
-            provider.onJumpToLine(provider.getPath?.() ? target.filePath : '', target.line);
+            if (e.metaKey && provider.onOpenPaperMap && target.nodeId) provider.onOpenPaperMap(target.nodeId);
+            else provider.onJumpToLine(provider.getPath?.() ? target.filePath : '', target.line, target.column);
           }, { signal });
           related.append(link);
         }
+        related.addEventListener('keydown', e => {
+          if (e.isComposing || e.metaKey || e.altKey || e.ctrlKey || !(e.target instanceof HTMLButtonElement)) return;
+          const next = e.key === 'ArrowLeft' ? e.target.previousElementSibling :
+            e.key === 'ArrowRight' ? e.target.nextElementSibling : null;
+          if (next instanceof HTMLButtonElement) {
+            e.preventDefault();
+            e.stopPropagation();
+            next.focus();
+          }
+        }, { signal });
         if (interaction.links.length) dom.append(related);
         const expand = (down: boolean) => {
           related.hidden = !down && !pinned;
@@ -186,6 +204,7 @@ export function makeObjectTooltip(
       // Let the entrance and any late math layout settle before allocating
       // a single transient lens. Rapid sweeps never generate a displacement map.
       const fitGlass = () => {
+        trace();
         clearTimeout(timer);
         timer = window.setTimeout(() => {
           if (signal.aborted || !dom.isConnected) return;
@@ -207,7 +226,7 @@ export function makeObjectTooltip(
           }, { signal, capture: true });
           view.scrollDOM.addEventListener('scroll', () => {
             if (!pinned) return close();
-            if (!scrolled) { scrolled = true; trace(); }
+            trace();
           }, { signal, passive: true });
           if ((node.kind === 'figure' || node.kind === 'table') && provider.getObjectBuild)
             disposeCompiled = installCompiledFigures(provider.getObjectBuild);

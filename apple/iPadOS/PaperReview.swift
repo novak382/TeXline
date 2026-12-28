@@ -61,7 +61,29 @@ final class PaperReview: ObservableObject, Identifiable {
     let id = UUID()
     let file: ReviewFile
     let document: PDFDocument
-    let canvas: PKCanvasView = ReviewCanvas()
+    private var activeCanvas: PKCanvasView?
+    var hasCanvas: Bool { activeCanvas != nil }
+    var canvas: PKCanvasView {
+        if let activeCanvas { return activeCanvas }
+        let view = ReviewCanvas()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.isScrollEnabled = false
+        view.overrideUserInterfaceStyle = .light
+        activeCanvas = view
+        loadPage()
+        return view
+    }
+
+    // A clean read-only session does not need a PencilKit drawing surface.
+    // Keep the page's undo manager when switching modes on the same page.
+    func detachCanvas() {
+        guard let activeCanvas else { return }
+        activeCanvas.delegate = nil
+        activeCanvas.removeFromSuperview()
+        if !changed && !needsRetry && activeCanvas.undoManager?.canUndo != true &&
+           activeCanvas.undoManager?.canRedo != true { self.activeCanvas = nil }
+    }
     var startWithInk = false
     @Published var local: LocalPaper?
     @Published var index: Int
@@ -74,7 +96,12 @@ final class PaperReview: ObservableObject, Identifiable {
     @Published var older: [URL] = []
     @Published private(set) var trail = ReadingTrail<Int>()
     private var drawings: [Int: Data] = [:]
+    private(set) var savedStamp: String?
+    private(set) var conflictingInk = false
+    private var closedWithoutSaving = false
+    func savedInk(on page: Int) -> Data? { drawings[page] }
     var inkPages: [Int] {
+        guard let canvas = activeCanvas else { return drawings.keys.sorted() }
         var result = drawings.keys.filter { $0 != index }
         if !canvas.drawing.strokes.isEmpty { result.append(index) }
         return result.sorted()
@@ -93,20 +120,17 @@ final class PaperReview: ObservableObject, Identifiable {
         self.file = file
         self.document = doc
         index = max(0, min(file.page - 1, doc.pageCount - 1))
-        canvas.backgroundColor = .clear
-        canvas.isOpaque = false
-        canvas.isScrollEnabled = false
-        canvas.overrideUserInterfaceStyle = .light
         if FileManager.default.fileExists(atPath: inkURL.path) {
-            drawings = try PropertyListDecoder().decode([Int: Data].self, from: Data(contentsOf: inkURL))
+            let data = try Data(contentsOf: inkURL, options: .mappedIfSafe)
+            drawings = try PropertyListDecoder().decode([Int: Data].self, from: data)
+            savedStamp = digest(data)
             for (page, raw) in drawings {
                 guard (0..<doc.pageCount).contains(page) else { throw RpcError.runtime("批注页码无效") }
-                _ = try PKDrawing(data: raw)
+                try autoreleasepool { _ = try PKDrawing(data: raw) }
             }
             hasInk = !drawings.isEmpty
         }
         if local == nil { refreshHistory() }
-        loadPage()
     }
 
     private func refreshHistory() {
@@ -154,11 +178,16 @@ final class PaperReview: ObservableObject, Identifiable {
     func seek(_ page: Int) {
         guard page != index, document.pageCount > page, page >= 0, flush() else { return }
         index = page
+        if let view = activeCanvas, view.superview == nil {
+            view.undoManager?.removeAllActions()
+            activeCanvas = nil
+        }
         loadPage()
         flush()
     }
 
     private func loadPage() {
+        guard let canvas = activeCanvas else { return }
         canvas.drawing = drawings[index].flatMap { try? PKDrawing(data: $0) } ?? PKDrawing()
         canvas.undoManager?.removeAllActions()
     }
@@ -177,12 +206,31 @@ final class PaperReview: ObservableObject, Identifiable {
     @discardableResult
     func flush() -> Bool {
         saveTask?.cancel()
-        let raw = canvas.drawing.strokes.isEmpty ? nil : canvas.drawing.dataRepresentation()
-        let modified = drawings[index] != raw
-        if modified { needsRetry = true; changed = true; drawings[index] = raw }
-        hasInk = !drawings.isEmpty
+        saveTask = nil
+        guard !closedWithoutSaving else { return false }
+        var modified = false
+        if let canvas = activeCanvas {
+            let raw = canvas.drawing.strokes.isEmpty ? nil : canvas.drawing.dataRepresentation()
+            modified = drawings[index] != raw
+            if modified { needsRetry = true; changed = true; drawings[index] = raw }
+        }
+        let savedInk = !drawings.isEmpty
+        if hasInk != savedInk { hasInk = savedInk }
         do {
-            if var item = local, item.page != index + 1 || needsRetry {
+            // All scene writes share the main actor. Check the last durable
+            // generation before changing either the outgoing packet or ink.
+            if needsRetry {
+                let stamp = FileManager.default.fileExists(atPath: inkURL.path)
+                    ? digest(try Data(contentsOf: inkURL, options: .mappedIfSafe)) : nil
+                conflictingInk = stamp != savedStamp
+                if conflictingInk {
+                    notice = String(localized: "ink.conflict")
+                    return false
+                }
+            }
+            if let previous = local, previous.page != index + 1 || needsRetry {
+                var item = try LocalPaper.read(previous.folder)
+                guard item.revision == previous.revision else { throw RpcError.runtime(String(localized:"ink.unavailable")) }
                 item.page = index + 1
                 if needsRetry {
                     item.receipt = nil
@@ -199,6 +247,7 @@ final class PaperReview: ObservableObject, Identifiable {
             let fm = FileManager.default
             if drawings.isEmpty {
                 if fm.fileExists(atPath: revisionDir.path) { try fm.removeItem(at: revisionDir) }
+                savedStamp = nil
             } else {
                 try fm.createDirectory(at: revisionDir, withIntermediateDirectories: true)
                 let original = revisionDir.appending(path: "source.pdf")
@@ -207,7 +256,9 @@ final class PaperReview: ObservableObject, Identifiable {
                 }
                 let stamp = Data(String(Date().timeIntervalSince1970).utf8)
                 try stamp.write(to: revisionDir.appending(path: "updated"), options: [.atomic, .completeFileProtection])
-                try PropertyListEncoder().encode(drawings).write(to: inkURL, options: [.atomic, .completeFileProtection])
+                let encoded = try PropertyListEncoder().encode(drawings)
+                try encoded.write(to: inkURL, options: [.atomic, .completeFileProtection])
+                savedStamp = digest(encoded)
             }
             needsRetry = false
             changed = false
@@ -216,6 +267,13 @@ final class PaperReview: ObservableObject, Identifiable {
             notice = "本机保存失败，请先共享导出"
             return false
         }
+    }
+
+    func discardConflictingInk() {
+        guard conflictingInk else { return }
+        closedWithoutSaving = true
+        saveTask?.cancel()
+        saveTask = nil
     }
 
     func removeHistory(_ dir: URL) {
@@ -227,11 +285,30 @@ final class PaperReview: ObservableObject, Identifiable {
     // Map PencilKit's top-left, rotated crop rectangle back into unrotated PDF user space.
     // A separate PDFKit document preserves searchable text, links and underlying fonts.
     func export(history: URL? = nil) throws -> Data {
+        let pdf = try annotatedDocument(history: history)
+        guard let result = pdf.dataRepresentation() else { throw RpcError.runtime("PDF 导出失败") }
+        return result
+    }
+
+    func readerDocument() throws -> PDFDocument {
+        guard flush() else { throw RpcError.runtime(notice) }
+        // The editing canvas uses the rotated crop box as its coordinates.
+        // Preserve the PDF annotation transform for rotated/non-standard pages.
+        for index in drawings.keys {
+            guard let page = document.page(at: index), page.rotation == 0,
+                  page.bounds(for: .cropBox) == page.bounds(for: .mediaBox) else {
+                return try annotatedDocument(history: nil)
+            }
+        }
+        return document
+    }
+
+    private func annotatedDocument(history: URL?) throws -> PDFDocument {
         let source: Data
         let sheets: [Int: Data]
         if let history {
             guard older.contains(history) else { throw RpcError.runtime("找不到旧稿") }
-            source = try Data(contentsOf: history.appending(path: "source.pdf"))
+            source = try Data(contentsOf: history.appending(path: "source.pdf"), options: .mappedIfSafe)
             guard digest(source) == history.lastPathComponent else { throw RpcError.runtime("旧稿版本不一致") }
             sheets = try PropertyListDecoder().decode([Int: Data].self, from: Data(contentsOf: history.appending(path: "ink.plist")))
         } else {
@@ -270,8 +347,7 @@ final class PaperReview: ObservableObject, Identifiable {
                 page.addAnnotation(note)
             }
         }
-        guard let result = pdf.dataRepresentation() else { throw RpcError.runtime("PDF 导出失败") }
-        return result
+        return pdf
     }
 
     static func rect(_ page: PDFPage) -> CGRect {
@@ -280,10 +356,13 @@ final class PaperReview: ObservableObject, Identifiable {
     }
 
     func send(_ transport: RemoteRpcTransport) async {
-        guard !sending, let workspace = file.workspace else { return }
+        guard !sending, let workspace = file.workspace, flush() else { return }
         sending = true
         defer { sending = false }
         do {
+            let current = FileManager.default.fileExists(atPath:inkURL.path)
+                ? digest(try Data(contentsOf:inkURL, options:.mappedIfSafe)) : nil
+            guard current == savedStamp else { throw RpcError.runtime(String(localized:"ink.conflict")) }
             let name = try await transport.sendReview(path: file.path, revision: file.revision, data: export(), workspace: workspace)
             notice = "已发送 " + name
         } catch { notice = error.localizedDescription }
@@ -308,6 +387,30 @@ struct InkCopy: Identifiable {
     let original: PDFDocument
     let notes: [Int: Data]
     let pages: [Int]
+    let suggested: Int
+
+    // Sorting the picker is not an authorization to copy. A unique text
+    // match may preselect a shifted page, but still requires both previews,
+    // matching geometry and explicit confirmation. Bound PDF text extraction.
+    static func initialPage(for target: PDFPage, at destination: Int, in pdf: PDFDocument, pages: [Int]) -> Int {
+        let nearest = pages.min { abs($0 - destination) < abs($1 - destination) } ?? 0
+        guard pages.count > 1, pages.count <= 12 else { return nearest }
+        func text(_ page: PDFPage) -> String? {
+            guard (24...8192).contains(page.numberOfCharacters), let value = page.string else { return nil }
+            return value.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
+        }
+        guard let key = text(target), key.count >= 24 else { return nearest }
+        var candidate: Int?
+        for n in pages {
+            guard let old = pdf.page(at:n), old.rotation == target.rotation,
+                  old.bounds(for:.cropBox) == target.bounds(for:.cropBox),
+                  old.bounds(for:.mediaBox) == target.bounds(for:.mediaBox),
+                  text(old) == key else { continue }
+            guard candidate == nil else { return nearest }
+            candidate = n
+        }
+        return candidate ?? nearest
+    }
 
     func compatible(_ index: Int, with target: PDFPage) -> Bool {
         guard let old = original.page(at: index), old.rotation == target.rotation,
@@ -345,12 +448,13 @@ extension PaperReview {
     func planInkCopy(_ source: InkSource) throws -> InkCopy {
         let (bytes, notes) = try copyData(source)
         let pages = notes.keys.sorted()
-        guard !pages.isEmpty, let pdf = PDFDocument(data: bytes), !pdf.isLocked,
+        guard !pages.isEmpty, let target = document.page(at:index), let pdf = PDFDocument(data: bytes), !pdf.isLocked,
               pages.allSatisfy({ (0..<pdf.pageCount).contains($0) }) else {
             throw RpcError.runtime(String(localized: "ink.unavailable"))
         }
         return InkCopy(reviewID: id, destination: index, source: source, original: pdf,
-                       notes: notes, pages: pages)
+                       notes: notes, pages: pages,
+                       suggested: InkCopy.initialPage(for:target, at:index, in:pdf, pages:pages))
     }
 
     func acceptInkCopy(_ plan: InkCopy, from page: Int) throws {
@@ -369,10 +473,10 @@ extension PaperReview {
         } else if !drawings.isEmpty { throw invalid }
         let drawing = try PKDrawing(data: raw)
         guard !drawing.strokes.isEmpty else { throw invalid }
-        replaceInk(drawing)
+        guard replaceInk(drawing) else { throw invalid }
     }
 
-    private func replaceInk(_ drawing: PKDrawing) {
+    @discardableResult private func replaceInk(_ drawing: PKDrawing) -> Bool {
         let previous = canvas.drawing.dataRepresentation()
         let page = index
         canvas.drawing = drawing
@@ -382,6 +486,6 @@ extension PaperReview {
             }
         }
         markChanged()
-        flush()
+        return flush()
     }
 }

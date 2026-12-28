@@ -194,7 +194,9 @@ function raster(invalidate = false) {
     // display. A changed backing density still needs a fresh snapshot.
     const {innerWidth,innerHeight,devicePixelRatio} = window;
     const extent = [r.width,r.height,devicePixelRatio,f.map ? innerWidth : 0,f.map ? innerHeight : 0].join('/');
-    const key = r.left + '/' + r.top + '/' + extent;
+    // Native point scale uses viewport width. Recheck that conversion
+    // even when a page zoom leaves CSS ink bounds and density unchanged.
+    const key = r.left + '/' + r.top + '/' + innerWidth + '/' + extent;
     needsInk ||= extent !== size;
     size = extent;
     const body = el.querySelector<HTMLElement>('.preview-content');

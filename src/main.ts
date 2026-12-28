@@ -591,7 +591,7 @@ class TeXEditorApp {
           !this.beamerCtrl?.isActive() && !this.previewVisible && !this.paperMap,
         getArticleStruct: () => this.articleStruct, getBibEntries: () => this.cachedBibEntries,
         getAuxLabel: (label) => this.currentAuxLabels?.get(label) ?? null,
-        onJumpToLine: async (fp, ln) => { await this.followReadingSource(fp, ln); },
+        onJumpToLine: async (fp, ln, column) => { await this.followReadingSource(fp, ln, column); },
         onPinTheorem: (thm) => void this.pinTheoremObject(thm),
         resolveLabelAcrossProject: (label) => this.resolveLabelAcrossProject(label),
         requestLspHover: (line0, col0) => this.texlab?.isRunning() && this.currentFilePath ? this.texlab.requestHover(this.currentFilePath, line0, col0) : Promise.resolve(null),
@@ -2652,6 +2652,7 @@ class TeXEditorApp {
 
   public renderBufferTabs(): void {
     if (!this.bufferTabsEl) return;
+    if (IS_MACOS) this.bufferTabsEl.toggleAttribute('data-multiple', this.openBuffers.length > 1);
     const show = this.openBuffers.length >= 2 && !this.focusMode;
     this.shellEl.classList.toggle('has-buffer-tabs', show);
     this.bufferTabsEl.classList.toggle('visible', show);
@@ -4362,13 +4363,18 @@ class TeXEditorApp {
     return valid();
   }
 
-  private async followReadingSource(file: string, line: number): Promise<boolean> {
+  private async followReadingSource(file: string, line: number, column?: number): Promise<boolean> {
+    if (!Number.isInteger(line) || line < 1) return false;
     this.rememberReading();
     if (file && mapKey(file) !== mapKey(this.currentFilePath) &&
         (!await this.openFileByPath(file) || mapKey(file) !== mapKey(this.currentFilePath))) return false;
+    const doc = this.editor.view.state.doc;
+    if (line > doc.lines) return false;
     if (this.scopedHeading && (line < this.scopedHeading.line || line > this.scopedHeading.endLine))
       this.setSectionScope(null, false);
     this.editor.jumpToLine(line, true);
+    if (column !== undefined && Number.isInteger(column) && column >= 1 && column <= doc.line(line).length + 1 &&
+        this.editor.view.state.doc === doc) this.editor.setCursorPosition(line,column - 1);
     return true;
   }
 

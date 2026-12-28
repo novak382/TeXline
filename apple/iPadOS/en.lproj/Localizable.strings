@@ -11,3 +11,5 @@
 "ink.apply" = "Copy to this page";
 "ink.geometry" = "Page size or rotation differs";
 "ink.unavailable" = "Check the revision and choose a page without ink";
+"ink.conflict" = "Ink changed in another window. Share a copy to keep your edits";
+"ink.discard" = "Discard my unsaved ink";

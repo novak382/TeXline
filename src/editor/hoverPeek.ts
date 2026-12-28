@@ -28,7 +28,7 @@ export interface HoverPeekProvider {
   getObjectBuild?: () => { rootPath: string; pdfPath: string } | undefined;
   getArticleStruct: () => ArticleStructure | null;
   getBibEntries: () => BibPeekEntry[];
-  onJumpToLine: (filePath: string, line: number) => void;
+  onJumpToLine: (filePath: string, line: number, column?: number) => void;
   onPinTheorem: (thm: ArticleTheoremObj) => void;
   resolveLabelAcrossProject?: (label: string) => Promise<ResolvedLabelTarget | null>;
   requestLspHover?: (line0: number, col0: number) => Promise<string | null>;
@@ -395,7 +395,7 @@ async function objectPeek(view: EditorView, provider: HoverPeekProvider, pos: nu
     const { makeObjectTooltip, peekLinks } = await import('../features/paperMap/context');
     if (stale()) return null;
     // The tip retains the selected object only, never the full graph or source.
-    const interaction = apple ? { lock, command, links: peekLinks(graph, node.id, provider.getLang()) } : undefined;
+    const interaction = apple ? { lock, command, links: peekLinks(graph, node.id, provider.getLang(), true) } : undefined;
     return makeObjectTooltip(line.from + hit.from, line.from + hit.to, node, graph.rootPath, graph.graphicsPaths, provider, pos, interaction);
   } catch {
     if (stale()) return null;

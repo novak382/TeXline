@@ -177,6 +177,8 @@ jobs:
           node apple/tools/test_paper_surface.mjs
           node apple/tools/test_paper_pinch.mjs
           node apple/tools/test_paper_peek.mjs
+          node apple/tools/test_line_navigation.mjs
+          python3 apple/tools/tree_memory.py
           node tools/test_compiled_figure.mjs
           node apple/tools/test_bridge.mjs
           node apple/tools/test_apple_v21.mjs

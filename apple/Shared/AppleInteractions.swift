@@ -143,17 +143,29 @@ enum AppleInteractions {
         if (!shell) return;
         const scroll = byId('pdf-scroll'), badge = byId('pdf-lt-badge');
         if (scroll) scroll.tabIndex=-1;
+        const bar = !ipad && byId('buffer-tabs'), dirty = !ipad && byId('file-dirty');
+        // Send only the tab strip's metadata. Never observe the editing DOM.
+        const readTabs = () => Array.from(bar.children, t => ({
+          id:t.dataset.bufferId, title:(t.querySelector('.buffer-tab-name')?.textContent || '').slice(0,240),
+          active:t.classList.contains('active'), dirty:t.classList.contains('is-dirty')
+        }));
         let last;
         const send = () => {
           const state = { focus: shell.classList.contains('focus-mode') || (ipad && shell.classList.contains('pad-immersive')),
             cite: !!scroll?.classList.contains('cite-pick-mode'),
             diff: !!badge?.matches('.is-onion,.is-split,.is-blink') };
+          if (bar) {
+            state.tabs = readTabs();
+            state.edited = !!dirty && dirty.style.display !== 'none';
+          }
           const stamp = JSON.stringify(state);
           if (stamp !== last) window.webkit.messageHandlers.texline.postMessage({appleChrome:state});
           last = stamp;
         };
         const changes = new MutationObserver(send);
         for (const el of [shell,scroll,badge]) if (el) changes.observe(el,{attributeFilter:['class']});
+        if (bar) changes.observe(bar,{subtree:true,childList:true,characterData:true,attributeFilter:['class']});
+        if (dirty) changes.observe(dirty,{attributeFilter:['style']});
         send();
       };
       const app = byId('app');
@@ -328,6 +340,22 @@ enum AppleInteractions {
           event.preventDefault(); event.stopImmediatePropagation();
         }
       },true);
+      if (!ipad) {
+        window.__texlineSelectTab = id => {
+          if (composing || currentMenu || blocked() || document.querySelector('#uc-cancel')) return false;
+          const node = [...document.querySelectorAll('#buffer-tabs .buffer-tab')].find(t => t.dataset.bufferId === id);
+          if (!node) return false;
+          if (!node.classList.contains('active')) node.click();
+          return true;
+        };
+        window.__texlineCloseTab = () => {
+          if (composing || currentMenu || blocked() || document.querySelector('#uc-cancel')) return false;
+          // Focus mode unmounts tab labels. Keep ⌘W scoped to the active buffer.
+          if (!document.querySelector('#buffer-tabs[data-multiple],#buffer-tabs .buffer-tab')) return true;
+          window.__texlineCommand('closeTab');
+          return false;
+        };
+      }
       window.__texlineCommand = command => {
         if (composing) return;
         if (command==='s' && closePrompt()) { closePrompt().click(); return; }

@@ -2,6 +2,18 @@ import SwiftUI
 import PencilKit
 import PDFKit
 
+enum MarkupPixels {
+    static func size(page: CGSize, zoom: CGFloat, display: CGFloat) -> CGSize {
+        guard page.width > 0, page.height > 0, page.width.isFinite, page.height.isFinite,
+              zoom.isFinite, display.isFinite else { return .zero }
+        let maxEdge = max(page.width,page.height)
+        let target = min(3200, ceil(zoom * max(display,1) * maxEdge / 256) * 256)
+        let scale = min(target / maxEdge, sqrt(7_500_000 / (page.width * page.height)))
+        guard scale.isFinite, scale > 0 else { return .zero }
+        return CGSize(width: max(1,floor(page.width * scale)), height:max(1,floor(page.height * scale)))
+    }
+}
+
 // Page coordinates remain fixed during a pinch, window resize and rotation.
 private final class PaperScroll: UIScrollView, UIScrollViewDelegate, PKCanvasViewDelegate, UIPencilInteractionDelegate {
     let review: PaperReview
@@ -9,6 +21,8 @@ private final class PaperScroll: UIScrollView, UIScrollViewDelegate, PKCanvasVie
     var number = -1
     var selected: InkTool?
     var viewport = CGSize.zero
+    private var rendered = CGSize.zero
+    private var raster: Task<Void,Never>?
     init(review: PaperReview) {
         self.review = review
         super.init(frame: .zero)
@@ -46,14 +60,15 @@ private final class PaperScroll: UIScrollView, UIScrollViewDelegate, PKCanvasVie
         guard number != review.index, let page = review.document.page(at: review.index) else { return }
         number = review.index
         let rect = PaperReview.rect(page)
-        guard rect.width > 0 && rect.height > 0 else { return }
+        raster?.cancel()
+        paper.image = nil
+        rendered = .zero
+        guard rect.width > 0 && rect.height > 0 && rect.width.isFinite && rect.height.isFinite else { return }
         minimumZoomScale = 0.01
         maximumZoomScale = 20
         zoomScale = 1
         paper.frame = rect
         review.canvas.frame = rect
-        let scale = min(4, 3200 / max(rect.width, rect.height))
-        paper.image = page.thumbnail(of: CGSize(width: rect.width * scale, height: rect.height * scale), for: .cropBox)
         contentSize = rect.size
         viewport = .zero
         setNeedsLayout()
@@ -63,15 +78,50 @@ private final class PaperScroll: UIScrollView, UIScrollViewDelegate, PKCanvasVie
         super.layoutSubviews()
         let size = bounds.size
         guard size != viewport, size.width > 32, size.height > 32, paper.bounds.width > 0 else { return }
+        let first = viewport == .zero
+        let center = CGPoint(x:(contentOffset.x + viewport.width * 0.5) / zoomScale,
+                             y:(contentOffset.y + viewport.height * 0.5) / zoomScale)
+        let relative = first ? 1 : max(1, zoomScale / minimumZoomScale)
         viewport = size
         let fit = min((size.width - 24) / paper.bounds.width, (size.height - 24) / paper.bounds.height)
         maximumZoomScale = max(fit * 6, 4)
         minimumZoomScale = fit
-        zoomScale = fit
+        zoomScale = min(maximumZoomScale, fit * relative)
         scrollViewDidZoom(self)
-        contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+        let x = center.x * zoomScale - size.width * 0.5
+        let y = center.y * zoomScale - size.height * 0.5
+        contentOffset = CGPoint(
+            x:max(-contentInset.left,min(x,contentSize.width + contentInset.right - size.width)),
+            y:max(-contentInset.top,min(y,contentSize.height + contentInset.bottom - size.height)))
+        refreshRaster()
     }
 
+    private func refreshRaster() {
+        raster?.cancel()
+        let target = MarkupPixels.size(page:paper.bounds.size, zoom:zoomScale,
+                                       display:traitCollection.displayScale)
+        guard target != rendered, target != .zero else { return }
+        let n = number
+        let wait = paper.image != nil
+        raster = Task { @MainActor [weak self] in
+            if wait { try? await Task.sleep(for:.milliseconds(120)) }
+            guard !Task.isCancelled, let self, self.number == n, let page = self.review.document.page(at:n) else { return }
+            paper.image = autoreleasepool { page.thumbnail(of:target, for:.cropBox) }
+            rendered = target
+        }
+    }
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        refreshRaster()
+    }
+    func detach() {
+        raster?.cancel()
+        raster = nil
+        paper.image = nil
+        delegate = nil
+        if review.hasCanvas, review.canvas.superview === paper {
+            review.detachCanvas()
+        }
+    }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { paper }
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         let x = max(0, (bounds.width - paper.frame.width) * 0.5)
@@ -94,6 +144,7 @@ private struct PaperSurface: UIViewRepresentable {
     @ObservedObject var review: PaperReview
     func makeUIView(context: Context) -> PaperScroll { PaperScroll(review: review) }
     func updateUIView(_ view: PaperScroll, context: Context) { view.refresh() }
+    static func dismantleUIView(_ view: PaperScroll, coordinator: ()) { view.detach() }
 }
 
 struct ReviewShare: UIViewControllerRepresentable, Identifiable {
@@ -117,9 +168,7 @@ private struct InkComparison: View {
     init(review: PaperReview, plan: InkCopy) {
         self.review = review
         self.plan = plan
-        _selected = State(initialValue: plan.pages.min {
-            abs($0 - plan.destination) < abs($1 - plan.destination)
-        } ?? 0)
+        _selected = State(initialValue: plan.suggested)
     }
 
     private func preview(_ page: PDFPage, _ drawing: PKDrawing) -> UIImage? {
@@ -182,6 +231,7 @@ private struct InkComparison: View {
             }
             .task(id: selected) {
                 let page = selected
+                pair = nil
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 guard let target = review.document.page(at: plan.destination),
@@ -193,6 +243,7 @@ private struct InkComparison: View {
                     return
                 }
                 let proposed = plan.compatible(page, with: target) ? preview(target, drawing) : nil
+                guard !Task.isCancelled, page == selected else { return }
                 pair = (page, original, proposed)
             }
         }
@@ -248,6 +299,7 @@ struct ReviewView: View {
     @ObservedObject var transport: RemoteRpcTransport
     let library: LocalLibrary
     @SwiftUI.State private var reading: PDFDocument?
+    @SwiftUI.State private var opened = false
     @SwiftUI.State private var immersive = false
     @SwiftUI.State private var showOutline = false
     @SwiftUI.State private var request: DeliveryRequest?
@@ -257,6 +309,7 @@ struct ReviewView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SwiftUI.State private var share: ReviewShare?
     @SwiftUI.State private var clearPage = false
+    @SwiftUI.State private var confirmDiscard = false
     @SwiftUI.State private var deleteOld: URL?
     @SwiftUI.State private var copyPlan: InkCopy?
     @SwiftUI.State private var otherVersions = [LocalPaper]()
@@ -280,12 +333,8 @@ struct ReviewView: View {
     }
 
     private func read() {
-        guard review.flush() else { return }
         do {
-            if review.hasInk {
-                guard let preview = PDFDocument(data: try review.export()) else { throw RpcError.runtime("批注预览失败") }
-                reading = preview
-            } else { reading = review.document }
+            reading = try review.readerDocument()
             immersive = false
         } catch { review.notice = error.localizedDescription }
     }
@@ -315,7 +364,10 @@ struct ReviewView: View {
     }
 
     private func finish() {
-        guard review.flush() else { return }
+        guard review.flush() else {
+            confirmDiscard = review.conflictingInk
+            return
+        }
         review.file.onReturn(review.index + 1)
         dismiss()
     }
@@ -373,8 +425,10 @@ struct ReviewView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Group {
-                    if let reading {
-                        LocalReader(document: reading, page: review.index, onPage: { review.seek($0) }, onMarkup: annotate,
+                    if !opened && review.local != nil && !review.startWithInk {
+                        Color.clear
+                    } else if let reading {
+                        LocalReader(document: reading, review:review, page: review.index, onPage: { review.seek($0) }, onMarkup: annotate,
                                     onTap: { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { immersive.toggle() } }).id(ObjectIdentifier(reading))
                     } else { PaperSurface(review: review).disabled(review.sending) }
                 }.modifier(PaperDisplay())
@@ -449,7 +503,10 @@ struct ReviewView: View {
                 }
             }
         }
-        .onAppear { if review.local != nil && !review.startWithInk { read() } }
+        .onAppear {
+            if !opened && review.local != nil && !review.startWithInk { read() }
+            opened = true
+        }
         .task(id: review.id) {
             otherVersions = []
             if let item = review.local, review.document.allowsCommenting {
@@ -475,6 +532,13 @@ struct ReviewView: View {
         .interactiveDismissDisabled()
         .onChange(of: phase) { _, value in if value != .active { review.flush() } }
         .onDisappear { review.flush() }
+        .alert("ink.conflict", isPresented:$confirmDiscard) {
+            Button("ink.discard", role:.destructive) {
+                review.discardConflictingInk()
+                dismiss()
+            }
+            Button("paper.cancel", role:.cancel) {}
+        }
         .confirmationDialog("清空本页批注", isPresented: $clearPage) {
             Button("清空", role: .destructive) { review.canvas.drawing = PKDrawing(); review.markChanged(); review.flush() }
         }

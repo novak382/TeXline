@@ -101,8 +101,9 @@ extension MacSmoke {
         try await mark("afterDetach",1300)
         if let pdf = host.pdfSlot { pdf.window.close() }
         try await mark("afterPDF",1400)
-        _ = try await w.evaluateJavaScript("document.querySelector('#buffer-tabs .buffer-tab.active .buffer-tab-close').click()")
-        try await wait("blank buffer","!document.querySelector('#editor-host .cm-content')?.textContent.includes('eq:walk') && !document.querySelector('.paper-map')")
+        // The single-buffer tab strip is unmounted. Use the normal menu command.
+        try await command("closeTab")
+        try await wait("blank buffer","document.querySelector('#editor-host .cm-content')?.textContent.trim()==='' && !document.querySelector('.paper-map')")
         try await mark("closedDoc",2200)
         try await mark("idle",15000)
         try await mark("idleEnd",1800)

@@ -1,5 +1,6 @@
 import SwiftUI
 import PDFKit
+import PencilKit
 import UIKit
 import UniformTypeIdentifiers
 
@@ -276,10 +277,47 @@ struct LibraryView: View {
     }
 }
 
-// PDFKit owns scrolling, text selection and pinch zoom. Only the annotated viewing copy
-// is passed to this view. PencilKit continues to edit the original per-page drawings.
+// PDFKit controls the overlay life cycle. No entire exported PDF or per-page bitmap
+// cache is needed for an ordinary local manuscript.
+@MainActor final class ReaderInk: UIView {
+    private let region: CGRect
+    private let size: CGSize
+    private let image = UIImageView()
+    private let data: Data
+    var loaded: Bool { image.image != nil }
+
+    init?(page: PDFPage, data: Data) {
+        let rect = PaperReview.rect(page)
+        guard let drawing = try? PKDrawing(data:data) else { return nil }
+        let region = drawing.bounds.insetBy(dx:-2,dy:-2).intersection(rect)
+        guard rect.width > 0, rect.height > 0, rect.width.isFinite, rect.height.isFinite,
+              !region.isNull, !region.isEmpty else { return nil }
+        self.region = region
+        size = rect.size
+        self.data = data
+        super.init(frame:rect)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        overrideUserInterfaceStyle = .light
+        addSubview(image)
+        display(drawing)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        image.frame = region.applying(.init(scaleX:bounds.width/size.width, y:bounds.height/size.height))
+    }
+    func display(_ drawing: PKDrawing? = nil) {
+        guard !loaded, let ink = drawing ?? (try? PKDrawing(data:data)) else { return }
+        let scale = min(4, 1800 / max(region.width,region.height), sqrt(2_000_000 / (region.width * region.height)))
+        image.image = ink.image(from:region, scale:scale)
+    }
+    func releaseImage() { image.image = nil }
+}
+
 struct LocalReader: UIViewRepresentable {
     let document: PDFDocument
+    let review: PaperReview
     let page: Int
     let onPage: (Int) -> Void
     let onMarkup: () -> Void
@@ -290,6 +328,9 @@ struct LocalReader: UIViewRepresentable {
         view.backgroundColor = .systemGroupedBackground
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
+        if document === review.document && review.hasInk {
+            view.pageOverlayViewProvider = context.coordinator
+        }
         view.document = document
         view.autoScales = true
         if let target = document.page(at: page) { view.go(to: target) }
@@ -300,7 +341,7 @@ struct LocalReader: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: c, action: #selector(Coordinator.toggle))
         tap.cancelsTouchesInView = false
         tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        let pen = UITapGestureRecognizer(target: c, action: #selector(Coordinator.write))
+        let pen = UITapGestureRecognizer(target: c, action: #selector(Coordinator.write(_:)))
         pen.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(pen)
@@ -313,28 +354,55 @@ struct LocalReader: UIViewRepresentable {
             view.go(to: dest)
         }
     }
-    static func dismantleUIView(_ view: PDFView, coordinator: Coordinator) { NotificationCenter.default.removeObserver(coordinator) }
+    static func dismantleUIView(_ view: PDFView, coordinator: Coordinator) {
+        coordinator.closed = true
+        NotificationCenter.default.removeObserver(coordinator)
+        view.document = nil
+        view.pageOverlayViewProvider = nil
+    }
 
-    @MainActor final class Coordinator: NSObject, UIPencilInteractionDelegate {
+    @MainActor final class Coordinator: NSObject, UIPencilInteractionDelegate, @preconcurrency PDFPageOverlayViewProvider {
         let owner: LocalReader
         var shown: Int
+        var closed = false
         init(_ owner: LocalReader) { self.owner = owner; shown = owner.page }
+        func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
+            guard !closed, owner.document === owner.review.document, page.document === owner.document,
+                  let data = owner.review.savedInk(on:owner.document.index(for:page)) else { return nil }
+            return ReaderInk(page:page, data:data)
+        }
+        func pdfView(_ view: PDFView, willDisplayOverlayView overlay: UIView, for page: PDFPage) {
+            (overlay as? ReaderInk)?.display()
+        }
+        func pdfView(_ view: PDFView, willEndDisplayingOverlayView overlay: UIView, for page: PDFPage) {
+            (overlay as? ReaderInk)?.releaseImage()
+        }
         @objc func moved(_ note: Notification) {
             guard let view = note.object as? PDFView, let current = view.currentPage else { return }
             let n = owner.document.index(for: current)
             guard n != shown && n < owner.document.pageCount else { return }
             shown = n
-            Task { @MainActor [weak self] in if self?.shown == n { self?.owner.onPage(n) } }
+            Task { @MainActor [weak self] in if self?.closed == false, self?.shown == n { self?.owner.onPage(n) } }
         }
         @objc func toggle() { owner.onTap() }
-        @objc func write() { owner.onMarkup() }
+        @objc func write(_ tap: UITapGestureRecognizer) {
+            if let view = tap.view as? PDFView,
+               let page = view.page(for: tap.location(in:view), nearest:false) {
+                let index = owner.document.index(for:page)
+                guard index >= 0, index < owner.document.pageCount else { return }
+                shown = index
+                owner.onPage(index)
+                guard owner.review.index == index else { return }
+                owner.onMarkup()
+            }
+        }
         func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
-            if UIPencilInteraction.preferredTapAction != .ignore { write() }
+            if UIPencilInteraction.preferredTapAction != .ignore { owner.onMarkup() }
         }
         @available(iOS 17.5, *)
         func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
             let action = UIPencilInteraction.preferredSqueezeAction
-            if squeeze.phase == .ended, action != .ignore, action != .runSystemShortcut { write() }
+            if squeeze.phase == .ended, action != .ignore, action != .runSystemShortcut { owner.onMarkup() }
         }
     }
 }

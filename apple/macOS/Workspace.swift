@@ -1,6 +1,27 @@
 import AppKit
 import Quartz
 
+/// Only the visible label and stable buffer identity cross the bridge. A menu item
+/// must never select a different document when another tab closes or moves.
+struct WorkspaceTab: Equatable {
+    let id: String
+    let title: String
+    let active: Bool
+    let dirty: Bool
+
+    init?(_ value: JSONValue) {
+        guard let fields = value.objectValue else { return nil }
+        let key = fields.string("id")
+        let name = String(fields.string("title").prefix(240))
+            .components(separatedBy:.controlCharacters).joined(separator:" ")
+        guard !key.isEmpty, key.utf8.count <= 256, !name.isEmpty else { return nil }
+        id = key
+        title = name
+        active = fields.bool("active")
+        dirty = fields.bool("dirty")
+    }
+}
+
 /// Work in AppKit points, including screens whose origin is below or left of the main display.
 enum WorkspaceFrames {
     static func fit(_ frame: NSRect, in visible: NSRect, minimum: NSSize) -> NSRect {

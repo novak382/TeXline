@@ -167,14 +167,9 @@ private final class PadWebView: WKWebView {
         guard let stage = superview, inspector == nil else { return }
         let overlay = CircleInspector(frame: frame)
         inspector = overlay
-        overlay.select = { [weak self] point in
-            guard let self, window != nil, bounds.contains(point) else { return }
-            callAsyncJavaScript("""
-                window.dispatchEvent(new CustomEvent('texline-pencil-inspect', {
-                    detail: {x: x * innerWidth, y: y * innerHeight}
-                }))
-                """, arguments: ["x": point.x / bounds.width, "y": point.y / bounds.height],
-                in: nil, in: .page, completionHandler: nil)
+        overlay.select = { [weak self, weak overlay] point in
+            guard let self, let overlay, self.window != nil, overlay.frame == self.frame else { return }
+            CircleInspector.inspect(point, in:self)
         }
         stage.addSubview(overlay)
         overlay.becomeFirstResponder()
@@ -208,6 +203,17 @@ private final class PadWebView: WKWebView {
 // Only installed while the user explicitly circles a target. No recognizer
 // competes with WKWebView selection, PDF scrolling or the annotation canvas.
 final class CircleInspector: UIView {
+    static func inspect(_ point: CGPoint, in web: WKWebView) {
+        let bounds = web.bounds
+        guard bounds.width > 0, bounds.height > 0,
+              CGRect(origin:.zero,size:bounds.size).contains(point) else { return }
+        web.callAsyncJavaScript("""
+            window.dispatchEvent(new CustomEvent('texline-pencil-inspect', {
+                detail: {x: x * innerWidth, y: y * innerHeight}
+            }))
+            """, arguments: ["x": point.x / bounds.width, "y": point.y / bounds.height],
+            in: nil, in: .page, completionHandler: nil)
+    }
     var select: ((CGPoint) -> Void)?
     private var samples = [CGPoint]()
     private let trace = CAShapeLayer()
@@ -270,12 +276,14 @@ final class CircleInspector: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { close() }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         defer { close() }
-        guard let end = touches.first?.location(in: self),
-              let center = Self.center(of: samples + [end]) else { return }
+        guard let touch = touches.first, touch.type == .pencil else { return }
+        let end = touch.location(in:self)
+        guard let center = Self.center(of: samples + [end]) else { return }
         select?(center)
     }
     static func center(of points: [CGPoint]) -> CGPoint? {
-        guard points.count >= 9, let first = points.first, let last = points.last else { return nil }
+        guard (9...513).contains(points.count), points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
+              let first = points.first, let last = points.last else { return nil }
         let loop = UIBezierPath()
         loop.move(to: first)
         for p in points.dropFirst() { loop.addLine(to: p) }

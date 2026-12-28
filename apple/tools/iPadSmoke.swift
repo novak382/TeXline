@@ -52,9 +52,21 @@ enum PadSmoke {
         let test = ReviewFile(path: review.file.path, bytes: doc.dataRepresentation()!, page: 1,
                               workspace: review.file.workspace, host: "page-test") { _ in }
         let model = try PaperReview(file: test)
+        let stale = try PaperReview(file:test)
         model.canvas.drawing = review.canvas.drawing
         model.markChanged()
         model.jump(to: 1)
+        stale.canvas.drawing = PKDrawing(strokes:Array(review.canvas.drawing.strokes.prefix(1)))
+        stale.markChanged()
+        guard !stale.flush(), stale.conflictingInk, stale.canvas.drawing.strokes.count == 1,
+              try PaperReview(file:test).canvas.drawing.strokes.count == 2 else {
+            throw RpcError.runtime("overwrote ink from another window")
+        }
+        stale.discardConflictingInk()
+        guard let shifted = review.document.page(at:0),
+              InkCopy.initialPage(for:shifted,at:1,in:doc,pages:[0,1]) == 0 else {
+            throw RpcError.runtime("shifted revision")
+        }
         model.travel(forward: false)
         guard model.index == 0, !model.canvas.drawing.strokes.isEmpty else { throw RpcError.runtime("back lost ink") }
         model.travel(forward: true)
@@ -80,6 +92,8 @@ enum PadSmoke {
         }
         guard let target = CircleInspector.center(of: circle), abs(target.x - 80) < 1,
               abs(target.y - 60) < 1, CircleInspector.center(of: Array(circle.prefix(25))) == nil,
+              CircleInspector.center(of: circle + [CGPoint(x:CGFloat.nan,y:60)]) == nil,
+              CircleInspector.center(of: Array(repeating:circle,count:11).flatMap { $0 }) == nil,
               CircleInspector.center(of: Array(circle.prefix(2))) == nil else {
             throw RpcError.runtime("Pencil target")
         }
@@ -120,6 +134,26 @@ enum PadSmoke {
         review.markChanged()
         guard review.flush() else { throw RpcError.runtime("save ink") }
         let restored = try PaperReview(file: review.file)
+        guard !restored.hasCanvas, restored.inkPages == [0], let first = restored.document.page(at:0) else {
+            throw RpcError.runtime("cold ink")
+        }
+        let reader = try restored.readerDocument()
+        guard !restored.hasCanvas else { throw RpcError.runtime("reader created editing canvas") }
+        if first.rotation == 0 && first.bounds(for:.cropBox) == first.bounds(for:.mediaBox) {
+            guard reader === restored.document, let raw = restored.savedInk(on:0),
+                  let overlay = ReaderInk(page:first,data:raw), overlay.loaded else {
+                throw RpcError.runtime("cold ink overlay")
+            }
+            overlay.releaseImage()
+            guard !overlay.loaded else { throw RpcError.runtime("ink image retained") }
+            overlay.display()
+            guard overlay.loaded else { throw RpcError.runtime("ink image lost") }
+        }
+        let standard = CGSize(width:612,height:792)
+        let fit = MarkupPixels.size(page:standard,zoom:1,display:2)
+        let enlarged = MarkupPixels.size(page:standard,zoom:18,display:3)
+        guard fit.height > 0, fit.height < enlarged.height, enlarged.width * enlarged.height <= 7_500_000,
+              enlarged.height <= 3200 else { throw RpcError.runtime("markup raster budget") }
         let data = try restored.export()
         guard restored.canvas.drawing.strokes.count == 2, let pdf = PDFDocument(data: data),
               pdf.pageCount == review.document.pageCount, pdf.string?.contains("cycle") == true,
@@ -286,6 +320,26 @@ enum PadSmoke {
             try await checkpoint("ChangedNode")
             _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
             try await wait("Map closed", "!document.querySelector('.paper-map-open')")
+            // Exercise the native bridge against an actual CodeMirror position.
+            try await wait("Pencil source visible", """
+              (() => {
+                const line = [...document.querySelectorAll('#editor-host .cm-line')].find(el => el.textContent.includes('(Pf)'));
+                if (!line) return false;
+                line.scrollIntoView({block:'center'});
+                const r = line.getBoundingClientRect();
+                const x = r.left + 24, y = r.top + r.height / 2;
+                if (!line.contains(document.elementFromPoint(x,y))) return false;
+                window.padPoint = [x/innerWidth, y/innerHeight];
+                return true;
+              })()
+              """)
+            guard let point = try await web.evaluateJavaScript("window.padPoint") as? [Double], point.count == 2 else {
+                throw RpcError.runtime("Pencil source coordinates")
+            }
+            CircleInspector.inspect(CGPoint(x:web.bounds.width * CGFloat(point[0]), y:web.bounds.height * CGFloat(point[1])), in:web)
+            try await wait("Pencil source equation", projected + " && !!document.querySelector('.paper-map[data-level=relations]')")
+            _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
+            try await wait("Close Pencil inspection", "!document.querySelector('.paper-map-open')")
             // The runner releases this checkpoint only after the desktop PDF has rendered.
             try await wait("Still code after PDF opened on desktop",
                            "document.querySelector('#embedded-pdf-pane').offsetWidth===0 && document.querySelector('#editor-pane').offsetWidth>innerWidth*0.9 && document.querySelector('[data-pad=source]').getAttribute('aria-pressed')==='true'")
@@ -297,6 +351,19 @@ enum PadSmoke {
             }
             _ = try await web.evaluateJavaScript("document.querySelector('[data-pad=read]').click()")
             try await wait("Read", "document.querySelector('#editor-pane').offsetWidth===0 && document.querySelector('#embedded-pdf-pane').offsetWidth>innerWidth*0.9")
+            // Cross-device fixtures may not share a current SyncTeX build.
+            // Verify routing and conversion independently of inverse search.
+            try await wait("Pencil PDF visible", "!!document.elementFromPoint(innerWidth/2,innerHeight*0.45)?.closest('#emb-pdf-scroll')")
+            _ = try await web.evaluateJavaScript("""
+                window.addEventListener('texline-pencil-inspect', ev => {
+                    ev.stopImmediatePropagation();
+                    const {x,y} = ev.detail;
+                    window.padPDF = Math.abs(x - innerWidth/2) < 1 && Math.abs(y - innerHeight*0.45) < 1 &&
+                        !!document.elementFromPoint(x,y)?.closest('#emb-pdf-scroll');
+                }, {capture:true, once:true})
+                """)
+            CircleInspector.inspect(CGPoint(x:web.bounds.width/2,y:web.bounds.height*0.45),in:web)
+            try await wait("Pencil PDF bridge", "window.padPDF === true")
             _ = try await web.evaluateJavaScript("window.__texlineCommand('paperMap')")
             try await wait("Map from PDF", "document.querySelector('.paper-map-open .pm-board')?.offsetWidth > 0")
             _ = try await web.evaluateJavaScript("document.querySelector('[data-pm-depth=source]').click()")

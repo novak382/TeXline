@@ -42,6 +42,11 @@ export class ReviewMicroBar {
   }): void {
     this.hide();
     if (!target.anchored || this.pane.closest('.focus-mode')) return;
+    const doc = this.view.state.doc;
+    const apple = !!(window as Window & { __TEXLINE_PAPER__?: boolean }).__TEXLINE_PAPER__;
+    if (target.from < 0 || target.to > doc.length || target.to < target.from) return;
+    if (apple && (target.to - target.from !== target.item.oldText.length ||
+        doc.sliceString(target.from, target.to) !== target.item.oldText)) return;
     const bar = this.el;
     const button = (text: string, run: () => void, title = text) => {
       const b = document.createElement('button');
@@ -68,7 +73,8 @@ export class ReviewMicroBar {
     button('× ' + tr(lang, 'review.reject'), () => actions.resolve('reject'));
     bar.append('·');
     button(tr(lang, 'review.details'), actions.details);
-    const doc = this.view.state.doc;
+    let leader: SVGSVGElement | undefined;
+    const clearLeader = () => { leader?.remove(); leader = undefined; };
     const place = () => {
       if (doc !== this.view.state.doc || target.from > doc.length || this.pane.closest('.focus-mode')) return void this.hide();
       const pos = this.view.coordsAtPos(target.from);
@@ -89,10 +95,40 @@ export class ReviewMicroBar {
       const above = pos.top - rect.top - bar.offsetHeight - 5;
       const top = margin ? pos.top - rect.top - 6 : above >= minTop ? above : pos.bottom - rect.top + 5;
       bar.style.left = Math.max(5, left) + 'px';
-      bar.style.top = Math.max(minTop, Math.min(top, rect.height - bar.offsetHeight - 5)) + 'px';
+      const placedTop = Math.max(minTop, Math.min(top, rect.height - bar.offsetHeight - 5));
+      bar.style.top = placedTop + 'px';
+      if (!apple || !margin || !end || end.right < pos.left || tail.right < end.right || end.bottom > rect.bottom ||
+          end.bottom < rect.top + minTop || pos.left < rect.left || end.right >= rect.left + left) return clearLeader();
+      // An explicit, verified hunk only. Underline the exact source extent
+      // and stay below the rest of this line before entering the margin.
+      const x = pos.left - rect.left, y = end.bottom - rect.top - 1;
+      const w = left - x, h = placedTop + 19 - y, a = Math.max(0, tail.right - pos.left);
+      if (a >= w) return clearLeader();
+      if (!leader) {
+        leader = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        leader.setAttribute('aria-hidden', 'true');
+        leader.style.cssText = 'position:absolute;overflow:visible;pointer-events:none;z-index:84;height:1px;width:1px';
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'var(--accent-cool)');
+        path.setAttribute('stroke-width', '1');
+        path.setAttribute('opacity', '.44');
+        const mark = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        mark.setAttribute('stroke', 'var(--accent-cool)');
+        mark.setAttribute('stroke-width', '1.6');
+        leader.append(path, mark);
+        this.pane.append(leader);
+      }
+      leader.style.left = x + 'px';
+      leader.style.top = y + 'px';
+      const mid = (a + w) / 2;
+      const extent = end.right - pos.left;
+      leader.firstElementChild!.setAttribute('d', `M${extent} 0 H${a} C${mid} 0 ${mid} ${h} ${w} ${h}`);
+      leader.lastElementChild!.setAttribute('d', `M0 0 H${extent}`);
     };
     const schedule = () => { cancelAnimationFrame(this.frame); this.frame = requestAnimationFrame(place); };
     const { signal } = this.events = new AbortController();
+    signal.addEventListener('abort', clearLeader, { once: true });
     this.view.scrollDOM.addEventListener('scroll', schedule, { signal, passive: true });
     window.addEventListener('resize', schedule, { signal });
     document.addEventListener('pointerdown', ev => {

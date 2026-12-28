@@ -83,6 +83,11 @@ for(let n=0;n<48;n++) {
 }
 assert.equal(events.slice(resizing).filter(e=>e.action==='show').length,0);
 assert.equal(events.length,resizing);
+win.innerWidth--;
+win.dispatchEvent(new Event('resize'));
+drain(frames);
+assert.equal(events.at(-1).action,'track');
+assert.equal(events.at(-1).viewport,win.innerWidth);
 second.top++;
 win.dispatchEvent(new Event('resize'));
 drain(frames);

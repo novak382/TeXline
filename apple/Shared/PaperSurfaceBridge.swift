@@ -257,7 +257,8 @@ import WebKit
         // temporary array per row and a rectangle search for every pixel.
         let bounds = CGRect(x:0,y:0,width:w,height:h)
         let keep = protected.map { $0.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral.intersection(bounds) }
-            .filter { !$0.isEmpty }.sorted { $0.minX < $1.minX }
+            .filter { !$0.isEmpty && $0.minX.isFinite && $0.maxX.isFinite }
+            .sorted { $0.minX < $1.minX }
         var visible = false
         func unmatte(_ y: Int, _ start: Int, _ end: Int) {
             for x in start..<end {

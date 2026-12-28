@@ -397,6 +397,17 @@ struct MacSmoke {
         guard let panel = SavedFilePreview.make(file:source, relativeTo:editor.window, title:"Saved Version"),
               !panel.isVisible, panel.title.hasSuffix("main.tex") else { throw RpcError.runtime("Quick Look panel") }
         panel.close()
+        try invokeMenu("quickLook")
+        guard let quickLook = host.previewPanel,
+              !quickLook.isVisible, quickLook.title.hasSuffix("main.tex")
+        else { throw RpcError.runtime("Quick Look saved source action") }
+        quickLook.cancelOperation(nil)
+        guard host.previewPanel == nil else { throw RpcError.runtime("Quick Look Escape") }
+        try invokeMenu("quickLook")
+        guard let secondPreview = host.previewPanel, secondPreview !== quickLook, !secondPreview.isVisible
+        else { throw RpcError.runtime("Quick Look did not reopen") }
+        try invokeMenu("quickLook")
+        guard host.previewPanel == nil else { throw RpcError.runtime("Quick Look toggle") }
         #endif
         record("PASS native workspace commands, external display bounds and saved file preview validation")
         let mapDispatcher = RpcDispatcher(controller: host)
@@ -422,7 +433,31 @@ struct MacSmoke {
               replacement.generation != detached.generation,
               host.routeMap([:], from: detached.bridge, close: true)["ok"] == .bool(false)
         else { throw RpcError.runtime("map generation reused") }
-        replacement.window.close()
+        // Place the source wholly inside this display, then close a tiled sibling.
+        // Restore must keep the source snapshot and retire only the closed generation.
+        let paneCount = host.pdfSlot == nil ? 2 : 3
+        if let area = (editor.window.screen ?? NSScreen.main)?.visibleFrame,
+           let expected = WorkspaceFrames.columns(in:area, count:paneCount),
+           let restore = menuItems.first(where:{ $0.representedObject as? String == "restoreWorkspace" }) {
+            let previous = editor.window.frame
+            editor.window.setFrame(area.insetBy(dx:65,dy:50), display:false)
+            let before = editor.window.frame
+            try invokeMenu("tileWorkspace")
+            guard host.validateMenuItem(restore), abs(editor.window.frame.width - expected[0].width) <= 1
+            else { throw RpcError.runtime("Window menu did not tile") }
+            replacement.window.close()
+            guard host.validateMenuItem(restore) else { throw RpcError.runtime("lost surviving frame snapshot") }
+            try invokeMenu("restoreWorkspace")
+            guard editor.window.frame == before, !host.validateMenuItem(restore)
+            else { throw RpcError.runtime("workspace restore after map close") }
+            editor.window.setFrame(previous, display:false)
+            record("PASS native tile and restore after closing map")
+        } else {
+            replacement.window.close()
+            record("SKIP native tile and restore on undersized display")
+        }
+        guard host.mapSlot == nil, detached.webView.window == nil, replacement.webView.window == nil
+        else { throw RpcError.runtime("closed map still attached to a window") }
         try invokeMenu("scopeMenu")
         try await expect("section menu reflects full document selection") {
             let checked = menus.menu?.items.filter { $0.state == .on } ?? []
@@ -744,12 +779,38 @@ struct MacSmoke {
             document.execCommand('insertText',false,' % unsaved');})()
             """)
         try await Task.sleep(for: .milliseconds(350))
+        func nativeTab(_ name: String) -> NSMenuItem? {
+            let chooser = NSApp.windowsMenu?.items.first(where:{ $0.representedObject as? String == "openTabs" })
+            return chooser?.submenu?.items.first(where:{ $0.title.contains(name) })
+        }
+        func chooseTab(_ name: String) throws {
+            guard let item = nativeTab(name), let menu = item.menu, item.target === host,
+                  item.keyEquivalentModifierMask == .command,
+                  item.keyEquivalent == String(menu.index(of:item) + 1)
+            else { throw RpcError.runtime("native tab shortcut " + name) }
+            menu.performActionForItem(at:menu.index(of:item))
+        }
+        try await expect("dirty buffer mirrored by AppKit") {
+            nativeTab("part.tex")?.state == .on && nativeTab("part.tex")?.title.hasSuffix("•") == true
+                && editor.window.isDocumentEdited
+        }
+        try chooseTab("main.tex")
+        try await expect("Window menu selects source and keeps unsaved sibling") {
+            guard nativeTab("main.tex")?.state == .on, nativeTab("part.tex")?.title.hasSuffix("•") == true else { return false }
+            return try await w.evaluateJavaScript("document.getElementById('file-name').innerText.includes('main.tex')") as? Bool == true
+        }
+        try chooseTab("part.tex")
+        try await expect("native tab round trip retains buffer and one editor") {
+            guard nativeTab("part.tex")?.state == .on, host.editorSlot?.webView === w, editor.window.isDocumentEdited else { return false }
+            return try await w.evaluateJavaScript("!window.__texlineSelectTab('missing-buffer') && document.querySelector('.cm-content').innerText.includes('% unsaved')") as? Bool == true
+        }
         _ = host.requestEditorClose()
         try await expect("dirty tab prompts before quit") {
             try await w.evaluateJavaScript("!!document.querySelector('#uc-cancel')") as? Bool == true
         }
+        try chooseTab("main.tex")
         try await expect("close prompt defaults to Save") {
-            try await w.evaluateJavaScript("document.activeElement.id==='uc-save'") as? Bool == true
+            try await w.evaluateJavaScript("document.activeElement.id==='uc-save' && document.getElementById('file-name').innerText.includes('part.tex')") as? Bool == true
         }
         _ = try await w.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))")
         try await Task.sleep(for: .milliseconds(350))
@@ -767,6 +828,8 @@ struct MacSmoke {
             guard host.editorSlot == nil, host.pdfSlot == nil else { return false }
             return try String(contentsOf: sample.appendingPathComponent("part.tex"), encoding: .utf8).contains("% unsaved")
         }
+        guard nativeTab("part.tex") == nil, w.window == nil
+        else { throw RpcError.runtime("closed editor still attached to menu or window") }
     }
 
     // Exercise the shared iPad web layout on macOS, without claiming UIKit coverage.

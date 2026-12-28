@@ -11,3 +11,5 @@
 "ink.apply" = "复制到本页";
 "ink.geometry" = "页面尺寸或旋转方向不同";
 "ink.unavailable" = "请核对版本并选择没有笔迹的页面";
+"ink.conflict" = "另一窗口已更改批注，可共享副本保留当前修改";
+"ink.discard" = "放弃当前未保存的批注";
