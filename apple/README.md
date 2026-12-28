@@ -8,6 +8,14 @@ Download both build artifacts from one workflow run and unpack them into separat
 
 ## What's in this source preview
 
+### Mac workspace
+
+Use File → Open Recent to return to a document. ⌘Y previews the saved source or PDF through Quick Look. It does not write an unsaved buffer. With independent windows open, ⌥⌘1, ⌥⌘2 and ⌥⌘3 focus Source, PDF and Paper Map. Use ⇧⌥⌘T to gather and tile the open panes on one display, then ⇧⌥⌘R to restore their previous positions. Leave full screen before tiling.
+
+See [Paper Map, reference previews and Pencil](PAPER_SURFACE.md) for pinch, hover and page review gestures.
+
+### Platforms
+
 - **Mac** · Press ⌥⌘G to open Paper Map. Detach it to keep the editor, PDF and map visible together. Use the tile action on a sufficiently wide screen. Close the map with ⌘W. It reads the editor's current graph. Edits remain in the source window.
 - **Mac Direct** · Select PDF in the version timeline to typeset a past source revision with pdfLaTeX or XeLaTeX. The build reads **current** dependencies. It cannot reproduce a past project in which figures, fonts, chapters or bibliography files have changed. Closing the comparison releases its temporary output.
 - **iPad** · Use ⌥⌘G in the connected workspace or choose Paper Map from the View menu. Source and PDF modes share one inline map. In the offline reader, tap the page number to search PDF headings or jump to a page. The reading history returns to a page without moving ink between pages.

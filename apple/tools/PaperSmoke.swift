@@ -265,6 +265,52 @@ extension MacSmoke {
                 PaperSurfaceBridge.testActive?.testReleased ?? true
             }
             recordPaperFootprint("after unmount")
+            if !matrix {
+                try await check("visible equation reference", """
+                    (() => {
+                      const ref = [...document.querySelectorAll('#editor-host .cm-line')]
+                        .find(el => el.textContent.includes('eqref{eq:walk}'));
+                      if (!ref) return false;
+                      ref.scrollIntoView({block:'center'});
+                      return true;
+                    })()
+                    """)
+                try await Task.sleep(for:.milliseconds(460))
+                try await check("hover resolved reference in CodeMirror", """
+                    (() => {
+                      const ref = [...document.querySelectorAll('#editor-host .cm-line')]
+                        .find(el => el.textContent.includes('eqref{eq:walk}'));
+                      if (!ref) return false;
+                      const scan = document.createTreeWalker(ref,NodeFilter.SHOW_TEXT);
+                      let i = ref.textContent.indexOf('eq:walk') + 2;
+                      while (scan.nextNode()) {
+                        const text = scan.currentNode;
+                        if (i >= text.length) { i -= text.length; continue; }
+                        const range = new Range();
+                        range.setStart(text,i); range.setEnd(text,i+1);
+                        const r = range.getBoundingClientRect();
+                        const clientX=r.left+r.width/2, clientY=r.top+r.height/2;
+                        const hit = document.elementFromPoint(clientX,clientY);
+                        if (!ref.contains(hit)) return false;
+                        hit.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX,clientY}));
+                        return true;
+                      }
+                      return false;
+                    })()
+                    """)
+                try await check("reference Line anchored", "!!document.querySelector('.pm-peek.po-traced .po-line path[d]')")
+                _ = try await w.evaluateJavaScript("""
+                    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Meta',metaKey:true,bubbles:true}));
+                    document.querySelector('.pm-peek .po-content').click()
+                    """)
+                try await check("held preview with explicit references", "!!document.querySelector('.pm-peek.po-held .po-links:not([hidden]) button')")
+                try await captureWindow("Paper-Peek")
+                _ = try await w.evaluateJavaScript("""
+                    document.dispatchEvent(new KeyboardEvent('keyup',{key:'Meta',bubbles:true}));
+                    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+                    """)
+                try await check("Escape dismissed held preview", "!document.querySelector('.pm-peek')")
+            }
             try await check("no JavaScript errors","!window.testErrors.length")
         } catch {
             let state = try? await w.evaluateJavaScript("""

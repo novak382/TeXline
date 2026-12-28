@@ -173,6 +173,10 @@ export class PaperMapController {
     if (target && !this.closing && !this.stale) this.select(target,'relations');
   }
 
+  inspectSelected() {
+    if (!this.closing && !this.stale) this.select(this.selected,'relations');
+  }
+
   private show(level: PaperLevel, start?: FlightPoint | null) {
     if (this.closing || this.stale) return;
     this.search(false);

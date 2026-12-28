@@ -266,6 +266,21 @@ enum PadSmoke {
             _ = try await web.evaluateJavaScript("window.paperStep(-1)")
             try await wait("Reverse overview", projected + " && !!document.querySelector('.paper-map[data-level=overview]')")
             try await Task.sleep(for:.milliseconds(420))
+            // Replay the event produced by a completed Pencil loop. The
+            // contour recognizer is independently exercised in checkPageHistory.
+            _ = try await web.evaluateJavaScript("""
+              (() => {
+                const n = document.querySelector('.pm-focus');
+                window.loopNode = n.dataset.pmNode;
+                const r = n.getBoundingClientRect();
+                window.dispatchEvent(new CustomEvent('texline-pencil-inspect',
+                  {detail:{x:r.left+r.width/2,y:r.top+r.height/2}}));
+              })()
+            """)
+            try await wait("Pencil inspected selected equation", projected + " && document.querySelector('.paper-map')?.dataset.level === 'relations' && document.querySelector('.pm-focus')?.dataset.pmNode === window.loopNode")
+            _ = try await web.evaluateJavaScript("window.paperStep(-1)")
+            try await wait("Overview after Pencil", projected + " && !!document.querySelector('.paper-map[data-level=overview]')")
+            try await Task.sleep(for:.milliseconds(420))
             _ = try await web.evaluateJavaScript("document.querySelector('.pm-node:not(.pm-focus):not([data-kind=equation])').click()")
             try await wait("Node changed", "!!document.querySelector('.pm-focus:not([data-kind=equation])[data-paper-ink=live]')")
             try await checkpoint("ChangedNode")

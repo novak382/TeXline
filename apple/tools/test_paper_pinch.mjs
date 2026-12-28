@@ -91,3 +91,29 @@ for (const reduced of [false,true]) {
   settled('relations');
   console.log('PASS pinch progress, reversal, cancel, source commit and invalidation, reduced motion',reduced);
 }
+
+// The regular PDF zoom stream must not be consumed by the map.
+{
+  let openings = 0, wheels = 0;
+  const page = {isConnected:true, getBoundingClientRect:()=>({width:500,height:760})};
+  const scroll = {id:'emb-pdf-scroll', contains:p=>p===page, clientWidth:820,clientHeight:800,
+    getClientRects:()=>[{}],dispatchEvent:()=>{wheels++}};
+  const hit = {closest:s=>s==='.pdf-page-wrap'?page:s==='#pdf-scroll,#emb-pdf-scroll'?scroll:null};
+  const win = Object.assign(new EventTarget(),{__TEXLINE_PLATFORM__:'ipados',__TEXLINE_PAPER__:true});
+  win.addEventListener('texline-pdf-overview',()=>openings++);
+  runInNewContext(script[1]+'})();',{
+    location:{protocol:'texline-app:',hostname:'app'},window:win,Event,WheelEvent:class {},
+    document:{getElementById:()=>({classList:{contains:k=>k==='pad-reading'}}),elementFromPoint:()=>hit}
+  });
+  const pinch = (scale,end='end') => {
+    win.__texlineGesture('begin',50,240,1);
+    win.__texlineGesture('change',50,240,scale);
+    win.__texlineGesture(end,50,240,scale);
+  };
+  pinch(.84); pinch(.5,'cancel');
+  assert.equal(openings,0);
+  pinch(.51); assert.equal(openings,1);
+  scroll.clientHeight=600; pinch(.5);
+  assert.equal(openings,1); assert.equal(wheels,4);
+  console.log('PASS iPad fitted sheet pinch, cancel, normal PDF zoom and oversize-page guard');
+}

@@ -172,7 +172,7 @@ export function makeObjectTooltip(
           close(); jump();
         }, { signal });
         window.addEventListener('texline-paper-step', e => {
-          if ((e as CustomEvent<number>).detail !== -1 || !provider.onOpenPaperMap || provider.isEnabled?.() === false) return;
+          if ((e as CustomEvent<number>).detail >= 0 || !provider.onOpenPaperMap || provider.isEnabled?.() === false) return;
           close();
           provider.onOpenPaperMap(node.id);
         }, { signal });

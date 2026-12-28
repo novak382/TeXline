@@ -15,7 +15,19 @@ enum AppleInteractions {
         if (!hit || hit.closest('.modal-backdrop,.popover,button,input,textarea')) return null;
         return hit.closest('#pdf-scroll,#emb-pdf-scroll');
       };
-      let zoomTarget, paperZoom, baseline = 1, pendingZoom = 0;
+      let zoomTarget, paperZoom, readerPage, baseline = 1, pendingZoom = 0;
+      // A full sheet is the boundary between ordinary PDF magnification
+      // and the article. An extra, deliberate inward pinch passes through.
+      function fittedPage(hit, scroll) {
+        if (!ipad || !window.__TEXLINE_PAPER__ || !scroll || scroll.id !== 'emb-pdf-scroll' ||
+            !byId('shell')?.classList.contains('pad-reading') ||
+            hit?.closest('.marquee-active,.cite-pick-mode,.grab-mode,.pdf-link-hot')) return;
+        const page = hit?.closest('.pdf-page-wrap');
+        if (!page || !scroll.contains(page)) return;
+        const box = page.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0 && box.width <= scroll.clientWidth+2 &&
+            box.height <= scroll.clientHeight+2) return page;
+      }
       // One continuous coordinate. Never accumulate overshoot at an endpoint.
       // Only the neighbouring, read-only map layers can change during tracking.
       // Moving a cursor or opening a chapter requires an actual release.
@@ -69,7 +81,10 @@ enum AppleInteractions {
       }
       function endZoom(commit) {
         const z = paperZoom;
-        zoomTarget = paperZoom = null;
+        const overview = commit && readerPage?.isConnected && baseline <= .56 &&
+          visible(zoomTarget) && zoomTarget.contains(readerPage);
+        zoomTarget = paperZoom = readerPage = null;
+        if (overview) window.dispatchEvent(new Event('texline-pdf-overview'));
         if (!z) return;
         cancelAnimationFrame(pendingZoom);
         pendingZoom = 0;
@@ -94,6 +109,7 @@ enum AppleInteractions {
           const hit = document.elementFromPoint(x,y);
           paperZoom = startZoom(hit);
           zoomTarget = paperZoom ? null : pdfAt(x,y);
+          readerPage = fittedPage(hit,zoomTarget);
           baseline = 1;
         }
         if (kind === 'end' || kind === 'cancel') { endZoom(kind === 'end'); return; }
@@ -113,6 +129,9 @@ enum AppleInteractions {
           return;
         }
         if (!visible(zoomTarget) || !(scale > 0)) return;
+        // Continue delivering ordinary reader zoom, including when a pinch
+        // stops short of the overview. An outward start cancels the handoff.
+        if (readerPage && scale > 1.04) readerPage = null;
         const ratio = scale / baseline;
         if (Number.isFinite(ratio) && Math.abs(Math.log(ratio)) > 0.001) {
           baseline = scale;

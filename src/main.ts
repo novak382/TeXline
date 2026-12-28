@@ -4128,6 +4128,15 @@ class TeXEditorApp {
     if (this.mapRequest || this.beamerCtrl?.isActive() || this.focusMode) return;
     const hit = document.elementFromPoint(p.x,p.y);
     if (!hit || hit.closest('.modal-backdrop,.popover,.pm-actions')) return;
+    if (hit.closest('.tex-preview-lens') && this.previewVisible) {
+      if (this.paperMap) this.paperMap.inspectSelected();
+      else await this.openPaperMap(undefined,'relations');
+      return;
+    }
+    if (hit.closest('.pm-peek')) {
+      hit.closest('.pm-peek')?.querySelector<HTMLButtonElement>('.po-map')?.click();
+      return;
+    }
     const node = hit.closest<HTMLElement>('[data-pm-node]');
     if (node && this.paperMap) {
       this.paperMap.inspect(node.dataset.pmNode!);
@@ -4477,6 +4486,11 @@ class TeXEditorApp {
   }
 
   private bindPad(): void {
+    window.addEventListener('texline-pdf-overview', () => {
+      if (!this.padReading() || this.paperMap || this.mapRequest || this.padSidebar || this.focusMode ||
+          this.beamerCtrl?.isActive() || document.querySelector('.modal-backdrop.visible,.popover.visible')) return;
+      void this.openPaperMap(undefined,'overview');
+    });
     let tap: { x: number; y: number; id: number; start: number } | undefined;
     this.shellEl.addEventListener('pointerdown', ev => {
       tap = undefined;

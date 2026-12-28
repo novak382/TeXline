@@ -6,6 +6,16 @@ In the Mac editor, or the connected iPad workspace, open Paper Map with ⌥⌘G.
 
 An automatic move into source uses the existing quick preview if live preview is enabled and the equation is supported. This step does not launch TeX. Click the formula for typesetting with the project preamble. The source editor still owns the cursor and editing. A detached Mac map has no editor in its window and keeps its own selection. The iPhone PDF reader and Beamer slide previews use their existing paths.
 
+Pinch slowly to scrub the depth underline. The selected surface and its wires move together. Reverse the gesture before releasing to explore the other direction. The overview and relations can replace each other during the gesture. Entering source, switching a chapter or moving the caret waits for release. Cancel or lose focus to return to the starting depth. Reduced motion keeps the final depth choice without the spring.
+
+On Mac, hover over a resolved label, reference or citation. Hold ⌘ to expose explicit connections, click the text to hold it, double-click to jump, or press Escape to dismiss. A held preview also supports Return. The short list shows at most three incoming and three outgoing neighbours. Open the map for more. If the source scrolls away, the held card drops its line.
+
+In the connected iPad workspace choose **Circle with Pencil** in the connection menu, then draw a closed loop with Pencil. Its centre determines the source position, map node or PDF point. PDF inspection needs a current, indexed build and working inverse SyncTeX. A tap with a finger or Escape cancels the tool. This is separate from PencilKit annotation.
+
+In the iPad workspace's PDF reading mode, start on a page that fits the viewport. Pinch inward to about half the starting distance and release for the overview. Normal zoom remains active. The standalone offline PDF reader has no project graph.
+
+For an older annotated PDF, compare the source page with an empty page in the new revision and confirm the copy. The pages must have matching crop and media boxes and rotation. This checks geometry only. Verify the text yourself, especially after reflow. The copy stays on the selected page and can be undone there. No ink moves automatically.
+
 ## How it works
 
 - CodeMirror, source coordinates, graph evidence and layout stay in the shared editor. An Apple editor or map window opts into the private projection channel on its bundled main document.
