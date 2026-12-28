@@ -36,6 +36,19 @@ jobs:
         run: |
           xcodebuild -version
           python3 -u apple/tools/probe_glass.py mac
+      - name: Compare standard display settings on this disposable host
+        if: runner.environment == 'github-hosted'
+        run: |
+          system_profiler SPDisplaysDataType | grep -E "Chipset|Metal|Resolution" || true
+          for key in reduceTransparency reduceMotion; do
+            defaults read com.apple.universalaccess "$key" || true
+            defaults write com.apple.universalaccess "$key" -bool false || true
+            defaults read com.apple.universalaccess "$key" || true
+          done
+          mkdir normal
+          (cd normal && python3 -u ../apple/tools/probe_glass.py mac)
+          mv normal/evidence/mac evidence/mac-display
+          cat evidence/mac-display/probe.json
       - name: Verify on iPadOS
         if: ${{ !cancelled() }}
         run: |
