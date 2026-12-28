@@ -232,7 +232,12 @@ extension MacSmoke {
                 try await Task.sleep(for:.milliseconds(550))
                 try await step(1.25)
                 try await check("second formula",live)
-                try await Task.sleep(for:.milliseconds(980))
+                try await Task.sleep(for:.milliseconds(560))
+                if ProcessInfo.processInfo.environment["TEXLINE_PROBE_TEX"] == "1" {
+                    _ = try await w.evaluateJavaScript("document.querySelector('.tex-preview-lens[data-mode=draft]')?.click()")
+                    try await check("second real TeX in same surface",live+" && !!document.querySelector('.tex-preview-lens[data-mode=tex] canvas')")
+                }
+                try await Task.sleep(for:.milliseconds(710))
                 try await step(0.8)
                 try await check("return from second formula",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
                 try await Task.sleep(for:.milliseconds(800))

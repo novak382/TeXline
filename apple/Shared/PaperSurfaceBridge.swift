@@ -71,6 +71,9 @@ import WebKit
             let from = model.frame
             let step = from.offsetBy(dx:target.midX-from.midX,dy:target.midY-from.midY)
             withAnimation(.spring(duration:0.24,bounce:0.03),completionCriteria:.logicallyComplete) {
+                // Advance past this projection's end to retract the old
+                // network into its underline as the glyphs leave the node.
+                model.phase += 1
                 model.frame = step
             } completion: { [weak self] in
                 Task { @MainActor [weak self] in

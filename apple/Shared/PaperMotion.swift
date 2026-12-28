@@ -26,7 +26,7 @@ struct PaperStroke {
         radius = r*scale
     }
 
-    func path(_ offset: CGSize = .zero) -> Path {
+    func path(_ offset: CGSize = .zero, retract: CGFloat = 0) -> Path {
         var p = Path()
         if radius > 0 {
             let c = points[0]
@@ -37,7 +37,19 @@ struct PaperStroke {
         // together. There is never a second line cap at the join after 137.
         func pt(_ i: Int) -> CGPoint {
             let point = points[i]
-            if primary && i <= 4 { return CGPoint(x:point.x+offset.width, y:point.y+offset.height) }
+            guard primary else { return point }
+            if i <= 3 { return CGPoint(x:point.x+offset.width, y:point.y+offset.height) }
+            if i == 4 {
+                return CGPoint(x:point.x + offset.width + retract * (points[3].x - point.x),
+                               y:point.y + offset.height + retract * (points[3].y - point.y))
+            }
+            // The first cubic is always the 13 pt horizontal underline.
+            // Collapse the rest toward its moving tip, not a stale node.
+            if retract > 0 {
+                let tip = points[3]
+                return CGPoint(x:point.x + retract * (tip.x + offset.width - point.x),
+                               y:point.y + retract * (tip.y + offset.height - point.y))
+            }
             return point
         }
         p.move(to: pt(0))
@@ -131,14 +143,16 @@ struct PaperMotion: View, Animatable {
         -> (path:Path, color:Color, style:StrokeStyle) {
         let blue = ink.dark ? Color(red:0.39,green:0.67,blue:1) : Color(red:0.145,green:0.388,blue:0.922)
         let line = ink.strokes[i]
-        let path = line.path(movement)
+        let retract = min(1,max(0,progress - ink.end) * 4)
+        let path = line.path(movement,retract:retract)
         let lit = traced.contains(i)
         let dim = !traced.isEmpty && !lit && !line.primary && !line.spine && line.radius == 0
         let base = line.tone == 0 || lit ? blue : Color.secondary.opacity(line.tone == 1 ? 0.62 : 0.35)
         let width: CGFloat = line.primary ? 1.45 : (line.tone == 2 ? 0.9 : 1.13)
         let visible = line.primary && fraction < 1 ? path.trimmedPath(from:0,to:max(0.15,fraction)) : path
         let style = StrokeStyle(lineWidth:width*ink.scale,lineCap:.round,lineJoin:.round,dash:line.dashed ? [3,5] : [])
-        return (visible,dim ? base.opacity(0.3) : base,style)
+        let alpha = (dim ? 0.3 : 1.0) * (line.primary ? 1.0 : 1.0 - Double(retract))
+        return (visible,base.opacity(alpha),style)
     }
 
     var body: some View {
