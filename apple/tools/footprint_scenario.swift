@@ -51,9 +51,9 @@ extension MacSmoke {
                 if (!begin) { begin=t; pinch('begin',1); }
                 if (last) samples.push(t-last);
                 last=t;
-                const p=Math.min(1,(t-begin)/1500);
+                const p=Math.min(3,(t-begin)/1500);
                 pinch('change', 1+0.08*Math.sin(p*Math.PI*4));
-                if(p<1) requestAnimationFrame(frame);
+                if(p<3) requestAnimationFrame(frame);
                 else { pinch('end',1); window.pinchResult=JSON.stringify(samples); }
               }
               requestAnimationFrame(frame);
@@ -62,6 +62,7 @@ extension MacSmoke {
         try await wait("complete gesture", "!!window.pinchResult")
         let frames = try await w.evaluateJavaScript("window.pinchResult") as? String ?? "[]"
         record("FRAMES " + frames)
+        try await wait("reversible pinch returned to relation","!!document.querySelector('.paper-map[data-level=relations] .pm-focus[data-kind=equation][data-paper-ink=live]')")
         try await mark("sourceOpen")
         _ = try await w.evaluateJavaScript("document.querySelector('[data-pm-depth=source]').click()")
         try await wait("selected equation","!!document.querySelector('.tex-preview-lens[data-paper-ink=live]')")
@@ -87,6 +88,8 @@ extension MacSmoke {
             return try await pdf.evaluateJavaScript("document.querySelector('.pdf-page-wrap canvas')?.width>0 && document.querySelectorAll('.pdf-text-layer span').length>0") as? Bool == true
         }
         record("COMPILE " + String(describing:start.duration(to:.now)))
+        host.pdfSlot?.window.orderFrontRegardless()
+        w.window?.orderFrontRegardless()
         try await mark("pdf",1800)
         try await mark("detach")
         try await openMap()
@@ -95,11 +98,16 @@ extension MacSmoke {
             guard let map = host.mapSlot else { return false }
             return try await map.webView.evaluateJavaScript("!!document.querySelector('.pm-window [data-pm-node]')") as? Bool == true
         }
+        host.mapSlot?.window.orderFrontRegardless()
+        guard w.window?.isVisible == true, host.pdfSlot?.window.isVisible == true, host.mapSlot?.window.isVisible == true else {
+            throw RpcError.runtime("three visible windows required")
+        }
         try await mark("threeWindows",2000)
         host.mapSlot?.window.close()
         try await expect("closed detached map") { host.mapSlot == nil }
         try await mark("afterDetach",1300)
-        if let pdf = host.pdfSlot { pdf.window.close() }
+        host.pdfSlot?.window.close()
+        try await expect("PDF closed") { host.pdfSlot == nil }
         try await mark("afterPDF",1400)
         // The single-buffer tab strip is unmounted. Use the normal menu command.
         try await command("closeTab")

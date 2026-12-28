@@ -37,6 +37,10 @@ function restore(f?: Frame) {
 // capture touches, and let the editor own its real drag and click behavior.
 function bindContact(f: Frame, signal: AbortSignal) {
   const { el } = f;
+  // MediaQueryList.matches follows the live system setting. No change
+  // listener or new query object is needed per touchpad sample.
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const shell = document.querySelector('#shell');
   const opts = { signal, passive:true };
   let press: AbortController | undefined;
   let hover = false, amount = 0, dx = 0, dy = 0, frame = 0;
@@ -81,7 +85,9 @@ function bindContact(f: Frame, signal: AbortSignal) {
     if (!Number.isFinite(value)) return;
     release();
     hover = false;
-    amount = value === 0 || reduced() ? 0 : Math.min(1,Math.max(-1,value));
+    const quiet = motion.matches || document.documentElement.classList.contains('reduce-motion') ||
+      shell?.classList.contains('reduce-motion');
+    amount = value === 0 || quiet ? 0 : Math.min(1,Math.max(-1,value));
     if (detail.coalesced === true) {
       // The gesture driver is already in its display tick. Deferring again
       // would leave native wire endpoints a frame behind their web labels.

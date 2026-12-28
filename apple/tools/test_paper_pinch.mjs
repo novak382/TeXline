@@ -15,10 +15,15 @@ const makeStyle = () => {
 };
 for (const reduced of [false,true]) {
   const focus = {dataset:{pmNode:'eq:walk'},style:makeStyle(),offsetLeft:20,offsetTop:20,offsetWidth:240,offsetHeight:80};
-  const scene = {style:makeStyle(),querySelectorAll:()=>[focus],querySelector:()=>focus,hasAttribute:()=>false};
+  const indicator = {style:makeStyle()};
+  const neighbour = {style:makeStyle(),offsetTop:5,get offsetLeft(){
+    if (!this.measured) assert.equal(focus.style.values.has('--paper-pivot'),false,'read before first write');
+    this.measured=true; return 8;
+  }};
+  const scene = {style:makeStyle(),querySelectorAll:()=>[focus,neighbour],querySelector:()=>focus,hasAttribute:()=>false};
   const root = {
     style:makeStyle(),dataset:{level:'relations'},isConnected:true,
-    querySelector:s=>s==='.pm-focus'?focus:s==='.pm-scene'?scene:null,
+    querySelector:s=>s==='.pm-focus'?focus:s==='.pm-scene'?scene:s==='.pm-scale'?indicator:null,
     removeAttribute(name){ if(name==='data-tracking') delete this.dataset.tracking; }
   };
   let time = 0, id = 0, amount = 0;
@@ -54,11 +59,14 @@ for (const reduced of [false,true]) {
     assert.equal(frames.size,0);
     assert.equal(root.dataset.tracking,undefined);
     assert.equal(root.style.values.has('--paper-progress'),false);
+    assert.equal(indicator.style.values.has('--paper-progress'),false);
     assert.equal(scene.style.values.has('--paper-scale'),false);
   }
   gesture('begin');
   gesture('change',1.04);
   const midpoint = amount;
+  assert.equal(root.style.values.has('--paper-progress'),false);
+  assert.equal(indicator.style.values.has('--paper-progress'),!reduced);
   sweep(1.04,1.08);
   if (!reduced) assert.ok(midpoint>0 && amount>midpoint);
   sweep(1.08,0.94);

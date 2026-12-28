@@ -57,7 +57,11 @@ jobs:
           mkdir -p "$SWIFT_MODULECACHE_PATH"
           for trial in before-1 after-1 after-2 before-2; do
             root="$PWD"
-            if [[ $trial = before-* ]]; then root="$RUNNER_TEMP/before"; fi
+            export TEXLINE_EXPECT_RELEASE=1
+            if [[ $trial = before-* ]]; then
+              root="$RUNNER_TEMP/before"
+              export TEXLINE_EXPECT_RELEASE=0
+            fi
             echo "MEASURE $trial"
             export TEXLINE_SHOTS="$PWD/evidence/$trial"
             mkdir -p "$TEXLINE_SHOTS"

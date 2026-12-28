@@ -107,6 +107,18 @@ def sample(binary, root, env):
             raise RuntimeError('WebKit attribution incomplete, inspect unassigned helpers')
         if not any('tex' in n.lower() and 'texline' not in n.lower() for n in included):
             raise RuntimeError('no TeX processes observed')
+        def contents(phase):
+            return [{p['pid'] for p in row['processes'] if 'WebContent' in p['name']}
+                    for row in samples if row['phase'] == phase]
+        active = contents('threeWindows')
+        idle = contents('idleEnd')
+        if not active or len(active[-1]) < 3 or not idle:
+            raise RuntimeError('missing window process coverage')
+        if env.get('TEXLINE_EXPECT_RELEASE') == '1':
+            editor = contents('editor')[-1]
+            if len(editor) != 1 or not editor.issubset(active[-1]) or any(pids != editor for pids in idle):
+                raise RuntimeError('auxiliary window processes still active or editor restarted')
+            print('PASS three active WebContent processes, only the original editor remains after closure')
 
 
 def total(sample, field='footprint'):

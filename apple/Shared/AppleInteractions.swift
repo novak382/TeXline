@@ -44,6 +44,7 @@ enum AppleInteractions {
         if (!owner) return;
         const cold = matchMedia('(prefers-reduced-motion: reduce)').matches || !!byId('shell')?.classList.contains('reduce-motion');
         return {root,owner,origin,depth:origin,velocity:0,stamp:performance.now(),cold,
+          indicator:root?.querySelector('.pm-scale'),
           selection:root?.querySelector('.pm-focus')?.dataset.pmNode};
       }
       const valid = z => z.owner.isConnected && (!z.root || (
@@ -68,13 +69,17 @@ enum AppleInteractions {
             if (anchor) {
               const x = anchor.offsetLeft + (scene.hasAttribute('data-pm-rail') ? 0 : anchor.offsetWidth/2);
               const y = anchor.offsetTop + anchor.offsetHeight/2;
-              for (const el of scene.querySelectorAll('.pm-node,.pm-connections')) {
-                el.style.setProperty('--paper-pivot',(x-(el.offsetLeft||0))+'px '+(y-(el.offsetTop||0))+'px');
-              }
+              // Finish layout reads before the first style mutation. Alternating
+              // the two forces WebKit to flush style once per neighbouring node.
+              const pivots = Array.from(scene.querySelectorAll('.pm-node,.pm-connections'),
+                el => [el,(x-(el.offsetLeft||0))+'px '+(y-(el.offsetTop||0))+'px']);
+              for (const [el,pivot] of pivots) el.style.setProperty('--paper-pivot',pivot);
             }
           }
-          z.root.dataset.tracking = '';
-          z.root.style.setProperty('--paper-progress',String(z.depth));
+          if (z.root.dataset.tracking === undefined) z.root.dataset.tracking = '';
+          // Only the depth marker consumes this value. Keep its invalidation
+          // outside the map subtree, especially the typeset equation.
+          z.indicator?.style.setProperty('--paper-progress',String(z.depth));
           z.scene?.style.setProperty('--paper-scale',String(1 + .07 * amount));
         }
         sendZoom(amount);
@@ -90,7 +95,7 @@ enum AppleInteractions {
         pendingZoom = 0;
         if (z.root) {
           z.root.removeAttribute('data-tracking');
-          z.root.style.removeProperty('--paper-progress');
+          z.indicator?.style.removeProperty('--paper-progress');
           z.scene?.style.removeProperty('--paper-scale');
         }
         sendZoom(0);

@@ -48,6 +48,36 @@ struct PaperContact: Equatable {
     }
 }
 
+// During a pinch only the outer scale changes. A projection is immutable for
+// its revision. Keep the same SwiftUI subtree until its geometry, projection
+// or highlight really changes. No retained second bitmap or raster layer.
+private struct PaperLayer: View, Equatable {
+    nonisolated let box: CGRect
+    nonisolated let phase: CGFloat
+    nonisolated let revision: Int?
+    nonisolated let traced: Set<Int>
+    let ink: PaperProjection?
+    let identity: Namespace.ID
+
+    init(_ model: PaperSurfaceModel, box: CGRect, identity: Namespace.ID) {
+        self.box = box
+        self.identity = identity
+        phase = model.phase
+        revision = model.ink?.revision
+        traced = model.traced
+        ink = model.ink
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.box == rhs.box && lhs.phase == rhs.phase &&
+            lhs.revision == rhs.revision && lhs.traced == rhs.traced
+    }
+
+    var body: some View {
+        PaperMotion(box:box, progress:phase, ink:ink, traced:traced, identity:identity)
+    }
+}
+
 struct ProjectedPaperPane: View {
     @ObservedObject var model: PaperSurfaceModel
     @Namespace private var identity
@@ -66,7 +96,8 @@ struct ProjectedPaperPane: View {
             // Transform all native paths and the glyphs in a single layer.
             let pivot = UnitPoint(x: (model.rail ? base.minX : base.midX) / max(1,proxy.size.width),
                                   y: base.midY / max(1,proxy.size.height))
-            PaperMotion(box: box, progress: model.phase, ink: model.ink, traced: model.traced, identity: identity)
+            PaperLayer(model, box:box, identity:identity)
+                .equatable()
                 .scaleEffect(1 + 0.07 * pose.amount, anchor: pivot)
                 .opacity(model.visible ? 1 : 0)
         }
