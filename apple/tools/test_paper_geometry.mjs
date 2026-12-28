@@ -27,6 +27,7 @@ let n=0;
 for(const [w,h] of [[375,650],[788,951],[1296,732],[427,376]]) for (const level of ['overview','relations','source']) {
   for (const selected of nodes) {
     const plan=layoutScene({nodes,edges},selected,level,w,h,0);
+    assert.ok(plan.wires.filter(w => w.primary).length <= 1, 'multiple foreground leads');
     for (const wire of plan.wires) {
       const points=cubicPath(wire.path,0,0);
       assert.ok(points,wire.path);

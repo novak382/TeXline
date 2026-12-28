@@ -171,6 +171,17 @@ struct PaperMotion: View, Animatable {
                             .clipShape(shape)
                     }
                 }
+                .overlay(alignment:.topLeading) {
+                    // Keep the entire lead on the same positioned layer as
+                    // the digits. Canvas can present a frame behind SwiftUI.
+                    if let ink, let i = ink.strokes.firstIndex(where: { $0.primary }) {
+                        let delta = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
+                        let part = min(1,max(0,1 + progress - ink.end))
+                        let lead = stroke(ink,i,delta,part)
+                        lead.path.offsetBy(dx:-rect.minX,dy:-rect.minY)
+                            .stroke(lead.color,style:lead.style)
+                    }
+                }
                 .position(x:rect.midX,y:rect.midY)
             if let ink, !ink.strokes.isEmpty {
                 let movement = CGSize(width:rect.midX-ink.rect.midX,height:rect.midY-ink.rect.midY)
@@ -178,7 +189,7 @@ struct PaperMotion: View, Animatable {
                 #if os(macOS) && arch(x86_64)
                 // Canvas can abort in MTLLoader on Intel Macs without a GPU.
                 // Use the same paths with SwiftUI's retained shape renderer.
-                ForEach(ink.strokes.indices, id: \.self) { i in
+                ForEach(ink.strokes.indices.filter { !ink.strokes[$0].primary }, id: \.self) { i in
                     let item = stroke(ink,i,movement,fraction)
                     if ink.strokes[i].radius > 0 {
                         item.path.fill(item.color)
@@ -188,7 +199,7 @@ struct PaperMotion: View, Animatable {
                 }
                 #else
                 Canvas { ctx,_ in
-                    for i in ink.strokes.indices {
+                    for i in ink.strokes.indices where !ink.strokes[i].primary {
                         let item = stroke(ink,i,movement,fraction)
                         if ink.strokes[i].radius > 0 {
                             ctx.fill(item.path,with:.color(item.color))
