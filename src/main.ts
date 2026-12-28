@@ -2656,7 +2656,13 @@ class TeXEditorApp {
     const show = this.openBuffers.length >= 2 && !this.focusMode;
     this.shellEl.classList.toggle('has-buffer-tabs', show);
     this.bufferTabsEl.classList.toggle('visible', show);
-    if (!show) { if (this.bufferTabsEl.childElementCount) this.bufferTabsEl.innerHTML = ''; return; }
+    if (!show) {
+      if (this.bufferTabsEl.childElementCount) {
+        this.bufferTabsEl.innerHTML = '';
+        if (IS_MACOS) this.bufferTabsEl.dispatchEvent(new Event('texline-tabs-rendered'));
+      }
+      return;
+    }
     const counts = new Map<string, number>();
     for (const b of this.openBuffers) if (b.filePath) { const k = (b.filePath.split(/[\\/]/).pop() || '').toLowerCase(); counts.set(k, (counts.get(k) || 0) + 1); }
     const dups = new Set([...counts.entries()].filter(([, v]) => v > 1).map(([k]) => k));
@@ -2731,6 +2737,7 @@ class TeXEditorApp {
       activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       settleSelection(activeEl, from);
     }
+    if (IS_MACOS) bar.dispatchEvent(new Event('texline-tabs-rendered'));
   }
 
   private applyCombinedDiagnostics(): void {

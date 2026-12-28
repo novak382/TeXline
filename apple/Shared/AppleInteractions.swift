@@ -169,7 +169,7 @@ enum AppleInteractions {
         };
         const changes = new MutationObserver(send);
         for (const el of [shell,scroll,badge]) if (el) changes.observe(el,{attributeFilter:['class']});
-        if (bar) changes.observe(bar,{subtree:true,childList:true,characterData:true,attributeFilter:['class']});
+        if (bar) bar.addEventListener('texline-tabs-rendered',send);
         if (dirty) changes.observe(dirty,{attributeFilter:['style']});
         send();
       };
