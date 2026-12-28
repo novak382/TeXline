@@ -5,7 +5,6 @@ import WebKit
 @MainActor final class PaperSurfaceModel: ObservableObject {
     @Published var frame = CGRect.zero
     @Published var visible = false
-    @Published var carriesInk = true
     @Published var traced = Set<Int>()
     var reduce = false
     var ink: PaperProjection?
@@ -36,7 +35,7 @@ struct ProjectedPaperPane: View {
 
     var body: some View {
         GeometryReader { _ in
-            PaperMotion(box: model.frame, progress: model.phase, ink: model.ink, carriesInk: model.carriesInk, traced: model.traced, identity: identity)
+            PaperMotion(box: model.frame, progress: model.phase, ink: model.ink, traced: model.traced, identity: identity)
                 .opacity(model.visible ? 1 : 0)
         }
         .ignoresSafeArea()

@@ -10,7 +10,6 @@ import WebKit
     private var anchor = CGPoint.zero
     private var pending: [String:JSONValue]?
     private var capturing = false
-    private var exchanging = false
     private var removal: Task<Void,Never>?
     init(_ view: WKWebView) { web = view }
 
@@ -19,7 +18,6 @@ import WebKit
         removal = nil
         pending = nil
         latest = 0
-        exchanging = false
         host?.detach()
         host = nil
     }
@@ -60,9 +58,8 @@ import WebKit
         if p.string("action") == "handoff" {
             // Invalidate outgoing captures now, but keep the last complete
             // frame while WebKit is still laying out the next scene.
-            exchanging = true
+            return
         } else if p.string("action") == "hide" {
-            exchanging = false
             guard let host else { return }
             host.model.reduce = p.bool("reduce")
             host.model.retract(to: anchor)
@@ -74,12 +71,8 @@ import WebKit
                 self.removal = nil
             }
         } else if p.string("action") == "show" {
-            // Show comes from the incoming scene's first paint callback.
-            // Only now can its DOM glyphs replace the outgoing native ink.
-            if exchanging {
-                host?.model.carriesInk = false
-                exchanging = false
-            }
+            // Keep the last complete projection (including strokes) until
+            // new foreground pixels and geometry can be committed together.
             pending = p
             pump()
         }
@@ -164,7 +157,6 @@ import WebKit
         }
         if !model.traced.isEmpty { model.traced.removeAll() }
         model.ink = PaperProjection(rect:rect,image:ink,strokes:lines,scale:scale,dark:dark,travel:travel,end:model.phase+1,revision:n)
-        if !model.carriesInk { model.carriesInk = true }
         model.show(rect,anchor:anchor)
         return .ready
     }
@@ -179,6 +171,7 @@ import WebKit
         ctx.draw(source,in:CGRect(x:0,y:0,width:w,height:h))
         let pixels = bytes.assumingMemoryBound(to:UInt8.self)
         let keep = protected.map { $0.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral }
+        var visible = false
         for y in 0..<h {
             let row = keep.filter { $0.minY <= CGFloat(y) && CGFloat(y) < $0.maxY }
             for x in 0..<w {
@@ -193,6 +186,7 @@ import WebKit
                     ptr[2] -= paper
                     ptr[3] = 255 - paper
                 }
+                if !visible && ptr[3] > 48 { visible = true }
             }
         }
         if let exit {
@@ -200,6 +194,8 @@ import WebKit
             let area = CGRect(x:exit.minX, y:1-exit.maxY, width:exit.width,height:exit.height)
             ctx.clear(area.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral)
         }
+        // A stale all-matte WK frame cannot become the live glass.
+        guard visible || !keep.isEmpty else { return nil }
         return ctx.makeImage()
     }
 }

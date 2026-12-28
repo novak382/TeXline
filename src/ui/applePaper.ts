@@ -12,7 +12,7 @@ const channel = nativePaper ? (window as PaperRoot).webkit?.messageHandlers?.tex
 const send = (data: object) => channel?.postMessage({ paperSurface: data });
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches ||
   !!document.querySelector('#shell.reduce-motion');
-type Frame = { el: HTMLElement; map: boolean; fallback?: () => void; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
+type Frame = { el: HTMLElement; settling?: number; timeouts?: number; map: boolean; fallback?: () => void; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
 let map: Frame | undefined, lens: Frame | undefined, current: Frame | undefined;
 let revision = 0, paint = 0, guard = 0, leave = 0;
 let events: AbortController | undefined;
@@ -42,7 +42,7 @@ function stop() {
 }
 
 function drop(reason = 'closed') {
-  if (current && tablet && reason !== 'closed') {
+  if (current && reason !== 'closed') {
     window.dispatchEvent(new CustomEvent('texline-ink-fallback',{detail:{reason,revision}}));
   }
   const fallback = current?.fallback;
@@ -85,17 +85,29 @@ function raster(invalidate = false) {
     paint = 0;
     const f = current;
     if (!f || !f.el.isConnected || f.el.hidden || f.el.inert) return drop('inactive');
-    if ((tablet && document.hidden) || document.querySelector('.pm-panel[data-find],.pm-actions')) return reconcile();
+    if (document.hidden && f.map && !tablet && !last) return drop('hidden');
+    if (document.hidden || document.querySelector('.pm-panel[data-find],.pm-actions')) return reconcile();
     const el = f.el, r = el.getBoundingClientRect();
     const key = [r.left,r.top,r.width,r.height,innerWidth,innerHeight].join('/');
     const extent = [r.width,r.height,innerWidth,innerHeight].join('/');
     needsInk ||= extent !== size;
     size = extent;
     const body = el.querySelector<HTMLElement>('.preview-content');
-    if (!r.width || !r.height || r.width*r.height > 525000 ||
-        r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ||
-        (body && (body.scrollWidth > body.clientWidth+1 || body.scrollHeight > body.clientHeight+1)) ||
-        document.hidden || document.querySelector('.modal-backdrop.visible,.popover.visible,.pm-actions')) return drop('bounds');
+    if (r.width*r.height > 525000) return drop('budget');
+    if (document.querySelector('.modal-backdrop.visible,.popover.visible,.pm-actions')) return drop('menu');
+    const clipped = !r.width || !r.height || r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight;
+    const overflow = body && (body.scrollWidth > body.clientWidth+1 || body.scrollHeight > body.clientHeight+1);
+    if (clipped || overflow) {
+      // WebKit may publish the old scroll extents for a draft-to-canvas swap.
+      // Re-measure only the active lens. Never project truly scrollable ink.
+      if (!f.map && (f.settling ?? 0) < 2) {
+        f.settling = (f.settling ?? 0) + 1;
+        raster(true);
+        return;
+      }
+      return drop(clipped ? 'bounds' : 'overflow');
+    }
+    f.settling = 0;
     const rect = { x:r.left, y:r.top, w:r.width, h:r.height, viewport:innerWidth, height:innerHeight };
     if (!needsInk && last === key) return;
     if (!needsInk && !pending && !f.map && last && el.dataset.paperInk === 'live') {
@@ -122,14 +134,21 @@ function raster(invalidate = false) {
     send({action:'show',revision:rev, ...rect, map:f.map, lines, pictures, ...(travel ? {travel} : {}), dark, reduce: reduced(),
       ax:anchor?.left ?? r.left+r.width/2, ay:anchor?.bottom ?? r.top+r.height/2});
     travel = undefined;
-    guard = window.setTimeout(() => { if (revision===rev && pending) drop('timeout'); }, tablet ? 2400 : 850);
+    guard = window.setTimeout(() => {
+      if (revision !== rev || !pending || f !== current) return;
+      if (f.map || f.timeouts) return drop('timeout');
+      f.timeouts = 1;
+      pending = false;
+      send({action:'handoff',revision:++revision});
+      raster(true);
+    }, tablet ? 2400 : 850);
   });
 }
 
 function use(f?: Frame) {
   clearTimeout(leave);
-  // WebKit paints the incoming glyphs while capturing their foreground.
-  // Relinquish the previous projection before that paint, keeping its glass.
+  // Invalidate outstanding reads, retaining the last complete native frame
+  // during the synchronous switch and the incoming WebKit capture.
   if (current && current !== f && (current.map || f?.map) && (pending || current.el.dataset.paperInk === 'live')) {
     send({action:'handoff',revision:++revision});
   }
@@ -157,7 +176,7 @@ function use(f?: Frame) {
       pending = false;
       restore(f);
       last = '';
-      send({action:'hide',revision:++revision,reduce:true});
+      send({action:data.reason === 'snapshot' ? 'handoff' : 'hide',revision:++revision,reduce:true});
       const token = revision;
       guard = window.setTimeout(() => {
         if (current === f && token === revision && !document.hidden) raster(true);
@@ -166,6 +185,7 @@ function use(f?: Frame) {
     }
     if (!data.ok) return drop(data.reason ?? 'rejected');
     retries = 0;
+    f.timeouts = 0;
     clearTimeout(guard); pending = false;
     el.dataset.paperInk = 'live';
     const svg = pathFor(f);

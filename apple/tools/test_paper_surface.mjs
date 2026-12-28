@@ -153,6 +153,34 @@ for(const invalid of ['oversize','offscreen','timeout','hidden']) {
   assert.equal(fallback,0);
   checkEmpty();
 }
+// A late Mac screenshot or a stale WebKit scroll measurement must not
+// permanently demote a freshly typeset formula to the web fallback.
+for (const reason of ['overflow','snapshot','timeout','permanent']) {
+  const item = el(), content = {scrollHeight:147,clientHeight:147,scrollWidth:323,clientWidth:323};
+  item.querySelector = () => content;
+  if (reason==='overflow' || reason==='permanent') content.scrollHeight=208;
+  const finish=projectFormula(item);
+  drain(frames);
+  const original=events.at(-1).revision;
+  if (reason==='snapshot') {
+    win.dispatchEvent(Object.assign(new Event('texline-ink'),{detail:{revision:original,ok:false,reason}}));
+    assert.equal(events.at(-1).action,'handoff');
+  }
+  if (reason==='overflow') content.scrollHeight=147;
+  drain(timers); drain(frames);
+  if(reason==='permanent') {
+    drain(frames);
+    assert.equal(events.at(-1).action,'hide');
+    assert.equal(item.dataset.paperInk,undefined);
+  } else {
+    assert.equal(events.at(-1).action,'show');
+    ack(original);
+    assert.notEqual(item.dataset.paperInk,'live');
+    ack(events.at(-1).revision);
+    assert.equal(item.dataset.paperInk,'live');
+  }
+  finish(); drain(timers); checkEmpty();
+}
 reduced=true;
 const done=projectFormula(first);
 drain(frames);

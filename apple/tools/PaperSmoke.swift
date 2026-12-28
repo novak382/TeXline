@@ -1,6 +1,58 @@
 import WebKit
 import AppKit
 
+@preconcurrency import ScreenCaptureKit
+import AVFoundation
+
+// Compiled only in the synthetic MacSmoke bundle. Capture this process's
+// own editor window, never a display or an unrelated application.
+@available(macOS 15.0, *)
+private final class PaperMovie: NSObject, SCRecordingOutputDelegate, @unchecked Sendable {
+    private let completed = AsyncStream<Void>.makeStream()
+    private let stream: SCStream
+    private var output: SCRecordingOutput?
+    init(window: SCWindow) {
+        let filter = SCContentFilter(desktopIndependentWindow:window)
+        let cfg = SCStreamConfiguration()
+        cfg.showsCursor = false
+        cfg.ignoreShadowsSingleWindow = true
+        cfg.capturesAudio = false
+        cfg.minimumFrameInterval = CMTime(value:1,timescale:60)
+        cfg.width = Int(window.frame.width) & ~1
+        cfg.height = Int(window.frame.height) & ~1
+        stream = SCStream(filter:filter, configuration:cfg, delegate:nil)
+        super.init()
+    }
+    @MainActor static func begin(_ win:NSWindow, _ url:URL) async throws -> PaperMovie {
+        let catalog = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly:true)
+        guard let entry = catalog.windows.first(where: {
+            Int($0.windowID) == win.windowNumber && $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+        }) else { throw RpcError.runtime("test window unavailable") }
+        let movie = PaperMovie(window:entry)
+        let config = SCRecordingOutputConfiguration()
+        config.outputURL = url
+        config.outputFileType = .mp4
+        config.videoCodecType = .h264
+        let output = SCRecordingOutput(configuration:config,delegate:movie)
+        movie.output = output
+        try movie.stream.addRecordingOutput(output)
+        try await movie.stream.startCapture()
+        return movie
+    }
+    func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
+        completed.continuation.finish()
+    }
+    func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: any Error) {
+        print("Recording failed",error)
+        completed.continuation.finish()
+    }
+    @MainActor func end() async throws {
+        try await stream.stopCapture()
+        for await _ in completed.stream {}
+        output = nil
+    }
+}
+
 // Only ever linked into a disposable GitHub-hosted runner's test app.
 extension MacSmoke {
     static func nativePaper(_ host: TeXlineMacController, output: String) async throws {
@@ -51,6 +103,18 @@ extension MacSmoke {
         } else {
             try await check("cycle fixture", "document.querySelector('.cm-content')?.innerText.includes('(Pf)')")
         }
+        _ = try await w.evaluateJavaScript("""
+          window.paperLog = [];
+          for (const kind of ['texline-ink','texline-ink-fallback']) window.addEventListener(kind, e => {
+            window.paperLog.push([kind, e.detail, Math.round(performance.now())]);
+            if (window.paperLog.length > 60) window.paperLog.shift();
+          });
+          true
+          """)
+        var finishMovie: (@MainActor () async throws -> Void)?
+        defer {
+            if let finishMovie { Task { @MainActor in try? await finishMovie() } }
+        }
         let count = w.subviews.count
         do {
             _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
@@ -74,6 +138,16 @@ extension MacSmoke {
             _ = try await w.evaluateJavaScript("document.querySelector('[data-pm-depth=overview]').click()")
             try await check("native overview",eq+" && !!document.querySelector('.paper-map[data-level=overview]')")
             try await captureWindow("Paper-Overview")
+            if #available(macOS 15.0, *), ProcessInfo.processInfo.environment["TEXLINE_MOVIE"] == "1" {
+                let file = URL(fileURLWithPath:output).appendingPathComponent(prefix + "Paper.mp4")
+                do {
+                    let movie = try await PaperMovie.begin(win,file)
+                    finishMovie = { try await movie.end() }
+                    try await Task.sleep(for:.milliseconds(1050))
+                } catch {
+                    record("Window recording unavailable " + String(describing:error))
+                }
+            }
             try await step(1.25)
             try await check("native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
             if matrix {
@@ -148,6 +222,25 @@ extension MacSmoke {
             }
             try await step(0.8)
             try await check("reverse to native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
+            if let stopMovie = finishMovie {
+                try await Task.sleep(for:.milliseconds(850))
+                try await step(0.8)
+                try await check("reverse to overview",eq+" && !!document.querySelector('.paper-map[data-level=overview]')")
+                try await Task.sleep(for:.milliseconds(850))
+                try await step(1.25)
+                try await check("second relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
+                try await Task.sleep(for:.milliseconds(550))
+                try await step(1.25)
+                try await check("second formula",live)
+                try await Task.sleep(for:.milliseconds(980))
+                try await step(0.8)
+                try await check("return from second formula",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
+                try await Task.sleep(for:.milliseconds(800))
+                finishMovie = nil
+                try await stopMovie()
+            }
+            record("Foreground events " + String(describing:try await w.evaluateJavaScript("JSON.stringify(window.paperLog)")))
+            try await check("no native fallback","!window.paperLog.some(r=>r[0]==='texline-ink-fallback')")
             win.setContentSize(NSSize(width:780,height:650))
             try await Task.sleep(for:.milliseconds(420))
             try await check("live resize",eq)
@@ -161,7 +254,7 @@ extension MacSmoke {
             try await check("no JavaScript errors","!window.testErrors.length")
         } catch {
             let state = try? await w.evaluateJavaScript("""
-              JSON.stringify({hidden:document.hidden,viewport:[innerWidth,innerHeight],depth:document.querySelector('.paper-map')?.dataset.level,
+              JSON.stringify({events:window.paperLog,hidden:document.hidden,viewport:[innerWidth,innerHeight],depth:document.querySelector('.paper-map')?.dataset.level,
               math:[...document.querySelectorAll('.pm-focus .po-display,.pm-focus .po-math,.pm-focus .katex,.pm-focus .katex-html')].map(n=>[n.className,n.style.cssText,getComputedStyle(n).fontSize,n.getBoundingClientRect()]),
               nodes:[...document.querySelectorAll('.pm-node,.tex-preview-lens')].map(n=>[n.className,n.dataset,n.getBoundingClientRect()]),
               menus:document.querySelectorAll('.modal-backdrop.visible,.popover.visible,.pm-actions').length,errors:window.testErrors})

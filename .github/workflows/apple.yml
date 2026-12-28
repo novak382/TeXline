@@ -82,7 +82,10 @@ jobs:
           set -eo pipefail
           mkdir -p evidence/mac
           python3 -m pip install Pillow
-          TEXLINE_PROBE_TEX=1 TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py paper 2>&1 | tee evidence/mac/paper.log
+          for key in reduceTransparency reduceMotion; do
+            defaults write com.apple.universalaccess "$key" -bool false || true
+          done
+          TEXLINE_MOVIE=1 TEXLINE_PROBE_TEX=1 TEXLINE_SHOTS="$PWD/evidence/mac" python3 apple/tools/test_mac.py paper 2>&1 | tee evidence/mac/paper.log
           python3 apple/tools/check_stroke.py evidence/mac | tee -a evidence/mac/paper.log
       - name: Save native projection evidence
         if: ${{ !cancelled() }}
@@ -95,6 +98,7 @@ jobs:
             evidence/mac/137-Paper-*.png
             evidence/mac/*line.json
             evidence/mac/matrix.json
+            evidence/mac/*Paper.mp4
           if-no-files-found: error
           retention-days: 14
       - name: Exercise iPad in disposable simulators
