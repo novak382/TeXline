@@ -82,8 +82,22 @@ def run(root, mode, cli=None):
                 print((root / "smoke.log").read_text())
                 original = (SAMPLE / "cycle.tex").read_text()
                 assert main.read_text() == original
+                # Keep line 137 fixed but put actual source underneath the
+                # moving lens. An empty white margin hides backdrop changes.
+                context = r"""\medskip
+\noindent\textbf{Notation.}
+Write $V=\{0,1,2,3\}$ for the
+vertices of the four-cycle.
+Let $P$ act on functions
+$f:V\to\mathbb{R}$ by averaging
+over the two adjacent vertices.
+The constant function $\mathbf{1}$
+satisfies $P\mathbf{1}=\mathbf{1}$.
+\par\smallskip
+% 转移矩阵 · Transition matrix
+"""
                 extra = original.replace(r"\section{A walk on a ring}",
-                    "\n"*116 + "% 转移矩阵 · Transition matrix\n" + r"\section{A walk on a ring}",1)
+                    "\n"*(117-context.count("\n")) + context + r"\section{A walk on a ring}",1)
                 extra = extra.replace(r" (Pf)(j)=\frac{f(j-1)+f(j+1)}{2}.",
                     r""" P=\tfrac12
  \begin{pmatrix}

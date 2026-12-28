@@ -79,7 +79,7 @@ struct PaperMotion: View, Animatable {
     let ink: PaperProjection?
     let traced: Set<Int>
     let identity: Namespace.ID
-    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     typealias Pair = AnimatablePair<CGFloat, CGFloat>
     nonisolated var animatableData: AnimatablePair<AnimatablePair<Pair, Pair>, CGFloat> {
         get { .init(.init(.init(box.minX,box.minY), .init(box.width,box.height)), progress) }
@@ -104,38 +104,21 @@ struct PaperMotion: View, Animatable {
     }
 
     @ViewBuilder private func material(_ shape: RoundedRectangle, _ rect: CGRect) -> some View {
-        let fallback = (ink?.dark == true ? Color.black : Color.white).opacity(0.62)
-            .frame(width: rect.width, height: rect.height).clipShape(shape)
-            .texlineLiquidGlass(in: shape, interactive: false)
+        // The system owns the entire surface, including accessibility,
+        // highlights and contrast. Keep the exact TeX ink above it.
+        let surface = Color.clear.frame(width:rect.width,height:rect.height)
         #if compiler(>=6.2)
         if #available(macOS 26.0, iOS 26.0, *) {
-            GlassEffectContainer(spacing: 0) {
-                if opaque {
-                    // In reduced transparency mode let the system supply
-                    // its own accessible tint, without a second paper layer.
-                    Color.clear.frame(width: rect.width,height: rect.height)
-                        .texlineLiquidGlass(in: shape,interactive:false)
-                        .glassEffectID("paper", in: identity)
-                } else {
-                    let paper = ink?.dark == true ? Color.black : Color.white
-                    // Leave the refractive edges clear. Keep a quiet band
-                    // behind glyphs when the lens floats above dense code.
-                    let center = ink?.strokes.isEmpty == false ? 0.38 : 0.65
-                    let tint = LinearGradient(stops: [
-                        .init(color:paper.opacity(0.12), location:0),
-                        .init(color:paper.opacity(center), location:0.16),
-                        .init(color:paper.opacity(center), location:0.84),
-                        .init(color:paper.opacity(0.12), location:1)
-                    ], startPoint:.top, endPoint:.bottom)
-                    shape.fill(tint)
-                        .frame(width: rect.width, height: rect.height)
-                        .glassEffect(.clear, in: shape)
-                        .glassEffectID("paper", in: identity)
-                }
+            GlassEffectContainer(spacing:0) {
+                surface
+                    .glassEffect(.regular.interactive(!reduceMotion), in:shape)
+                    .glassEffectID("paper", in:identity)
             }
-        } else { fallback }
+        } else {
+            surface.background(.regularMaterial, in:shape)
+        }
         #else
-        fallback
+        surface.background(.regularMaterial, in:shape)
         #endif
     }
 
@@ -160,8 +143,7 @@ struct PaperMotion: View, Animatable {
         let shape = RoundedRectangle(cornerRadius:min(30,rect.height*0.32),style:.continuous)
         ZStack(alignment:.topLeading) {
             material(shape,rect)
-                .overlay(shape.strokeBorder(Color(red:0.49,green:0.61,blue:0.84).opacity(0.28), lineWidth:0.8))
-                .shadow(color:Color(red:0.11,green:0.18,blue:0.33).opacity(0.09),radius:10,y:4)
+                .environment(\.colorScheme, ink?.dark == true ? .dark : .light)
                 .overlay {
                     if let ink {
                         Image(decorative:ink.image,scale:1)
