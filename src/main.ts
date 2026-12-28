@@ -684,10 +684,15 @@ class TeXEditorApp {
       };
     }
 
+    if (IS_IPADOS) window.addEventListener('texline-pencil-inspect', ev => {
+      const point = (ev as CustomEvent<{x:number;y:number}>).detail;
+      if (Number.isFinite(point?.x) && Number.isFinite(point?.y))
+        void this.inspectPencil(point).catch(() => this.showToast(tr(this.lang, 'map.unavailable')));
+    });
     if (IS_MACOS || IS_IPADOS) window.addEventListener('texline-paper-step', event => {
       if ((event as CustomEvent<number>).detail < 0 && this.previewVisible && !this.paperMap &&
           !this.mapRequest && !this.focusMode && !this.beamerCtrl?.isActive()) {
-        void this.openPaperMap(undefined, 'relations');
+        void this.openPaperMap(undefined, (event as CustomEvent<number>).detail <= -2 ? 'overview' : 'relations');
       }
     });
     this.editor.view.contentDOM.addEventListener('keydown', e => {
@@ -4117,7 +4122,38 @@ class TeXEditorApp {
     void this.paperMap?.close();
   }
 
-  public async openPaperMap(nodeId?: string, level: PaperLevel = nodeId ? 'relations' : 'overview'): Promise<void> {
+  private inspection = 0;
+  private async inspectPencil(p: {x:number; y:number}) {
+    const ticket = ++this.inspection;
+    if (this.mapRequest || this.beamerCtrl?.isActive() || this.focusMode) return;
+    const hit = document.elementFromPoint(p.x,p.y);
+    if (!hit || hit.closest('.modal-backdrop,.popover,.pm-actions')) return;
+    const node = hit.closest<HTMLElement>('[data-pm-node]');
+    if (node && this.paperMap) {
+      this.paperMap.inspect(node.dataset.pmNode!);
+      return;
+    }
+    const doc = this.editor.view.state.doc, gen = this.docGeneration, map = this.paperMap;
+    const current = () => ticket === this.inspection && this.docGeneration === gen && this.editor.view.state.doc === doc &&
+      this.paperMap === map && !this.mapRequest && !this.focusMode;
+    let point: {file:string; line:number; col:number};
+    if (hit.closest('#emb-pdf-scroll')) {
+      const build = this.mapBuild();
+      const loc = build && await this.embeddedPdf?.inspectAt(p.x,p.y,build.pdfPath);
+      if (!current()) return;
+      if (!loc?.file || !build || this.mapBuild()?.pdfPath !== build.pdfPath) return this.showToast(tr(this.lang,'pdfNoSyncData'));
+      point = {file:loc.file,line:loc.line,col:Math.max(0,loc.col-1)};
+    } else if (hit.closest('#editor-host .cm-content')) {
+      const pos = this.editor.view.posAtCoords(p);
+      if (pos == null) return;
+      const line = doc.lineAt(pos);
+      point = {file:this.currentFilePath || 'untitled.tex',line:line.number,col:pos-line.from};
+    } else return;
+    if (current()) await this.openPaperMap(undefined,'relations',point);
+  }
+
+  public async openPaperMap(nodeId?: string, level: PaperLevel = nodeId ? 'relations' : 'overview',
+      inspection?: {file:string; line:number; col:number}): Promise<void> {
     if (IS_IPADOS) {
       if (this.padSidebar) this.toggleSidebar();
       this.shellEl.classList.remove('pad-immersive');
@@ -4148,6 +4184,13 @@ class TeXEditorApp {
           if (this.currentFilePath && this.lastAnalysis?.paths.length) await this.refreshArticleAndSymbols();
           if (request.signal.aborted) throw new DOMException('Closed', 'AbortError');
           const graph = await this.getPaperGraph(undefined, request.signal);
+          if (inspection && !request.signal.aborted) {
+            const {cursorLine} = await import('./features/paperMap/cursor');
+            const target = cursorLine(graph,inspection).at(inspection);
+            if (!target || mapKey(target.filePath)!==mapKey(inspection.file) ||
+                inspection.line < target.startLine || inspection.line > target.endLine) throw Error('Outside indexed source');
+            nodeId = target.id;
+          }
           // Avoid parsing the math renderer in the middle of the first Line animation.
           // Only a selected mathematical object requires it before the scene mounts.
           if (nodeId && graph.nodes.find(n => n.id === nodeId)?.mathTex && !request.signal.aborted) {

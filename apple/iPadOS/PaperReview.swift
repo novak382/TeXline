@@ -74,6 +74,11 @@ final class PaperReview: ObservableObject, Identifiable {
     @Published var older: [URL] = []
     @Published private(set) var trail = ReadingTrail<Int>()
     private var drawings: [Int: Data] = [:]
+    var inkPages: [Int] {
+        var result = drawings.keys.filter { $0 != index }
+        if !canvas.drawing.strokes.isEmpty { result.append(index) }
+        return result.sorted()
+    }
     private var needsRetry = false
     private var saveTask: Task<Void, Never>?
     private var revisionDir: URL { file.folder.appending(path: file.revision, directoryHint: .isDirectory) }
@@ -282,5 +287,101 @@ final class PaperReview: ObservableObject, Identifiable {
             let name = try await transport.sendReview(path: file.path, revision: file.revision, data: export(), workspace: workspace)
             notice = "已发送 " + name
         } catch { notice = error.localizedDescription }
+    }
+}
+
+// A copy belongs to exactly one destination revision and page. Never modify
+// the previous PDF, its drawing, or other pages in order to import one page.
+struct InkSource {
+    let history: URL?
+    let local: LocalPaper?
+    init(history: URL) { self.history = history; local = nil }
+    init(local: LocalPaper) { self.local = local; history = nil }
+}
+
+@MainActor
+struct InkCopy: Identifiable {
+    let id = UUID()
+    let reviewID: UUID
+    let destination: Int
+    let source: InkSource
+    let original: PDFDocument
+    let notes: [Int: Data]
+    let pages: [Int]
+
+    func compatible(_ index: Int, with target: PDFPage) -> Bool {
+        guard let old = original.page(at: index), old.rotation == target.rotation,
+              old.bounds(for: .cropBox) == target.bounds(for: .cropBox),
+              old.bounds(for: .mediaBox) == target.bounds(for: .mediaBox) else { return false }
+        let size = PaperReview.rect(target).size
+        return size.width > 0 && size.height > 0 && size.width.isFinite && size.height.isFinite
+    }
+}
+
+extension PaperReview {
+    private func copyData(_ source: InkSource) throws -> (Data, [Int: Data]) {
+        let invalid = RpcError.runtime(String(localized: "ink.unavailable"))
+        guard !sending, document.allowsCommenting, canvas.drawing.strokes.isEmpty,
+              drawings[index] == nil, !needsRetry else { throw invalid }
+        let bytes: Data
+        let plist: URL
+        if let dir = source.history {
+            guard local == nil, older.contains(dir) else { throw invalid }
+            bytes = try Data(contentsOf: dir.appending(path: "source.pdf"), options: .mappedIfSafe)
+            guard digest(bytes) == dir.lastPathComponent else { throw invalid }
+            plist = dir.appending(path: "ink.plist")
+        } else if let paper = source.local, let local {
+            let saved = try LocalPaper.read(paper.folder)
+            guard saved.id != local.id, saved.revision == paper.revision,
+                  saved.revision != local.revision, saved.origin == local.origin,
+                  saved.originalPath == local.originalPath, saved.title == local.title else { throw invalid }
+            bytes = try saved.open().bytes
+            plist = saved.ink
+        } else { throw invalid }
+        let notes = try PropertyListDecoder().decode([Int: Data].self, from: Data(contentsOf: plist))
+        return (bytes, notes)
+    }
+
+    func planInkCopy(_ source: InkSource) throws -> InkCopy {
+        let (bytes, notes) = try copyData(source)
+        let pages = notes.keys.sorted()
+        guard !pages.isEmpty, let pdf = PDFDocument(data: bytes), !pdf.isLocked,
+              pages.allSatisfy({ (0..<pdf.pageCount).contains($0) }) else {
+            throw RpcError.runtime(String(localized: "ink.unavailable"))
+        }
+        return InkCopy(reviewID: id, destination: index, source: source, original: pdf,
+                       notes: notes, pages: pages)
+    }
+
+    func acceptInkCopy(_ plan: InkCopy, from page: Int) throws {
+        let invalid = RpcError.runtime(String(localized: "ink.unavailable"))
+        guard plan.reviewID == id, plan.destination == index, let target = document.page(at: index),
+              let raw = plan.notes[page], plan.compatible(page, with: target) else { throw invalid }
+        // Re-check after confirmation. A second scene can modify the file
+        // while the comparison sheet is open.
+        guard try copyData(plan.source).1[page] == raw else { throw invalid }
+        if let local {
+            let current = try LocalPaper.read(local.folder)
+            guard current.revision == file.revision, try current.open().revision == file.revision else { throw invalid }
+        }
+        if FileManager.default.fileExists(atPath: inkURL.path) {
+            guard try PropertyListDecoder().decode([Int: Data].self, from: Data(contentsOf: inkURL)) == drawings else { throw invalid }
+        } else if !drawings.isEmpty { throw invalid }
+        let drawing = try PKDrawing(data: raw)
+        guard !drawing.strokes.isEmpty else { throw invalid }
+        replaceInk(drawing)
+    }
+
+    private func replaceInk(_ drawing: PKDrawing) {
+        let previous = canvas.drawing.dataRepresentation()
+        let page = index
+        canvas.drawing = drawing
+        canvas.undoManager?.registerUndo(withTarget: self) { review in
+            MainActor.assumeIsolated {
+                if review.index == page, let restored = try? PKDrawing(data: previous) { review.replaceInk(restored) }
+            }
+        }
+        markChanged()
+        flush()
     }
 }

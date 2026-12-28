@@ -50,7 +50,7 @@ def run(root, mode, cli=None):
             raise RuntimeError("Paper window captures require an isolated hosted runner")
         shutil.copyfile(SAMPLE / "cycle.tex", main)
         swift += ["-D", "TEXLINE_PAPER_TEST"]
-        files.append(build / "tools/PaperSmoke.swift")
+        files += [build / "tools/PaperSmoke.swift", build / "tools/qa_continuity.swift"]
     binary = contents / "MacOS/TeXlineSmoke"
     if mode == "sandbox":
         shutil.copytree(main.parent, contents / "Resources/Sample")

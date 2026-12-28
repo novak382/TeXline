@@ -134,6 +134,8 @@ public final class RpcDispatcher {
             return files.archiveConflictCopy(params: p)
         case "file.watch":
             let path = p.string("path")
+            guard bridge === controller.editorSlot?.bridge else { throw RpcError.unsupported("Editor only") }
+            controller.updateCurrentSource(path)
             files.watchFile(path: path, dependencyRoot: p.string("dependencyRoot"),
                             dependencies: p.stringArray("dependencies")) { changedPath in
                 emitEditor("file.externalChanged", .object(["path": .string(changedPath), "owner": .string(path),

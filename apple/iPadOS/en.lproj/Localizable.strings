@@ -2,3 +2,12 @@
 "reader.forward" = "Forward";
 "reader.search" = "Section or page number";
 "reader.outline" = "Contents";
+"paper.circle" = "Circle with Pencil";
+"paper.cancel" = "Cancel";
+"ink.pages" = "Annotated pages";
+"ink.copy" = "Copy annotations from another version";
+"ink.source" = "Source page";
+"ink.preview" = "Preview on this page";
+"ink.apply" = "Copy to this page";
+"ink.geometry" = "Page size or rotation differs";
+"ink.unavailable" = "Check the revision and choose a page without ink";

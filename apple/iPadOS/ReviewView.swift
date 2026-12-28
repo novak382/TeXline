@@ -107,21 +107,138 @@ struct ReviewShare: UIViewControllerRepresentable, Identifiable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+private struct InkComparison: View {
+    @ObservedObject var review: PaperReview
+    let plan: InkCopy
+    @State private var selected: Int
+    @State private var pair: (page: Int, old: UIImage, proposed: UIImage?)?
+    @Environment(\.dismiss) private var dismiss
+
+    init(review: PaperReview, plan: InkCopy) {
+        self.review = review
+        self.plan = plan
+        _selected = State(initialValue: plan.pages.min {
+            abs($0 - plan.destination) < abs($1 - plan.destination)
+        } ?? 0)
+    }
+
+    private func preview(_ page: PDFPage, _ drawing: PKDrawing) -> UIImage? {
+        let rect = PaperReview.rect(page)
+        let edge = max(rect.width, rect.height)
+        guard rect.width > 0, rect.height > 0, edge.isFinite else { return nil }
+        let scale = 800 / edge
+        let size = CGSize(width: rect.width * scale, height: rect.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let bounds = CGRect(origin: .zero, size: size)
+            UIColor.white.setFill()
+            UIRectFill(bounds)
+            page.thumbnail(of: size, for: .cropBox).draw(in: bounds)
+            drawing.image(from: rect, scale: scale).draw(in: bounds)
+        }
+    }
+
+    private func apply() {
+        do { try review.acceptInkCopy(plan, from: selected) }
+        catch { review.notice = String(localized: "ink.unavailable") }
+        dismiss()
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                HStack {
+                    Picker("ink.source", selection: $selected) {
+                        ForEach(plan.pages, id: \.self) { page in
+                            Text("\(page + 1) / \(plan.original.pageCount)").tag(page)
+                        }
+                    }
+                    Image(systemName: "arrow.right")
+                    Text("\(plan.destination + 1) / \(review.document.pageCount)")
+                }.monospacedDigit()
+                if let pair, pair.page == selected {
+                    HStack {
+                        Image(uiImage: pair.old).resizable().scaledToFit().accessibilityLabel("ink.source")
+                        if let proposed = pair.proposed {
+                            Image(uiImage: proposed).resizable().scaledToFit().accessibilityLabel("ink.preview")
+                        } else {
+                            Text("ink.geometry").frame(maxWidth: .infinity)
+                        }
+                    }.frame(maxHeight: .infinity)
+                } else { ProgressView().frame(maxHeight: .infinity) }
+            }
+            .padding()
+            .background(Color(uiColor: .secondarySystemBackground))
+            .navigationTitle("ink.copy")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("paper.cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("ink.apply", action: apply)
+                        .disabled(pair?.page != selected || pair?.proposed == nil)
+                }
+            }
+            .task(id: selected) {
+                let page = selected
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                guard let target = review.document.page(at: plan.destination),
+                      let old = plan.original.page(at: page), let data = plan.notes[page],
+                      let drawing = try? PKDrawing(data: data), !drawing.strokes.isEmpty,
+                      let original = preview(old, drawing) else {
+                    review.notice = String(localized: "ink.unavailable")
+                    dismiss()
+                    return
+                }
+                let proposed = plan.compatible(page, with: target) ? preview(target, drawing) : nil
+                pair = (page, original, proposed)
+            }
+        }
+    }
+}
+
 private struct PadOutline: View {
     @ObservedObject var review: PaperReview
     let jump: (Int) -> Void
     @State private var headings = [PDFHeading]()
+    @State private var annotations = false
+    @State private var ink = [Int]()
 
     var body: some View {
         NavigationStack {
-            ReadingOutline(headings: headings, count: review.document.pageCount, page: review.index) { index, _ in
-                jump(index)
+            VStack(spacing: 0) {
+                if !ink.isEmpty {
+                    Picker("reader.outline", selection: $annotations) {
+                        Text("reader.outline").tag(false)
+                        Text("ink.pages").tag(true)
+                    }.pickerStyle(.segmented).padding(.horizontal)
+                }
+                if annotations {
+                    List(ink, id: \.self) { index in
+                        Button { jump(index) } label: {
+                            HStack {
+                                Text("\(index + 1) / \(review.document.pageCount)").monospacedDigit()
+                                if let heading = headings.last(where: { $0.page <= index }) {
+                                    Text(heading.title).lineLimit(1).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if index == review.index { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } else {
+                    ReadingOutline(headings: headings, count: review.document.pageCount, page: review.index) { index, _ in
+                        jump(index)
+                    }
+                }
             }
             .navigationTitle("reader.outline")
             .navigationBarTitleDisplayMode(.inline)
         }
         .frame(idealWidth: 360, idealHeight: 490)
-        .task { headings = PDFHeading.read(review.document) }
+        .task { headings = PDFHeading.read(review.document); ink = review.inkPages }
     }
 }
 
@@ -141,6 +258,26 @@ struct ReviewView: View {
     @SwiftUI.State private var share: ReviewShare?
     @SwiftUI.State private var clearPage = false
     @SwiftUI.State private var deleteOld: URL?
+    @SwiftUI.State private var copyPlan: InkCopy?
+    @SwiftUI.State private var otherVersions = [LocalPaper]()
+
+    private func compare(_ source: InkSource) {
+        guard review.flush() else { return }
+        do { copyPlan = try review.planInkCopy(source) }
+        catch { review.notice = String(localized: "ink.unavailable") }
+    }
+
+    @ViewBuilder private var localCopies: some View {
+        if reading == nil, !otherVersions.isEmpty {
+            Menu("ink.copy") {
+                ForEach(otherVersions) { old in
+                    Button("\(old.opened.formatted()) · \(String(old.revision.prefix(6)))") {
+                        compare(InkSource(local: old))
+                    }
+                }
+            }.disabled(review.sending)
+        }
+    }
 
     private func read() {
         guard review.flush() else { return }
@@ -293,10 +430,14 @@ struct ReviewView: View {
                             } label: { Label("存入本机文稿", systemImage: "arrow.down.doc") }
                         }
                         Button { shareCopy() } label: { Label(review.hasInk ? "共享批注 PDF" : "共享 PDF", systemImage: "square.and.arrow.up") }
+                        localCopies
                         if !review.older.isEmpty {
                             Menu("早期版本") {
                                 ForEach(review.older, id: \.self) { url in
                                     Menu(PaperReview.date(url).formatted()) {
+                                        if review.document.allowsCommenting {
+                                            Button("ink.copy") { compare(InkSource(history: url)) }.disabled(review.sending)
+                                        }
                                         Button("共享旧稿") { shareCopy(url) }
                                         Button("删除旧稿", role: .destructive) { deleteOld = url }
                                     }
@@ -309,6 +450,15 @@ struct ReviewView: View {
             }
         }
         .onAppear { if review.local != nil && !review.startWithInk { read() } }
+        .task(id: review.id) {
+            otherVersions = []
+            if let item = review.local, review.document.allowsCommenting {
+                otherVersions = library.papers.filter {
+                    $0.id != item.id && $0.revision != item.revision && $0.title == item.title &&
+                    $0.origin == item.origin && $0.originalPath == item.originalPath && $0.hasInk
+                }
+            }
+        }
         .sheet(isPresented: $pairing) { PairingSheetView(transport: transport, isPresented: $pairing) }
         .onChange(of: transport.pairingDraft) { _, draft in if draft != nil { pairing = true } }
         .alert("同步 PDF 副本到电脑", isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }), presenting: request) { value in
@@ -321,6 +471,7 @@ struct ReviewView: View {
             Button("取消", role: .cancel) {}
         } message: { value in Text(value.description) }
         .sheet(item: $share) { $0 }
+        .sheet(item: $copyPlan) { plan in InkComparison(review: review, plan: plan) }
         .interactiveDismissDisabled()
         .onChange(of: phase) { _, value in if value != .active { review.flush() } }
         .onDisappear { review.flush() }

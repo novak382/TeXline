@@ -1230,7 +1230,23 @@ export class EmbeddedPdfPaneController {
     }, 450);
   }
 
-  private async handleInverseSync(page: number, xPt: number, yPt: number): Promise<void> {
+  async inspectAt(x: number, y: number, path: string) {
+    const seq = this.loadSeq;
+    const current = () => seq === this.loadSeq && !this.inRevisionDiff && !this.isStale &&
+      !this.isCompiling && path === this.loadedPdfPath && path === this.displayedPdfPath;
+    if (!current()) return;
+    const page = this.viewer.getPageMetaAtPoint(x, y);
+    if (!page?.geometryVerified || !page.hydrated) return;
+    const r = page.wrap.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    let target: { file: string; line: number; col: number } | undefined;
+    await this.handleInverseSync(page.pageNum, (x-r.left)*page.widthPt/r.width, (y-r.top)*page.heightPt/r.height,
+      (file,line,col) => { target = {file,line,col}; });
+    return current() ? target : undefined;
+  }
+
+  private async handleInverseSync(page: number, xPt: number, yPt: number,
+      inspect?: (file:string, line:number, col:number) => void): Promise<void> {
     this.cb.onSyncCancel();
     const current = this.viewer.beginInverseSync();
     const snapPath = this.loadedPdfPath || this.currentPdfPath;
@@ -1249,9 +1265,10 @@ export class EmbeddedPdfPaneController {
       if (seq !== this.loadSeq || !current()) return;
     }
     if (res?.ok && res.line) {
+      if (inspect) return inspect(res.file || '', res.line, res.col ?? 0);
       void this.viewer.highlightSyncBox(page, xPt, yPt, 0, 0, false, 'inverse');
       this.cb.onInverseSync(res.file || '', res.line, res.col ?? 0);
-    } else this.showTransientChip(tr(this.lang, 'pdfNoSyncData'));
+    } else if (!inspect) this.showTransientChip(tr(this.lang, 'pdfNoSyncData'));
   }
 
   private setLoupePinned(p: boolean): void {

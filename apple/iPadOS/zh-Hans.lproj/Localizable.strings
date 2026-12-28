@@ -2,3 +2,12 @@
 "reader.forward" = "前进";
 "reader.search" = "章节或页码";
 "reader.outline" = "目录";
+"paper.circle" = "用 Pencil 圈选查阅";
+"paper.cancel" = "取消";
+"ink.pages" = "批注页";
+"ink.copy" = "从其他版本复制批注";
+"ink.source" = "来源页";
+"ink.preview" = "本页预览";
+"ink.apply" = "复制到本页";
+"ink.geometry" = "页面尺寸或旋转方向不同";
+"ink.unavailable" = "请核对版本并选择没有笔迹的页面";

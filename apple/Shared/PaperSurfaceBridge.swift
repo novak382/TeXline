@@ -10,10 +10,29 @@ import WebKit
     private var anchor = CGPoint.zero
     private var pending: [String:JSONValue]?
     private var capturing = false
+    private var matte: Task<CGImage?,Never>?
     private var removal: Task<Void,Never>?
-    init(_ view: WKWebView) { web = view }
+    private static let pixelBudget = 2_500_000
+
+    #if TEXLINE_PAPER_TEST
+    static weak var testActive: PaperSurfaceBridge?
+    private(set) var testCaptureCount = 0
+    var testReleased: Bool { host == nil && !capturing && pending == nil && matte == nil }
+    var testContact: (pressed:Bool, amount:CGFloat, dx:CGFloat, dy:CGFloat)? {
+        guard let state = host?.model.contact else { return nil }
+        return (state.pressed, state.amount, state.dx, state.dy)
+    }
+    #endif
+
+    init(_ view: WKWebView) {
+        web = view
+        #if TEXLINE_PAPER_TEST
+        Self.testActive = self
+        #endif
+    }
 
     func reset() {
+        matte?.cancel()
         removal?.cancel()
         removal = nil
         pending = nil
@@ -32,26 +51,44 @@ import WebKit
     func receive(_ p: [String:JSONValue]) {
         let n = p.int("revision")
         guard n > 0, n <= 9007199254740991, let web else { return }
+        if p.string("action") == "contact" {
+            guard n == latest, let model = host?.model, model.visible,
+                  let ink = model.ink, ink.revision == n else { return }
+            let amount = CGFloat(p.double("amount"))
+            let dx = CGFloat(p.double("dx")), dy = CGFloat(p.double("dy"))
+            guard abs(amount) <= 1, abs(dx) <= 2, abs(dy) <= 2 else { return }
+            let press = p.bool("pressed") && amount == 0
+            let drag = press && !model.rail && !ink.strokes.isEmpty
+            model.respond(model.reduce ? PaperContact() : PaperContact(
+                amount:amount, pressed:press, hover:p.bool("hover") && amount == 0,
+                dx:drag ? dx * ink.scale : 0, dy:drag ? dy * ink.scale : 0))
+            return
+        }
         if p.string("action") == "trace" {
             guard n == latest, let model = host?.model, model.ink?.revision == n,
                   let items = p["selected"]?.arrayValue, items.count <= 128 else { return }
-            model.traced = Set(items.compactMap { $0.intValue })
+            let next = Set(items.compactMap { $0.intValue })
+            if next != model.traced { model.traced = next }
             return
         }
         if p.string("action") == "track" {
-            guard n == latest, let model = host?.model, model.ink?.revision == n,
-                  let (rect,_) = viewport(p,web) else { return }
-            if abs(model.frame.width - rect.width) > 0.5 || abs(model.frame.height - rect.height) > 0.5 {
+            guard n == latest, let model = host?.model, model.ink?.revision == n else { return }
+            guard let (rect,_) = viewport(p,web),
+                  abs(model.frame.width - rect.width) <= 0.5,
+                  abs(model.frame.height - rect.height) <= 0.5 else {
                 reply(n,.viewport)
                 return
             }
+            if rect == model.frame { return }
             anchor.x += rect.minX - model.frame.minX
             anchor.y += rect.minY - model.frame.minY
             model.show(rect,anchor:anchor,tracking:true)
             return
         }
-        guard n > latest else { return }
+        guard n > latest, ["handoff","glide","hide","show"].contains(p.string("action")) else { return }
         latest = n
+        matte?.cancel()
+        host?.model.respond(PaperContact(), immediate:true)
         pending = nil
         removal?.cancel()
         removal = nil
@@ -138,6 +175,16 @@ import WebKit
         let cfg = WKSnapshotConfiguration()
         cfg.rect = rect
         cfg.afterScreenUpdates = true
+        #if os(macOS)
+        let density = web.window?.backingScaleFactor ?? 1
+        #else
+        let density = web.traitCollection.displayScale
+        #endif
+        // Refuse oversized backing stores *before* asking WebKit to allocate.
+        guard ceil(rect.width*density) * ceil(rect.height*density) <= CGFloat(Self.pixelBudget) else { return .budget }
+        #if TEXLINE_PAPER_TEST
+        testCaptureCount += 1
+        #endif
         guard let snapshot = try? await web.takeSnapshot(configuration:cfg), n == latest else { return .snapshot }
         #if os(macOS)
         let bitmap = snapshot.cgImage(forProposedRect:nil,context:nil,hints:nil)
@@ -146,7 +193,7 @@ import WebKit
         #endif
         let dark = p.bool("dark")
         guard let bitmap else { return .snapshot }
-        guard bitmap.height * bitmap.width <= 2_500_000 else { return .budget }
+        guard bitmap.height * bitmap.width <= Self.pixelBudget else { return .budget }
         let protected = (p["pictures"]?.arrayValue ?? []).prefix(12).map { item -> CGRect in
             let f = item.objectValue ?? [:]
             return CGRect(x:f.double("x"),y:f.double("y"),width:f.double("w"),height:f.double("h"))
@@ -161,9 +208,12 @@ import WebKit
                    width:(rect.maxX-point.x+2*scale)/rect.width,
                    height:22*scale/rect.height)
         }
-        let ink = await Task.detached(priority:.userInitiated) {
+        let worker = Task.detached(priority:.userInitiated) {
             Self.foreground(bitmap,dark,protected,exit)
-        }.value
+        }
+        matte = worker
+        let ink = await worker.value
+        matte = nil
         guard n == latest else { return .stale }
         guard let ink else { return .snapshot }
         guard viewport(p,web)?.0 == rect else { return .viewport }
@@ -183,6 +233,7 @@ import WebKit
             guard n == latest else { return .stale }
         }
         if !model.traced.isEmpty { model.traced.removeAll() }
+        model.rail = p.bool("rail")
         model.ink = PaperProjection(rect:rect,image:ink,strokes:lines,scale:scale,dark:dark,travel:travel,end:model.phase+1,revision:n)
         model.show(rect,anchor:anchor)
         return .ready
@@ -191,6 +242,7 @@ import WebKit
     // Remove only the known neutral matte. Keep pixels inside photographs and
     // charts opaque. This runs off the main actor and never touches a TeX file.
     nonisolated private static func foreground(_ source: CGImage, _ dark: Bool, _ protected: [CGRect], _ exit: CGRect?) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         let w = source.width, h = source.height
         let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         guard let ctx = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:4*w,
@@ -200,7 +252,8 @@ import WebKit
         let keep = protected.map { $0.applying(.init(scaleX:CGFloat(w),y:CGFloat(h))).integral }
         var visible = false
         for y in 0..<h {
-            let row = keep.filter { $0.minY <= CGFloat(y) && CGFloat(y) < $0.maxY }
+            if y % 16 == 0 && Task.isCancelled { return nil }
+            let row = keep.isEmpty ? [] : keep.filter { $0.minY <= CGFloat(y) && CGFloat(y) < $0.maxY }
             for x in 0..<w {
                 if !row.isEmpty && row.contains(where:{ $0.minX <= CGFloat(x) && CGFloat(x) < $0.maxX }) { continue }
                 let ptr = pixels.advanced(by:4*(y*w+x))

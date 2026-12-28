@@ -15,21 +15,96 @@ enum AppleInteractions {
         if (!hit || hit.closest('.modal-backdrop,.popover,button,input,textarea')) return null;
         return hit.closest('#pdf-scroll,#emb-pdf-scroll');
       };
-      let zoomTarget, paperZoom, baseline = 1;
+      let zoomTarget, paperZoom, baseline = 1, pendingZoom = 0;
+      // One continuous coordinate. Never accumulate overshoot at an endpoint.
+      // Only the neighbouring, read-only map layers can change during tracking.
+      // Moving a cursor or opening a chapter requires an actual release.
+      const depthNames = ['overview','relations','source'];
+      const sendZoom = amount => window.dispatchEvent(new CustomEvent('texline-glass-zoom',{detail:{amount,coalesced:true}}));
+      const step = delta => window.dispatchEvent(new CustomEvent('texline-paper-step',{detail:delta}));
+      const level = root => root ? depthNames.indexOf(root.dataset.level) : 2;
+      function startZoom(hit) {
+        if (!window.__TEXLINE_PAPER__ || !hit?.closest('.pm-scene,.pm-board,.tex-preview-lens,.pm-peek')) return;
+        const root = document.querySelector('.paper-map');
+        const origin = level(root);
+        if (origin < 0 || root?.querySelector('[data-find],.pm-actions')) return;
+        const owner = root || hit.closest('.tex-preview-lens,.pm-peek');
+        if (!owner) return;
+        const cold = matchMedia('(prefers-reduced-motion: reduce)').matches || !!byId('shell')?.classList.contains('reduce-motion');
+        return {root,owner,origin,depth:origin,velocity:0,stamp:performance.now(),cold,
+          selection:root?.querySelector('.pm-focus')?.dataset.pmNode};
+      }
+      const valid = z => z.owner.isConnected && (!z.root || (
+        !z.root.querySelector('[data-find],.pm-actions') &&
+        z.selection === z.root.querySelector('.pm-focus')?.dataset.pmNode));
+      function showProgress() {
+        pendingZoom = 0;
+        const z = paperZoom;
+        if (!z || z.cold || !valid(z)) return;
+        let at = level(z.root);
+        if (z.root && z.origin < 2 && at < 2) {
+          if (at === 0 && z.depth >= .78) step(1);
+          else if (at === 1 && z.depth <= .22) step(-1);
+          at = level(z.root);
+        }
+        const amount = Math.max(-1,Math.min(1,z.depth-at));
+        if (z.root) {
+          const scene = z.root.querySelector('.pm-scene');
+          if (scene !== z.scene) {
+            z.scene = scene;
+            const anchor = scene?.querySelector('.pm-focus');
+            if (anchor) {
+              const x = anchor.offsetLeft + (scene.hasAttribute('data-pm-rail') ? 0 : anchor.offsetWidth/2);
+              const y = anchor.offsetTop + anchor.offsetHeight/2;
+              for (const el of scene.querySelectorAll('.pm-node,.pm-connections')) {
+                el.style.setProperty('--paper-pivot',(x-(el.offsetLeft||0))+'px '+(y-(el.offsetTop||0))+'px');
+              }
+            }
+          }
+          z.root.dataset.tracking = '';
+          z.root.style.setProperty('--paper-progress',String(z.depth));
+          z.scene?.style.setProperty('--paper-scale',String(1 + .07 * amount));
+        }
+        sendZoom(amount);
+      }
+      function endZoom(commit) {
+        const z = paperZoom;
+        zoomTarget = paperZoom = null;
+        if (!z) return;
+        cancelAnimationFrame(pendingZoom);
+        pendingZoom = 0;
+        if (z.root) {
+          z.root.removeAttribute('data-tracking');
+          z.root.style.removeProperty('--paper-progress');
+          z.scene?.style.removeProperty('--paper-scale');
+        }
+        sendZoom(0);
+        if (!valid(z)) return;
+        const impulse = performance.now()-z.stamp < 90 ? Math.max(-.14,Math.min(.14,z.velocity*55)) : 0;
+        const to = commit ? Math.round(Math.max(0,Math.min(2,z.depth + impulse))) : z.origin;
+        const delta = to-level(z.root);
+        if (delta) step(delta);
+      }
+      window.addEventListener('blur',()=>endZoom(false));
+      window.addEventListener('pagehide',()=>endZoom(false));
+      window.addEventListener('texline-paper-abort',()=>endZoom(false));
       window.__texlineGesture = (kind, x, y, scale) => {
         if (kind === 'begin') {
+          endZoom(false);
           const hit = document.elementFromPoint(x,y);
-          paperZoom = window.__TEXLINE_PAPER__ && !!hit?.closest('.pm-scene,.tex-preview-lens,.pm-board');
+          paperZoom = startZoom(hit);
           zoomTarget = paperZoom ? null : pdfAt(x,y);
           baseline = 1;
         }
-        if (kind === 'end') { zoomTarget = null; paperZoom = false; return; }
+        if (kind === 'end' || kind === 'cancel') { endZoom(kind === 'end'); return; }
         if (paperZoom && kind === 'change' && Number.isFinite(scale) && scale > 0) {
-          if (Math.abs(Math.log(scale / baseline)) >= 0.15) {
-            const delta = scale > baseline ? 1 : -1;
-            baseline = scale;
-            window.dispatchEvent(new CustomEvent('texline-paper-step',{detail:delta}));
-          }
+          const z = paperZoom, now = performance.now();
+          const next = Math.max(0,Math.min(2,z.depth + Math.log(scale / baseline)/.28));
+          z.velocity = (next-z.depth)/Math.max(8,now-z.stamp);
+          z.stamp = now;
+          z.depth = next;
+          baseline = scale;
+          if (!pendingZoom && !z.cold) pendingZoom = requestAnimationFrame(showProgress);
           return;
         }
         if (kind === 'fit') {

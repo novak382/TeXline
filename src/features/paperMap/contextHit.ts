@@ -100,7 +100,7 @@ function pathKey(path: string): string {
 
 // null suppresses ambiguous jumps. undefined keeps existing math/theorem,
 // unresolved citation and LSP fallbacks available.
-export function resolveObjectHit(graph: PaperGraph, path: string, line: number, hit: ObjectHit): PaperNode | undefined | null {
+export function resolveObjectHit(graph: PaperGraph, path: string, line: number, hit: ObjectHit, peekLabels = false): PaperNode | undefined | null {
   const local = pathKey(path);
   if (hit.key && graph.unresolved?.some(e => e.reason === 'ambiguous' && e.key === hit.key &&
       (hit.type === 'citation' ? e.kind === 'cite' : e.kind === 'ref' || e.kind === 'proof'))) return null;
@@ -130,5 +130,5 @@ export function resolveObjectHit(graph: PaperGraph, path: string, line: number, 
     if (result) return null;
     result = node;
   }
-  return result && peekKinds.has(result.kind) ? result : undefined;
+  return result && (peekLabels || peekKinds.has(result.kind)) ? result : undefined;
 }

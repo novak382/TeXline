@@ -2,7 +2,7 @@ name: Paper surface probe
 on:
   workflow_dispatch:
   push:
-    branches: ['apple/glass']
+    branches: ['apple/glass', 'apple/continuity']
     paths:
       - 'apple/Shared/Paper*.swift'
       - 'apple/tools/GlassProbe.swift'

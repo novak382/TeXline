@@ -114,6 +114,7 @@ public struct iPadWorkspaceView: View {
             Divider()
             Button { transport.chooseRole?("read") } label: { Label("iPad 显示 PDF", systemImage: "doc.richtext") }
             Button { transport.chooseRole?("source") } label: { Label("iPad 编辑源码", systemImage: "chevron.left.forwardslash.chevron.right") }
+            Button { transport.chooseRole?("circle") } label: { Label("paper.circle", systemImage: "lasso") }
             Divider()
             AppearancePicker().pickerStyle(.menu)
             Button { showPairingSheet = true } label: { Label("连接电脑", systemImage: "link") }
@@ -160,6 +161,24 @@ public struct iPadWorkspaceView: View {
 
 // Surface the workspace commands in the iPad hardware keyboard shortcut HUD.
 private final class PadWebView: WKWebView {
+    weak var inspector: CircleInspector?
+
+    func inspect() {
+        guard let stage = superview, inspector == nil else { return }
+        let overlay = CircleInspector(frame: frame)
+        inspector = overlay
+        overlay.select = { [weak self] point in
+            guard let self, window != nil, bounds.contains(point) else { return }
+            callAsyncJavaScript("""
+                window.dispatchEvent(new CustomEvent('texline-pencil-inspect', {
+                    detail: {x: x * innerWidth, y: y * innerHeight}
+                }))
+                """, arguments: ["x": point.x / bounds.width, "y": point.y / bounds.height],
+                in: nil, in: .page, completionHandler: nil)
+        }
+        stage.addSubview(overlay)
+        overlay.becomeFirstResponder()
+    }
     override var keyCommands: [UIKeyCommand]? {
         let items: [(String, String, String, UIKeyModifierFlags)] = [
             ("1", "源码", "source", [.command, .alternate]),
@@ -183,6 +202,90 @@ private final class PadWebView: WKWebView {
     @objc private func runWorkspace(_ sender: UIKeyCommand) {
         guard let name = sender.propertyList as? String else { return }
         Task { _ = try? await callAsyncJavaScript("window.__texlineCommand?.(name)", arguments: ["name": name], in: nil, contentWorld: .page) }
+    }
+}
+
+// Only installed while the user explicitly circles a target. No recognizer
+// competes with WKWebView selection, PDF scrolling or the annotation canvas.
+final class CircleInspector: UIView {
+    var select: ((CGPoint) -> Void)?
+    private var samples = [CGPoint]()
+    private let trace = CAShapeLayer()
+    private let path = UIBezierPath()
+    private let cancel = UIButton(type: .system)
+    private let pageSize: CGSize
+    override var canBecomeFirstResponder: Bool { true }
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close))]
+    }
+    override init(frame: CGRect) {
+        pageSize = frame.size
+        super.init(frame: frame)
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        trace.strokeColor = UIColor.systemBlue.cgColor
+        trace.lineWidth = 1.6
+        trace.fillColor = nil
+        layer.addSublayer(trace)
+        cancel.configuration = .tinted()
+        cancel.configuration?.title = String(localized: "paper.circle")
+        cancel.configuration?.image = UIImage(systemName: "xmark")
+        cancel.configuration?.imagePadding = 8
+        cancel.configuration?.cornerStyle = .capsule
+        cancel.accessibilityLabel = String(localized: "paper.cancel")
+        cancel.sizeToFit()
+        cancel.addTarget(self, action: #selector(close), for: .touchUpInside)
+        addSubview(cancel)
+        NotificationCenter.default.addObserver(self, selector: #selector(resigned(_:)), name: UIApplication.willResignActiveNotification, object: nil)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size == pageSize else { close(); return }
+        cancel.center = CGPoint(x: bounds.midX, y: safeAreaInsets.top + 32)
+    }
+    @objc private func resigned(_ note: Notification) { close() }
+    @objc func close() {
+        NotificationCenter.default.removeObserver(self)
+        select = nil
+        removeFromSuperview()
+    }
+    override func accessibilityPerformEscape() -> Bool { close(); return true }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first, touch.type == .pencil else { close(); return }
+        samples = [touch.location(in: self)]
+        path.move(to: samples[0])
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first, let last = samples.last else { return }
+        guard samples.count < 512 else { close(); return }
+        let p = touch.location(in: self)
+        if hypot(p.x - last.x, p.y - last.y) < 1.5 { return }
+        samples.append(p)
+        path.addLine(to: p)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trace.path = path.cgPath
+        CATransaction.commit()
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { close() }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        defer { close() }
+        guard let end = touches.first?.location(in: self),
+              let center = Self.center(of: samples + [end]) else { return }
+        select?(center)
+    }
+    static func center(of points: [CGPoint]) -> CGPoint? {
+        guard points.count >= 9, let first = points.first, let last = points.last else { return nil }
+        let loop = UIBezierPath()
+        loop.move(to: first)
+        for p in points.dropFirst() { loop.addLine(to: p) }
+        loop.close()
+        let box = loop.bounds
+        let center = CGPoint(x: box.midX, y: box.midY)
+        guard min(box.width, box.height) >= 12, loop.contains(center),
+              hypot(first.x - last.x, first.y - last.y) <= max(10, min(box.width, box.height) * 0.5)
+        else { return nil }
+        return center
     }
 }
 
@@ -245,6 +348,8 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
         bridge.webView = wv
         transport.chooseRole = { [weak wv] action in
             guard let wv else { return }
+            if action == "circle" { wv.inspect(); return }
+            wv.inspector?.close()
             if action == "blur" { wv.endEditing(true); return }
             wv.callAsyncJavaScript("window.__texlineCommand?.(action)", arguments: ["action": action], in: nil, in: .page, completionHandler: nil)
         }
@@ -312,7 +417,13 @@ private struct TeXlineiPadWebView: UIViewRepresentable {
 
         @objc func zoom(_ pinch: UIPinchGestureRecognizer) {
             guard let view = bridge?.webView, isCurrent else { return }
-            let kind = pinch.state == .began ? "begin" : pinch.state == .changed ? "change" : "end"
+            let kind: String
+            switch pinch.state {
+            case .began: kind = "begin"
+            case .changed: kind = "change"
+            case .ended: kind = "end"
+            default: kind = "cancel"
+            }
             AppleInteractions.gesture(view, kind: kind, point: pinch.location(in: view), scale: pinch.scale)
         }
 

@@ -373,6 +373,32 @@ struct MacSmoke {
         }
         guard let detached = host.mapSlot else { throw RpcError.runtime("missing map window") }
         try await capture(detached.webView, "Paper-Map")
+        let auxiliary = NSRect(x:-1800,y:-920,width:1800,height:920)
+        guard let columns = WorkspaceFrames.columns(in:auxiliary, count:3),
+              columns[0].minX == auxiliary.minX, columns[2].maxX == auxiliary.maxX,
+              columns[1].minX - columns[0].maxX == 8, columns[2].minX - columns[1].maxX == 8,
+              WorkspaceFrames.columns(in:NSRect(x:0,y:0,width:900,height:700), count:3) == nil,
+              WorkspaceFrames.fit(NSRect(x:4500,y:900,width:2200,height:1300),
+                                  in:auxiliary, minimum:.zero) == auxiliary
+        else { throw RpcError.runtime("workspace screen geometry") }
+        let menuItems = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
+        for command in ["quickLook", "focusSource", "focusPDF", "focusMap", "tileWorkspace", "restoreWorkspace"] {
+            guard let item = menuItems.first(where:{ $0.representedObject as? String == command }),
+                  !item.keyEquivalent.isEmpty, item.target === host,
+                  host.validateMenuItem(item) == (command == "focusPDF" ? host.pdfSlot != nil : command != "restoreWorkspace")
+            else { throw RpcError.runtime("native workspace menu " + command) }
+        }
+        let savedFile = sample.appendingPathComponent("main.tex")
+        guard let source = SavedFilePreview.file(savedFile.path, source:true),
+              source.path == savedFile.standardizedFileURL.path, SavedFilePreview.file(savedFile.path, source:false) == nil,
+              SavedFilePreview.file(sample.path, source:true) == nil, SavedFilePreview.file("main.tex", source:true) == nil
+        else { throw RpcError.runtime("Quick Look source validation") }
+        #if TEXLINE_DIRECT
+        guard let panel = SavedFilePreview.make(file:source, relativeTo:editor.window, title:"Saved Version"),
+              !panel.isVisible, panel.title.hasSuffix("main.tex") else { throw RpcError.runtime("Quick Look panel") }
+        panel.close()
+        #endif
+        record("PASS native workspace commands, external display bounds and saved file preview validation")
         let mapDispatcher = RpcDispatcher(controller: host)
         do {
             _ = try await mapDispatcher.dispatch(RpcRequest(id: 77, method: "file.write", params: [:]), from: detached.bridge)

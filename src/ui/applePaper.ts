@@ -11,6 +11,7 @@ const tablet = nativePaper && (window as PaperRoot).__TEXLINE_PLATFORM__ === 'ip
 const channel = nativePaper ? (window as PaperRoot).webkit?.messageHandlers?.texline : undefined;
 const send = (data: object) => channel?.postMessage({ paperSurface: data });
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches ||
+  document.documentElement.classList.contains('reduce-motion') ||
   !!document.querySelector('#shell.reduce-motion');
 type Frame = { el: HTMLElement; settling?: number; timeouts?: number; transferred?: boolean; map: boolean; fallback?: () => void; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
 let map: Frame | undefined, lens: Frame | undefined, current: Frame | undefined;
@@ -24,6 +25,7 @@ let travel: number[] | undefined;
 let projected: { id:string; x:number; y:number } | undefined;
 let gliding = 0;
 let prior: Map<string, DOMRect> | undefined;
+let contact: ReturnType<typeof bindContact> | undefined;
 const pathFor = (f?: Frame) => f?.map ? f.el.closest('.pm-scene')?.querySelector<SVGSVGElement>('.pm-connections') : null;
 function restore(f?: Frame) {
   if (!f) return;
@@ -31,8 +33,100 @@ function restore(f?: Frame) {
   pathFor(f)?.removeAttribute('data-paper-wires');
 }
 
+// The native host is click-through. Observe only the active element, never
+// capture touches, and let the editor own its real drag and click behavior.
+function bindContact(f: Frame, signal: AbortSignal) {
+  const { el } = f;
+  const opts = { signal, passive:true };
+  let press: AbortController | undefined;
+  let hover = false, amount = 0, dx = 0, dy = 0, frame = 0;
+  let sent = '';
+  const flush = () => {
+    frame = 0;
+    if (current !== f || pending || document.hidden || el.dataset.paperInk !== 'live') return;
+    const key = [amount,!!press,hover,dx,dy].join('/');
+    if (sent === key || (!sent && !amount && !press && !hover)) return;
+    sent = key;
+    send({action:'contact',revision,amount,pressed:!!press,hover,dx,dy});
+  };
+  const queue = () => {
+    if (frame || el.dataset.paperInk !== 'live') return;
+    if (!sent && !amount && !press && !hover) return;
+    frame = requestAnimationFrame(flush);
+  };
+  const release = () => {
+    press?.abort();
+    press = undefined;
+    dx = dy = 0;
+  };
+  const reset = () => {
+    release();
+    hover = false;
+    amount = 0;
+    queue();
+  };
+  const clear = (keepZoom = false) => {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    sent = '';
+    hover = false;
+    if (!keepZoom) amount = 0;
+    release();
+  };
+  signal.addEventListener('abort',() => clear(),{once:true});
+  window.addEventListener('blur',reset,opts);
+  window.addEventListener('texline-glass-zoom', e => {
+    const detail = (e as CustomEvent).detail;
+    const value = detail?.amount;
+    if (!Number.isFinite(value)) return;
+    release();
+    hover = false;
+    amount = value === 0 || reduced() ? 0 : Math.min(1,Math.max(-1,value));
+    if (detail.coalesced === true) {
+      // The gesture driver is already in its display tick. Deferring again
+      // would leave native wire endpoints a frame behind their web labels.
+      if (frame) cancelAnimationFrame(frame);
+      flush();
+    } else queue();
+  },opts);
+  el.addEventListener('pointerenter', e => {
+    if (amount || e.pointerType === 'touch' || reduced()) return;
+    hover = true;
+    queue();
+  },opts);
+  el.addEventListener('pointerleave', () => { hover = false; queue(); },opts);
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !e.isPrimary || amount || reduced() || el.dataset.paperInk !== 'live') return;
+    release();
+    press = new AbortController();
+    const capture = {signal:press.signal,passive:true,capture:true};
+    const {pointerId,clientX,clientY} = e;
+    const end = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      if (event.type === 'pointercancel') hover = false;
+      release();
+      queue();
+    };
+    if (f.map && !el.closest('.pm-scene[data-pm-rail]')) {
+      window.addEventListener('pointermove', event => {
+        if (event.pointerId !== pointerId) return;
+        dx = Math.round(16 * Math.tanh((event.clientX-clientX)/22))/8;
+        dy = Math.round(16 * Math.tanh((event.clientY-clientY)/22))/8;
+        queue();
+      },capture);
+    }
+    window.addEventListener('pointerup',end,capture);
+    window.addEventListener('pointercancel',end,capture);
+    window.addEventListener('lostpointercapture',end,capture);
+    window.addEventListener('scroll',reset,capture);
+    queue();
+  },opts);
+  return {clear,queue};
+}
+
 function stop() {
   events?.abort(); events = undefined;
+  contact = undefined;
   media?.disconnect(); media = undefined;
   resize?.disconnect(); resize = undefined;
   cancelAnimationFrame(paint);
@@ -63,6 +157,7 @@ function drop(reason = 'closed') {
 function reconcile() {
   if (!current) return;
   if (document.hidden || document.querySelector('.pm-panel[data-find],.pm-actions')) {
+    contact?.clear();
     cancelAnimationFrame(paint);
     clearTimeout(guard);
     paint = guard = 0;
@@ -160,7 +255,9 @@ function raster(invalidate = false) {
       const b = image.getBoundingClientRect();
       return {x:(b.left-r.left)/r.width,y:(b.top-r.top)/r.height,w:b.width/r.width,h:b.height/r.height};
     });
-    send({action:'show',revision:rev, ...rect, map:f.map, lines, pictures, ...(travel ? {travel} : {}), dark, reduce: reduced(),
+    contact?.clear(true);
+    send({action:'show',revision:rev, ...rect, map:f.map, rail:f.map && !!el.closest('.pm-scene[data-pm-rail]'),
+      lines, pictures, ...(travel ? {travel} : {}), dark, reduce: reduced(),
       ax:anchor?.left ?? r.left+r.width/2, ay:anchor?.bottom ?? r.top+r.height/2});
     travel = undefined;
     guard = window.setTimeout(() => {
@@ -178,7 +275,7 @@ function use(f?: Frame) {
   clearTimeout(leave);
   // Invalidate outstanding reads, retaining the last complete native frame
   // during the synchronous switch and the incoming WebKit capture.
-  if (current && current !== f && (current.map || f?.map) && (pending || current.el.dataset.paperInk === 'live')) {
+  if (current && current !== f && (pending || current.el.dataset.paperInk === 'live')) {
     send({action:'handoff',revision:++revision});
   }
   if (!f) {
@@ -191,6 +288,9 @@ function use(f?: Frame) {
   stop();
   current = f;
   const el = f.el;
+  // The gesture driver may have already advanced to the next live scene.
+  // Its capture bounds must stay unscaled until WebKit has returned the ink.
+  if (f.map) el.dataset.paperInk = 'waiting';
   const id = map?.el.dataset.kind === 'equation' ? map.el.dataset.pmNode : undefined;
   const follows = id && projected?.id === id && !reduced();
   if (follows) {
@@ -200,6 +300,7 @@ function use(f?: Frame) {
   }
   events = new AbortController();
   const { signal } = events;
+  contact = bindContact(f,signal);
   let retries = 0;
   window.addEventListener('texline-ink', e => {
     const data = (e as CustomEvent).detail;
@@ -236,6 +337,7 @@ function use(f?: Frame) {
     const r = el.getBoundingClientRect();
     projected = id ? {id,x:r.left+r.width/2,y:r.top+r.height/2} : undefined;
     el.dataset.paperInk = 'live';
+    contact?.queue();
     const svg = pathFor(f);
     if (svg) {
       svg.dataset.paperWires = 'live';

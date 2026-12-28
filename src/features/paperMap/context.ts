@@ -1,4 +1,4 @@
-import { closeHoverTooltips, type Tooltip } from '@codemirror/view';
+import { closeHoverTooltips, type EditorView, type Tooltip } from '@codemirror/view';
 import type { HoverPeekProvider } from '../../editor/hoverPeek';
 import { attachPreviewGlass } from '../../ui/liquidGlass';
 import { tr } from '../../ui/i18n';
@@ -6,6 +6,8 @@ import { nodeLabel } from './nodeLabel';
 import { mountObjectContent } from './objectContent';
 import { installCompiledFigures } from './compiledFigure';
 import type { PaperNode } from './types';
+import { peekPath, type PeekLink } from './contextLinks';
+export { peekLinks } from './contextLinks';
 import './context.css';
 
 const branch = '<svg aria-hidden="true" viewBox="0 0 18 16" fill="none" stroke="currentColor" stroke-width="1.35">' +
@@ -15,6 +17,7 @@ const branch = '<svg aria-hidden="true" viewBox="0 0 18 16" fill="none" stroke="
 export function makeObjectTooltip(
   pos: number, end: number, node: PaperNode, rootPath: string, graphicsPaths: string[] | undefined,
   provider: HoverPeekProvider, anchor: number,
+  interaction?: { lock: (view: EditorView) => boolean; links: PeekLink[]; command: () => boolean },
 ): Tooltip {
   return {
     pos, end, above: true,
@@ -54,8 +57,126 @@ export function makeObjectTooltip(
         map.insertAdjacentHTML('beforeend', branch);
       } else head.textContent = label;
       const file = node.filePath.split(/[\\/]/).pop();
-      button('po-jump', [tr(lang, 'peekJump'), file, node.startLine].join(' '),
-        String(node.startLine), () => provider.onJumpToLine(provider.getPath?.() ? node.filePath : '', node.startLine));
+      const jump = () => provider.onJumpToLine(provider.getPath?.() ? node.filePath : '', node.startLine);
+      const jumpButton = button('po-jump', [tr(lang, 'peekJump'), file, node.startLine].join(' '),
+        String(node.startLine), jump);
+      let pinned: { top: number; left: number; bottom: number; right: number } | undefined;
+      let scrolled = false;
+      let line: SVGPathElement | undefined;
+      let queued = 0;
+      const trace = () => {
+        if (!line || queued) return;
+        queued = requestAnimationFrame(() => {
+          queued = 0;
+          if (signal.aborted || !dom.isConnected || !line) return;
+          const first = view.coordsAtPos(pos), last = view.coordsAtPos(end, -1);
+          const source = first && last && last.top < first.bottom
+            ? { left: first.left, right: last.right, top: last.top, bottom: last.bottom } : view.coordsAtPos(anchor);
+          const bounds = view.scrollDOM.getBoundingClientRect();
+          const d = source && !scrolled && source.top >= bounds.top && source.bottom <= bounds.bottom &&
+            source.right <= bounds.right && source.left >= bounds.left
+            ? peekPath(dom.getBoundingClientRect(), jumpButton.getBoundingClientRect(), source) : '';
+          line.setAttribute('d', d);
+          dom.classList.toggle('po-traced', !!d);
+        });
+      };
+      const coords = () => {
+        const first = view.coordsAtPos(pos), last = view.coordsAtPos(end, -1);
+        const wraps = !first || !last || last.top >= first.bottom;
+        const start = wraps ? view.coordsAtPos(anchor) : first;
+        if (!start) return { left: -10000, right: -10000, top: -10000, bottom: -10000 };
+        const bounds = view.scrollDOM.getBoundingClientRect();
+        const center = wraps ? start.left : (start.left + last.right) / 2;
+        const width = dom.offsetWidth;
+        const contentLeft = Math.max(bounds.left + 8, view.contentDOM.getBoundingClientRect().left);
+        const left = Math.min(bounds.right - width - 8, Math.max(contentLeft, center - width / 2));
+        return { top: start.top, bottom: start.bottom, left, right: left + width };
+      };
+
+      if (interaction) {
+        dom.classList.add('pm-peek');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.classList.add('po-line');
+        line = document.createElementNS(svg.namespaceURI!, 'path') as SVGPathElement;
+        line.setAttribute('pathLength', '1');
+        svg.append(line);
+        dom.append(svg);
+        dom.addEventListener('animationend', trace, { signal });
+
+        const related = document.createElement('div');
+        related.className = 'po-links';
+        related.setAttribute('role', 'group');
+        related.setAttribute('aria-label', tr(lang, 'map.flow.relations'));
+        for (const target of interaction.links) {
+          const link = document.createElement('button');
+          link.type = 'button';
+          link.textContent = (target.incoming ? '← ' : '→ ') + target.text;
+          link.title = [tr(lang, 'peekJump'), target.filePath.split(/[\\/]/).pop(), target.line].join(' ');
+          link.addEventListener('mousedown', e => e.preventDefault(), { signal });
+          link.addEventListener('click', () => {
+            close();
+            provider.onJumpToLine(provider.getPath?.() ? target.filePath : '', target.line);
+          }, { signal });
+          related.append(link);
+        }
+        if (interaction.links.length) dom.append(related);
+        const expand = (down: boolean) => {
+          related.hidden = !down && !pinned;
+        };
+        expand(interaction.command());
+        document.addEventListener('keydown', e => {
+          if (e.key === 'Meta' && !e.repeat) expand(true);
+        }, { capture: true, signal });
+        document.addEventListener('keyup', e => {
+          if (e.key === 'Meta') expand(false);
+        }, { capture: true, signal });
+        // Preserve the longer-lived theorem drawer independently of this
+        // short-lived reference. Never pin an ambiguous article match.
+        if (node.kind === 'theorem' && node.label) {
+          const find = () => provider.getArticleStruct()?.theorems.filter(t => t.label === node.label);
+          if (find()?.length === 1) {
+            const keep = button('po-keep', tr(lang, 'peekPin'), tr(lang, 'peekPin'), () => {
+              const matches = find();
+              if (matches?.length === 1) provider.onPinTheorem(matches[0]);
+            });
+            jumpButton.before(keep);
+          }
+        }
+        const pin = () => {
+          if (pinned || !interaction.lock(view) || signal.aborted) return;
+          pinned = coords();
+          dom.classList.add('po-held');
+          // Keep the target still for the second click of a double click.
+          const reveal = window.setTimeout(() => expand(true), 420);
+          signal.addEventListener('abort', () => clearTimeout(reveal), { once: true });
+          content.setAttribute('aria-label', tr(lang, 'peekJump'));
+          const dismiss = button('po-release', tr(lang, 'map.flow.close'), '×', () => {});
+          jumpButton.before(dismiss);
+        };
+        content.setAttribute('aria-label', tr(lang, 'map.flow.pin'));
+        content.tabIndex = 0;
+        content.addEventListener('keydown', e => {
+          if (e.key !== 'Enter' || e.repeat || e.target !== content || e.isComposing) return;
+          e.preventDefault();
+          if (pinned) { close(); jump(); }
+          else pin();
+        }, { signal });
+        content.addEventListener('click', e => {
+          const selection = document.getSelection();
+          if (selection && !selection.isCollapsed && content.contains(selection.anchorNode)) return;
+          if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey) pin();
+        }, { signal });
+        content.addEventListener('dblclick', e => {
+          if (e.button !== 0 || e.metaKey || e.ctrlKey) return;
+          close(); jump();
+        }, { signal });
+        window.addEventListener('texline-paper-step', e => {
+          if ((e as CustomEvent<number>).detail !== -1 || !provider.onOpenPaperMap || provider.isEnabled?.() === false) return;
+          close();
+          provider.onOpenPaperMap(node.id);
+        }, { signal });
+      }
 
       let disposeContent: (() => void) | undefined;
       let disposeCompiled: (() => void) | undefined;
@@ -75,18 +196,8 @@ export function makeObjectTooltip(
 
       return {
         dom, offset: { x: 0, y: 3 },
-        getCoords() {
-          const first = view.coordsAtPos(pos), last = view.coordsAtPos(end, -1);
-          const wraps = !first || !last || last.top >= first.bottom;
-          const start = wraps ? view.coordsAtPos(anchor) : first;
-          if (!start) return { left: -10000, right: -10000, top: -10000, bottom: -10000 };
-          const bounds = view.scrollDOM.getBoundingClientRect();
-          const center = wraps ? start.left : (start.left + last.right) / 2;
-          const width = dom.offsetWidth;
-          const contentLeft = Math.max(bounds.left + 8, view.contentDOM.getBoundingClientRect().left);
-          const left = Math.min(bounds.right - width - 8, Math.max(contentLeft, center - width / 2));
-          return { top: start.top, bottom: start.bottom, left, right: left + width };
-        },
+        getCoords: () => pinned ?? coords(),
+        positioned: trace,
         mount() {
           dom.style.setProperty('--po-available', Math.max(1, view.scrollDOM.clientWidth - 18) + 'px');
           window.addEventListener('blur', close, { signal });
@@ -94,7 +205,10 @@ export function makeObjectTooltip(
           document.addEventListener('keydown', e => {
             if (e.key === 'Escape') close();
           }, { signal, capture: true });
-          view.scrollDOM.addEventListener('scroll', close, { signal, passive: true });
+          view.scrollDOM.addEventListener('scroll', () => {
+            if (!pinned) return close();
+            if (!scrolled) { scrolled = true; trace(); }
+          }, { signal, passive: true });
           if ((node.kind === 'figure' || node.kind === 'table') && provider.getObjectBuild)
             disposeCompiled = installCompiledFigures(provider.getObjectBuild);
           disposeContent = mountObjectContent(content, node, { mode: 'peek', rootPath, graphicsPaths, lang, signal });
@@ -102,6 +216,7 @@ export function makeObjectTooltip(
           observer.observe(dom);
         },
         destroy() {
+          cancelAnimationFrame(queued);
           observer?.disconnect();
           clearTimeout(timer);
           releaseGlass?.();

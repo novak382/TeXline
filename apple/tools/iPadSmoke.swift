@@ -74,6 +74,33 @@ enum PadSmoke {
               try PDFDocument(data: updated.export(history: older))?.pageCount == 2 else {
             throw RpcError.runtime("wrong revision")
         }
+        let circle = (0...48).map { i in
+            let phase = Double(i) * Double.pi / 24
+            return CGPoint(x: 80 + 36 * cos(phase), y: 60 + 18 * sin(phase))
+        }
+        guard let target = CircleInspector.center(of: circle), abs(target.x - 80) < 1,
+              abs(target.y - 60) < 1, CircleInspector.center(of: Array(circle.prefix(25))) == nil,
+              CircleInspector.center(of: Array(circle.prefix(2))) == nil else {
+            throw RpcError.runtime("Pencil target")
+        }
+        let source = InkSource(history: older)
+        let match = try updated.planInkCopy(source)
+        guard match.pages == [0], updated.inkPages.isEmpty,
+              updated.canvas.drawing.strokes.isEmpty else { throw RpcError.runtime("ink comparison") }
+        updated.turn(1)
+        guard (try? updated.acceptInkCopy(match, from: 0)) == nil,
+              updated.inkPages.isEmpty else { throw RpcError.runtime("stale ink plan") }
+        updated.turn(-1)
+        try updated.acceptInkCopy(match, from: 0)
+        guard updated.canvas.drawing.strokes.count == 2, updated.inkPages == [0],
+              (try? updated.acceptInkCopy(match, from: 0)) == nil,
+              try PaperReview(file: updated.file).canvas.drawing.strokes.count == 2,
+              try PaperReview(file: test).canvas.drawing.strokes.count == 2 else {
+            throw RpcError.runtime("copy isolation")
+        }
+        updated.canvas.undoManager?.undo()
+        guard updated.inkPages.isEmpty, try PaperReview(file: updated.file).inkPages.isEmpty,
+              try PaperReview(file: test).inkPages == [0] else { throw RpcError.runtime("copy undo") }
         return model
     }
     static func ink(_ review: PaperReview, transport: RemoteRpcTransport) async throws {

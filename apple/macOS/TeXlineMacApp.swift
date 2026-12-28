@@ -62,8 +62,8 @@ private final class MacWebView: WKWebView {
             AppleInteractions.gesture(self, kind: "begin", point: point)
         }
         scale *= 1 + event.magnification
-        let ended = event.phase == .ended || event.phase == .cancelled
-        AppleInteractions.gesture(self, kind: ended ? "end" : "change", point: point, scale: scale)
+        let kind = event.phase == .cancelled ? "cancel" : event.phase == .ended ? "end" : "change"
+        AppleInteractions.gesture(self, kind: kind, point: point, scale: scale)
     }
     override func smartMagnify(with event: NSEvent) {
         AppleInteractions.gesture(self, kind: "fit", point: webPoint(event))
@@ -109,6 +109,8 @@ final class TeXlineWindowSlot: NSObject, NSWindowDelegate {
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         let win = NSWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
         win.isReleasedWhenClosed = false
+        win.tabbingMode = .disallowed // Each role already owns its own editor tabs or viewer.
+        win.isRestorable = false
         win.title = title
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
@@ -121,6 +123,7 @@ final class TeXlineWindowSlot: NSObject, NSWindowDelegate {
 
     func present(focus: Bool) {
         #if !TEXLINE_SMOKE
+        if focus && window.isMiniaturized { window.deminiaturize(nil) }
         if focus { window.makeKeyAndOrderFront(nil) }
         else { window.orderFront(nil) }
         #endif
@@ -140,6 +143,10 @@ final class TeXlineWindowSlot: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        bridge.releasePaperSurface()
+        bridge.menuPresenter.dismiss()
+        webView.stopLoading()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "texline")
         onClosed?(generation)
     }
 
@@ -157,7 +164,7 @@ final class TeXlineWindowSlot: NSObject, NSWindowDelegate {
 }
 
 @MainActor
-public final class TeXlineMacController: NSObject {
+public final class TeXlineMacController: NSObject, NSMenuItemValidation, NSWindowDelegate {
     #if TEXLINE_STORE
     let projectAccess = ProjectAccess()
     @objc private func authorizeProject() { _ = projectAccess.chooseFolder() }
@@ -177,6 +184,8 @@ public final class TeXlineMacController: NSObject {
     public init(fileService: FileAndWatchService = FileAndWatchService()) {
         self.fileService = fileService
         super.init()
+        // Finder may deliver openURLs before applicationDidFinishLaunching.
+        loadSettingsFromDisk()
     }
     public lazy var texService = TexEngineService(fileService: fileService)
     public lazy var agentService = KeychainAndAgentService(texService: texService, fileService: fileService)
@@ -194,6 +203,10 @@ public final class TeXlineMacController: NSObject {
     private var settings: [String: JSONValue] = [:]
     private var initialFile: String = ""
     private var activePdfPath: String = ""
+    private var sourcePath = ""
+    private var previewPanel: SavedFilePreview?
+    private var priorFrames: [UInt64: NSRect] = [:]
+    private var slots: [TeXlineWindowSlot] { [editorSlot, pdfSlot, mapSlot].compactMap { $0 } }
     private var activePdfTitle: String = "PDF"
     private var pdfAwaitingRender = false
     private var pendingPdfRestore: JSONValue?
@@ -214,7 +227,6 @@ public final class TeXlineMacController: NSObject {
     }
 
     public func start() {
-        loadSettingsFromDisk()
         // Preserve explicitly enabled palettes when upgrading a pre-system build.
         if UserDefaults.standard.object(forKey: AppleAppearance.key) == nil,
            settings["enabledExtensions"]?.objectValue?["appearanceThemes"] == .bool(true) {
@@ -281,6 +293,9 @@ public final class TeXlineMacController: NSObject {
         )
         slot.onClosed = { [weak self] closedGen in
             guard let self, self.editorSlot?.generation == closedGen else { return }
+            self.previewPanel?.close()
+            self.priorFrames.removeAll()
+            self.sourcePath = ""
             self.localAgent.stop()
             self.ipadSharing.stop()
             self.texService.cancelHistory()
@@ -301,6 +316,7 @@ public final class TeXlineMacController: NSObject {
             }
         }
         editorSlot = slot
+        configureFrame(slot)
         slot.loadApp()
         slot.present(focus: true)
         #if !TEXLINE_SMOKE
@@ -315,6 +331,7 @@ public final class TeXlineMacController: NSObject {
         // A forward SyncTeX jump focuses the current document. Reloading here would
         // replace the page nodes just after the highlight was attached to them.
         let previousPath = activePdfPath
+        if pdfPath != previousPath && !pdfPath.isEmpty { previewPanel?.close() }
         let focusOnly = focus && previousPath == pdfPath
         if !pdfPath.isEmpty { activePdfPath = pdfPath }
         activePdfTitle = title
@@ -367,6 +384,8 @@ public final class TeXlineMacController: NSObject {
         )
         slot.onClosed = { [weak self] closedGen in
             guard let self, self.pdfSlot?.generation == closedGen else { return }
+            self.previewPanel?.close()
+            self.priorFrames.removeAll()
             self.ipadSharing.pdfClosed()
             self.pdfSlot = nil
             self.pdfGlassDockHost = nil
@@ -386,6 +405,7 @@ public final class TeXlineMacController: NSObject {
             self.pdfGlassDockHost?.rootView = self.makePdfDockView()
         }
         pdfSlot = slot
+        configureFrame(slot)
         if supportsGlass {
             attachNativePdfLiquidGlassDock(to: slot)
         }
@@ -468,10 +488,17 @@ public final class TeXlineMacController: NSObject {
 
     public func saveSettings(params: [String: JSONValue]) -> JSONValue {
         let patch = params.object("__patch") ?? params.object("patch") ?? params.object("settings") ?? params
+        let previousLanguage = settings["language"]
+        let remember = settings.bool("rememberWorkspaceLayout", default:true)
         for (k, v) in patch {
             settings[k] = v
         }
         try? Data(JSONValue.object(settings).toJSONString().utf8).write(to: settingsUrl, options: .atomic)
+        if previousLanguage != settings["language"] { installMainMenu() }
+        else if patch["recentFiles"] != nil { refreshRecentMenu() }
+        if remember != settings.bool("rememberWorkspaceLayout", default:true) {
+            for slot in slots { configureFrame(slot) }
+        }
         let payload = JSONValue.object(settings)
         editorSlot?.bridge.emit(event: "settings.updated", data: payload)
         pdfSlot?.bridge.emit(event: "settings.updated", data: payload)
@@ -506,12 +533,10 @@ public final class TeXlineMacController: NSObject {
         }
         slot.window.minSize = NSSize(width: 380, height: 340)
         slot.onClosed = { [weak self] closed in
-            guard let self, let slot = self.mapSlot, closed == slot.generation else { return }
+            guard let self, closed == self.mapSlot?.generation else { return }
             self.mapReady = false
             self.mapSlot = nil
-            slot.webView.stopLoading()
-            slot.bridge.releasePaperSurface()
-            slot.webView.configuration.userContentController.removeScriptMessageHandler(forName: "texline")
+            self.priorFrames.removeAll()
             self.emitToEditor(event: "map.closed", data: .object(["generation": .number(Double(closed))]))
         }
         slot.onStateChanged = { [weak self] _, zoomed, full in
@@ -519,6 +544,7 @@ public final class TeXlineMacController: NSObject {
             slot.bridge.emit(event: "window.state", data: .object(["maximized": .bool(zoomed), "fullscreen": .bool(full)]))
         }
         mapSlot = slot
+        configureFrame(slot)
         mapReady = false
         slot.loadApp()
         slot.present(focus: focus)
@@ -552,26 +578,52 @@ public final class TeXlineMacController: NSObject {
     }
 
     func tilePaper() -> JSONValue {
+        guard slots.count == 3 else { return .object(["ok":.bool(false), "reason":.string("missing")]) }
+        return arrange(slots)
+    }
+
+    private func arrange(_ panes: [TeXlineWindowSlot], ratio: CGFloat = 0.52, gather: Bool = false) -> JSONValue {
         func fail(_ reason: String) -> JSONValue { .object(["ok": .bool(false), "reason": .string(reason)]) }
-        guard let editor = editorSlot?.window, let pdf = pdfSlot?.window, let map = mapSlot?.window,
-              let screen = editor.screen ?? NSScreen.main else { return fail("missing") }
-        let windows = [editor, pdf, map]
-        guard windows.allSatisfy({ !$0.styleMask.contains(.fullScreen) && ($0.screen == nil || $0.screen === screen) })
-        else { return fail("display") }
-        let frame = screen.visibleFrame, gap: CGFloat = 8
-        let usable = frame.width - 2 * gap
-        let sourceWidth = floor(usable * 0.36), pdfWidth = floor(usable * 0.32)
-        let widths = [sourceWidth, pdfWidth, usable - sourceWidth - pdfWidth]
-        guard frame.height >= 460, sourceWidth >= 450, pdfWidth >= 400,
-              zip(windows, widths).allSatisfy({ $0.0.minSize.width <= $0.1 && $0.0.minSize.height <= frame.height })
-        else { return fail("space") }
-        var x = frame.minX
-        for (window, width) in zip(windows, widths) {
+        guard panes.count >= 2, let screen = editorSlot?.window.screen ?? NSScreen.main else { return fail("missing") }
+        guard panes.allSatisfy({ !$0.window.styleMask.contains(.fullScreen) &&
+            (gather || $0.window.screen == nil || $0.window.screen === screen) }) else { return fail("display") }
+        guard let frames = WorkspaceFrames.columns(in:screen.visibleFrame, count:panes.count, ratio:ratio),
+              zip(panes, frames).allSatisfy({ $0.0.window.minSize.width <= $0.1.width &&
+                                               $0.0.window.minSize.height <= $0.1.height }) else { return fail("space") }
+        if zip(panes, frames).allSatisfy({ $0.0.window.frame == $0.1 && !$0.0.window.isMiniaturized }) { return rpcOk() }
+        priorFrames = Dictionary(uniqueKeysWithValues: panes.map { ($0.generation, $0.window.frame) })
+        for (slot, frame) in zip(panes, frames) {
+            let window = slot.window
             if window.isMiniaturized { window.deminiaturize(nil) }
-            window.setFrame(NSRect(x: x, y: frame.minY, width: width, height: frame.height), display: true, animate: false)
-            x += width + gap
+            window.setFrame(frame, display:true, animate:false)
         }
         return rpcOk()
+    }
+
+    private func configureFrame(_ slot: TeXlineWindowSlot) {
+        #if !TEXLINE_SMOKE
+        let key = "TeXline.Workspace." + slot.role
+        let window = slot.window
+        if settings.bool("rememberWorkspaceLayout", default:true) {
+            _ = window.setFrameAutosaveName(key)
+            rescueOffscreenWindows()
+        } else {
+            _ = window.setFrameAutosaveName("")
+            NSWindow.removeFrame(usingName:key)
+        }
+        #endif
+    }
+
+    private func constrained(_ proposed: NSRect, for window: NSWindow) -> NSRect {
+        let screens = NSScreen.screens
+        let best = screens.max { lhs, rhs in
+            let a = lhs.visibleFrame.intersection(proposed), b = rhs.visibleFrame.intersection(proposed)
+            return a.width * a.height < b.width * b.height
+        }
+        let target = best.flatMap { $0.visibleFrame.intersects(proposed) ? $0 : nil } ?? window.screen ?? NSScreen.main
+        guard let target else { return window.frame }
+        let minimum = NSSize(width:max(360,window.minSize.width),height:max(320,window.minSize.height))
+        return WorkspaceFrames.fit(proposed, in:target.visibleFrame, minimum:minimum)
     }
 
     public func closePdfWindow() -> JSONValue {
@@ -639,18 +691,17 @@ public final class TeXlineMacController: NSObject {
         let y = params.double("y", default: Double(win.frame.origin.y))
         let w = max(360, params.double("width", default: Double(win.frame.size.width)))
         let h = max(320, params.double("height", default: Double(win.frame.size.height)))
-        win.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true, animate: false)
+        guard !win.styleMask.contains(.fullScreen), [x,y,w,h].allSatisfy({ $0.isFinite }) else {
+            return .object(["ok": .bool(false)])
+        }
+        win.setFrame(constrained(NSRect(x:x,y:y,width:w,height:h), for:win), display:true, animate:false)
         return rpcOk()
     }
 
     public func sideBySide(params: [String: JSONValue]) -> JSONValue {
+        guard let editorSlot, let pdfSlot else { return .object(["ok": .bool(false)]) }
         let ratio = max(0.25, min(0.75, params.double("ratio", default: 0.5)))
-        let screen = editorSlot?.window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let leftW = floor(screen.width * ratio)
-        let rightW = screen.width - leftW
-        editorSlot?.window.setFrame(NSRect(x: screen.minX, y: screen.minY, width: leftW, height: screen.height), display: true, animate: true)
-        pdfSlot?.window.setFrame(NSRect(x: screen.minX + leftW, y: screen.minY, width: rightW, height: screen.height), display: true, animate: true)
-        return rpcOk()
+        return arrange([editorSlot, pdfSlot], ratio:CGFloat(ratio), gather:true)
     }
 
     public func startDrag(from bridge: TeXlineWebViewBridge) -> JSONValue {
@@ -822,12 +873,112 @@ public final class TeXlineMacController: NSObject {
 
     private func rescueOffscreenWindows() {
         let screens = NSScreen.screens
-        guard let primary = NSScreen.main?.visibleFrame else { return }
-        for slot in [editorSlot, pdfSlot, mapSlot].compactMap({ $0 }) {
-            let visible = screens.contains { $0.visibleFrame.intersects(slot.window.frame) }
-            if !visible {
-                slot.window.setFrameOrigin(NSPoint(x: primary.minX + 60, y: primary.minY + 60))
+        for slot in slots where !slot.window.styleMask.contains(.fullScreen) {
+            let window = slot.window, frame = window.frame
+            let bar = NSRect(x:frame.minX,y:frame.maxY - 30,width:frame.width,height:30)
+            if !screens.contains(where: {
+                let part = $0.visibleFrame.intersection(bar)
+                return part.width >= 120 && part.height >= 20
+            }) {
+                window.setFrame(constrained(frame, for:window), display:true, animate:false)
             }
+        }
+    }
+
+    private func label(_ zh: String, _ en: String) -> String {
+        settings.string("language") == "en" ? en : zh
+    }
+
+    func updateCurrentSource(_ path: String) {
+        if path != sourcePath {
+            previewPanel?.close()
+            sourcePath = path
+        }
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        if let panel = previewPanel, notification.object as? NSWindow === panel { previewPanel = nil }
+    }
+
+    private func togglePreview() {
+        if let previewPanel { previewPanel.close(); return }
+        let pdf = pdfSlot?.window.isKeyWindow == true
+        guard let window = (pdf ? pdfSlot : editorSlot)?.window,
+              !pdf || !pdfAwaitingRender,
+              let url = SavedFilePreview.file(pdf ? activePdfPath : sourcePath, source:!pdf),
+              let panel = SavedFilePreview.make(file:url, relativeTo:window,
+                                           title:label("磁盘版本", "Saved Version")) else { NSSound.beep(); return }
+        previewPanel = panel
+        panel.delegate = self
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    private var recentMenu = NSMenu()
+    private func refreshRecentMenu() {
+        recentMenu.removeAllItems()
+        let paths = settings.stringArray("recentFiles").filter { $0.hasPrefix("/") }.prefix(10)
+        for path in paths {
+            let url = URL(fileURLWithPath:path)
+            let item = recentMenu.addItem(withTitle:url.lastPathComponent + "  —  " + url.deletingLastPathComponent().lastPathComponent,
+                                          action:#selector(openRecent(_:)), keyEquivalent:"")
+            item.toolTip = path
+            item.representedObject = path
+            item.target = self
+        }
+        if recentMenu.items.isEmpty {
+            recentMenu.addItem(withTitle:label("无最近文稿", "No Recent Documents"), action:nil, keyEquivalent:"")
+        }
+    }
+
+    @objc private func openRecent(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String, path.hasPrefix("/"),
+              settings.stringArray("recentFiles").contains(path) else { return }
+        openExternalFile(path:path)
+    }
+
+    // These affect only AppKit windows. No editor command or JavaScript messages are sent.
+    private enum WorkspaceAction: String {
+        case quickLook, tileWorkspace, restoreWorkspace, focusSource, focusPDF, focusMap
+    }
+
+    private func addWorkspaceAction(_ menu: NSMenu, _ title: String, _ action: WorkspaceAction,
+                                    _ key: String, _ modifiers: NSEvent.ModifierFlags = [.command,.option]) {
+        let item = menu.addItem(withTitle:title, action:#selector(performWorkspaceAction(_:)), keyEquivalent:key)
+        item.target = self
+        item.representedObject = action.rawValue
+        item.keyEquivalentModifierMask = modifiers
+    }
+
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(performWorkspaceAction(_:)),
+              let raw = menuItem.representedObject as? String, let command = WorkspaceAction(rawValue:raw) else { return true }
+        switch command {
+        case .quickLook: return previewPanel != nil || (pdfSlot?.window.isKeyWindow == true
+            ? !activePdfPath.isEmpty && !pdfAwaitingRender : !sourcePath.isEmpty)
+        case .tileWorkspace: return slots.count >= 2 && !slots.contains { $0.window.styleMask.contains(.fullScreen) }
+        case .restoreWorkspace: return !priorFrames.isEmpty && !slots.contains { $0.window.styleMask.contains(.fullScreen) }
+        case .focusSource: return editorSlot != nil
+        case .focusPDF: return pdfSlot != nil
+        case .focusMap: return mapSlot != nil
+        }
+    }
+
+    @objc private func performWorkspaceAction(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let action = WorkspaceAction(rawValue:raw) else { return }
+        switch action {
+        case .quickLook: togglePreview()
+        case .focusSource: editorSlot?.present(focus:true)
+        case .focusPDF: pdfSlot?.present(focus:true)
+        case .focusMap: mapSlot?.present(focus:true)
+        case .tileWorkspace:
+            if arrange(slots, gather:true)["ok"] != .bool(true) { NSSound.beep() }
+        case .restoreWorkspace:
+            guard !slots.contains(where:{ $0.window.styleMask.contains(.fullScreen) }) else { return }
+            for slot in slots {
+                guard let frame = priorFrames[slot.generation] else { continue }
+                slot.window.setFrame(constrained(frame, for:slot.window), display:true, animate:false)
+            }
+            priorFrames.removeAll()
         }
     }
 
@@ -835,6 +986,7 @@ public final class TeXlineMacController: NSObject {
         guard let name = sender.representedObject as? String else { return }
         let currentPDF = pdfSlot?.window.isKeyWindow == true
         if name == "close" {
+            if let panel = previewPanel, panel.isKeyWindow { panel.close(); return }
             if mapSlot?.window.isKeyWindow == true { mapSlot?.window.performClose(nil); return }
             if currentPDF { pdfSlot?.window.performClose(nil); return }
             guard let editor = editorSlot else { return }
@@ -865,7 +1017,9 @@ public final class TeXlineMacController: NSObject {
             target = pdfSlot
         } else {
             target = editorSlot
-            if currentPDF && !["compile", "s"].contains(name) { target?.present(focus: true) }
+            if (currentPDF || mapSlot?.window.isKeyWindow == true) && !["compile", "s"].contains(name) {
+                target?.present(focus:true)
+            }
         }
         target?.webView.evaluateJavaScript("window.__texlineCommand?.(\(JSONValue.string(name).toJSONString()))", completionHandler: nil)
     }
@@ -878,7 +1032,7 @@ public final class TeXlineMacController: NSObject {
         item.keyEquivalentModifierMask = flags
     }
 
-    private let appearanceMenu = NSMenu(title: "界面外观")
+    private var appearanceMenu = NSMenu()
 
     @objc private func refreshAppearanceMenu() {
         for item in appearanceMenu.items {
@@ -892,6 +1046,7 @@ public final class TeXlineMacController: NSObject {
     }
 
     private func installMainMenu() {
+        appearanceMenu = NSMenu(title: label("界面外观", "Appearance"))
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "TeXline")
@@ -915,12 +1070,16 @@ public final class TeXlineMacController: NSObject {
         let file = submenu("文件")
         addCommand(file, "新建", "n", "n")
         addCommand(file, "打开…", "o", "o")
+        recentMenu = NSMenu(title:label("打开最近使用", "Open Recent"))
+        let recentItem = file.addItem(withTitle:recentMenu.title, action:nil, keyEquivalent:"")
+        recentItem.submenu = recentMenu
         #if TEXLINE_STORE
         file.addItem(withTitle: "授权项目文件夹…", action: #selector(authorizeProject), keyEquivalent: "").target = self
         file.addItem(withTitle: "移除项目文件夹授权…", action: #selector(clearProjects), keyEquivalent: "").target = self
         #endif
         addCommand(file, "快速打开…", "p", "p")
         addCommand(file, "当前目录中的文件", "projectMenu", "p", [.command, .option])
+        addWorkspaceAction(file, label("快速查看磁盘版本", "Quick Look Saved File"), .quickLook, "y", .command)
         file.addItem(.separator())
         addCommand(file, "保存", "s", "s")
         addCommand(file, "另存为…", "saveAs", "s", [.command, .shift])
@@ -988,12 +1147,22 @@ public final class TeXlineMacController: NSObject {
         addCommand(pdf, "切换适合页宽与实际大小", "fit", "0", [.command, .option])
 
         let windowItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
+        let windowMenu = NSMenu(title: label("窗口", "Window"))
         windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(.separator())
+        addWorkspaceAction(windowMenu, label("源码", "Source"), .focusSource, "1")
+        addWorkspaceAction(windowMenu, "PDF", .focusPDF, "2")
+        addWorkspaceAction(windowMenu, "Paper Map", .focusMap, "3")
+        windowMenu.addItem(.separator())
+        addWorkspaceAction(windowMenu, label("在源码屏幕上平铺", "Tile on Source Display"), .tileWorkspace, "t", [.command,.option,.shift])
+        addWorkspaceAction(windowMenu, label("还原平铺前的位置", "Restore Previous Layout"), .restoreWorkspace, "r", [.command,.option,.shift])
+        windowMenu.addItem(.separator())
         windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "W")
         windowItem.submenu = windowMenu
         mainMenu.addItem(windowItem)
 
+        if settings.string("language") == "en" { WorkspaceMenu.english(mainMenu) }
+        refreshRecentMenu()
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
     }

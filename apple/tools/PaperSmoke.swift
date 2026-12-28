@@ -116,6 +116,7 @@ extension MacSmoke {
             if let finishMovie { Task { @MainActor in try? await finishMovie() } }
         }
         let count = w.subviews.count
+        recordPaperFootprint("before opening")
         do {
             _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
             let single = "document.querySelectorAll('[data-paper-ink=live]').length===1"
@@ -222,7 +223,7 @@ extension MacSmoke {
             }
             try await step(0.8)
             try await check("reverse to native relations",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
-            if let stopMovie = finishMovie {
+            if finishMovie != nil {
                 try await Task.sleep(for:.milliseconds(850))
                 try await step(0.8)
                 try await check("reverse to overview",eq+" && !!document.querySelector('.paper-map[data-level=overview]')")
@@ -241,6 +242,10 @@ extension MacSmoke {
                 try await step(0.8)
                 try await check("return from second formula",eq+" && !!document.querySelector('.paper-map[data-level=relations]')")
                 try await Task.sleep(for:.milliseconds(800))
+            }
+            try await check("initial gestures kept native ink","!window.paperLog.some(r=>r[0]==='texline-ink-fallback')")
+            try await exerciseContinuity(w)
+            if let stopMovie = finishMovie {
                 finishMovie = nil
                 try await stopMovie()
             }
@@ -256,6 +261,10 @@ extension MacSmoke {
             _ = try await w.evaluateJavaScript("window.__texlineCommand('paperMap')")
             try await check("map closed", "!document.querySelector('.paper-map-open,[data-paper-ink]')")
             try await expect("surface unmounted") { w.subviews.count <= count }
+            try await expect("no retained paper host, queued snapshot or active capture") {
+                PaperSurfaceBridge.testActive?.testReleased ?? true
+            }
+            recordPaperFootprint("after unmount")
             try await check("no JavaScript errors","!window.testErrors.length")
         } catch {
             let state = try? await w.evaluateJavaScript("""

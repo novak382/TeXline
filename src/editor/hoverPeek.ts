@@ -1,4 +1,4 @@
-import { hoverTooltip, Tooltip, EditorView } from '@codemirror/view';
+import { activateHover, hoverTooltip, Tooltip, EditorView } from '@codemirror/view';
 import { Extension } from '@codemirror/state';
 import { getDynamicKatexMacrosVersion, loadKatex, renderKatexToStringSync } from './mathPreview';
 import {
@@ -367,7 +367,8 @@ function hoverBlocked(view: EditorView, provider: HoverPeekProvider): boolean {
   return view.compositionStarted || view.dom.dataset?.editCitation !== undefined || provider.isEnabled?.() === false;
 }
 
-async function objectPeek(view: EditorView, provider: HoverPeekProvider, pos: number, text: string): Promise<Tooltip | null | undefined> {
+async function objectPeek(view: EditorView, provider: HoverPeekProvider, pos: number, text: string,
+  lock: (view: EditorView) => boolean, command: () => boolean): Promise<Tooltip | null | undefined> {
   if (!provider.getPaperGraph || !provider.getPath ||
       !/\\(?:[a-z]*(?:cite|ref)[a-z]*|begin|end|footnote(?:text)?|thanks|endnote|marginpar|(?:en|block|text)quote|include(?:graphics|svg)|(?:sub)?caption(?:of)?|label|bibentry|bibitem)\b/i.test(text)) return;
   const path = provider.getPath(), doc = view.state.doc, line = doc.lineAt(pos);
@@ -380,7 +381,8 @@ async function objectPeek(view: EditorView, provider: HoverPeekProvider, pos: nu
     view.dom.addEventListener('mouseleave', cancel, { signal });
     view.scrollDOM.addEventListener('scroll', cancel, { signal });
     window.addEventListener('blur', cancel, { signal });
-    document.addEventListener('keydown', cancel, { signal, capture: true });
+    const apple = !!(window as Window & { __TEXLINE_PAPER__?: boolean }).__TEXLINE_PAPER__;
+    document.addEventListener('keydown', e => { if (!apple || e.key !== 'Meta') cancel(); }, { signal, capture: true });
     const { objectHit, resolveObjectHit } = await import('../features/paperMap/contextHit');
     if (stale()) return null;
     const hit = objectHit(text, pos - line.from);
@@ -388,12 +390,13 @@ async function objectPeek(view: EditorView, provider: HoverPeekProvider, pos: nu
     const graph = await provider.getPaperGraph(signal);
     if (stale()) return null;
     if (!graph) return;
-    const node = resolveObjectHit(graph, path || graph.rootPath, line.number, hit);
+    const node = resolveObjectHit(graph, path || graph.rootPath, line.number, hit, apple);
     if (!node) return node;
-    const { makeObjectTooltip } = await import('../features/paperMap/context');
+    const { makeObjectTooltip, peekLinks } = await import('../features/paperMap/context');
     if (stale()) return null;
     // The tip retains the selected object only, never the full graph or source.
-    return makeObjectTooltip(line.from + hit.from, line.from + hit.to, node, graph.rootPath, graph.graphicsPaths, provider, pos);
+    const interaction = apple ? { lock, command, links: peekLinks(graph, node.id, provider.getLang()) } : undefined;
+    return makeObjectTooltip(line.from + hit.from, line.from + hit.to, node, graph.rootPath, graph.graphicsPaths, provider, pos, interaction);
   } catch {
     if (stale()) return null;
     // Keep the original local label / bibliography / language service fallback.
@@ -404,13 +407,25 @@ async function objectPeek(view: EditorView, provider: HoverPeekProvider, pos: nu
 }
 
 export function createHoverPeekExtension(provider: HoverPeekProvider): Extension {
-  return hoverTooltip(async (view: EditorView, pos: number): Promise<Tooltip | null> => {
+  let holdingCommand = false, locking = false;
+  const command = () => holdingCommand;
+  // Reissue the very same tooltip through CodeMirror's public lock API.
+  // No duplicate graph request, image decode or detached preview container.
+  const lock = (view: EditorView): boolean => {
+    const active = view.state.field(hover.active, false)?.[0];
+    if (!active) return false;
+    locking = true;
+    try { activateHover(view, active.pos, 1, { tooltip: hover }); }
+    finally { locking = false; }
+    return view.state.field(hover.active, false)?.[0] === active;
+  };
+  const read = async (view: EditorView, pos: number): Promise<Tooltip | null> => {
     cancelObjectRequest(view);
     if (hoverBlocked(view, provider)) return null;
     const doc = view.state.doc, line = doc.lineAt(pos), rel = pos - line.from, lang = provider.getLang();
     const text = stripLatexCommentsAndVerb(line.text);
     if (rel > text.length) return null;
-    const peek = await objectPeek(view, provider, pos, text);
+    const peek = await objectPeek(view, provider, pos, text, lock, command);
     if (doc !== view.state.doc || hoverBlocked(view, provider)) return null;
     if (peek !== undefined) return peek;
     let m: RegExpExecArray | null;
@@ -508,5 +523,15 @@ export function createHoverPeekExtension(provider: HoverPeekProvider): Extension
       };
     }
     return null;
+  };
+  const hover: ReturnType<typeof hoverTooltip> = hoverTooltip((view, pos) => {
+    return locking ? view.state.field(hover.active)[0] : read(view, pos);
   }, { hoverTime: 260, hideOnChange: true });
+  if (typeof window === 'undefined' || !(window as Window & { __TEXLINE_PAPER__?: boolean }).__TEXLINE_PAPER__) return hover;
+  return [hover, EditorView.domEventObservers({
+    mousemove(e) { holdingCommand = e.metaKey; },
+    keydown(e) { holdingCommand = e.metaKey; },
+    keyup(e) { holdingCommand = e.metaKey; },
+    blur() { holdingCommand = false; },
+  })];
 }

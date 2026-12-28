@@ -120,8 +120,60 @@ let page=el(), fallback=0;
 const map=projectMap(page,()=>{fallback++;return ()=>fallback--;});
 drain(frames);ack(events.at(-1).revision);
 assert.equal(page.dataset.paperInk,'live');
+const zoom = amount => win.dispatchEvent(Object.assign(new Event('texline-glass-zoom'), {detail:{amount}}));
+const pointer = (target,type,x=110,id=1) => {
+  const event = Object.assign(new Event(type,{cancelable:true}),{
+    button:0,isPrimary:true,pointerId:id,pointerType:'mouse',clientX:x,clientY:250
+  });
+  assert.ok(target.dispatchEvent(event));
+};
+const showing = events.at(-1), start = events.length;
+pointer(page,'pointerenter');
+drain(frames);
+assert.equal(events.at(-1).hover,true);
+pointer(page,'pointerdown');
+for (let i=1;i<=100;i++) pointer(win,'pointermove',110+i);
+pointer(win,'pointerup',110,2);
+drain(frames);
+assert.equal(events.at(-1).pressed,true);
+assert.equal(events.at(-1).dx,2);
+assert.equal(events.length,start+2);
+win.dispatchEvent(new Event('scroll'));
+drain(frames);
+assert.equal(events.at(-1).pressed,false);
+assert.equal(events.at(-1).dx,0);
+pointer(page,'pointerdown');drain(frames);
+pointer(win,'pointercancel');drain(frames);
+assert.equal(events.at(-1).pressed,false);
+pointer(page,'pointerdown');drain(frames);
+pointer(win,'pointerup');drain(frames);
+assert.equal(events.at(-1).pressed,false);
+const atPinch = events.length;
+for (let i=1;i<=90;i++) zoom(i/100);
+zoom(NaN);
+drain(frames);
+assert.equal(events.length,atPinch+1);
+assert.equal(events.at(-1).amount,0.9);
+zoom(-2);drain(frames);
+assert.equal(events.at(-1).amount,-1);
+zoom(-1);drain(frames);
+assert.equal(events.length,atPinch+2);
+zoom(0);drain(frames);
+assert.equal(events.at(-1).amount,0);
+for (const amount of [.25,0]) {
+  win.dispatchEvent(Object.assign(new Event('texline-glass-zoom'),{detail:{amount,coalesced:true}}));
+  assert.equal(events.at(-1).amount,amount);
+  assert.equal(frames.size,0);
+}
+for (const packet of events.slice(start)) {
+  assert.equal(packet.action,'contact');
+  assert.equal(packet.revision,showing.revision);
+  assert.ok(!('lines' in packet || 'pictures' in packet));
+}
+pointer(page,'pointerdown');
 doc.hidden=true;
 doc.dispatchEvent(new Event('visibilitychange'));
+drain(frames);
 assert.equal(events.at(-1).action,'hide');
 assert.equal(page.dataset.paperInk,undefined);
 doc.hidden=false;
@@ -139,6 +191,21 @@ assert.equal(page.dataset.paperBare,undefined);
 assert.equal(page.dataset.paperInk,'live');
 map();drain(timers);
 checkEmpty();
+const afterRelease=events.length;
+pointer(page,'pointerdown');
+pointer(win,'pointermove',180);
+zoom(0.6);
+drain(frames);
+assert.equal(events.length,afterRelease);
+checkEmpty();
+// A new read-only level can be entered before the pinch ends. Preserve
+// its latest preview scale even if the new foreground arrived mid-gesture.
+const newPage=el(), stopPage=projectMap(newPage,()=>{throw Error('unexpected fallback');});
+assert.equal(newPage.dataset.paperInk,'waiting');
+zoom(.3);drain(frames);
+ack(events.at(-1).revision);drain(frames);
+assert.equal(events.at(-1).amount,.3);
+stopPage();drain(timers);checkEmpty();
 for(const invalid of ['oversize','offscreen','timeout','hidden']) {
   page=el();
   if(invalid==='oversize') page.width=1600;
@@ -213,6 +280,11 @@ reduced=true;
 const done=projectFormula(first);
 drain(frames);
 assert.equal(events.at(-1).reduce,true);
+ack(events.at(-1).revision);
+const atRest=events.length;
+pointer(first,'pointerenter');pointer(first,'pointerdown');zoom(0.6);
+drain(frames);
+assert.equal(events.length,atRest);
 done();drain(timers);
 ack(events.at(-2).revision);
 assert.equal(first.dataset.paperInk,undefined);
@@ -244,3 +316,4 @@ closePad();drain(timers);
 checkEmpty();
 assert.ok(events.every(e=>!('source' in e || 'formula' in e || 'graph' in e)));
 console.log('PASS projection ownership, stale replies, scroll coalescing, size invalidation, timeout, fallback and cleanup');
+console.log('PASS glass contact, bounded drag, continuous zoom, release, reduced motion and no extra snapshots');

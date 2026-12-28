@@ -168,6 +168,11 @@ export class PaperMapController {
     if (level) this.show(level);
   }
 
+  inspect(id: string) {
+    const target = this.graph.nodes.find(n => n.id === id);
+    if (target && !this.closing && !this.stale) this.select(target,'relations');
+  }
+
   private show(level: PaperLevel, start?: FlightPoint | null) {
     if (this.closing || this.stale) return;
     this.search(false);
@@ -416,6 +421,7 @@ export class PaperMapController {
   markStale() {
     if (this.closing || this.stale) return;
     this.stale = true;
+    if (nativePaper) window.dispatchEvent(new Event('texline-paper-abort'));
     this.board.setAttribute('aria-busy', 'true');
     this.clearNodeEffects?.();
     this.flight.cancel();
@@ -466,6 +472,7 @@ export class PaperMapController {
     if (this.abort.signal.aborted) return;
     this.closing = true;
     if (nativePaper && this.level === 'source') this.host.dismissPreview();
+    if (nativePaper) window.dispatchEvent(new Event('texline-paper-abort'));
     this.abort.abort();
     this.observer.disconnect();
     cancelAnimationFrame(this.frame);

@@ -1,6 +1,16 @@
 import SwiftUI
 import WebKit
 
+// A single transient pose. The DOM remains the hit target, including during
+// pencil input, text selection and the editor's existing formula drag.
+struct PaperContact: Equatable {
+    var amount: CGFloat = 0
+    var pressed = false
+    var hover = false
+    var dx: CGFloat = 0
+    var dy: CGFloat = 0
+}
+
 // One source of geometry, in points in the unscrolled WebKit viewport.
 @MainActor final class PaperSurfaceModel: ObservableObject {
     @Published var frame = CGRect.zero
@@ -9,6 +19,16 @@ import WebKit
     var reduce = false
     var ink: PaperProjection?
     @Published var phase: CGFloat = 0
+    @Published private(set) var contact = PaperContact()
+    var rail = false
+
+    func respond(_ next: PaperContact, immediate: Bool = false) {
+        guard next != contact else { return }
+        let direct = immediate || reduce || next.amount != 0 ||
+            (next.pressed && contact.pressed)
+        let spring = Animation.spring(duration: next.pressed ? 0.10 : 0.16, bounce: 0.03)
+        withAnimation(direct ? nil : spring) { contact = next }
+    }
 
     func show(_ frame: CGRect, anchor: CGPoint, tracking: Bool = false) {
         let start = !visible
@@ -34,8 +54,20 @@ struct ProjectedPaperPane: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        GeometryReader { _ in
-            PaperMotion(box: model.frame, progress: model.phase, ink: model.ink, traced: model.traced, identity: identity)
+        GeometryReader { proxy in
+            let pose = reduced || model.reduce ? PaperContact() : model.contact
+            let base = model.frame
+            // Keep the transparent web hit bounds exact. Only the material
+            // breathes on hover and press; the native lead follows the ink.
+            let edge: CGFloat = pose.pressed ? 1.1 : (pose.hover ? -0.85 : 0)
+            let box = base.insetBy(dx: edge, dy: edge)
+                .offsetBy(dx: pose.dx, dy: pose.dy)
+            // The source rail is tethered to a web line on its left edge.
+            // Transform all native paths and the glyphs in a single layer.
+            let pivot = UnitPoint(x: (model.rail ? base.minX : base.midX) / max(1,proxy.size.width),
+                                  y: base.midY / max(1,proxy.size.height))
+            PaperMotion(box: box, progress: model.phase, ink: model.ink, traced: model.traced, identity: identity)
+                .scaleEffect(1 + 0.07 * pose.amount, anchor: pivot)
                 .opacity(model.visible ? 1 : 0)
         }
         .ignoresSafeArea()

@@ -46,7 +46,18 @@
 .pm-scale::after {
   content:''; position:absolute; bottom:1px; left:calc(var(--step) / 2 - 9px);
   width:18px; height:2px; background:var(--accent-cool); border-radius:2px;
-  transform:translateX(calc(var(--pm-depth,0) * var(--step)));
+  transform:translateX(calc(var(--paper-progress,var(--pm-depth,0)) * var(--step)));
+}
+.paper-map[data-tracking] .pm-scale::after { transition:none !important }
+/* Never scale live capture bounds. Only bare WebKit labels and visible wires
+   follow the native projection. Their local pivots share one screen point. */
+.pm-scene .pm-node:not([data-paper-ink])[style*="--paper-pivot"],
+.pm-scene:not(:has(.pm-focus[data-paper-ink])) .pm-connections:not([data-paper-wires])[style*="--paper-pivot"] {
+  transform-origin:var(--paper-pivot);
+  scale:var(--paper-scale,1);
+}
+.paper-map:not([data-tracking]) .pm-scene :is(.pm-node,.pm-connections)[style*="--paper-pivot"] {
+  transition:scale .16s ease-out, color .13s, opacity .15s;
 }
 .pm-panel { container-type:inline-size }
 .pm-scene .pm-node.pm-focus { background:none; outline:none }
