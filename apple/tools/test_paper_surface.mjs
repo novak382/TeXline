@@ -181,6 +181,34 @@ for (const reason of ['overflow','snapshot','timeout','permanent']) {
   }
   finish(); drain(timers); checkEmpty();
 }
+// Reuse the same equation across overview, relations and source. No
+// foreground capture while the moving glass is between its two anchors.
+for(const mode of ['arrive','interrupt','timeout']) {
+  const equation=el(), target=el();
+  equation.dataset.kind='equation'; equation.dataset.pmNode='n2';
+  target.top=420;
+  const unmap=projectMap(equation,()=>{throw Error('unexpected fallback');});
+  drain(frames);ack(events.at(-1).revision);
+  const unproject=projectFormula(target);
+  assert.equal(target.dataset.paperInk,'gliding');
+  drain(frames);
+  const glide=events.at(-1);
+  assert.equal(glide.action,'glide');
+  change();
+  assert.equal(events.at(-1),glide);
+  if (mode==='interrupt') unproject();
+  if (mode==='timeout') drain(timers);
+  win.dispatchEvent(Object.assign(new Event('texline-ink'),{detail:{revision:glide.revision,ok:true,reason:'arrived'}}));
+  drain(frames);
+  assert.equal(events.at(-1).action,'show');
+  assert.equal(events.at(-1).map,mode==='interrupt');
+  ack(events.at(-1).revision);
+  if(mode!=='interrupt') {
+    assert.equal(target.dataset.paperInk,'live');
+    unproject();
+  }
+  unmap();drain(timers);checkEmpty();
+}
 reduced=true;
 const done=projectFormula(first);
 drain(frames);

@@ -23,10 +23,10 @@ import WebKit
     }
 
     private enum Result: String {
-        case ready, viewport, snapshot, budget, unsupported, stale
+        case ready, arrived, viewport, snapshot, budget, unsupported, stale
     }
     private func reply(_ id: Int, _ result: Result) {
-        web?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('texline-ink',{detail:{revision:\(id),ok:\(result == .ready),reason:'\(result.rawValue)'}}))", completionHandler: nil)
+        web?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('texline-ink',{detail:{revision:\(id),ok:\(result == .ready || result == .arrived),reason:'\(result.rawValue)'}}))", completionHandler: nil)
     }
 
     func receive(_ p: [String:JSONValue]) {
@@ -59,6 +59,25 @@ import WebKit
             // Invalidate outgoing captures now, but keep the last complete
             // frame while WebKit is still laying out the next scene.
             return
+        } else if p.string("action") == "glide" {
+            // The destination DOM stays invisible until the single native
+            // foreground has reached it. A superseding revision cancels the
+            // acknowledgement, even on reversal during the spring.
+            guard let model = host?.model, model.visible, !model.reduce,
+                  let (target,_) = viewport(p,web), model.ink != nil else {
+                reply(n,.arrived)
+                return
+            }
+            let from = model.frame
+            let step = from.offsetBy(dx:target.midX-from.midX,dy:target.midY-from.midY)
+            withAnimation(.spring(duration:0.24,bounce:0.03),completionCriteria:.logicallyComplete) {
+                model.frame = step
+            } completion: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, latest == n else { return }
+                    reply(n,.arrived)
+                }
+            }
         } else if p.string("action") == "hide" {
             guard let host else { return }
             host.model.reduce = p.bool("reduce")

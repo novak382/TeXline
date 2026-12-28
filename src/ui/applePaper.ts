@@ -20,6 +20,9 @@ let resize: ResizeObserver | undefined, media: MutationObserver | undefined;
 let size = '';
 let last = '', pending = false, needsInk = false;
 let travel: number[] | undefined;
+// Only remember geometry and the opaque layout ID while a projection lives.
+let projected: { id:string; x:number; y:number } | undefined;
+let gliding = 0;
 let prior: Map<string, DOMRect> | undefined;
 const pathFor = (f?: Frame) => f?.map ? f.el.closest('.pm-scene')?.querySelector<SVGSVGElement>('.pm-connections') : null;
 function restore(f?: Frame) {
@@ -35,6 +38,7 @@ function stop() {
   cancelAnimationFrame(paint);
   clearTimeout(guard);
   paint = guard = 0;
+  gliding = 0;
   pending = needsInk = false;
   last = '';
   restore(current);
@@ -47,7 +51,7 @@ function drop(reason = 'closed') {
   }
   const fallback = current?.fallback;
   stop();
-  prior = undefined;
+  prior = projected = undefined;
   fallback?.();
   travel = undefined;
   clearTimeout(leave);
@@ -63,6 +67,8 @@ function reconcile() {
     clearTimeout(guard);
     paint = guard = 0;
     pending = false;
+    gliding = 0;
+    projected = undefined;
     last = '';
     restore(current);
     send({action:'hide',revision:++revision,reduce:true});
@@ -80,7 +86,7 @@ function trace(svg: SVGSVGElement) {
 
 function raster(invalidate = false) {
   needsInk ||= invalidate;
-  if (paint || !current) return;
+  if (paint || !current || gliding) return;
   paint = requestAnimationFrame(() => {
     paint = 0;
     const f = current;
@@ -109,9 +115,28 @@ function raster(invalidate = false) {
     }
     f.settling = 0;
     const rect = { x:r.left, y:r.top, w:r.width, h:r.height, viewport:innerWidth, height:innerHeight };
+    if (el.dataset.paperInk === 'gliding') {
+      if (projected && Math.hypot(projected.x-r.left-r.width/2,projected.y-r.top-r.height/2) > 38 && !reduced()) {
+        // Native completion is the only sync point. Do not photograph or
+        // paint the destination glyphs while the old formula is in flight.
+        gliding = ++revision;
+        pending = true;
+        const token = gliding;
+        send({action:'glide',revision:token,...rect});
+        clearTimeout(guard);
+        guard = window.setTimeout(() => {
+          if (current !== f || gliding !== token) return;
+          gliding = 0;
+          projected = undefined;
+          raster(true);
+        }, 620);
+        return;
+      }
+    }
     if (!needsInk && last === key) return;
     if (!needsInk && !pending && !f.map && last && el.dataset.paperInk === 'live') {
       last = key;
+      if (projected) { projected.x=r.left+r.width/2; projected.y=r.top+r.height/2; }
       send({action:'track',revision,...rect});
       return;
     }
@@ -162,6 +187,13 @@ function use(f?: Frame) {
   stop();
   current = f;
   const el = f.el;
+  const id = map?.el.dataset.kind === 'equation' ? map.el.dataset.pmNode : undefined;
+  const follows = id && projected?.id === id && !reduced();
+  if (follows) {
+    el.dataset.paperInk = 'gliding';
+    const svg = pathFor(f);
+    if (svg) svg.dataset.paperWires = 'capture';
+  }
   events = new AbortController();
   const { signal } = events;
   let retries = 0;
@@ -169,6 +201,14 @@ function use(f?: Frame) {
     const data = (e as CustomEvent).detail;
     if (data?.revision !== revision || (!pending && data.ok)) return;
     if (!el.isConnected) return drop();
+    if (data.reason === 'arrived') {
+      if (gliding !== data.revision) return;
+      gliding = 0;
+      projected = undefined;
+      clearTimeout(guard);
+      raster(true);
+      return;
+    }
     if (!data.ok && (data.reason === 'viewport' || data.reason === 'snapshot') && retries < 2) {
       // UIKit may still be dismissing the keyboard. Never replay old geometry.
       // A normal resize supersedes this one-shot retry, as does a new scene.
@@ -187,6 +227,8 @@ function use(f?: Frame) {
     retries = 0;
     f.timeouts = 0;
     clearTimeout(guard); pending = false;
+    const r = el.getBoundingClientRect();
+    projected = id ? {id,x:r.left+r.width/2,y:r.top+r.height/2} : undefined;
     el.dataset.paperInk = 'live';
     const svg = pathFor(f);
     if (svg) {
@@ -247,7 +289,20 @@ function use(f?: Frame) {
     style.observe(el,{attributes:true,attributeFilter:['style','hidden','inert']});
     signal.addEventListener('abort', () => style.disconnect(),{once:true});
   }
-  raster(true);
+  if (follows && f.map && el.closest('.paper-map[data-level=source]') && el.querySelector('.pm-media[data-source-key]')) {
+    // The source card is a destination outline. Do not fly into it for
+    // a single frame while CodeMirror lays out the real formula anchor.
+    restore(f);
+    el.dataset.paperBare = '';
+    gliding = -1;
+    guard = window.setTimeout(() => {
+      if (current !== f || gliding !== -1) return;
+      gliding = 0;
+      delete el.dataset.paperBare;
+      el.dataset.paperInk = 'gliding';
+      raster(true);
+    }, 260);
+  } else raster(true);
 }
 
 // Keep a single layout's visible rectangles only during the synchronous swap.
@@ -284,6 +339,7 @@ export function projectMap(el:HTMLElement, fallback: () => () => void) {
   return () => {
     release?.();
     if (f === map) {
+      delete el.dataset.paperBare;
       prior = positions(el);
       map = undefined;
       use(lens);

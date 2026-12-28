@@ -16,6 +16,7 @@
 .tex-preview-lens[data-paper-ink] .preview-glass,
 .tex-preview-lens[data-paper-ink]::before,
 .tex-preview-lens[data-paper-ink]::after { display: none !important; }
+[data-paper-ink=gliding],
 [data-paper-ink=live] { opacity: 0 !important; }
 .pm-scene .pm-connections[data-paper-wires] { visibility: hidden !important; }
 

@@ -187,5 +187,8 @@ struct PaperMotion: View, Animatable {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // PaperMotion already interpolates geometry. Never interpolate the
+        // snapshots themselves or animate the same path origin a second time.
+        .transaction { $0.animation = nil }
     }
 }
