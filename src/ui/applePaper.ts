@@ -12,7 +12,7 @@ const channel = nativePaper ? (window as PaperRoot).webkit?.messageHandlers?.tex
 const send = (data: object) => channel?.postMessage({ paperSurface: data });
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches ||
   !!document.querySelector('#shell.reduce-motion');
-type Frame = { el: HTMLElement; settling?: number; timeouts?: number; map: boolean; fallback?: () => void; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
+type Frame = { el: HTMLElement; settling?: number; timeouts?: number; transferred?: boolean; map: boolean; fallback?: () => void; anchor?: () => DOMRect | {left:number;top:number;bottom:number}|null|undefined };
 let map: Frame | undefined, lens: Frame | undefined, current: Frame | undefined;
 let revision = 0, paint = 0, guard = 0, leave = 0;
 let events: AbortController | undefined;
@@ -150,7 +150,11 @@ function raster(invalidate = false) {
     const anchor = f.anchor?.();
     const dark = f.map ? document.documentElement.classList.contains('theme-dark') : el.dataset.paper === 'night';
     el.dataset.paperInk = dark ? 'night' : 'day';
-    if (svg && !tablet) svg.dataset.paperWires = 'capture';
+    // From source the new header may become visible one frame before
+    // native ownership. Its lead must appear with it. Swift strips the
+    // outgoing gutter from the snapshot before drawing the single path.
+    if (svg && svg.dataset.paperWires === 'capture' && f.transferred) svg.removeAttribute('data-paper-wires');
+    else if (svg && !tablet) svg.dataset.paperWires = 'capture';
     const rev = ++revision;
     const pictures = Array.from(el.querySelectorAll('.pm-media img,.pm-media canvas'), image => {
       const b = image.getBoundingClientRect();
@@ -204,6 +208,7 @@ function use(f?: Frame) {
     if (data.reason === 'arrived') {
       if (gliding !== data.revision) return;
       gliding = 0;
+      f.transferred = true;
       projected = undefined;
       clearTimeout(guard);
       raster(true);
@@ -226,6 +231,7 @@ function use(f?: Frame) {
     if (!data.ok) return drop(data.reason ?? 'rejected');
     retries = 0;
     f.timeouts = 0;
+    f.transferred = false;
     clearTimeout(guard); pending = false;
     const r = el.getBoundingClientRect();
     projected = id ? {id,x:r.left+r.width/2,y:r.top+r.height/2} : undefined;

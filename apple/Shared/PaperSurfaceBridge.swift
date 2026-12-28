@@ -69,7 +69,12 @@ import WebKit
                 return
             }
             let from = model.frame
-            let step = from.offsetBy(dx:target.midX-from.midX,dy:target.midY-from.midY)
+            // Reserve both glyph bounds before exposing the incoming DOM.
+            // The short source lens must already cover the map's number
+            // and title on the frame WebKit snapshots the taller card.
+            let width = max(from.width,target.width)
+            let height = max(from.height,target.height)
+            let step = CGRect(x:target.midX-width/2,y:target.midY-height/2,width:width,height:height)
             withAnimation(.spring(duration:0.24,bounce:0.03),completionCriteria:.logicallyComplete) {
                 // Advance past this projection's end to retract the old
                 // network into its underline as the glyphs leave the node.
