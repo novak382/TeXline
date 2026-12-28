@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <title>TeXline 2.3.0 — Release, Checksums &amp; Source</title>
+  <title>TeXline 2.3.1 — Release, Checksums &amp; Source</title>
   <meta name="description" content="Get TeXline for Windows and macOS, verify your download, and pair TeXline Remote on iOS.">
   <link rel="canonical" href="https://texline.dev/release">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
@@ -45,61 +45,59 @@
   <main id="main" class="subpage-main">
     <div class="wrap">
 
-      <header class="subpage-head"><h1>TeXline 2.3.0</h1></header>
+      <header class="subpage-head"><h1>TeXline 2.3.1</h1></header>
       <section class="doc-section" id="downloads">
         <div data-lang-block="en">
           <h2>Windows 10/11 x64</h2>
-          <p><a href="/downloads/TeXline-2.3.0-Setup-x64.exe" download>Download installer · 3.55 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.3.0-setup">GitHub release</a></p>
-          <p>Verify the unsigned installer, close TeXline and run the EXE. Open TeXline from the Start menu. Includes MCP v2 live optical takeover (10 tools with one-click setup for Antigravity, Codex, Claude Code, Claude Desktop, and Cursor), precision cross-window SyncTeX optics, glass formula preview, native Win32 Winsock2 Quick Connect, and crisp vector walkthroughs. Requires WebView2 and a local TeX distribution for typesetting.</p>
-          <p>Uninstall through Windows Settings. Your local profile stays on this PC. An existing portable copy keeps its own drafts and settings.</p>
-          <p><a href="https://github.com/novak382/TeXline/blob/main/docs/licenses/Legacy-Personal-Research.txt">Windows 2.3.0 installer license</a> · <a href="https://github.com/novak382/TeXline">Source (AGPL-3.0-only)</a></p>
+          <p><a href="/downloads/TeXline-2.3.1-Setup-x64.exe" download>Download installer · 3.78 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.3.1-setup">GitHub release</a></p>
+          <p>Follow references in Paper Map alongside the source and PDF. Edit a supported table cell while keeping the surrounding LaTeX intact.</p>
+          <p>Verify the unsigned installer and close TeXline before installing. Requires WebView2. For local typesetting, install TeX Live or MiKTeX.</p>
         </div>
         <div data-lang-block="zh" hidden>
           <h2>Windows 10/11 x64</h2>
-          <p><a href="/downloads/TeXline-2.3.0-Setup-x64.exe" download>下载安装程序 · 3.55 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.3.0-setup">GitHub 版本说明</a></p>
-          <p>此安装程序尚未签名。校验后关闭 TeXline，双击 EXE 安装，从开始菜单打开。内置 MCP v2 双窗光学接管（10 项工具，一键接入 Antigravity、Codex、Claude Code、Claude Desktop 与 Cursor）、跨窗光学 SyncTeX 光束、液态玻璃公式气泡、原生 Win32 Winsock2 快捷联动与纯矢量引导动画。需要 WebView2，本地排版需 TeX Live 或 MiKTeX</p>
-          <p>在 Windows 设置中卸载，保留本机用户数据。旧便携版中的草稿与设置仍在原目录</p>
-          <p><a href="https://github.com/novak382/TeXline/blob/main/docs/licenses/Legacy-Personal-Research.txt">Windows 2.3.0 安装包许可</a> · <a href="https://github.com/novak382/TeXline">源码 (AGPL-3.0-only)</a></p>
+          <p><a href="/downloads/TeXline-2.3.1-Setup-x64.exe" download>下载安装程序 · 3.78 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/windows-v2.3.1-setup">GitHub 版本说明</a></p>
+          <p>在源码和 PDF 旁打开 Paper Map，沿引用查阅全文。编辑支持的表格单元格时，保留周围的 LaTeX 源码</p>
+          <p>安装程序未签名，校验后请关闭 TeXline 再安装。需要 WebView2，本地排版需 TeX Live 或 MiKTeX</p>
         </div>
-        <div class="code-block">Get-FileHash .\TeXline-2.3.0-Setup-x64.exe -Algorithm SHA256</div>
-        <p>Windows · SHA-256<br><code>F821AB737ED0A8C63F5DC32A3E0044053891F1F2A985789340C6A7B004FB6045</code></p>
+        <p><a href="https://github.com/novak382/TeXline/tree/7ef7db363a022fdf216376bf7f73225a63f52a98">Source · AGPL-3.0-only</a></p>
+        <div class="code-block">Get-FileHash .\TeXline-2.3.1-Setup-x64.exe -Algorithm SHA256</div>
+        <p>Windows · SHA-256<br><code>723A4C136D9C8AD24D316AC8A8E2A3AE5FF531A662457735D2F4AC742FEAE6C2</code></p>
       </section>
 
       <section class="doc-section" id="mac">
         <div data-lang-block="en">
-          <h2>macOS 14+ · Preview build 11</h2>
-          <p><a href="/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg" download>Apple silicon DMG · 3.74 MB</a> · <a href="/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg" download>Intel DMG · 3.83 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11">GitHub release</a></p>
-          <p>Both builds are ad hoc signed. Apple has not notarized them. Gatekeeper rejected both in testing.</p>
-          <p>Verify the DMG, open it and drag TeXline to Applications. Install MacTeX for local typesetting. This build supports local CLI assistants, custom commands and SSH compilation. Quick Connect runs in Swift using Network.framework.</p>
+          <h2>macOS 14+ · Preview build 12</h2>
+          <p><a href="/downloads/TeXline-2.3.1-macOS-12-Preview.dmg" download>Universal DMG · 4.65 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.3.1-build.12">GitHub release</a></p>
+          <p>One installer for Apple silicon and Intel. Pinch to move from Paper Map to a formula in the source. Native Liquid Glass is available on macOS 26.</p>
+          <p>Ad hoc signed and not notarized. Gatekeeper may block this preview. Verify the DMG, then drag TeXline to Applications. Install MacTeX for local typesetting.</p>
         </div>
         <div data-lang-block="zh" hidden>
-          <h2>macOS 14+ · 预览版构建 11</h2>
-          <p><a href="/downloads/TeXline-2.2.0-macOS-11-arm64-Preview.dmg" download>Apple 芯片 DMG · 3.74 MB</a> · <a href="/downloads/TeXline-2.2.0-macOS-11-x86_64-Preview.dmg" download>Intel DMG · 3.83 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.2.0-build.11">GitHub 版本说明</a></p>
-          <p>两个版本均为临时签名，未经 Apple 公证，测试时被 Gatekeeper 拦截</p>
-          <p>核对校验值后打开镜像，将 TeXline 拖到「应用程序」，本地排版需安装 MacTeX，此版本支持本地命令行 AI 助手、自定义命令和 SSH 远程编译，快捷联动采用 Swift 原生网络服务</p>
+          <h2>macOS 14+ · 预览版构建 12</h2>
+          <p><a href="/downloads/TeXline-2.3.1-macOS-12-Preview.dmg" download>通用 DMG · 4.65 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/macos-v2.3.1-build.12">GitHub 版本说明</a></p>
+          <p>Apple 芯片与 Intel 共用一个安装包。捏合从 Paper Map 回到源码中的公式，macOS 26 支持原生液态玻璃</p>
+          <p>临时签名，未经 Apple 公证，系统可能阻止打开。校验镜像后将 TeXline 拖入「应用程序」，本地排版需安装 MacTeX</p>
         </div>
-        <div class="code-block">shasum -a 256 TeXline-2.2.0-macOS-11-arm64-Preview.dmg</div>
-        <p>arm64 DMG · SHA-256<br><code>5F6DE836D7E627924ECE858A7E8AF6F971B625E2931A174EE1BFAA4FF6D022FA</code></p>
-        <p>Intel DMG · SHA-256<br><code>83C1776A994CCEE2CE490A6E0BF2C3FB0EF6B26676B58D3B66F9AFE736494FDC</code></p>
+        <div class="code-block">shasum -a 256 TeXline-2.3.1-macOS-12-Preview.dmg</div>
+        <p>Universal DMG · SHA-256<br><code>9FF1974ED6324E4806E0672AB4050403434E75D68FB5F4605475141DD4C89FED</code></p>
       </section>
 
       <section class="doc-section" id="mobile">
         <div data-lang-block="en">
-          <h2>iPad &amp; iPhone · TeXline Remote build 10</h2>
-          <p>Beta · Not yet on the App Store</p>
-          <p><a href="/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip" download>Download Xcode source · 3.59 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10">GitHub release</a></p>
-          <p>Requires iOS or iPadOS 17 or later. One Xcode target covers both devices: source editing and Apple Pencil markup on iPad, plus a native PDFKit reader with search, outline, bookmarks, highlights, and notes on iPhone. Extract the ZIP on a Mac with Xcode and XcodeGen. Run the following commands from the extracted folder.</p>
+          <h2>iPad &amp; iPhone · TeXline Remote build 11</h2>
+          <p><a href="/downloads/TeXline-Remote-2.3.1-iOS-11-Source.zip" download>Download Xcode source · 3.95 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.3.1-build.11">GitHub release</a></p>
+          <p>iPad supports source editing, Paper Map and PencilKit annotations. iPhone includes a native PDF reader. Requires iOS or iPadOS 17 or later.</p>
+          <p>Source only. Install Xcode and XcodeGen on a Mac, then run these commands from the extracted folder.</p>
         </div>
         <div data-lang-block="zh" hidden>
-          <h2>iPad 与 iPhone · TeXline Remote 构建 10</h2>
-          <p>测试版，尚未上架 App Store</p>
-          <p><a href="/downloads/TeXline-Remote-2.2.0-iOS-10-Source.zip" download>下载 Xcode 源码 · 3.59 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.2.0-build.10">GitHub 版本说明</a></p>
-          <p>需要 iOS 或 iPadOS 17 及以上版本，同一 Xcode 工程同时覆盖两端：iPad 提供源码编辑与 Apple Pencil 手写批注，iPhone 提供带搜索、目录、书签、高亮与备注的原生 PDFKit 阅读器，请在 Mac 上安装 Xcode 和 XcodeGen，解压后从源码包根目录运行以下命令</p>
+          <h2>iPad 与 iPhone · TeXline Remote 构建 11</h2>
+          <p><a href="/downloads/TeXline-Remote-2.3.1-iOS-11-Source.zip" download>下载 Xcode 源码 · 3.95 MB</a> · <a href="https://github.com/novak382/TeXline/releases/tag/ios-v2.3.1-build.11">GitHub 版本说明</a></p>
+          <p>iPad 支持源码编辑、Paper Map 和手写批注，iPhone 提供原生 PDF 阅读。需要 iOS 或 iPadOS 17 及以上版本</p>
+          <p>仅提供源码，未上架 App Store。在 Mac 上安装 Xcode 和 XcodeGen，解压后从源码包根目录运行以下命令</p>
         </div>
         <div class="code-block">cd apple<br>xcodegen generate &amp;&amp; open TeXlineApple.xcodeproj</div>
         <p data-lang-block="en">Select the <code>TeXlineiPad</code> scheme, your iPad or iPhone, and your signing team in Xcode, then choose Run.</p>
         <p data-lang-block="zh" hidden>在 Xcode 中选择 <code>TeXlineiPad</code> 方案、目标 iPad 或 iPhone 和自己的签名团队，然后点「运行」</p>
-        <p>ZIP · SHA-256<br><code>76999B7CCDA646B21666C444A0868157E01570AC5EB650C41A7B5C36C39D10CF</code></p>
+        <p>ZIP · SHA-256<br><code>22E43016F665737DCA230BFF57181E0206CED24F17A7C8268B63E778B7F7DD40</code></p>
       </section>
 
       <section class="doc-section" id="pairing">
@@ -123,6 +121,14 @@
         </div>
       </section>
       <div data-lang-block="en">
+        <section class="doc-section" id="v231-highlights">
+          <h2>TeXline 2.3.1</h2>
+          <ul>
+            <li>Windows and Mac can show the source, PDF and Paper Map in three windows. Follow a reference back to its exact line and column.</li>
+            <li>On Mac, switch tabs from the Window menu. Closing a PDF or map window now releases its web view.</li>
+            <li>On iPad, review the matching page before copying annotations to a revised PDF.</li>
+          </ul>
+        </section>
         <section class="doc-section" id="v23-highlights">
           <h2>Windows 2.3.0 changes</h2>
           <ul>
@@ -176,6 +182,14 @@
         </section>
       </div>
       <div data-lang-block="zh" hidden>
+        <section class="doc-section" id="v231-highlights-zh">
+          <h2>TeXline 2.3.1</h2>
+          <ul>
+            <li>Windows 与 Mac 可同时打开源码、PDF 与 Paper Map 三个窗口，沿引用回到对应行列</li>
+            <li>Mac 支持从「窗口」菜单切换标签页，关闭 PDF 或地图窗口时释放对应的网页视图</li>
+            <li>iPad 可在复制手写批注前，核对新版 PDF 中的对应页面</li>
+          </ul>
+        </section>
         <section class="doc-section" id="v23-highlights-zh">
           <h2>Windows 2.3.0 更新</h2>
           <ul>

@@ -2,11 +2,13 @@
 
 [Apple preview workflow](../.github/workflows/apple.yml) · [Builds and checks](https://github.com/novak382/TeXline/actions/workflows/apple.yml)
 
-The download links for 2.2.0 refer to the previous builds. The 2.3.1 workflow produces a universal, ad hoc signed Mac preview and a mobile source ZIP. The Mac preview has no Developer ID or notarization. Keep Gatekeeper enabled. Installation on an iPhone or iPad requires a development team in Xcode.
+[Universal Mac preview](https://github.com/novak382/TeXline/releases/download/macos-v2.3.1-build.12/TeXline-2.3.1-macOS-12-Preview.dmg) · [iPhone and iPad Xcode source](https://github.com/novak382/TeXline/releases/download/ios-v2.3.1-build.11/TeXline-Remote-2.3.1-iOS-11-Source.zip) · [Release source](https://github.com/novak382/TeXline/tree/7ef7db363a022fdf216376bf7f73225a63f52a98)
+
+The universal Mac preview is ad hoc signed. The Mac preview has no Developer ID or notarization. Keep Gatekeeper enabled. Installation on an iPhone or iPad requires a development team in Xcode.
 
 Download both build artifacts from one workflow run and unpack them into separate subfolders under one directory. Run `python3 apple/tools/verify_preview.py /path/to/directory` with Python 3.11 or later in the matching checkout. The check compares the SHA-256 manifests, versions and every shared editor asset.
 
-## What's in this source preview
+## Apple 2.3.1
 
 - **Mac** · Press ⌥⌘G to open Paper Map. Detach it to keep the editor, PDF and map visible together. Use the tile action on a sufficiently wide screen. Close the map with ⌘W. It reads the editor's current graph. Edits remain in the source window.
 - **Mac Direct** · Select PDF in the version timeline to typeset a past source revision with pdfLaTeX or XeLaTeX. The build reads **current** dependencies. It cannot reproduce a past project in which figures, fonts, chapters or bibliography files have changed. Closing the comparison releases its temporary output.
@@ -14,7 +16,7 @@ Download both build artifacts from one workflow run and unpack them into separat
 - **iPhone** · Open the contents from the page counter. Search headings or enter a physical page number. Use the More menu to revisit a jump from the contents, a search, a bookmark or a note. The trail stays in memory for this revision only, up to 64 positions.
 - The mobile reader uses the PDF outline. The source graph requires a connected iPad or desktop. The iPhone does not run a TeX engine.
 
-## 使用 2.3.1 源码预览
+## 使用 2.3.1
 
 Mac 和联动中的 iPad 可按 ⌥⌘G 打开 Paper Map。Mac 可以分离地图，并排查看源码、PDF 和地图。直装版的时间轴可按需排版历史源码，图表、子文件和文献仍取自当前项目。
 

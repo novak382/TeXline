@@ -1,8 +1,10 @@
 # Changelog
 
-## 2.3.1 · Windows source preview · 2026-12-27
+## 2.3.1 · 2026-12-28
 
-[Paper Map, local table edits, project bibliography checks and lower WebView2 memory use](docs/V2.3.1_PREVIEW.md)
+- [Windows x64](docs/V2.3.1_PREVIEW.md) includes Paper Map, local table edits and project bibliography checks.
+- [Mac preview and iPad / iPhone source](apple/README.md) include a universal Mac installer, native window controls and revised PDF annotation handling.
+- [Downloads and SHA-256 checksums](https://texline.dev/release)
 
 ## Source publication
 
