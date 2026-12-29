@@ -42,7 +42,7 @@ def prepare(dest, tracked):
         "tools/windows_release.py", "tools/package_windows.py", "tools/windows_setup.nsi", "tools/release_tests.mjs",
         "tools/prepare_local_update.py", "tools/update_reader17.ps1", "tools/test_windows_setup.py",
         "tools/test_windows_release.py", "docs/WINDOWS_RELEASE.md", "docs/READER.md",
-        "tools/bench_live_cli.py", "tools/bench_live_editor.py", "tools/webview2_pins.json",
+        "tools/bench_live_cli.py", "tools/bench_live_editor.py", "tools/guard_desktop.py", "tools/webview2_pins.json",
         "tools/fetch_webview2.py"]
     tests = re.findall(r"'([a-z0-9_]+)'", (ROOT/"tools/release_tests.mjs").read_text("utf-8").split("const suites=")[1].split(";")[0])
     require(tests, "Missing release tests")

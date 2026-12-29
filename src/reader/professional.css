@@ -75,3 +75,18 @@
 #r-prompt footer{display:flex;gap:5px;justify-content:flex-end}
 #r-prompt button{border:0;border-radius:16px;color:inherit;font:inherit;background:var(--r-hover);padding:6px 14px}
 #r-prompt #r-confirm{color:#fff;background:#2563eb}
+
+/* Search already lives in the title bar. Keep the dock quiet under an active selection. */
+#reader #emb-btn-find{display:none}
+#reader:has(#ink-bar.visible,#quote.visible,#find.visible) .emb-pdf-dock.can-read:not(:hover,:focus-within){
+  opacity:0;transition:opacity .13s ease-out
+}
+#reader:has(#ink-bar.visible) #r-head #annotate{background:transparent;color:var(--blue)}
+#reader #r-head :is(#annotate,#region,#search,#more){position:relative}
+#reader #r-head :is(#annotate,#region,#search,#more)::after{
+  position:absolute;content:"";height:1.5px;bottom:1px;left:26%;right:26%;
+  background:var(--blue);border-radius:1px;transform:scaleX(0);transform-origin:left;
+  transition:transform .18s var(--tl-settle)
+}
+#reader:has(#ink-bar.visible) #annotate::after,#reader:has(#find.visible) #search::after,
+#reader #r-head [aria-expanded=true]::after{transform:scaleX(1)}

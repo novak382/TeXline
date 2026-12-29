@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.6 · Windows source preview
+
+- Live Writing now supports queued submission, explicit excerpts, revision follow-up,
+  local comparison without a model call, and request usage when reported by Codex.
+- Preserve in-flight edits and selection, release distant PDF surfaces sooner, and
+  keep Reader controls contextual. Apple uses the shared editor build.
+- Add unsigned desktop CI and paired visual and performance checks. Public downloads are unchanged.
+
 ## 2.3.5 · Windows source preview
 
 - Stream a Codex draft into the editor, review changes by hunk, undo the last accepted turn without discarding unrelated typing, and locate the change in the compiled PDF.

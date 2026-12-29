@@ -138,3 +138,17 @@ for(let n=0;n<700;n++){
   assert.equal(target.state.doc.toString(),a);
 }
 console.log('Live Writing 2 passed: selective undo, touched and stale ranges, capped history, randomized Unicode');
+
+// Whole-block revisions follow their target but must never include intervening manual work.
+const again=applyTurn(before,after);
+assert.deepEqual(api.lastWriting(again).block,{from:0,to:after.length});
+again.dispatch(again.state.update({changes:{from:0,insert:'中文\n'}}));
+assert.deepEqual(api.lastWriting(again).block,{from:3,to:3+after.length});
+again.dispatch(again.state.update({changes:{from:10,insert:'*'}}));
+assert.equal(api.lastWriting(again).block,undefined);
+assert.ok(api.withdrawWriting(again));
+assert.equal(again.state.doc.toString(),'中文\nA 12\n% *untouched\nB 13');
+const bounded=applyTurn('x','A'.repeat(24577));
+assert.ok(api.lastWriting(bounded));
+assert.equal(api.lastWriting(bounded).block,undefined);
+console.log('Revision context passed: bounded target, unrelated edits and safe withdrawal');

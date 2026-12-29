@@ -696,7 +696,24 @@ class TeXEditorApp {
         void this.openPaperMap(undefined, 'relations');
       }
     });
+    if(bridge.transport==='webview2'){
+      const surface=this.editor.view.contentDOM;
+      surface.addEventListener('click',e=>{
+        if(e.detail!==1||e.altKey||e.shiftKey||e.ctrlKey||e.metaKey||e.button||this.writing||
+           this.focusMode||!this.canEditSource()||this.editor.view.compositionStarted)return;
+        const mark=(e.target as HTMLElement).closest<HTMLElement>('.lw-edited');
+        if(mark&&this.editor.view.state.selection.main.empty)this.openRevision(mark);
+      });
+      const hideRevision=()=>{if(this.activePopover?.querySelector('.lw-revision'))this.closePopovers();};
+      surface.addEventListener('keydown',hideRevision,true);
+      this.editor.view.dom.addEventListener('texline-revision-retired',hideRevision);
+      this.editor.view.scrollDOM.addEventListener('scroll',hideRevision,{passive:true});
+    }
     this.editor.view.contentDOM.addEventListener('keydown', e => {
+      if(bridge.transport==='webview2'&&e.altKey&&e.code==='KeyK'&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&
+         !e.repeat&&!e.isComposing&&!this.focusMode&&this.canEditSource()){
+        e.preventDefault();void this.startWriting();return;
+      }
       if (e.altKey && e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
           !e.repeat && !e.isComposing && this.previewAllowed()) {
         e.preventDefault();
@@ -1632,7 +1649,9 @@ class TeXEditorApp {
       if (hasReview) menu.append(this.mkMenuBtn(tr(l, 'agent.nextChange'), '', () => void this.navigateReviewHunk(1)));
       if (!range.empty) {
         if(bridge.transport==='webview2'&&this.canEditSource()){
-          menu.append(this.mkMenuBtn(tr(l,'live.title'),'Codex',()=>{
+          menu.append(this.mkMenuBtn(tr(l,'live.rewrite'),'',()=>{
+            if(state.doc===this.editor.view.state.doc&&range.eq(this.editor.view.state.selection.main))void this.startWriting({attach:true});
+          }),this.mkMenuBtn(tr(l,'live.title'),'Alt+K',()=>{
             if(state.doc===this.editor.view.state.doc&&range.eq(this.editor.view.state.selection.main))void this.startWriting();
           }));
         }
@@ -5984,6 +6003,10 @@ class TeXEditorApp {
   }
   private closePopovers(restoreFocus = false): void {
     const had = Boolean(this.activePopover); this.closeSubmenu();
+    if(this.activePopover?.querySelector('.lw-revision')){
+      this.activePopover.replaceChildren();
+      this.lastPopoverAnchor=null;
+    }
     [this.projectPopover, this.scopePopover, this.enginePopover, this.mainMenuPopover, this.contextMenuPopover].forEach((p) => p.classList.remove('visible'));
     this.activePopover = null;
     if (restoreFocus && had && this.lastPopoverAnchor) { this.lastPopoverAnchor.focus(); this.lastPopoverAnchor = null; }
@@ -6350,7 +6373,45 @@ class TeXEditorApp {
     this.writing?.();
     this.writing = undefined;
   }
-  private async startWriting(): Promise<void> {
+  private openRevision(anchor:HTMLElement){
+    const view=this.editor.view, tools=this.writingTools;
+    const entry=tools?.lastWriting(view), part=tools?.writingPart(view,Number(anchor.dataset.lwPart));
+    if(!entry||!part||!anchor.isConnected)return;
+    this.closePopovers();
+    const menu=this.scopePopover, body=document.createElement('div');
+    body.className='lw-revision';
+    for(const [key,fragment] of [['live.before',part.before],['live.after',part.after]] as const){
+      if(!fragment.length)continue;
+      const sample=document.createElement('pre');
+      sample.textContent=fragment.sliceString(0,512)+(fragment.length>512?'…':'');
+      body.append(this.mkLabel(tr(this.lang,key)),sample);
+    }
+    if(entry.usage){
+      const {input,cached,output}=entry.usage, usage=document.createElement('details');
+      const title=document.createElement('summary');
+      title.textContent=tr(this.lang,'live.lastUsage')+' · Tokens';
+      usage.append(title);
+      for(const [label,value] of [['live.tokenIn',input],['live.tokenCache',cached],['live.tokenOut',output]] as const)
+        usage.append(this.mkLabel(tr(this.lang,label)+' '+value.toLocaleString()));
+      body.append(usage);
+    }
+    menu.replaceChildren(body);
+    if(entry.block)menu.append(this.mkMenuBtn(tr(this.lang,'live.revise'),'',()=>this.refineWriting(entry)));
+    menu.append(this.mkMenuBtn(tr(this.lang,'live.revert'),'',()=>void this.revisitWriting('withdraw',entry)));
+    this.placePopover(menu,anchor);
+  }
+  private refineWriting(expected:object){
+    const view=this.editor.view,entry=this.writingTools?.lastWriting(view);
+    if(this.writing||!entry?.block||entry!==expected||view.compositionStarted||!this.canEditSource()||
+       this.externalSyncLock||this.pendingExternalRecheck||this.externalRetryTimer){
+      this.showToast(tr(this.lang,'live.stale'));return;
+    }
+    const {from,to}=entry.block;
+    view.dispatch({selection:{anchor:from,head:to},effects:EditorView.scrollIntoView(from,{y:'nearest'})});
+    if(view.state.selection.main.from===from&&view.state.selection.main.to===to)
+      void this.startWriting({attach:true,previous:entry.request});
+  }
+  private async startWriting(intent:import('./features/agent/liveWriting').WritingIntent={}): Promise<void> {
     const view=this.editor.view;
     if(view.compositionStarted)return;
     if(this.writing){this.writing.resume();return;}
@@ -6365,7 +6426,7 @@ class TeXEditorApp {
     if (!valid() || initial.doc!==view.state.doc || !initial.selection.eq(view.state.selection)) {
       this.showToast(tr(this.lang,'live.stale'));return;
     }
-    this.writing=openWriting({view,lang:this.lang,valid,
+    this.writing=openWriting({...intent,view,lang:this.lang,valid,
       canCommit:()=>!this.externalSyncLock&&!this.pendingExternalRecheck&&!this.externalRetryTimer,
       released:()=>{if(seq===this.writingSeq)this.writing=undefined;},
       notify:s=>this.showToast(s)});
@@ -6381,6 +6442,11 @@ class TeXEditorApp {
       {id:'live-writing',label:tr(this.lang,this.writing?'live.resume':'live.title'),detail:'Codex',keywords:'live writing codex',run:()=>void this.startWriting()},
       {id:'reader-open',label:tr(this.lang,'reader.open'),detail:'PDF',keywords:'reader open pdf',run:()=>void this.openReader()});
     const entry=!this.writing&&this.writingTools?.lastWriting(this.editor.view);
+    if(bridge.transport==='webview2'&&!this.writing&&this.canEditSource())
+      items.push({id:'live-paste',label:tr(this.lang,'live.paste'),keywords:'local paste compare review LaTeX',
+        run:()=>void this.startWriting({local:true})});
+    if(entry&&entry.block)items.push({id:'live-refine',label:tr(this.lang,'live.refine'),detail:'Codex',
+      keywords:'live writing revise continue',run:()=>this.refineWriting(entry)});
     if(entry)for(const action of ['locate',this.dirtySinceCompile||!this.currentPdfPath?'proof':'pdf','withdraw'] as const){
       if((action==='proof'||action==='pdf')&&(!this.currentFilePath||this.isCompiling))continue;
       items.push({id:'live-'+action,label:tr(this.lang,`live.${action}`),detail:'Codex',

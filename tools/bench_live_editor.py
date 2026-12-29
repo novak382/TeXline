@@ -9,6 +9,7 @@ parser.add_argument("release",type=Path)
 parser.add_argument("out",type=Path)
 parser.add_argument("--steer",action="store_true")
 parser.add_argument("--quick",action="store_true")
+parser.add_argument("--early",action="store_true",help="Submit immediately, including connection time")
 args=parser.parse_args()
 out=args.out.resolve()
 out.mkdir()
@@ -34,6 +35,7 @@ let final='',before=app.editor.getText();
 const off=api.on('live.event',e=>{
   stamp(e.kind);
   if(e.kind==='delta')r.events++;
+  if(e.kind==='usage')r.usage=[e.inputTokens,e.cachedInputTokens,e.outputTokens];
   if(e.kind==='item')final=e.text;
   if(['error','login','unavailable'].includes(e.kind))r.failed=e.request||e.kind;
 });
@@ -58,7 +60,7 @@ try{
     q('.lw-options').click();
   }
   set(promptText);
-  await until(()=>!q('.lw-send').disabled);
+  await until(()=>(early||ms.ready)&&!q('.lw-send').disabled);
   stamp('sent');q('.lw-send').click();
   if(steer){
     await until(()=>ms.turn);q('.lw-add').click();set(extra);q('.lw-send').click();
@@ -76,8 +78,8 @@ finally{
   await api.invoke('window.close');
 }
 """
-values=",".join([hit[2],hit[3],bridge,*map(json.dumps,[PROMPT,EXTRA,args.steer,args.quick])])
-probe="return await (async(app,dir,api,promptText,extra,steer,quick)=>{"+body+"})("+values+");"
+values=",".join([hit[2],hit[3],bridge,*map(json.dumps,[PROMPT,EXTRA,args.steer,args.quick,args.early])])
+probe="return await (async(app,dir,api,promptText,extra,steer,quick,early)=>{"+body+"})("+values+");"
 chunk.write_text(js[:start]+probe+js[start:],"utf8")
 source=br"""\documentclass{article}
 \usepackage{amsmath}

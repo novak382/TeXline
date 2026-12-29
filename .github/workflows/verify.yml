@@ -1,0 +1,85 @@
+name: Desktop checks
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -B tools/fetch_webview2.py
+      - run: python -B tools/windows_release.py prepare "$env:RUNNER_TEMP/verified-src" --tracked
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib
+      - name: Compile and verify unsigned test package
+        shell: msys2 {0}
+        run: |
+          export PATH="/ucrt64/bin:$(cygpath -u "$pythonLocation"):$PATH"
+          python.exe -B tools/ci_windows.py
+
+
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Select Xcode and tools
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          versions = [(tuple(map(int,p.stem[6:].split("."))),p) for p in Path("/Applications").glob("Xcode_26*.app") if re.fullmatch(r"Xcode_26(?:[.]\d+)*",p.stem)]
+          dev = max(versions)[1] / "Contents/Developer"
+          with open(os.environ["GITHUB_ENV"],"a") as out: print("DEVELOPER_DIR="+str(dev),file=out)
+          PY
+          which xcodegen || brew install xcodegen
+          python3 -m pip install PyYAML==6.0.2
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: python3 apple/tools/verify_rpc_parity.py
+      - run: node apple/tools/test_bridge.mjs
+      - run: node apple/tools/test_apple_v21.mjs
+      - run: python3 apple/tools/sync_dist_to_apple.py
+      - run: python3 apple/build.py --direct --arch universal --output "$RUNNER_TEMP/mac"
+      - name: Build iPhone and iPad
+        working-directory: apple
+        run: |
+          xcodegen generate
+          xcodebuild -quiet -scheme TeXlineiPad -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO build

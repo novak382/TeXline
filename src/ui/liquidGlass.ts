@@ -21,7 +21,7 @@ export interface LiquidGlassMutationRecord {
   attributeName?: string | null;
 }
 
-interface LensMapBundle { filterId: string; key: string; filterEl: SVGFilterElement; }
+interface LensMapBundle { area:number; filterId: string; key: string; filterEl: SVGFilterElement; }
 export const MAX_FILTER_CACHE = 48;
 const mapCache = new Map<string, LensMapBundle>();
 const elAppliedKey = new WeakMap<HTMLElement, string>();
@@ -219,7 +219,20 @@ function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, 
     return existing;
   }
   if (existing) mapCache.delete(key);
-  while (!transient && mapCache.size >= MAX_FILTER_CACHE) evictOneFilter();
+  if (!transient) {
+    // Bound unused filter surfaces by area as well as count. Live lenses have priority.
+    let area = ew * eh;
+    for (const it of mapCache.values()) area += it.area;
+    if (area>1500000) {
+      const active=activeFilterIds();
+      for (const [k,it] of mapCache) {
+        if(area<=1500000)break;
+        if(active.has(it.filterId))continue;
+        it.filterEl.remove();mapCache.delete(k);area-=it.area;
+      }
+    }
+    while (mapCache.size >= MAX_FILTER_CACHE) evictOneFilter();
+  }
 
   const { dispUrl, specUrl, dispScale } = generateAppleLiquidGlassMaps(ew, eh, er, eb, specStrength, isDark, mode === 'capsule');
   const defs = ensureSvgDefs(), filterId = `tl-lg-lens-${++filterSeq}`;
@@ -260,7 +273,7 @@ function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, 
     );
   }
   defs.appendChild(filter);
-  const bundle: LensMapBundle = { filterId, key, filterEl: filter };
+  const bundle: LensMapBundle = { area:ew*eh, filterId, key, filterEl: filter };
   if (!transient) mapCache.set(key, bundle);
   return bundle;
 }

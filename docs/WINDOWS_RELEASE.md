@@ -1,8 +1,8 @@
-# Windows 2.3.5 · Live Writing 与本地构建
+# Windows 2.3.6 · Live Writing 与本地构建
 
 ## 写作与改稿
 
-按 Ctrl+K 搜索「实时写作」，也可从选区菜单进入。在原文中定位好光标，或选中准备改写的段落。使用本机已登录的 Codex CLI。通过「…」选择项目、对话和审阅方式。选已有对话会从历史分支继续，无法接管 Codex Desktop 正在执行的任务。
+按 Alt+K，或在 Ctrl+K 搜索「实时写作」，也可从选区菜单进入。在原文中定位好光标，或选中准备改写的段落。使用本机已登录的 Codex CLI。通过「…」选择项目、对话和审阅方式。选已有对话会从历史分支继续，无法接管 Codex Desktop 正在执行的任务。
 
 新建写作时不预读历史。展开「…」后才获取项目和对话。写作进程只用于文本，关闭应用连接器、插件及 shell 快照，对本次线程禁用能识别的可选 MCP 服务。不会更改全局设置，也不影响其他聊天或 TeXline MCP 的使用。
 
@@ -14,6 +14,13 @@
 - 改写选区时点「逐处对照」。左右键切换不同的行组，选「保留原文」或「采用改稿」。Ctrl+Enter 将选定的改动作为一个事务写入。长段落超过逐处比较预算时用「编辑」审阅。插入模式还可以只接受结果里选中的片段。
 - Ctrl+Z 按时间顺序撤销。已经在别处写了新内容时，用 Ctrl+K 搜索「撤回上次实时写作」，仅撤销最近一次仍可精确追踪的改稿。区间被改动、外部同步或文稿状态失效时停止追踪。仅在内存中记录最近一轮，最多 128 处，前后合计最多 262144 个 UTF-16 码元。超出预算仍可使用常规撤销。
 - 「定位上次实时写作」选中首处改动。已经保存的文件可用「编译并定位上次实时写作」生成最新 PDF 并做 SyncTeX 正向定位。已有当前 PDF 时显示「在 PDF 中查看上次实时写作」。文稿、编译状态或目标发生变化时放弃旧定位。
+
+### 2.3.6 · 协作和用量
+
+- 选中源码后，顶部星形菜单的「用 Codex 改写选区」会显式附带选区。单击指令前的选区标识即可取消附带。Alt+K 默认只发指令。连接期间可提前提交一个新请求，确认账号后才发出。停止、失败和重连不会自动重发。
+- 点击上一轮被修改的文字可以对照改前与改后，继续修改或者撤回整轮。只有完整范围仍可追踪且不超过 24576 个 UTF-16 码元时才提供整段续改。最多暂存 2048 码元的上轮指令，续改默认只附带当前已接受的片段。勾选附带上轮指令才会一并发送。选择历史对话会引入对话原有上下文。
+- 打开「本地对照已有改稿」，把其他工具已生成的 LaTeX 粘贴进来，可切换原位查看、逐处对照，再接受或撤回。这条路径不启动 Codex，不读取系统剪贴板，不调用模型。现有 MCP 提交的补丁继续在本地审阅。
+- 新建写作线程使用简短的 LaTeX 指令并关闭自动技能说明。不会改动用户全局配置。发起生成或中途追加指令仍可能消耗额度。点改动后展开最近一次请求可查看服务实际返回的输入、缓存命中及输出数。缓存包含在输入中，最后一次请求数据不等于多轮总量或实际费用。服务未返回数据时不估算。无需联网即可进行比较和撤销。
 
 ## 从源码构建
 
@@ -34,7 +41,7 @@ python -B tools/windows_release.py verify release "$lab/release.json" $pin
 python -B tools/test_windows_release.py release "$lab/release.json" $pin
 python -B tools/verify_live2.py release "$lab/replay"
 python -B tools/package_windows.py "$lab/setup" --makensis makensis.exe
-python -B tools/test_windows_setup.py "$lab/setup/TeXline-2.3.5-Setup-x64.exe" "$lab/setup-test"
+python -B tools/test_windows_setup.py "$lab/setup/TeXline-2.3.6-Setup-x64.exe" "$lab/setup-test"
 ```
 
 每步须检查退出码，任何失败都应停止交付。上面的 pin 用于本次构建自检。复核第二份构建时使用第一份清单与单独保存的可信摘要。不要从待验证的同目录清单重新生成信任值。verify 核验 EXE、WebView2Loader.dll 与 dist 的完整集合。seal 和打包还会核对构建输入、前后端来源、版本及主题。摘要覆盖构建输入，文档与测试脚本的变动另由源码压缩包哈希记录。
@@ -60,3 +67,15 @@ python -B tools/bench_live_editor.py release "$lab/steer" --steer
 ```
 
 首个文本事件延迟用 delta 减 sent，连接等待用 ready 减 open。dom 记录编辑器内容变更，twoFrames 为之后两次浏览器帧回调，均无法证明物理屏幕的显示时间。samples.json 逐条记录相对毫秒、进程树私有提交 MiB、工作集 MiB、各类进程私有提交 KiB、读取失败进程数。峰值为采样下界。比较时区分连接、追加、推理设置和缓存条件，保留失败记录。测试不会记录聊天正文、登录凭据或历史标题。
+
+## 回归与发布
+
+每个分支提交由 Desktop checks 在 Windows UCRT64 和 macOS 上构建，检查源码、资源、编辑器、RPC 和 Apple 应用。自动化只读仓库，不发布、不签名、不使用 Codex 账号。Windows 正式本地构建仍按上文使用 MXE。预览构建、主分支和公开下载分别管理，只有显式授权才发布正式安装包。
+
+在同一 Windows 主机上，保留新旧版的 verify_live2.py 输出至各自 replay 目录、verify_editor_reader.py --width 1030 输出至 reader 目录，以及三轮或以上的 verify_performance.py --diagnostics --quick --cycles 3 --settle 4 至 perf/01 等目录。使用已装 Pillow 的 Python 运行下面的检查。窗口尺寸必须相同。自动比较不能代替手动检查，任何超限都保留报告并阻断无条件放行。
+
+```powershell
+python -B tools/guard_desktop.py "$lab/before" "$lab/after" "$lab/comparison.json"
+```
+
+新写作路径可用 bench_live_cli.py 的 --lean --text-only 配合 --disable features.apps --disable features.plugins --disable features.shell_snapshot。--task 支持 polish、translate、continue、proof。实机测试 bench_live_editor.py --early 包含连接等待。两者均使用真实订阅，只能在明确允许时运行。

@@ -8,7 +8,8 @@ import {computeLineDiffHunks,buildMergedFromHunks,type HunkChoice} from '../coll
 import {monoIcon,renderMonoSvg} from '../../ui/icons';
 import './liveWriting.css';
 
-type Host={view:EditorView; lang:Lang; valid:()=>boolean; canCommit:()=>boolean; released:()=>void; notify:(s:string)=>void};
+export type WritingIntent={attach?:boolean; previous?:string;local?:boolean};
+type Host=WritingIntent & {view:EditorView; lang:Lang; valid:()=>boolean; canCommit:()=>boolean; released:()=>void; notify:(s:string)=>void};
 export type WritingSession=(()=>void)&{resume:()=>void;quiet:(enabled:boolean)=>void};
 type Chat={id:string;cwd:string;title:string};
 class Suggestion extends WidgetType {
@@ -61,7 +62,9 @@ class Ink extends WidgetType {
 }
 type Target={from:number;to:number};
 type Splice=Target & {insert:string};
-type Restore=Target & {before:Text;after:Text};
+type Usage={input:number;cached:number;output:number};
+type Restore=Target & {before:Text;after:Text;block?:Target;request?:string;usage?:Usage};
+const context=Annotation.define<{length:number;request:string;start:number;usage?:Usage}>();
 const writingCommit=Annotation.define<boolean>();
 // Track only the most recent accepted turn. Never retain a document snapshot.
 // The receipt follows subsequent local changes, including edits in unchanged
@@ -77,6 +80,12 @@ const receipt=StateField.define<readonly Restore[]>({
         budget-=b-a+d-c;
         if(budget>=0&&next.length<=128)next.push({from:c,to:d,before:tx.startState.doc.slice(a,b),after:value});
       });
+      const info=tx.annotation(context);
+      if(info&&next.length&&info.length>0&&info.length<=24576){
+        next[0].block={from:info.start,to:info.start+info.length};
+        next[0].request=info.request;
+        next[0].usage=info.usage;
+      }
       return budget<0||next.length>128?[]:next;
     }
     if(!last.length)return last;
@@ -84,11 +93,18 @@ const receipt=StateField.define<readonly Restore[]>({
     for(const entry of last){
       const mapped=mapTarget(entry,tx);
       if(!mapped)return [];
-      next.push({...entry,...mapped});
+      // Edits between two hunks only retire whole-fragment follow-up.
+      const block=entry.block ? mapTarget(entry.block,tx)??undefined : undefined;
+      next.push({...entry,...mapped,block,request:block?entry.request:undefined});
     }
     return next;
-  }
+  },
+  provide:f=>EditorView.decorations.from(f,entries=>Decoration.set(entries.flatMap((e,i)=>
+    e.from===e.to?[]:[Decoration.mark({class:'lw-edited',attributes:{'data-lw-part':String(i)}}).range(e.from,e.to)])))
 });
+export function writingPart(view:EditorView,index:number){
+  return view.state.field(receipt,false)?.[index];
+}
 export function lastWriting(view:EditorView){
   return view.state.field(receipt,false)?.[0];
 }
@@ -178,13 +194,15 @@ const layer=StateField.define<Layer>({
     return current;
   },
   provide:f=>[EditorView.decorations.from(f,s=>s.decorations),EditorView.updateListener.of(update=>{
+    if(update.docChanged&&update.startState.field(receipt,false)?.length)
+      update.view.dom.dispatchEvent(new Event('texline-revision-retired'));
     const previous=update.startState.field(f,false)?.slot;
     if(!previous)return;
     if(update.docChanged||update.selectionSet)previous.widget.detach();
     if(update.docChanged&&!update.state.field(f,false)?.slot)queueMicrotask(previous.widget.invalidate);
   })]
 });
-function commit(state:EditorState,{from,to,preserveSelection}:Projection,value:string){
+function commit(state:EditorState,{from,to,preserveSelection}:Projection,value:string,request="",usage?:Usage){
   const insert=state.toText(value);
   const source=state.doc.sliceString(from,to);
   const changes=state.changes(edits(source,insert.toString()).map(p=>({
@@ -192,7 +210,8 @@ function commit(state:EditorState,{from,to,preserveSelection}:Projection,value:s
   })));
   const tx=state.update({
     changes,selection:preserveSelection?undefined:EditorSelection.cursor(from+insert.length),
-    annotations:[Transaction.userEvent.of('input.apply'),isolateHistory.of('full'),writingCommit.of(true)]
+    annotations:[Transaction.userEvent.of('input.apply'),isolateHistory.of('full'),writingCommit.of(true),
+      context.of({usage,start:from,length:insert.length,request:request.length<=2048?request:''})]
   });
   return tx.changes===changes||tx.newDoc.eq(changes.apply(state.doc))?tx:null;
 }
@@ -200,7 +219,9 @@ export function openWriting(host:Host):WritingSession{
   const {view,lang}=host,{from,to}=view.state.selection.main;
   const original=view.state.doc.slice(from,to);
   const t=(key:MessageKey)=>tr(lang,key);
-  let session=crypto.randomUUID(),draft='';
+  let session=crypto.randomUUID(),draft='',submitted='';
+  let waiting=false,canQueue=true,initialQuick=false;
+  let usage:Usage|undefined;
   let disposed=false,connected=true,ready=false,pending=false,review=false,steering=false;
   let finalized=false,steerFailed=false;
   let following=true,composing=false,auto=false,returning=false,quietMode=false;
@@ -280,7 +301,24 @@ export function openWriting(host:Host):WritingSession{
     }else summary=undefined;
     controls();view.requestMeasure();
   };
-  get('label').append(t('live.selection'));
+  include.checked=from!==to&&!!host.attach;
+  const attachedLabel=t('live.selection');
+  const prior=document.createElement('input');
+  prior.type='checkbox';prior.className='lw-prior';
+  const priorLabel=document.createElement('label');
+  priorLabel.append(prior,t('live.context'));
+  if(host.previous){
+    priorLabel.title=host.previous;
+    get('.lw-top').append(priorLabel);
+  }
+  get('label').append(attachedLabel);
+  const attachment=document.createElement('button');
+  attachment.type='button';attachment.className='lw-attachment';
+  attachment.textContent=attachedLabel;
+  attachment.title=t('live.promptOnly');attachment.setAttribute('aria-label',attachment.title);
+  attachment.onclick=()=>{include.checked=false;controls();prompt.focus();};
+  include.onchange=()=>controls();
+  prompt.before(attachment);
   const reviewLabel=document.createElement('label'),manual=document.createElement('input');
   manual.type='checkbox';manual.className='lw-manual';
   const reviewKey='texline.live.reviewFirst';
@@ -324,12 +362,12 @@ export function openWriting(host:Host):WritingSession{
     retry.hidden=connected||review;
     options.hidden=review||pending;
     options.setAttribute('aria-expanded',String(expanded&&!options.hidden));
-    add.hidden=!pending||adding||stop.disabled;
+    add.hidden=!pending||!turnId||adding||stop.disabled;
     get('.lw-x').hidden=pending||review;
     const oldStatusHidden=status.hidden;
     status.hidden=review||pending&&!steerFailed||ready&&!pending&&!expanded&&!chats.value&&status.textContent===t('live.local');
-    edit.hidden=!review||!!summary;
-    diff.hidden=!review||editing||from===to||original.length>131072||!summary&&text===original.toString();
+    edit.hidden=!review||!!summary||editing&&!output.value;
+    diff.hidden=!review||editing||from===to||original.length>131072||text.length>131072||!summary&&text===original.toString();
     diff.textContent=t(summary?'live.inline':'live.compare');
     compare.hidden=!review||!summary;
     get('.lw-step').hidden=compare.hidden;
@@ -344,14 +382,20 @@ export function openWriting(host:Host):WritingSession{
     chats.disabled=projects.disabled=pending||review;
     more.hidden=!cursor||pending||review;
     get('label').hidden=from===to||pending||review;
-    prompt.placeholder=t(pending?'live.steer':'live.prompt');
+    priorLabel.hidden=!include.checked||!!chats.value;
+    if(priorLabel.hidden)prior.checked=false;
+    const attachedText=prior.checked?t('live.combined'):attachedLabel;
+    if(attachment.textContent!==attachedText)attachment.textContent=attachedText;
+    attachment.hidden=!include.checked||from===to||pending||expanded||review;
+    prompt.placeholder=t(pending?'live.steer':include.checked&&from!==to?'live.instruction':'live.prompt');
     prompt.readOnly=steering&&pending;
     keep.setAttribute('aria-keyshortcuts','Control+Enter');
-    send.title=t(pending?'live.steer':'live.send');
+    send.title=t(pending?'live.steer':!ready?'live.waiting':include.checked?'live.included':'live.send');
     prompt.setAttribute('aria-label',prompt.placeholder);
     send.setAttribute('aria-label',send.title);
-    send.disabled=!ready||steering||pending&&(!turnId||stop.disabled)||!prompt.value.trim();
-    keep.disabled=!host.valid()||!output.value||!!summary&&choices.size===summary.hunks.length;
+    root.classList.toggle('lw-waiting',pending&&!text&&!stop.disabled);
+    send.disabled=!connected||!ready&&(!canQueue||expanded||pending)||steering||pending&&(!turnId||stop.disabled)||!prompt.value.trim();
+    keep.disabled=!host.valid()||!output.value||output.value.length>131072||!!summary&&choices.size===summary.hunks.length;
     root.classList.toggle('lw-stream',pending);
     if(compose && oldStatusHidden!==status.hidden && prompt.value && root.isConnected) fitPrompt();
   }
@@ -447,7 +491,7 @@ export function openWriting(host:Host):WritingSession{
       prompt.value=draft+(adding&&prompt.value?'\n'+prompt.value:'');
       draft='';
     }
-    release();pending=false;ready=false;auto=false;review=false;
+    usage=undefined;waiting=false;canQueue=false;release();pending=false;ready=false;auto=false;review=false;
     steering=adding=steerFailed=finalized=false;
     text=threadId=turnId=item=queued='';
     stop.disabled=false;
@@ -467,7 +511,15 @@ export function openWriting(host:Host):WritingSession{
     if(disposed||!connected||e.session!==session)return;
     if(!host.valid()||!current()){stale();return;}
     switch(e.kind){
-      case 'ready':ready=true;status.textContent=t('live.local');arm(90000);loadHistory();break;
+      case 'ready':
+        if(ready)return;
+        ready=true;arm();
+        if(waiting){
+          waiting=false;
+          if(!pending||!queued||!host.canCommit()){fail('live.stale');return;}
+          command('start',{threadId:''});
+        }else{status.textContent=t('live.local');loadHistory();}
+        break;
       case 'login':fail('live.login');return;
       case 'unavailable':fail('live.noCli');return;
       case 'list':{
@@ -481,18 +533,23 @@ export function openWriting(host:Host):WritingSession{
         break;
       }
       case 'thread':
-        if(!pending||threadId||!queued||typeof e.threadId!=='string'||!e.threadId)return;
-        threadId=e.threadId;command('send',{threadId,text:queued,quick:quick.checked});queued='';break;
+        if(!pending||waiting||!ready||threadId||!queued||typeof e.threadId!=='string'||!e.threadId)return;
+        threadId=e.threadId;command('send',{threadId,text:queued,quick:initialQuick});queued='';break;
       case 'turn':
         if(!pending||!threadId||turnId||typeof e.turnId!=='string'||!e.turnId)return;
         turnId=e.turnId;break;
+      case 'usage':
+        if(pending&&turnId&&e.turnId===turnId&&e.threadId===threadId&&
+           [e.inputTokens,e.cachedInputTokens,e.outputTokens].every(n=>Number.isSafeInteger(n)&&Number(n)>=0))
+          usage={input:Number(e.inputTokens),cached:Number(e.cachedInputTokens),output:Number(e.outputTokens)};
+        return;
       case 'steered':
         if(!steering)return;
-        draft+='\n'+prompt.value;steering=false;adding=false;prompt.value='';prompt.style.height='';break;
+        draft+='\n'+prompt.value;submitted=draft;steering=false;adding=false;prompt.value='';prompt.style.height='';break;
       case 'error':
         if(e.request==='thread/list'){cursor='';listRequested=false;if(!pending)status.textContent=t('live.unavailable');break;}
         if(e.request==='turn/steer'){steerFailed=true;steering=false;status.textContent=t('live.failed');break;}
-        fail(e.request==='thread/fork'?'live.unavailable':'live.failed');return;
+        fail(e.request==='thread/fork'?'live.unavailable':e.request==='account/read'?'live.offline':'live.failed');return;
       case 'delta':case 'item':
         if(!pending||stop.disabled||!turnId||turnId!==e.turnId||threadId!==e.threadId)return;
         if(typeof e.item!=='string'||!e.item||typeof (e.kind==='delta'?e.delta:e.text)!=='string'){
@@ -515,23 +572,36 @@ export function openWriting(host:Host):WritingSession{
     }
     controls();
   });
-  let off=subscribe();
+  // Local review never opens an app-server session or reads the clipboard.
+  let off:()=>void;
+  if(host.local){
+    connected=false;review=editing=true;off=()=>{};
+    output.placeholder=t('live.pasteHint');
+    output.setAttribute('aria-label',output.placeholder);
+  }else off=subscribe();
   retry.onclick=()=>{
     if(connected||disposed||review)return;
     if(!current()||!host.valid()){stale();return;}
     session=crypto.randomUUID();connected=true;off=subscribe();
     listRequested=false;rows.length=0;cursor='';projects.replaceChildren(new Option(t('live.project'),''));
-    filter();controls();arm();command('connect');prompt.focus({preventScroll:true});
+    filter();controls();
+  if(!host.local){arm();command('connect');}prompt.focus({preventScroll:true});
   };
   function submit(){
     if(!host.valid()||!current()){stale();return;}
     if(send.disabled||!connected||review)return;
     if(pending){steering=true;steerFailed=false;command('steer',{threadId,turnId,text:prompt.value});}
     else{
-      draft=queued=prompt.value;
-      if(include.checked&&from!==to)queued+='\n\n<excerpt>\n'+original.toString()+'\n</excerpt>';
+      submitted=draft=queued=prompt.value;
+      initialQuick=quick.checked;
+      if(include.checked&&from!==to){
+        if(prior.checked&&host.previous)queued+='\n\nPrior request for context only: '+JSON.stringify(host.previous);
+        queued+='\n\n<excerpt>\n'+original.toString()+'\n</excerpt>';
+      }
+      if(new TextEncoder().encode(queued).length>131072){host.notify(t('live.large'));return;}
       pending=true;expanded=false;prompt.value='';prompt.style.height='';status.textContent=t('live.loading');
-      command('start',{threadId:chats.value});
+      waiting=!ready;
+      if(!waiting)command('start',{threadId:chats.value});
     }
     arm();controls();
     if(!adding)stop.focus({preventScroll:true});
@@ -544,10 +614,11 @@ export function openWriting(host:Host):WritingSession{
     const {from,to}=slot;
     const value=partial?output.value.slice(output.selectionStart,output.selectionEnd):output.value;
     if(!value||partial&&from!==to)return;
+    if(value.length>131072){host.notify(t('live.large'));return;}
     const restoreFocus=root.contains(document.activeElement);
     close();
     if(value!==original.toString()){
-      const tx=commit(view.state,following?slot:{...slot,preserveSelection:true},value);
+      const tx=commit(view.state,following?slot:{...slot,preserveSelection:true},value,submitted,usage);
       if(!tx||!host.valid()||!host.canCommit()){host.notify(t('live.stale'));return;}
       view.dispatch(tx);
       const end=from+view.state.toText(value).length;
@@ -576,11 +647,15 @@ export function openWriting(host:Host):WritingSession{
     prompt.style.height=Math.min(76,prompt.scrollHeight)+'px';
   }
   prompt.oninput=()=>{if(connected&&ready&&!pending)arm();fitPrompt();controls();};
-  output.oninput=()=>{text=output.value;controls();};output.onselect=controls;
+  output.oninput=()=>{
+    text=output.value;
+    if(text.length>131072){output.setCustomValidity(t('live.large'));keep.disabled=true;diff.hidden=true;part.hidden=true;edit.hidden=true;return;}
+    output.setCustomValidity('');controls();
+  };output.onselect=controls;
   output.onkeyup=controls;output.onmouseup=controls;
   keep.onclick=()=>accept(false);part.onmousedown=e=>e.preventDefault();part.onclick=()=>accept(true);
   root.addEventListener('keydown',ev=>{
-    ev.stopPropagation();if(ev.isComposing)return;
+    ev.stopPropagation();if(ev.isComposing||ev.keyCode===229)return;
     if(review&&(ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'){
       ev.preventDefault();if(!keep.disabled)accept(false);return;
     }
@@ -616,7 +691,8 @@ export function openWriting(host:Host):WritingSession{
   view.dispatch({effects:[place.of({widget,from,to,preserveSelection:view.state.selection.ranges.length>1}),EditorView.scrollIntoView(to,{y:'nearest'})]});
   observer.observe(root);
   projects.replaceChildren(new Option(t('live.project'),''));
-  filter();controls();arm();command('connect');
-  requestAnimationFrame(()=>{if(!disposed&&following&&!pending)prompt.focus({preventScroll:true});});
+  filter();controls();
+  if(!host.local){arm();command('connect');}
+  requestAnimationFrame(()=>{if(!disposed&&following&&!pending)(host.local?output:prompt).focus({preventScroll:true});});
   return Object.assign(close,{resume,quiet});
 }

@@ -2285,7 +2285,7 @@ export class PdfViewerController {
 
   private scheduleIdleTrim(): void {
     window.clearTimeout(this.trimTimer);
-    if (!IS_WINDOWS || this.pages.length <= (this.reader ? 1 : 4) || this.resizeTimer !== null ||
+    if (!IS_WINDOWS || this.pages.length <= 1 || this.resizeTimer !== null ||
         this.zoomGesture || this.zoomHudTimer !== null) return;
     this.trimTimer = window.setTimeout(() => {
       this.trimTimer = undefined;
@@ -2294,8 +2294,8 @@ export class PdfViewerController {
           this.splitCompareActive || !this.scrollEl.clientHeight || !this.scrollEl.clientWidth) return;
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed && selection.containsNode(this.scrollEl, true)) return;
-      // Standalone panes keep visible pages only, without changing their DPR.
-      const { keepSet } = this.getWindowPageOrder((this.doc as any)?.native ? 0 : 1, this.reader);
+      // Retain a quarter-screen of lead in edit mode. Reader panes keep the visible spread.
+      const { keepSet } = this.getWindowPageOrder(0, this.reader);
       this.evictFarPages(keepSet, true);
       for (const [n, page] of this.pageCache) {
         if (!keepSet.has(n) && page.cleanup()) this.pageCache.delete(n);
@@ -2308,19 +2308,21 @@ export class PdfViewerController {
     // A 350% HiDPI page alone can occupy 25 MiB. Limit distant bitmaps
     // by pixel cost as well as page count. Never evict the visible window.
     const maxPixels = (this.reader ? 8 : 16) * 1024 * 1024;
+    const softPages = IS_WINDOWS ? Math.min(PdfViewerController.MAX_HYDRATED_PAGES,6)
+      : PdfViewerController.MAX_HYDRATED_PAGES;
     let pixels = hydrated.reduce((sum, p) => sum + rasterPixels(p.canvas), 0);
-    if (!idle && hydrated.length <= PdfViewerController.MAX_HYDRATED_PAGES && pixels <= maxPixels) return;
+    if (!idle && hydrated.length <= softPages && pixels <= maxPixels) return;
     const evictable = hydrated.filter((p) => !keepSet.has(p.pageNum))
       .sort((a, b) => (a.lastUsedSeq || 0) - (b.lastUsedSeq || 0));
     const sel = window.getSelection();
     const hasSel = Boolean(sel && !sel.isCollapsed);
-    let excess = hydrated.length - PdfViewerController.MAX_HYDRATED_PAGES;
+    let excess = hydrated.length - softPages;
     for (const meta of evictable) {
       if (!idle && excess <= 0 && pixels <= maxPixels) break;
       pixels -= rasterPixels(meta.canvas);
       const textEl = meta.wrap.querySelector('.pdf-text-layer');
       const pinTextForSelection = Boolean(hasSel && textEl && sel!.containsNode(textEl, true));
-      if (pinTextForSelection && this.reader) {
+      if (pinTextForSelection && (IS_WINDOWS || this.reader)) {
         if (!this.pinnedText.size) document.addEventListener('selectionchange', this.releaseSelectedText);
         this.pinnedText.add(meta);
       }
@@ -2332,7 +2334,7 @@ export class PdfViewerController {
       releaseRaster(meta.canvas);
       // PDF.js caches decoded images and the operator list separately from
       // our canvas. cleanup() defers disposal while any pane is rendering.
-      if (this.reader && this.pageCache.get(meta.pageNum)?.cleanup()) this.pageCache.delete(meta.pageNum);
+      if (this.doc && (this.reader || IS_WINDOWS) && !pinTextForSelection && this.pageCache.get(meta.pageNum)?.cleanup()) this.pageCache.delete(meta.pageNum);
       meta.viewport = undefined;
       meta.hydrated = false; meta.stale = true;
       if (meta.pageNum === this.aiReticlePage) this.clearAiInspectionReticle();
@@ -2456,7 +2458,7 @@ export class PdfViewerController {
         const native = (doc as any).native === true;
         const { order, keepSet } = this.getWindowPageOrder(native ? 1 : !IS_WINDOWS || performance.now() < this.prefetchUntil ? 2 : 1);
         if (native) this.evictFarPages(keepSet,true);
-        else if (this.reader) this.evictFarPages(keepSet);
+        else if (this.reader || IS_WINDOWS) this.evictFarPages(keepSet);
         let interrupted = false;
         for (const p of order) {
           if (token !== this.renderToken || this.destroyed || doc !== this.doc || this.hydrateDirty) {

@@ -53,3 +53,23 @@ body.focus-mode .lw-settled{animation:none;background:transparent;box-shadow:non
 }
 @media(prefers-reduced-motion:no-preference){.live-writing::before{transform-origin:top;animation:lw-in .24s ease-out}@keyframes lw-in{from{transform:scaleY(.1)}}}
 @media(prefers-color-scheme:dark){.lw-row,.lw-top,.live-writing .lw-keep,.live-writing .lw-part{color:#b7d1ff}.live-writing textarea{color:#f3f6fc}}
+
+/* One quiet line beside pending requests, in the editor's own text flow. */
+.live-writing.lw-waiting .lw-row::before{content:"";flex:none;width:16px;height:2px;border-radius:2px;background:var(--blue,#2563eb);transform-origin:left}
+.live-writing .lw-attachment{color:var(--blue,#2563eb);font:inherit;white-space:nowrap;max-width:38%;overflow:hidden;justify-content:flex-start}
+.live-writing .lw-attachment::after{content:"×";padding-left:4px;color:var(--ink-secondary,#66758c)}
+.lw-edited:hover{box-shadow:inset 0 -1px #2563eb70}
+.lw-revision{width:fit-content;min-width:min(185px,63vw);max-width:min(360px,66vw);padding:2px 0 5px;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;row-gap:4px}
+.lw-revision>.popover-section-label{padding:0 7px;font-weight:450}
+.lw-revision details{grid-column:1/-1}
+.lw-revision+button.menu-item,.lw-revision~button.menu-item{min-height:29px}
+.lw-revision pre{font:13px/1.6 'Geist Mono','Noto Sans SC',monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:16vh;overflow:auto;margin:0 10px;user-select:text}
+.lw-revision details{font-size:11px;color:var(--ink-secondary,#66758c);padding:2px 7px 0}
+.lw-revision summary{cursor:pointer}
+.lw-revision pre:last-of-type{color:var(--blue,#2563eb)}
+body.focus-mode .lw-edited:hover{box-shadow:none}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.reduce-motion) .lw-waiting .lw-row::before{animation:lw-pending 1.35s ease-in-out 4 alternate}
+  @keyframes lw-pending{from{transform:scaleX(.45);opacity:.45}to{transform:scaleX(1)}}
+}
+.reduce-motion :is(.lw-settled,.lw-caret),.reduce-motion .live-writing::before{animation:none}
