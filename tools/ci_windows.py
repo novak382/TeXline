@@ -32,7 +32,9 @@ def main():
         d = Path(folder)
         for name, data in host.resources().items():
             (d/name).write_bytes(data)
-        shutil.copyfile(native/"src/app.manifest", d/"app.manifest")
+        # windres preprocesses app.rc in this isolated folder, not native/src.
+        for asset in ("app.manifest", "version_gen.h"):
+            shutil.copyfile(native/"src"/asset, d/asset)
         run("windres", "app.rc", "-O", "res", "-o", "app.res", cwd=d)
         with (d/"app.res").open("ab") as stream:
             stream.write((d/"icons.bin").read_bytes())
