@@ -432,6 +432,7 @@ export class PdfViewerController {
   }
 
   private nextRender(): number {
+    this.instantLandingTop = null;
     const token = ++this.renderToken;
     this.cancelRasters(false);
     window.clearTimeout(this.trimTimer);
@@ -474,6 +475,7 @@ export class PdfViewerController {
   private scrollDir: ScrollDirection = 1;
   private lastScrollTop = 0;
   private prefetchUntil = 0;
+  private instantLandingTop: number | null = null;
   private zoomRaf: number | null = null;
   private zoomCommitTimer: number | null = null;
   private zoomGesture: ActiveZoomGesture | null = null;
@@ -554,6 +556,7 @@ export class PdfViewerController {
         const top = this.scrollEl.scrollTop;
         const dy = top - this.lastScrollTop;
         if (Math.abs(dy) >= 2) {
+          this.instantLandingTop = null;
           // Extra lookahead is useful while scrolling, not on a distant SyncTeX jump.
           this.prefetchUntil = Math.abs(dy) < this.scrollEl.clientHeight ? performance.now() + 200 : 0;
           this.scrollDir = dy > 0 ? 1 : -1;
@@ -1389,11 +1392,18 @@ export class PdfViewerController {
         this.scrollEl.scrollLeft += rect.left - this.scrollEl.getBoundingClientRect().left - Math.max(12, (this.scrollEl.clientWidth - rect.width) / 2);
       }
       const targetTop = Math.max(0, this.getPageOffsetTop(meta.wrap) - 16);
+      this.instantLandingTop = null;
       if (instant || this.readerLayout === 'single') {
         const dy = targetTop - this.lastScrollTop;
         if (Math.abs(dy) >= 2) this.scrollDir = dy > 0 ? 1 : -1;
         this.lastScrollTop = targetTop;
         this.scrollEl.scrollTop = targetTop;
+        // An explicit distant jump is not a fling. Store the actual clamped
+        // position so the ensuing scroll event cannot start a second prefetch.
+        if (instant && IS_WINDOWS && !this.reader && Math.abs(dy) > this.scrollEl.clientHeight) {
+          this.instantLandingTop = this.lastScrollTop = this.scrollEl.scrollTop;
+          this.prefetchUntil = 0;
+        }
         this.reportCurrentPage();
       } else {
         this.scrollEl.scrollTo({ top: targetTop, behavior: this.scrollBehavior() });
@@ -2456,7 +2466,11 @@ export class PdfViewerController {
         const token = this.renderToken;
         const doc = this.doc;
         const native = (doc as any).native === true;
-        const { order, keepSet } = this.getWindowPageOrder(native ? 1 : !IS_WINDOWS || performance.now() < this.prefetchUntil ? 2 : 1);
+        // Buffer zero still covers the entire viewport and both quarter-screen
+        // margins. Resume predictive hydration on the very first real scroll.
+        const landed = this.instantLandingTop != null && Math.abs(this.scrollEl.scrollTop - this.instantLandingTop) < 2;
+        const buffer = native ? 1 : landed ? 0 : (!IS_WINDOWS || performance.now() < this.prefetchUntil ? 2 : 1);
+        const { order, keepSet } = this.getWindowPageOrder(buffer);
         if (native) this.evictFarPages(keepSet,true);
         else if (this.reader || IS_WINDOWS) this.evictFarPages(keepSet);
         let interrupted = false;

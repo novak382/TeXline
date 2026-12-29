@@ -761,6 +761,7 @@ async function testZoomMath(viewerMod) {
 // ---------------------------------------------------------------------------
 async function testPdfViewerLifecycle() {
   const { win, doc, FakeResizeObserver, resizeObservers } = createFakeEnvironment();
+  win.__TEXLINE_PLATFORM__ = 'windows';
   globalThis.window = win;
   globalThis.location = win.location;
   globalThis.document = doc;
@@ -1229,6 +1230,19 @@ async function testPdfViewerLifecycle() {
   };
   await viewer.setZoom(1.0);
   layoutGeometry2();
+
+  // An instant navigation has no scroll trajectory. Keep the landing screen,
+  // including partial sheets, but do not block on distant speculative pages.
+  viewer.goToPage(10,true);
+  const landing=viewer.getWindowPageOrder(0);
+  renderedPageOrder.length=0;
+  for (const m of viewer.pages) { m.hydrated=false; m.stale=true; }
+  await viewer.ensureVisibleWindowHydrated();
+  assert.ok(renderedPageOrder.includes(10));
+  assert.ok(renderedPageOrder.every(p=>landing.keepSet.has(p)),
+    'Instant jump blocked on offscreen pages: '+renderedPageOrder);
+  win._flushRaf();
+  await viewer.ensureVisibleWindowHydrated();
 
   // Scroll DOWN to page 7 -> pages ahead (7, 8, 9) must hydrate before page behind (6)
   for (let p = 1; p <= 12; p++) {
