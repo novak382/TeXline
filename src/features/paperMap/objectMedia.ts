@@ -69,15 +69,16 @@ async function readAsset(node: PaperNode, opts: ContentOptions, name: string, si
     if (!file.size || file.size > MAX_FILE || file.bytesBase64.length > Math.ceil(MAX_FILE / 3) * 4) return;
     const data = decode(file.bytesBase64);
     if (file.size !== data.length) return;
-    return { data, relPath };
+    return { data, relPath, path:root+'/'+relPath };
   }
 }
 
-async function pdfThumbnail(data: Uint8Array<ArrayBuffer>, target: Box, signal: AbortSignal, pageNumber: number) {
+async function pdfThumbnail(data: Uint8Array<ArrayBuffer>, target: Box, signal: AbortSignal, pageNumber: number, path:string) {
   if (String.fromCharCode(...data.subarray(0, 5)) !== '%PDF-') return;
-  const [pdf, { renderPdfPageToCanvas }] = await Promise.all([import('pdfjs-dist'), import('../../pdf/pdfViewer')]);
+  const { renderPdfPageToCanvas } = await import('../../pdf/pdfViewer');
+  const backend=bridge.nativePreview?await import('../../pdf/nativePreview'):await import('../../pdf/pdfCompatibility');
   signal.throwIfAborted();
-  const task = pdf.getDocument({
+  const task = 'openTask' in backend?backend.openTask(path):backend.getDocument({
     data, cMapUrl: new URL('/pdfjs/cmaps/', location.href).href, cMapPacked: true,
     standardFontDataUrl: new URL('/pdfjs/standard_fonts/', location.href).href,
     useSystemFonts: false, disableFontFace: false, isEvalSupported: false, useWorkerFetch: false,
@@ -165,7 +166,7 @@ export function fillFigure(frame: HTMLElement, name: string, node: PaperNode, op
     const asset = await readAsset(node, opts, name, signal);
     if (!asset || signal.aborted) return;
     const type = /\.pdf$/i.test(asset.relPath) ? pdfThumbnail : /\.svg$/i.test(asset.relPath) ? svgThumbnail : rasterThumbnail;
-    const canvas = await type(asset.data, target, signal, page);
+    const canvas = await type(asset.data, target, signal, page, asset.path);
     if (!canvas) return;
     if (signal.aborted) { canvas.width = canvas.height = 0; return; }
     canvas.setAttribute('role', 'img');

@@ -1,3 +1,4 @@
+import type { Surface } from './nativePreview';
 import {
   computeOnionDiff,
   lumaThousandths,
@@ -180,7 +181,7 @@ const MAX_SNAPSHOTS = 10;
 
 type Page = {
   pageNum: number;
-  canvas: HTMLCanvasElement;
+  canvas: Surface;
   hydrated?: boolean;
 };
 
@@ -214,7 +215,7 @@ type PendingOnion = {
   night: boolean;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
-  curCanvas: HTMLCanvasElement;
+  curCanvas: Surface;
 };
 
 function ready(page: Page): boolean {
@@ -260,11 +261,11 @@ function mount(node: HTMLElement, wrap: HTMLElement, name: string): void {
   wrap.appendChild(node);
 }
 
-function clonePage(src: HTMLCanvasElement): HTMLCanvasElement | null {
+function clonePage(src: Surface): HTMLCanvasElement | null {
   const canvas = src.ownerDocument.createElement('canvas');
 
-  canvas.width = src.width;
-  canvas.height = src.height;
+  canvas.width = src instanceof HTMLImageElement ? src.naturalWidth : src.width;
+  canvas.height = src instanceof HTMLImageElement ? src.naturalHeight : src.height;
 
   const ctx = canvas.getContext('2d');
 
@@ -281,7 +282,7 @@ function clonePage(src: HTMLCanvasElement): HTMLCanvasElement | null {
 // current page's coordinate system, including across zoom changes.
 function samplePair(
   prev: HTMLCanvasElement,
-  cur: HTMLCanvasElement,
+  cur: Surface,
   limit: number
 ) {
   const scale = Math.min(1, limit / Math.max(cur.width, cur.height));
@@ -297,7 +298,7 @@ function samplePair(
     return null;
   }
 
-  const read = (src: HTMLCanvasElement) => {
+  const read = (src: Surface) => {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(src, 0, 0, w, h);
@@ -496,7 +497,7 @@ export class PdfOpticalStage {
 
   onPageReloaded(
     meta: ViewPage,
-    newCanvas: HTMLCanvasElement,
+    newCanvas: Surface,
     isCompileReload: boolean
   ): PageDiffReport | null {
     const n = meta.pageNum;
@@ -806,7 +807,7 @@ export class PdfOpticalStage {
   private onionFor(
     n: number,
     prev: HTMLCanvasElement,
-    cur: HTMLCanvasElement
+    cur: Surface
   ): HTMLCanvasElement | null {
     const { width, height } = cur;
     const night = this.opts.isNightMode?.() ?? false;

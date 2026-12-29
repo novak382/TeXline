@@ -14,9 +14,9 @@ RELEASE_DIR = os.path.join(ROOT, "release")
 SOURCES = (
     "src/main.cpp", "src/companion_server.cpp", "src/local_agent_control.cpp",
     "src/tex_engine.cpp", "src/extra_ops.cpp", "src/credential_store.cpp",
-    "src/agent_engine.cpp", "src/lsp_client.cpp",
+    "src/agent_engine.cpp", "src/lsp_client.cpp", "reader/web_reader.cpp",
 )
-LIBS = "-lole32 -lshlwapi -lshell32 -ldwmapi -lwinhttp -lcrypt32 -luuid -luser32 -lgdi32 -liphlpapi -lws2_32 -lbcrypt -ladvapi32"
+LIBS = "-lole32 -lshlwapi -lshell32 -ldwmapi -lwinhttp -lcrypt32 -luuid -luser32 -lgdi32 -lcomdlg32 -liphlpapi -lws2_32 -lbcrypt -ladvapi32"
 
 
 def resources():
@@ -45,7 +45,23 @@ def resources():
     for icon_id in (101, 102, 103):
         rc = rc.replace(f'{icon_id} ICON "texline.ico"', "")
         record(14, icon_id, group)
-    return {"app.rc": rc.encode(), "icons.bin": bytes(images)}
+    import re,json
+    def strings(lang):
+        raw=(Path(ROOT)/"src/ui/locales"/(lang+".ts")).read_text("utf8")
+        entries=dict(re.findall(r'"reader\.(\w+)": "([^"]+)"',raw))
+        # The hosted Reader shares the existing editor annotation strings.
+        for name in ("annot.addNote","annot.selectedRegion","annot.delete","pdfPane.undoDeleteAnnotation",
+                     "menuSave","timeline.cancel","app.unsavedChanges","annot.documentChanged"):
+            match=re.search(r'^\s*"?'+re.escape(name)+r'"?: ("(?:[^"\\]|\\.)*")',raw,re.M)
+            if not match: raise KeyError((lang,name))
+            entries[name]=json.loads(match.group(1))
+        return entries
+    zh,en=strings("zh-CN"),strings("en")
+    words=["static bool en; static const wchar_t* word(std::string key){"]
+    for key in zh:
+        words.append(f'if(key=="{key}") return en?L{json.dumps(en[key])}:L{json.dumps(zh[key])};')
+    words.append('return L"";}')
+    return {"app.rc": rc.encode(), "icons.bin": bytes(images), "reader_words.h":"\n".join(words).encode()}
 
 
 def build_mxe() -> bytes:
@@ -67,10 +83,9 @@ def build_mxe() -> bytes:
 
     bash_cmd = (
         "set -euo pipefail\n"
-        "dir=$(mktemp -d)\n"
-        "trap 'rm -rf -- \"$dir\"' EXIT\n"
-        "cd \"$dir\"\n"
-        "tar -xf -\n"
+        "d=$(mktemp -d /tmp/texline-build.XXXXXXXX)\n"
+        "trap 'cd /tmp && rm -rf -- \"$d\"' EXIT\n"
+        "cd \"$d\" && tar -xf -\n"
         "/usr/lib/mxe/usr/bin/x86_64-w64-mingw32.static-windres src/app.rc -O res -o app.res\n"
         "cat src/icons.bin >> app.res\n"
         "/usr/lib/mxe/usr/bin/x86_64-w64-mingw32.static-windres -J res app.res -O coff -o app.o\n"
@@ -79,19 +94,23 @@ def build_mxe() -> bytes:
         "-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DNTDDI_VERSION=0x0A000005 "
         "-Ivendor/webview2 -Isrc -DTEXLINE_WARM_DOCUMENT "
         f"{' '.join(SOURCES)} app.o "
-        "-mwindows -municode -Wl,--gc-sections "
+        "-mwindows -municode -Wl,--gc-sections,--no-insert-timestamp "
         f"{LIBS} -lz "
         "-o TeXline-v2.exe\n"
         "cat TeXline-v2.exe\n"
     )
     p = subprocess.run(
-        ["wsl", "-d", "Ubuntu-24.04", "bash", "-c", bash_cmd],
+        ["wsl", "-d", "Ubuntu-24.04", "--exec", "bash", "-c", bash_cmd],
         input=buf.read(),
         capture_output=True,
     )
     sys.stderr.write(p.stderr.decode("utf-8", errors="replace"))
-    if p.returncode != 0 or not p.stdout.startswith(b"MZ"):
-        raise SystemExit(p.returncode or "Expected Windows executable from WSL")
+    if p.returncode != 0:
+        raise SystemExit(p.returncode)
+
+    if not p.stdout.startswith(b'MZ'):
+        print("Failed to read built exe from WSL", file=sys.stderr)
+        raise SystemExit(1)
     return p.stdout
 
 
@@ -112,7 +131,7 @@ def build_zig(zig: str) -> bytes:
         flags = ["-std=c++20", "-Oz", "-g0", "-Wall", "-Wextra", "-Wno-unused-parameter",
                  "-Wno-unknown-pragmas", "-Wno-missing-field-initializers", "-Wno-cast-function-type",
                  "-D_WIN32_WINNT=0x0a00", "-DWINVER=0x0A00", "-DNTDDI_VERSION=0x0A000005",
-                 "-I" + str(src), "-I" + str(Path(NATIVE_DIR, "vendor/webview2"))]
+                 "-I" + str(stage), "-I" + str(src), "-I" + str(Path(NATIVE_DIR, "vendor/webview2"))]
         objects = []
         for relative in SOURCES:
             source = Path(NATIVE_DIR, relative)
@@ -138,14 +157,20 @@ def main() -> int:
         sync_script = os.path.join(ROOT, "tools", sync_name)
         if os.path.isfile(sync_script):
             subprocess.run([sys.executable, "-X", "utf8", sync_script], check=True)
+    import hashlib, json
+    def identity():
+        return json.loads(subprocess.check_output(["node","tools/build_identity.mjs"], cwd=ROOT))["sha256"]
+    source = identity()
     zig = os.getenv("TEXLINE_ZIG")
-    if not Path(NATIVE_DIR, "vendor/webview2/WebView2Loader.dll").is_file():
-        raise SystemExit("Run python tools/fetch_webview2.py before building Windows.")
     binary = build_zig(zig) if zig else build_mxe()
+    if identity() != source:
+        raise RuntimeError("Build inputs changed while compiling")
     os.makedirs(RELEASE_DIR, exist_ok=True)
     exe_out = os.path.join(RELEASE_DIR, "TeXline-v2.exe")
     with open(exe_out, "wb") as f:
         f.write(binary)
+    (Path(RELEASE_DIR)/"native-build.json").write_text(
+        json.dumps(dict(source=source,exe=hashlib.sha256(binary).hexdigest())),encoding="utf8")
     print(f"Built {exe_out} ({len(binary):,} bytes)")
     if os.getenv("TEXLINE_NATIVE_ONLY") == "1":
         return 0

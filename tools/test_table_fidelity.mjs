@@ -201,6 +201,7 @@ function makeView(raw) {
   const dispatches = [];
   let state = EditorState.create({ doc: prefix + raw + suffix, extensions: [history()] });
   return {
+    coordsAtPos() { return null; },
     get state() { return state; }, dispatches, focus() {},
     dispatch(tr) {
       dispatches.push(tr);
@@ -297,20 +298,23 @@ for (let n = 0; n < 240; n++) {
   assert.equal(verify(next.latex, '9.105', '1.203').latex, raw);
 }
 console.log('PASS 240 deterministic metamorphic cases, seed 0x7103b');
-const stress = wrap('tabular', (tex`A & B & C & D & E\\` + '\n').repeat(479) + tex`A & B & C & D & 12\\`, '{lcccr}');
-const elapsed = [];
-for (let i = 0; i < 32; i++) {
-  const start = performance.now();
-  const model = parse(stress);
-  assert.equal(model.rows.length, 480);
-  assert.equal(patch(model, [change(stress, '12', '13')]).latex, stress.replace('12','13'));
-  elapsed.push(performance.now() - start);
+if (!process.argv.includes('--functional-only')) {
+  const stress = wrap('tabular', (tex`A & B & C & D & E\\` + '\n').repeat(479) + tex`A & B & C & D & 12\\`, '{lcccr}');
+  const elapsed = [];
+  for (let i = 0; i < 32; i++) {
+    const start = performance.now();
+    const model = parse(stress);
+    assert.equal(model.rows.length, 480);
+    assert.equal(patch(model, [change(stress, '12', '13')]).latex, stress.replace('12','13'));
+    elapsed.push(performance.now() - start);
+  }
+  const first = elapsed[0];
+  elapsed.sort((a,b) => a-b);
+  console.log('2400-cell synthetic parse + patch + reparse (ms), n=32', {
+    first, p50: elapsed[15], p95: elapsed[30], max: elapsed[31],
+  });
+
 }
-const first = elapsed[0];
-elapsed.sort((a,b) => a-b);
-console.log('2400-cell synthetic parse + patch + reparse (ms), n=32', {
-  first, p50: elapsed[15], p95: elapsed[30], max: elapsed[31],
-});
 
 if (process.argv.includes('--compile')) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');

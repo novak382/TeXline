@@ -42,6 +42,11 @@ export function openMultiFigureWorkbench(opts: {
       <div class="workbench-foot"><span id="fig-status" role="status"></span><div style="display:flex;gap:8px"><button class="btn-subtle" id="fig-cancel">${t('setCancel')}</button><button class="btn-save" id="fig-apply">${t('beamer.apply')}</button></div></div>`,
   });
 
+  box.classList.add('fig-studio');
+  if (initial && !initial.readOnly) {
+    box.classList.add('fig-existing');
+    box.parentElement!.classList.add('fig-layer');
+  }
   const gridEl = qs(box, '#fig-grid');
   const selPanel = qs(box, '#fig-sel-panel');
   const apply = qs<HTMLButtonElement>(box, '#fig-apply');
@@ -90,11 +95,19 @@ export function openMultiFigureWorkbench(opts: {
   const canReorder = !initial || initial.canReorder;
   const canCaption = !initial || initial.mode === 'subfigure';
 
-  const render = () => {
+  const scaleGrid = () => {
+    const widths = entries.map(e => /^\s*(0?\.\d+|1(?:\.0+)?)\\(line|text|column)width\s*$/.exec(e.width || ''));
+    const sized = initial && widths.length === columns && widths.every(m => m && m[2] === widths[0]?.[2]);
+    gridEl.style.gridTemplateColumns = sized
+      ? widths.map(m => 'minmax(54px,' + Number(m![1]) + 'fr)').join(' ')
+      : 'repeat(' + columns + ', minmax(0, 1fr))';
+  };
+  let dragging = -1;
+  const render = (selectionOnly = false) => {
     add.disabled = entries.length >= 24;
     apply.disabled = !entries.length;
-    gridEl.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-    gridEl.textContent = '';
+    scaleGrid();
+    if (!selectionOnly) gridEl.textContent = '';
     if (!entries.length) {
       const empty = document.createElement('div');
       empty.className = 'wb-empty';
@@ -106,6 +119,13 @@ export function openMultiFigureWorkbench(opts: {
 
     const capNodes: HTMLElement[] = [];
     entries.forEach((e, idx) => {
+      if (selectionOnly) {
+        const card = gridEl.children[idx] as HTMLElement;
+        card.classList.toggle('active', idx === selectedIdx);
+        card.setAttribute('aria-pressed', String(idx === selectedIdx));
+        capNodes.push(qs(card, '.fig-cap'));
+        return;
+      }
       const card = document.createElement('button');
       card.type = 'button';
       card.style.minWidth = '0';
@@ -121,6 +141,8 @@ export function openMultiFigureWorkbench(opts: {
       if (/\.(png|jpe?g|webp|svg)$/i.test(e.srcPath)) {
         const img = document.createElement('img');
         img.src = `https://texline.asset/file?path=${encodeURIComponent(abs)}`;
+        img.draggable = false;
+        img.decoding = "async";
         img.alt = name;
         img.loading = 'lazy';
         thumb.appendChild(img);
@@ -136,7 +158,42 @@ export function openMultiFigureWorkbench(opts: {
       capNodes.push(cap);
 
       card.append(thumb, cap);
-      card.onclick = () => { selectedIdx = idx; render(); };
+      card.onclick = () => {
+        if (idx !== selectedIdx) { selectedIdx = idx; render(true); }
+      };
+      cap.ondblclick = () => {
+        const field = selPanel.querySelector<HTMLTextAreaElement>('#fs-cap');
+        field?.focus();
+        field?.select();
+      };
+      if (canReorder) {
+        card.draggable = true;
+        card.ondragstart = ev => {
+          if (working || !ev.dataTransfer) { ev.preventDefault(); return; }
+          dragging = idx;
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('application/x-texline-panel', String(idx));
+        };
+        card.ondragend = () => { dragging = -1; };
+        card.ondragover = ev => {
+          if (dragging < 0 || dragging === idx) return;
+          ev.preventDefault();
+          card.classList.add('fig-target');
+        };
+        card.ondragleave = () => card.classList.remove('fig-target');
+        card.ondrop = ev => {
+          ev.preventDefault();
+          card.classList.remove('fig-target');
+          const from = dragging;
+          dragging = -1;
+          if (from < 0 || from === idx || !current() || working ||
+              ev.dataTransfer?.getData('application/x-texline-panel') !== String(from)) return;
+          entries.splice(idx, 0, entries.splice(from, 1)[0]);
+          selectedIdx = idx;
+          gridEl.dispatchEvent(new Event('input', {bubbles:true}));
+          render();
+        };
+      }
       gridEl.appendChild(card);
     });
 
@@ -188,7 +245,30 @@ export function openMultiFigureWorkbench(opts: {
     }
     if (initial) {
       const widthInp = mkField(t('figure.width'), 'fs-width', cur.width ?? '', '0.48\\linewidth');
-      widthInp.oninput = () => { cur.width = widthInp.value; };
+      const simple = /^(\s*)(0?\.\d+|1(?:\.0+)?)(\\(?:line|text|column)width)(\s*)$/;
+      const range = document.createElement('input');
+      range.className = 'fig-scale';
+      range.type = 'range';
+      range.min = '0.01'; range.max = '1'; range.step = '0.01';
+      range.setAttribute('aria-label', t('figure.width'));
+      const sync = () => {
+        const m = simple.exec(widthInp.value);
+        range.hidden = !m || +m[2] < .01;
+        if (m) range.value = m[2];
+      };
+      sync();
+      widthInp.oninput = () => { cur.width = widthInp.value; sync(); scaleGrid(); };
+      const original = widthInp.value;
+      range.oninput = () => {
+        const m = simple.exec(widthInp.value);
+        if (!m) return;
+        const start = simple.exec(original);
+        widthInp.value = start && start[3] === m[3] && +start[2] === +range.value
+          ? original : m[1] + (+range.value).toFixed(2) + m[3] + m[4];
+        cur.width = widthInp.value;
+        scaleGrid();
+      };
+      selPanel.append(range);
     }
     const trimInp = mkField(t('figure.trim'), 'fs-trim', cur.trim, t('figure.lBRT'));
     trimInp.readOnly = !!cur.cropLocked;
@@ -217,8 +297,16 @@ export function openMultiFigureWorkbench(opts: {
     btnRow.style.flexWrap = 'wrap';
     btnRow.append(replaceBtn);
     if (canReorder) btnRow.append(prevBtn, nextBtn);
-    if (canReflow) btnRow.append(delBtn);
     selPanel.appendChild(btnRow);
+    const extra = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = t('figure.options');
+    extra.append(summary);
+    const label = selPanel.querySelector('#fs-label')?.parentElement;
+    if (label) extra.append(label);
+    extra.append(trimInp.parentElement!);
+    if (canReflow) extra.append(delBtn);
+    selPanel.append(extra);
 
     replaceBtn.onclick = async () => {
       const paths = await bridge.invoke<string[]>('file.pickImages').catch(() => []);

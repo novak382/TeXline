@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+import { sourceIdentity } from './tools/build_identity.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const identity = sourceIdentity(__dirname);
 const APP_VERSION: string = String(
   JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || '0.0.0-dev',
 ).trim();
@@ -37,14 +39,22 @@ export default defineConfig({
   base: './',
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
+    __BUILD_ID__: JSON.stringify(identity.sha256.slice(0,12)),
   },
-  plugins: [katexWoff2Only()],
+  plugins: [katexWoff2Only(), {
+    name: 'texline-release-identity',
+    generateBundle(){
+      this.emitFile({type:'asset',fileName:'texline-build.json',
+        source:JSON.stringify({version:APP_VERSION,source:identity.sha256})+'\n'});
+    }
+  }],
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
     assetsInlineLimit: 0,
     rollupOptions: {
+      input: { index: path.resolve(__dirname, 'index.html'), reader: path.resolve(__dirname, 'reader.html') },
       output: {
         manualChunks: {
           codemirror: ['@codemirror/state', '@codemirror/view', '@codemirror/commands', '@codemirror/language', '@codemirror/search'],

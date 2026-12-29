@@ -42,6 +42,7 @@ export interface PaperEdge {
   filePath: string;
   line: number;
   column?: number;
+  excerpt?: string;
   command?: string;
   key?: string;
 }

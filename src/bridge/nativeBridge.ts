@@ -62,6 +62,9 @@ export interface FileStat { exists: boolean; mtimeMs?: number; size?: number; }
 export interface ProjectEntry { name: string; relPath: string; fullPath: string; isDir: boolean; depth: number; }
 export interface Diagnostic { file: string; line: number; severity: 'error' | 'warning'; message: string; }
 export interface CompileDoneEvent {
+  trialBackend?: 'experimental' | 'fallback';
+  trialBibBackend?: 'experimental' | 'fallback';
+  trialCheckMs?: number; texProcessMs?: number;
   ok: boolean; cancelled: boolean; exitCode: number; durationMs: number;
   engine: string; rootPath: string; pdfPath: string; log: string; diagnostics: Diagnostic[];
   passes?: number; bibTool?: string;
@@ -109,6 +112,8 @@ export interface AgentStreamEvent { jobId: string; kind: 'started' | 'delta' | '
 export interface PreloadedDoc { path: string; content: string; sha256?: string; hasBom?: boolean; stat?: FileStat; existingPdf?: string; }
 
 export interface AppInitPayload {
+  wakeEditor?: string;
+  trialAvailable?: boolean;
   version: string;
   role: 'editor' | 'pdf' | 'map';
   initialFile: string;
@@ -140,7 +145,7 @@ declare global {
 }
 
 type EventHandler = (data: any) => void;
-const BUFFERED_STARTUP_EVENTS = new Set(['app.openFile', 'pdf.load', 'pdf.restoreState', 'pdf.highlightSync', 'pdf.syncMeta', 'pdf.externalChanged', 'settings.updated']);
+const BUFFERED_STARTUP_EVENTS = new Set(['localAgent.request','app.openFile', 'pdf.load', 'pdf.restoreState', 'pdf.highlightSync', 'pdf.syncMeta', 'pdf.externalChanged', 'settings.updated']);
 
 export type BridgeTransportKind = 'webview2' | 'webkit' | 'remote-ws' | 'none';
 
@@ -256,6 +261,7 @@ export class NativeBridge {
     }
   }
 
+  nativePreview = false;
   invoke<M extends RpcMethodName>(
     method: M,
     params?: Partial<RpcRequestMap[M]> & Record<string, unknown>,
@@ -277,6 +283,7 @@ export class NativeBridge {
     const payload = { id, method, params };
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: value => {
+        if (method === 'app.init') this.nativePreview = this.transport === 'webview2' && value?.nativePreview === true;
         if (method === 'app.init' && this.transport !== 'webview2' && typeof value?.workspaceRoot === 'string') {
           this.workspaceRoot = value.workspaceRoot;
         }

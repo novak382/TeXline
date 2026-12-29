@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.5 · Windows source preview
+
+- Stream a Codex draft into the editor, review changes by hunk, undo the last accepted turn without discarding unrelated typing, and locate the change in the compiled PDF.
+- Read a PDF directly in TeXline, annotate a copy, and use the same navigation tools in editor previews.
+- Load chat history on demand and isolate text-only writing sessions from optional tools. See [Windows verification](docs/WINDOWS_RELEASE.md).
+- Check SDK hashes, the native and frontend source identities, and the complete Windows payload before packaging.
+
 ## 2.3.1 · 2026-12-28
 
 - [Windows x64](docs/V2.3.1_PREVIEW.md) includes Paper Map, local table edits and project bibliography checks.

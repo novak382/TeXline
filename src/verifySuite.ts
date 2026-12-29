@@ -6,7 +6,7 @@ import { wrapSelectionWithBracket, duplicateLines, deleteSelectedLines, toggleLa
 import { parseSnippetBody } from './features/completion/completionEngine';
 import { parseBeamerFrames } from './features/beamer/beamerParser';
 import { getLastManuscriptBuildMs } from './editor/manuscriptDecorations';
-import { explainTexDiagnostic } from './ui/i18n';
+import { explainTexDiagnostic, t as localized } from './ui/i18n';
 import { extractLatexMacros } from './editor/macroExtractor';
 import { getDynamicKatexMacros } from './editor/mathPreview';
 import { cycleLatexDelimiterSize } from './editor/delimiterCycle';
@@ -1220,6 +1220,7 @@ async function verifyOpticalAndPointToCite(app: TeXlineAppInstance, verifyDir: s
     const c1 = await app.compileCurrentFile();
     await sleep(850);
     const emb = await app.ensureEmbeddedPdfPane();
+    if ('report' in emb) throw new Error('This WebView PDF test requires compatibility mode');
     results.checks.build1Ok = Boolean(c1?.ok && emb.getCurrentPdfPath());
     results.checks.noPrevBeforeBuild2 = !emb.hasPreviousBuild();
 
@@ -1552,6 +1553,7 @@ async function runReleaseGifRecorder(app: TeXlineAppInstance, verifyDir: string)
     await app.compileCurrentFile();
     await sleep(850);
     const emb = await app.ensureEmbeddedPdfPane();
+    if ('report' in emb) throw new Error('This WebView PDF test requires compatibility mode');
     app.editor.view.dispatch({ selection: EditorSelection.cursor(docV1.indexOf('\\det(I - u B)')) });
     await sleep(160);
     await capture('g1_00_before.png', 'editor', 100);
@@ -2419,7 +2421,75 @@ async function verifyBeamerStudio(app: TeXlineAppInstance, dir: string): Promise
     checks.exactMap = await waitFor(() => stage()?.dataset.page === '2') && !el('step-line').hidden;
     el('step-next').click();
     checks.step = await waitFor(() => stage()?.dataset.page === '3') && active() === 1;
+    const originalStep = el('step-info').textContent;
+    checks.stepLabel = originalStep === localized('beamer.stepCounter', {v0:2,v1:3});
+    checks.quietSuccess = !document.querySelector('#status-msg')?.textContent &&
+      !!document.getElementById('btn-compile-main')?.title.includes('XeLaTeX');
+    const toolbar = document.querySelector('.beamer-pv-bar');
+    const lens = toolbar && getComputedStyle(toolbar).backdropFilter.match(/tl-lg-lens-\d+/)?.[0];
+    checks.toolbarLens = !!lens && !!document.getElementById(lens)?.querySelector('feDisplacementMap');
+    const filter = lens ? document.getElementById(lens) : null;
+    checks.clearCenter = !!filter && !filter.querySelector('feGaussianBlur') &&
+      filter.querySelector('feDisplacementMap')?.getAttribute('in') === 'SourceGraphic';
+    const hasClearCore = () => {
+      if (!toolbar) return false;
+      const style = getComputedStyle(toolbar);
+      // Check the winning declaration, including selector specificity.
+      const probe = document.createElement('span');
+      probe.hidden = true;
+      probe.style.background = 'var(--lens-skin)';
+      toolbar.append(probe);
+      try {
+        const skin = getComputedStyle(probe).backgroundImage;
+        return skin !== 'none' && style.backgroundImage === skin &&
+          style.backgroundColor === 'rgba(0, 0, 0, 0)';
+      } finally {
+        probe.remove();
+      }
+    };
+    checks.clearSkin = hasClearCore();
     await shot('studio');
+    if (!speed?.content) {
+      // Isolated screenshot fixtures. Only the parent background changes.
+      const host = document.getElementById('beamer-preview-pane')!;
+      const theme = document.documentElement.classList;
+      const dark = theme.contains('theme-dark');
+      const background = host.style.background;
+      try {
+        host.style.background = [
+          'linear-gradient(109deg, transparent 31%, #1461ef 31% 31.6%, transparent 31.6% 63%, #683cbe 63% 63.6%, transparent 63.6%) bottom/100% 96px no-repeat',
+          'linear-gradient(109deg, #f6f8ff 12%, #8fd4ff 26%, #9aefd6 42%, #ffeca5 55%, #ffb4b2 66%, #d1b6ff 80%, #e7f0ff 92%) bottom/100% 96px no-repeat',
+          'var(--bg-gallery)',
+        ].join(',');
+        await shot('lens-stripe');
+        theme.add('theme-dark');
+        host.style.background = [
+          'radial-gradient(ellipse 24% 100% at 86% 92%, #807ab9, transparent) bottom/100% 134px no-repeat',
+          'radial-gradient(ellipse 24% 140% at 20% 100%, #777fc5, transparent) bottom/100% 134px no-repeat',
+          'linear-gradient(113deg, #4f6985 0%, #142e58 29%, #05162c 34% 51%, #47568d 54%, #142f4d 70%) bottom/100% 134px no-repeat',
+          'var(--bg-gallery)',
+        ].join(',');
+        await shot('lens-night');
+        checks.nightSkin = hasClearCore();
+      } finally {
+        host.style.background = background;
+        theme.toggle('theme-dark', dark);
+      }
+
+      el('rail').click();
+      el('stack').click();
+      await sleep(620);
+      const frame = el('pv-canvas-box').getBoundingClientRect();
+      const pane = document.getElementById('editor-pane')!.getBoundingClientRect();
+      checks.stack = frame.height > 50 && frame.bottom < pane.top && pane.height > 120 &&
+        document.getElementById('sidebar')!.clientWidth < 80;
+      const nav = el('frame-list').getBoundingClientRect(), item = row(1).getBoundingClientRect();
+      checks.railPosition = item.top >= nav.top - 1 && item.bottom <= nav.bottom + 1;
+      await shot('stacked');
+      el('rail').click();
+      el('stack').click();
+      await sleep(370);
+    }
     if (speed?.content) {
       app.verifyLivePreview = true;
       const view = app.editor.view;
@@ -2462,9 +2532,15 @@ async function verifyBeamerStudio(app: TeXlineAppInstance, dir: string): Promise
         }
         type('未定');
         await sleep(160);
+        const latestStart = performance.now();
         type('最新结果');
         const version = String(app.editor.getDocVersion());
         checks.latest = await waitFor(() => stage()?.dataset.proof === version, 12000);
+        if (checks.latest) {
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          Object.assign(report, { latestToFrameMs: Math.round(performance.now() - latestStart) });
+        }
+        checks.stableCounter = el('step-info').textContent === originalStep;
         await shot('changed');
         const event = events.at(-1)!;
         const { openAuthenticPdfTask } = await import('./pdf/pdfViewer');
@@ -2558,7 +2634,8 @@ async function verifyBeamerStudio(app: TeXlineAppInstance, dir: string): Promise
     edit(search, '谱分解');
     key(search, 'Enter', { isComposing: true });
     // Filtering hides the active row. Observe the actual preview and the remaining match.
-    checks.filterIme = stage()?.dataset.page === '38' && el('step-info').textContent === '38 / 38'
+    checks.filterIme = stage()?.dataset.page === '38' && el('step-info').title === 'PDF · 38 / 38'
+      && el('step-info').textContent === '36 / 36'
       && el('frame-list').children.length === 1 && !row(1).classList.contains('active');
     key(search, 'Enter');
     key(search, 'Escape');
@@ -2765,6 +2842,98 @@ async function verifyPdfReading(app: TeXlineAppInstance, dir: string): Promise<v
 }
 
 export async function runVerificationSuite(app: TeXlineAppInstance, verifyDir: string): Promise<void> {
+  if (app.currentFilePath === joinWinPath(verifyDir, 'engine-trial.tex') &&
+      app.editor.getText().startsWith('% texline-engine-qualification')) {
+    const results: Record<string, unknown> = {};
+    try {
+      const original = app.editor.getText();
+      results.initial = app.settings.trialXeTeX;
+      await app.openSettings('compile');
+      await sleep(300);
+      const toggle = Array.from(document.querySelectorAll('.settings-card-row .toggle-row'))
+        .find(el => el.textContent?.includes('TeXline Engine'))?.querySelector('input');
+      if (!toggle || toggle.checked !== results.initial) throw Error('Engine preference mismatch');
+      const control = await bridge.invoke<{ exists: boolean }>('file.stat', { path: joinWinPath(verifyDir, 'trial-off.fixture') });
+      if (toggle.checked === control.exists) toggle.click();
+      await sleep(350);
+      await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, 'trial.png'), target: 'editor' });
+      app.closeSettings();
+      results.enabled = app.settings.trialXeTeX;
+      if (original.startsWith('% texline-engine-qualification-pdf-visible\n')) {
+        const rows: Record<string, unknown>[] = [];
+        results.visible = rows;
+        const at = original.indexOf('TrialVisibleA');
+        if (at < 0 || at !== original.lastIndexOf('TrialVisibleA')) throw Error('Invalid visibility fixture');
+        await app.setWindowLayoutMode('single', true);
+        const pane = await app.ensureEmbeddedPdfPane();
+        const viewer = (pane as any).viewer as import('./pdf/pdfViewer').PdfViewerController;
+        const sc = document.getElementById('emb-pdf-scroll')!;
+        const measure = async (i: number) => {
+          const previous = viewer.getPageMeta(1)?.canvas;
+          const marker = i % 2 ? 'TrialVisibleB' : 'TrialVisibleA';
+          const start = performance.now();
+          if (i) app.editor.replaceRangeAtomic(at, at + marker.length, marker);
+          let raf = 0, timer = 0;
+          const deadline = new Promise<never>((_, reject) => {
+            timer = window.setTimeout(() => reject(Error('Visible PDF timeout at ' + i)), 30000);
+          });
+          const nextFrame = () => new Promise<void>(resolve => { raf = requestAnimationFrame(() => resolve()); });
+          try {
+            const observe = async () => {
+              let candidate: HTMLCanvasElement | HTMLImageElement | undefined, firstMs = 0;
+              for (;;) {
+                await nextFrame();
+                const m = viewer.getPageMeta(1);
+                const cv = m?.canvas;
+                if (!m || !m.hydrated || m.stale || !cv?.isConnected || cv === previous || !cv.width || !cv.height ||
+                    viewer.getCurrentPageNumber() !== 1 || !sc.contains(cv)) { candidate = undefined; continue; }
+                const r = cv.getBoundingClientRect(), s = sc.getBoundingClientRect();
+                if (Math.max(r.top,s.top) >= Math.min(r.bottom,s.bottom) || Math.max(r.left,s.left) >= Math.min(r.right,s.right)) {
+                  candidate = undefined; continue;
+                }
+                if (candidate !== cv) { candidate = cv; firstMs = performance.now() - start; continue; }
+                const visibleMs = performance.now() - start;
+                // Confirm the new edition outside the timed raster interval.
+                while (m.canvas === cv && cv.isConnected && !m.wrap.querySelector('.pdf-text-layer')?.textContent?.includes(marker)) await nextFrame();
+                if (m.canvas === cv && cv.isConnected && !m.stale) return { firstMs, visibleMs, width: cv.width, height: cv.height };
+                candidate = undefined;
+              }
+            };
+            const [ev, view] = await Promise.race([Promise.all([app.compileCurrentFile(false, 'pdflatex'), observe()]), deadline]);
+            if (!ev?.ok || ev.engine !== 'pdflatex') throw Error('Visibility compile failed at ' + i);
+            const pdf = await bridge.invoke('collab.readFileBase64', { docDir: verifyDir, relPath: 'engine-trial.pdf' });
+            if (!pdf.ok || !pdf.sha256) throw Error('Missing visible PDF');
+            rows.push({ i, ...view, sha256: pdf.sha256, durationMs: ev.durationMs, passes: ev.passes,
+              processMs: ev.texProcessMs, backend: ev.trialBackend ?? 'standard' });
+          } finally { cancelAnimationFrame(raf); clearTimeout(timer); }
+        };
+        for (let i = 0; i <= 12; i++) await measure(i);
+        results.unchanged = original === app.editor.getText();
+        await bridge.invoke('debug.capturePng', { path: joinWinPath(verifyDir, 'visible.png'), target: 'editor' });
+        await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'idle.flag'), text: 'ready' });
+        await sleep(2500);
+      } else {
+      const before = performance.now();
+      const ev = await app.compileCurrentFile(false, original.startsWith('% texline-engine-qualification-pdf') ? 'pdflatex' : 'xelatex');
+      results.compile = { ok: ev?.ok, backend: ev?.trialBackend ?? 'standard', passes: ev?.passes,
+        bibBackend: ev?.trialBibBackend ?? 'standard',
+        invokeMs: Math.round(performance.now()-before), checkMs: ev?.trialCheckMs, processMs: ev?.texProcessMs,
+        exitCode: ev?.exitCode, durationMs: ev?.durationMs, engine: ev?.engine, bibTool: ev?.bibTool };
+      if (original.startsWith('% texline-engine-qualification-pdf') && ev?.ok) {
+        const first = await bridge.invoke('collab.readFileBase64', { docDir: verifyDir, relPath: 'engine-trial.pdf' });
+        if (!first.ok || !first.sha256) throw Error('Missing first PDF');
+        results.firstSha256 = first.sha256;
+        const repeat = await app.compileCurrentFile(false, 'pdflatex');
+        results.repeat = { ok: repeat?.ok, passes: repeat?.passes, backend: repeat?.trialBackend ?? 'standard',
+          durationMs: repeat?.durationMs, bibTool: repeat?.bibTool };
+      }
+      results.unchanged = original === app.editor.getText();
+      }
+    } catch (e) { results.error = String(e); }
+    await bridge.invoke('debug.writeText', { path: joinWinPath(verifyDir, 'trial.json'), text: JSON.stringify(results) });
+    await bridge.invoke('window.close');
+    return;
+  }
   if (app.currentFilePath.endsWith('citation-notebook.tex') && app.editor.getText().startsWith('% citation-reliability-fixture'))
     return (await import('./verifyCitations')).verifyCitations(app, verifyDir);
   if (app.currentFilePath.endsWith('canopy-fidelity.tex') && app.editor.getText().startsWith('% texline-fidelity-fixture'))

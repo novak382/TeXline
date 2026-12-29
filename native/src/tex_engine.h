@@ -9,7 +9,11 @@
 
 namespace texline {
 
-struct TexToolchain { std::wstring binDir, pdflatex, xelatex, lualatex, latexmk, synctex, bibtex, biber; };
+struct TexToolchain {
+    std::wstring binDir, pdflatex, xelatex, lualatex, latexmk, synctex, bibtex, biber;
+    bool trialXeTeX = false;
+};
+bool trialEngineAvailable();
 struct Diagnostic { std::string file; int line = 0; std::string severity, message; };
 struct CompilePhaseEvent {
     std::string phase;    // Canonical UI phase: "pass1" | "bib" | "pass2" | "sync"
@@ -19,6 +23,9 @@ struct CompilePhaseEvent {
     int pass = 1;         // 1-based TeX pass counter
 };
 struct CompileResult {
+    std::string trialBackend;
+    std::string trialBibBackend;
+    int64_t trialCheckMs = 0, texProcessMs = 0;
     bool ok = false, cancelled = false, wroteBack = false;
     int exitCode = -1, passes = 1;
     int64_t durationMs = 0;

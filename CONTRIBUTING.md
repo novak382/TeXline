@@ -29,6 +29,8 @@ python build_native.py
 
 The SDK helper downloads Microsoft.Web.WebView2 1.0.4370.26 from NuGet, checks the package SHA-256 and extracts only the headers, x64 loader and license. For offline use, pass a local `.nupkg` as the first argument. Keep `release/TeXline-v2.exe`, `release/WebView2Loader.dll` and `release/dist/` together. Use a local TeX distribution to compile documents. Packaging an installer also requires NSIS 3.
 
+Run `npm test` for the offline regressions and follow the [Windows build and verification notes](docs/WINDOWS_RELEASE.md) to check a clean source snapshot. The opt-in Live Writing benchmarks send synthetic prompts to Codex and consume account quota.
+
 ## Apple
 
 Follow the [Apple guide](apple/README.md) on macOS with Xcode and XcodeGen. Use your own signing team and identifiers. The source includes the companion service and iOS targets. Generated archives, certificates and provisioning profiles stay local.

@@ -17,6 +17,9 @@
 #include <shlwapi.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <bcrypt.h>
+#include <zlib.h>
+#include <string_view>
 
 #include "WebView2.h"
 #include "json.h"
@@ -29,6 +32,7 @@
 #include "agent_engine.h"
 #include "lsp_client.h"
 #include "local_agent_control.h"
+#include "../reader/web_reader.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,6 +55,7 @@ using namespace texline;
 static constexpr UINT WM_APP_POST_JS = WM_APP + 1;
 static constexpr UINT WM_APP_CHECK_DISPLAY = WM_APP + 2;
 static constexpr UINT_PTR TXL_WIN_ANIM_TIMER = 0x544C;
+static constexpr UINT_PTR TXL_EMPTY_TIMER = 0x544E;
 static constexpr UINT_PTR TXL_MINIMIZED_TIMER = 0x544D;
 static constexpr ULONG_PTR TXL_COPYDATA_OPEN = 0x54584C32;
 static constexpr DWORD DWMWA_IMMERSIVE_DARK_VAL = 20, DWMWA_CORNER_PREF = 33, DWMWA_CAPTION_COLOR_VAL = 35, DWMWCP_ROUND_VAL = 2;
@@ -92,7 +97,9 @@ struct WindowSlot {
     std::atomic<bool> ready{false};
     std::atomic<uint64_t> generation{0};
     bool isFullscreen = false, forceClose = false;
-    bool minimized = false, lowMemoryTarget = false;
+    bool minimized = false, lowMemoryTarget = false, emptyEditor = true;
+    RECT lastBounds{};
+    int lastChromeState = -1;
     COLORREF startColor = RGB(255, 255, 255);
     WINDOWPLACEMENT prevPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD prevStyle = 0;
@@ -747,9 +754,38 @@ static void updateMemoryTarget(WindowSlot& s, bool low) {
     view->Release();
 }
 
-static void resizeSlot(WindowSlot& s) { if (s.controller && s.hwnd) { RECT rc{}; GetClientRect(s.hwnd, &rc); s.controller->put_Bounds(rc); } }
+// Briefly lower the target after the last document closes. Allow a grace
+// period for project switches. Do not suspend file watchers or script.
+static void setEmptyEditor(WindowSlot& s, bool empty) {
+    if (s.role != "editor" || s.emptyEditor == empty) return;
+    s.emptyEditor = empty;
+    KillTimer(s.hwnd, TXL_EMPTY_TIMER);
+    if (s.minimized) return;
+    if (empty) SetTimer(s.hwnd, TXL_EMPTY_TIMER, 1400, nullptr);
+    else updateMemoryTarget(s, false);
+}
+
+static void resizeSlot(WindowSlot& s) {
+    RECT rc{};
+    if (!s.controller || !s.hwnd || s.minimized || !GetClientRect(s.hwnd, &rc) ||
+        IsRectEmpty(&rc) || EqualRect(&s.lastBounds, &rc)) return;
+    if (SUCCEEDED(s.controller->put_Bounds(rc))) s.lastBounds = rc;
+}
+
+// DOM resize already carries geometry. Only repaint caption controls on a
+// change of state or at the end of a move (for workspace position capture).
+static void reportChrome(WindowSlot& s, bool moved = false) {
+    if (!s.webview || s.minimized || s.anim.active) return;
+    const int state = (IsZoomed(s.hwnd) ? 1 : 0) | (s.isFullscreen ? 2 : 0);
+    if (!moved && state == s.lastChromeState) return;
+    s.lastChromeState = state;
+    Json st = Json::object();
+    st["maximized"] = (state & 1) != 0;
+    st["fullscreen"] = s.isFullscreen;
+    emitEvent(s, "window.state", st);
+}
 static void attachWebViewToSlot(WindowSlot& slot);
-static void ensurePdfWindowCreated(bool focusWindow);
+static void ensurePdfWindowCreated(bool focusWindow,bool dock=false);
 static bool ensureMapWindowCreated(bool focusWindow);
 
 static WindowSlot& windowTarget(const WindowSlot& sender, const Json* params) {
@@ -1009,6 +1045,113 @@ static LocalAgentControl g_localAgent(
     [](const Json& data) { emitEventAll("localAgent.activity", data); }
 );
 
+#include "live_writing.inc"
+#include "native_preview.inc"
+#include "reader_window.inc"
+static bool parked=false,waking=false,parkingApproved=false;
+static std::string wakeAction;
+static constexpr UINT parkMessage=WM_APP+79;
+static constexpr UINT wakeFailureMessage=WM_APP+80;
+static UINT_PTR wakeTimer=0;
+// Keep the wake exclusive through app.init. The environment and controller
+// callbacks both run before the editor has installed its message handlers.
+static void finishWake(WindowSlot& s){
+    if(wakeTimer)KillTimer(s.hwnd,wakeTimer);
+    wakeTimer=0;waking=false;wakeAction.clear();
+}
+static void abandonWake(uint64_t gen){
+    auto& s=g_app.editorWin;
+    if(!parked||!waking||s.generation!=gen||g_app.shuttingDown)return;
+    ++s.generation;
+    if(s.controller){s.controller->Close();s.controller->Release();s.controller=nullptr;}
+    if(s.webview){s.webview->Release();s.webview=nullptr;}
+    if(g_app.env){g_app.env->Release();g_app.env=nullptr;}
+    finishWake(s);
+    InvalidateRect(s.hwnd,nullptr,TRUE);
+}
+static void failWakeLater(WindowSlot& s,uint64_t gen){
+    // Leave WebView2's callback before closing its controller.
+    if(&s==&g_app.editorWin&&s.hwnd&&parked&&waking&&s.generation==gen)
+        PostMessageW(s.hwnd,wakeFailureMessage,WPARAM(gen),0);
+}
+static bool startEditorWeb(){
+    static HMODULE hLoader = LoadLibraryW((fs::path(g_app.exeDir) / L"WebView2Loader.dll").wstring().c_str());
+    if (!hLoader) hLoader = LoadLibraryW(L"WebView2Loader.dll");
+    auto createEnv = hLoader ? (CreateWebView2EnvWithOptionsFn)GetProcAddress(hLoader, "CreateCoreWebView2EnvironmentWithOptions") : nullptr;
+    if (!createEnv) { MessageBoxW(g_app.editorWin.hwnd, L"缺少或无法加载 WebView2Loader.dll", L"TeXline", MB_ICONERROR); return false; }
+    const auto gen=g_app.editorWin.generation.load();
+    auto* eh = new ComHandler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
+        IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, [gen](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
+            auto& s=g_app.editorWin;
+            if(g_app.shuttingDown||!s.hwnd||s.generation!=gen||g_app.env)return S_OK;
+            if(FAILED(hr)||!env){
+                if(parked)failWakeLater(s,gen);
+                else MessageBoxW(s.hwnd,L"WebView2 运行时初始化失败",L"TeXline",MB_ICONERROR);
+                return hr;
+            }
+            g_app.env = env; env->AddRef(); attachWebViewToSlot(g_app.editorWin); return S_OK;
+        });
+    // Ask Chromium to use its smaller cache budgets without disabling hardware
+    // compositing. Keep V8 speed optimizations for long CodeMirror documents.
+    // Leave explicit runtime overrides intact. Scope this to
+    // environment creation so child tools do not inherit the editor policy.
+    constexpr auto browserArgs = L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    const bool ownArgs = !GetEnvironmentVariableW(browserArgs, nullptr, 0) &&
+        GetLastError() == ERROR_ENVVAR_NOT_FOUND &&
+        SetEnvironmentVariableW(browserArgs,
+            L"--enable-low-end-device-mode --js-flags=--no-optimize-for-size");
+    HRESULT rc=createEnv(nullptr, g_app.userDataDir.c_str(), nullptr, eh); eh->Release();
+    if (ownArgs) SetEnvironmentVariableW(browserArgs, nullptr);
+
+
+    return SUCCEEDED(rc);
+}
+static void wakeEditor(const char* action){
+    if(!parked||waking||g_app.shuttingDown)return;
+    wakeAction=action;
+    waking=true;
+    auto& s=g_app.editorWin;
+    const auto gen=s.generation.load();
+    // Also recover if navigation never reaches app.init. A stale timer from
+    // a previous attempt cannot cancel the next generation.
+    wakeTimer=SetTimer(s.hwnd,UINT_PTR(0x10000)+gen,30000,nullptr);
+    if(!wakeTimer||!startEditorWeb())abandonWake(gen);
+}
+static void parkEditor(WindowSlot& s){
+    if(s.role!="editor"||!s.ready||!s.emptyEditor||g_app.compiler.isRunning()||
+        g_app.mapWin.hwnd||!g_app.pendingOpenFiles.empty()){
+        if(s.webview)s.webview->ExecuteScript(L"document.body.inert=false",nullptr);
+        return;
+    }
+    if(g_app.pdfWin.hwnd)DestroyWindow(g_app.pdfWin.hwnd);
+    KillTimer(s.hwnd,TXL_EMPTY_TIMER);
+    KillTimer(s.hwnd,TXL_MINIMIZED_TIMER);
+    g_app.fileWatcher.stop();g_app.pdfWatcher.stop();g_app.previews.cancel(true);
+    g_app.initialFile.clear();g_app.activePdfPath.clear();g_app.activePdfTitle.clear();
+    g_app.hasPendingPdfRestore=g_app.hasPendingForwardSync=g_app.hasPendingPdfSyncMeta=false;
+    parked=true;s.ready=false;s.generation.fetch_add(1);
+    s.lastBounds={};s.lastChromeState=-1;s.lowMemoryTarget=false;
+    if(s.controller){s.controller->Close();s.controller->Release();s.controller=nullptr;}
+    if(s.webview){s.webview->Release();s.webview=nullptr;}
+    if(g_app.env){g_app.env->Release();g_app.env=nullptr;}
+    native_preview::released(s);
+    SetWindowTextW(s.hwnd,L"TeXline");
+    SetWindowPos(s.hwnd,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    InvalidateRect(s.hwnd,nullptr,TRUE);
+}
+static void paintEmpty(HWND h){
+    PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);
+    RECT rc{};GetClientRect(h,&rc);
+    FillRect(dc,&rc,(HBRUSH)GetStockObject(WHITE_BRUSH));
+    HFONT f=CreateFontW(-MulDiv(23,GetDpiForWindow(h),96),0,0,0,FW_SEMIBOLD,0,0,0,
+        DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+    auto old=SelectObject(dc,f);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(13,15,18));
+    SIZE size{};GetTextExtentPoint32W(dc,L"TeXline",7,&size);
+    int x=(rc.right-size.cx)/2,y=(rc.bottom-size.cy)/2;
+    TextOutW(dc,x,y,L"TeXline",7);SetTextColor(dc,RGB(37,99,235));TextOutW(dc,x+size.cx,y,L"_",1);
+    SelectObject(dc,old);DeleteObject(f);EndPaint(h,&ps);
+}
+
 static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     Json req; if (!Json::parse(rawJson, req) || req.type != Json::Object) return;
     Json id = req.get("id") ? *req.get("id") : Json(0);
@@ -1024,7 +1167,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         m != "window.setTitle" && m != "window.setFullscreen" && m != "window.close" &&
         m != "window.minimize" && m != "window.toggleMaximize" && m != "window.focusEditor" &&
         m != "window.getBounds" && m != "window.setBounds" && m != "file.stat" && m != "file.statMany" &&
-        m != "collab.readFileBase64" && m != "synctex.forward")
+        m != "collab.readFileBase64" && m != "synctex.forward" && m != "pdf.native")
         return sendError(slot, id, "Not available in map window");
 
     if (m == "window.openMap") {
@@ -1098,11 +1241,23 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             return runAsyncRpc(slot, id, [enable = bArg(p, "enabled")] { return LocalAgentControl::setCliPath(enable); });
         }
     }
+    if (m == "pdf.native") return native_preview::invoke(slot,id,p);
+    if (m == "live.command" || m == "reader.open") {
+        if (&slot != &g_app.editorWin) return sendError(slot,id,"Editor only");
+        if (m == "live.command") return reply(livewriting::command(p));
+        return reply(livewriting::reader(wArg(p,"path"),isEnUiFromSettings()));
+    }
     if (m == "app.init") {
         slot.ready = true;
         if (!g_app.preloadConsumed && g_app.preloadFuture.valid()) { g_app.preloadCached = g_app.preloadFuture.get(); g_app.preloadConsumed = true; }
         Json res = Json::object();
+        if(slot.role=="editor"&&parked){
+            parked=false;res["wakeEditor"]=wakeAction;finishWake(slot);
+            SetWindowPos(slot.hwnd,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+        res["nativePreview"] = native_preview::enabled();
         res["version"] = TEXLINE_VERSION_STR; res["role"] = slot.role; res["initialFile"] = wideToUtf8(g_app.initialFile);
+        if (trialEngineAvailable()) res["trialAvailable"] = true;
         if (slot.role == "editor" && g_app.preloadCached.hasInitialDoc) {
             res["initialDoc"] = std::move(g_app.preloadCached.initialDoc);
             g_app.preloadCached.hasInitialDoc = false;
@@ -1129,6 +1284,12 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         {
             std::lock_guard<std::mutex> lk(g_settingsMu);
             res["settings"] = g_app.preloadCached.settings;
+#if __has_include("texline_trial_default.inc")
+            // Opted-in local builds only. Respect a saved choice and keep it out
+            // of the on-disk settings until the user changes the switch.
+            if (trialEngineAvailable() && !g_app.preloadCached.settings.get("trialXeTeX"))
+                res["settings"]["trialXeTeX"] = true;
+#endif
             resolveThemeChromeFromSettings(g_app.preloadCached.settings, initDark, initCaption);
         }
         applyWindowThemeChrome(g_app.editorWin.hwnd, initDark, initCaption);
@@ -1153,7 +1314,17 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         if (sc && !IsZoomed(slot.hwnd) && !slot.isFullscreen) { ReleaseCapture(); SendMessageW(slot.hwnd, WM_SYSCOMMAND, sc, 0); }
         return ok();
     }
-    if (m == "window.setTitle") { SetWindowTextW(slot.hwnd, wArg(p, "title", "TeXline").c_str()); return ok(); }
+    if (m == "window.setTitle") {
+        if(slot.role=="editor"&&bArg(p,"park")){
+            if(!bArg(p,"workspaceEmpty")||!slot.ready)return reply(false);
+            setEmptyEditor(slot,true);
+            parkingApproved=!!PostMessageW(slot.hwnd,parkMessage,0,0);if(!parkingApproved)return reply(false);
+            return ok();
+        }
+        if (p && p->get("workspaceEmpty")) setEmptyEditor(slot, bArg(p, "workspaceEmpty"));
+        SetWindowTextW(slot.hwnd, wArg(p, "title", "TeXline").c_str());
+        return ok();
+    }
     if (m == "window.setFullscreen") { cancelWindowAnim(slot); toggleFullscreen(slot, bArg(p, "enabled")); return reply(Json(slot.isFullscreen)); }
     if (m == "window.sideBySide") { tileSideBySide(); return ok(); }
     if (m == "window.focusEditor") { focusEditorHwnd(); return ok(); }
@@ -1161,7 +1332,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
     if (m == "window.requestPublishPdf") { emitEvent(g_app.editorWin, "editor.requestPublishPdf", p ? *p : Json::object()); return ok(); }
     if (m == "window.requestPdfSource") { emitEvent(g_app.editorWin, "editor.requestPdfSource", p ? *p : Json::object()); return ok(); }
     if (m == "window.requestLayoutMode") { focusEditorHwnd(); emitEvent(g_app.editorWin, "editor.requestLayoutMode", p ? *p : Json::object()); return ok(); }
-    if (m == "window.closePdf") { if (g_app.pdfWin.hwnd && IsWindow(g_app.pdfWin.hwnd)) DestroyWindow(g_app.pdfWin.hwnd); return ok(); }
+    if (m == "window.closePdf") { if(bArg(p,"embedded")&&!reader_window::docked)return ok(); if (g_app.pdfWin.hwnd && IsWindow(g_app.pdfWin.hwnd)) DestroyWindow(g_app.pdfWin.hwnd); return ok(); }
     if (m == "window.syncPdfMeta") {
         if (p) {
             if (g_app.pdfWin.ready.load()) { emitEvent(g_app.pdfWin, "pdf.syncMeta", *p); g_app.hasPendingPdfSyncMeta = false; }
@@ -1188,15 +1359,25 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         }
         return ok();
     }
-    if (m == "window.notifyPdfStale") { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.stale", p ? *p : Json::object()); return ok(); }
+    if (m == "window.notifyPdfStale") { if(reader_window::active()){if(bArg(p,"stale")){reader_window::pointCite=nullptr;reader_window::clearMark();}return ok();} if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.stale", p ? *p : Json::object()); return ok(); }
     if (m == "window.pdfReportState") { if (p && g_app.editorWin.hwnd && g_app.editorWin.ready) emitEvent(g_app.editorWin, "pdf.stateChanged", *p); return ok(); }
-    if (m == "window.pdfRestoreState") { if (p) { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.restoreState", *p); g_app.hasPendingPdfRestore = false; } else { g_app.pendingPdfRestore = *p; g_app.hasPendingPdfRestore = true; } } return ok(); }
+    if (m == "window.pdfRestoreState") { if(bArg(p,"embedded")&&!reader_window::docked)return ok(); if(p&&reader_window::active()){if(!bArg(p,"onlyOnOpen")||reader_window::openedNew)reader_window::go(*p);return ok();} if (p) { if (g_app.pdfWin.hwnd && g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.restoreState", *p); g_app.hasPendingPdfRestore = false; } else { g_app.pendingPdfRestore = *p; g_app.hasPendingPdfRestore = true; } } return ok(); }
     if (m == "window.openSettingsOnEditor") { focusEditorHwnd(); emitEvent(g_app.editorWin, "editor.openSettings", p ? *p : Json::object()); return ok(); }
     if (m == "window.editorInverseSync") { focusEditorHwnd(); if (p) emitEvent(g_app.editorWin, "editor.inverseSync", *p); return ok(); }
     if (m == "window.editorPointToCite") { if (p && g_app.editorWin.hwnd && g_app.editorWin.ready) emitEvent(g_app.editorWin, "editor.pointToCite", *p); return ok(); }
-    if (m == "window.pdfCiteResult") { if (p && g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.citeResult", *p); return ok(); }
+    if (m == "window.pdfCiteResult") { if(reader_window::active())return ok(); if (p && g_app.pdfWin.hwnd && g_app.pdfWin.ready) emitEvent(g_app.pdfWin, "pdf.citeResult", *p); return ok(); }
     if (m == "window.pdfForwardSync") {
-        ensurePdfWindowCreated(bArg(p, "focus", true));
+        if(bArg(p,"embedded")&&!reader_window::docked)return sendError(slot,id,"No docked PDF");
+        if(!reader_window::docked)ensurePdfWindowCreated(bArg(p, "focus", true));
+        if(p&&reader_window::active()){
+            if(p->get("control")){reader_window::control(sArg(p,"control"));return ok();}
+            if(bArg(p,"find")){reader_window::focusSearch(false);return ok();}
+            if(p->get("armCite")){reader_window::arm(*p);return ok();}
+            if(bArg(p,"clearSync")){reader_window::clearMark();return ok();}
+            if(reader_window::file.empty())reader_window::open();
+            if(p->get("page"))reader_window::go(*p);
+            return ok();
+        }
         if (p) {
             if (g_app.pdfWin.ready) { emitEvent(g_app.pdfWin, "pdf.highlightSync", *p); g_app.hasPendingForwardSync = false; }
             else { g_app.pendingForwardSync = *p; g_app.hasPendingForwardSync = true; }
@@ -1204,11 +1385,24 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
         return ok();
     }
     if (m == "window.openPdf") {
+        const bool dock=native_preview::enabled()&&bArg(p,"embedded");
+        if(dock && slot.role!="editor")return sendError(slot,id,"Editor required");
+        if(dock && bArg(p,"layoutOnly")){
+            if(reader_window::docked)reader_window::place(*p);
+            return ok();
+        }
         if (std::string pp = sArg(p, "pdfPath"); !pp.empty()) g_app.activePdfPath = pp;
         if (std::string tt = sArg(p, "title"); !tt.empty()) g_app.activePdfTitle = tt;
         const Json* sm = (p && p->get("syncMeta") && p->get("syncMeta")->type == Json::Object) ? p->get("syncMeta") : nullptr;
         if (sm) { g_app.pendingPdfSyncMeta = *sm; g_app.hasPendingPdfSyncMeta = true; }
-        ensurePdfWindowCreated(bArg(p, "focus", true));
+        ensurePdfWindowCreated(bArg(p, "focus", true),dock);
+        if(dock&&!reader_window::active())return sendError(slot,id,"PDF window creation failed");
+        if(reader_window::active()){
+            if(dock)reader_window::place(*p);
+            reader_window::open();
+            if(g_app.hasPendingPdfRestore){reader_window::go(g_app.pendingPdfRestore);g_app.hasPendingPdfRestore=false;}
+            return ok();
+        }
         if (g_app.pdfWin.ready.load()) {
             Json ev = Json::object(); ev["pdfPath"] = g_app.activePdfPath; ev["title"] = g_app.activePdfTitle;
             if (sm) { ev["syncMeta"] = *sm; g_app.hasPendingPdfSyncMeta = false; }
@@ -1587,6 +1781,7 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
             }
         }
         TexToolchain tc = snapshotTexTools();
+        tc.trialXeTeX = slot.role == "editor" && bArg(p, "trialXeTeX", false) && trialEngineAvailable();
         bool isoCache = bArg(p, "isolateCache", false) || isSyncDirFromSettings(fs::path(fpW).parent_path().wstring());
         bool incSync = p && p->get("includeSynctex") ? bArg(p, "includeSynctex", true) : !isoCache;
         bool started = g_app.compiler.startCompile(tc, fpW, sArg(p, "engine", "auto"), bArg(p, "writeBack", true),
@@ -1597,6 +1792,12 @@ static void handleRpcMessage(WindowSlot& slot, const std::string& rawJson) {
                 Json ev = Json::object(), ds = Json::array();
                 ev["ok"] = r.ok; ev["cancelled"] = r.cancelled; ev["exitCode"] = r.exitCode; ev["durationMs"] = r.durationMs;
                 ev["engine"] = r.engine; ev["rootPath"] = r.rootPath; ev["pdfPath"] = r.pdfPath;
+                if (!r.trialBackend.empty()) ev["trialBackend"] = r.trialBackend;
+                if (!r.trialBibBackend.empty()) ev["trialBibBackend"] = r.trialBibBackend;
+                if (!g_app.verifyDir.empty()) {
+                    ev["trialCheckMs"] = r.trialCheckMs;
+                    ev["texProcessMs"] = r.texProcessMs;
+                }
                 ev["localPdfPath"] = r.localPdfPath; ev["syncPdfPath"] = r.syncPdfPath;
                 ev["cacheDir"] = r.cacheDir; ev["wroteBack"] = r.wroteBack;
                 ev["log"] = r.log; ev["passes"] = r.passes; ev["bibTool"] = r.bibTool;
@@ -1801,11 +2002,12 @@ static void attachWebViewToSlot(WindowSlot& slot) {
     auto* ch = new ComHandler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
         IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, [sp, expectedGen](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
             if (FAILED(chr) || !ctrl) {
+                failWakeLater(*sp,expectedGen);
                 if (sp->role == "map" && sp->hwnd && sp->generation == expectedGen)
                     PostMessageW(sp->hwnd, WM_CLOSE, 0, 0);
                 return chr;
             }
-            if (g_app.shuttingDown.load() || !sp->hwnd || sp->generation.load() != expectedGen) {
+            if (g_app.shuttingDown.load() || !sp->hwnd || sp->generation.load() != expectedGen || sp->controller) {
                 ctrl->Close();
                 return S_OK;
             }
@@ -1817,6 +2019,7 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                 c2->Release();
             }
             if (FAILED(ctrl->get_CoreWebView2(&sp->webview)) || !sp->webview) {
+                failWakeLater(*sp,expectedGen);
                 if (sp->role == "map") PostMessageW(sp->hwnd, WM_CLOSE, 0, 0);
                 return E_FAIL;
             }
@@ -1831,10 +2034,12 @@ static void attachWebViewToSlot(WindowSlot& slot) {
             sp->webview->AddWebResourceRequestedFilter(L"https://texline.asset/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
             EventRegistrationToken tok{};
             auto* rh = new ComHandler<ICoreWebView2WebResourceRequestedEventHandler, ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs*>(
-                IID_ICoreWebView2WebResourceRequestedEventHandler, [](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                IID_ICoreWebView2WebResourceRequestedEventHandler, [sp,expectedGen](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                    if(sp->generation!=expectedGen||!g_app.env||g_app.shuttingDown)return S_OK;
                     ICoreWebView2WebResourceRequest* req = nullptr; if (FAILED(args->get_Request(&req)) || !req) return S_OK;
                     LPWSTR uriW = nullptr; req->get_Uri(&uriW); req->Release(); if (!uriW) return S_OK;
                     std::string uri = wideToUtf8(uriW), fp; CoTaskMemFree(uriW);
+                    if (native_preview::serve(uri,args)) return S_OK;
                     if (auto pos = uri.find("path="); pos != std::string::npos) { size_t s = pos + 5, e = uri.find('&', s); fp = urlDecode(uri.substr(s, e == std::string::npos ? e : e - s)); }
                     bool hasNul = (fp.find('\0') != std::string::npos);
                     std::wstring wf = hasNul ? L"" : utf8ToWide(fp), ext = fs::path(wf).extension().wstring(); std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
@@ -1896,17 +2101,26 @@ static void attachWebViewToSlot(WindowSlot& slot) {
                     }
                     return S_OK;
                 });
-            sp->webview->add_WebMessageReceived(mh, &tok); mh->Release();
-            resizeSlot(*sp); ctrl->put_IsVisible(TRUE);
+            const HRESULT registered=sp->webview->add_WebMessageReceived(mh, &tok); mh->Release();
+            if(FAILED(registered)&&sp==&g_app.editorWin&&parked){
+                failWakeLater(*sp,expectedGen);
+                return registered;
+            }
+            sp->lastBounds = {};
+            resizeSlot(*sp);
+            ctrl->put_IsVisible(!sp->minimized);
             const wchar_t* uri = sp->role == "map" ? L"https://texline.app/index.html?mode=map"
                                : sp->role == "pdf" ? L"https://texline.app/index.html?mode=pdf"
                                : L"https://texline.app/index.html?mode=editor";
-            if (FAILED(sp->webview->Navigate(uri)) && sp->role == "map")
-                PostMessageW(sp->hwnd, WM_CLOSE, 0, 0);
+            if (FAILED(sp->webview->Navigate(uri))) {
+                failWakeLater(*sp,expectedGen);
+                if(sp->role=="map")PostMessageW(sp->hwnd, WM_CLOSE, 0, 0);
+            }
             return S_OK;
         });
     const HRESULT started = g_app.env->CreateCoreWebView2Controller(slot.hwnd, ch);
     ch->Release();
+    if(FAILED(started))failWakeLater(slot,expectedGen);
     if (FAILED(started) && slot.role == "map") DestroyWindow(slot.hwnd);
 }
 
@@ -1926,7 +2140,19 @@ static HWND createNativeWindow(WindowSlot& slot, const wchar_t* title, int x, in
     return hwnd;
 }
 
-static void ensurePdfWindowCreated(bool focusWindow) {
+static void ensurePdfWindowCreated(bool focusWindow,bool dock) {
+    if(reader_window::active() && dock!=reader_window::docked) DestroyWindow(g_app.pdfWin.hwnd);
+    if(dock && native_preview::enabled()){
+        if(g_app.pdfWin.hwnd || !g_app.editorWin.hwnd)return;
+        auto& slot=g_app.pdfWin;slot.generation.fetch_add(1);slot.ready=false;
+        HWND child=CreateWindowExW(0,L"TeXlineV2Window",L"PDF",WS_CHILD|WS_CLIPSIBLINGS|WS_CLIPCHILDREN,
+             0,0,1,1,g_app.editorWin.hwnd,nullptr,g_app.hInstance,&slot);
+        if(!child)return;
+        { std::lock_guard<std::mutex> guard(g_app.slotHwndMu);slot.hwnd=child; }
+        reader_window::docked=true;
+        reader_window::attach(child);
+        return;
+    }
     if (g_app.pdfWin.hwnd) {
         if (IsIconic(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, focusWindow ? SW_RESTORE : SW_SHOWNOACTIVATE);
         else if (!IsWindowVisible(g_app.pdfWin.hwnd)) ShowWindow(g_app.pdfWin.hwnd, focusWindow ? SW_SHOW : SW_SHOWNA);
@@ -1939,7 +2165,10 @@ static void ensurePdfWindowCreated(bool focusWindow) {
     g_app.pdfWin.ready = false;
     HWND nh = createNativeWindow(g_app.pdfWin, isEnUiFromSettings() ? L"PDF Preview — TeXline" : L"PDF 预览 — TeXline", mi.rcWork.right - pw - 12, mi.rcWork.top + 18, pw, th - 36, focusWindow ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
     { std::lock_guard<std::mutex> hlk(g_app.slotHwndMu); g_app.pdfWin.hwnd = nh; }
-    if (nh) attachWebViewToSlot(g_app.pdfWin);
+    if (nh) {
+        if(native_preview::enabled())reader_window::attach(nh);
+        else attachWebViewToSlot(g_app.pdfWin);
+    }
 }
 
 static bool ensureMapWindowCreated(bool focus) {
@@ -2013,7 +2242,7 @@ static LRESULT CALLBACK IpcWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 if (path.find('\0') != std::string::npos) return FALSE;
                 if (!path.empty() && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), (int)path.size(), nullptr, 0) <= 0) return FALSE;
             }
-            focusEditorHwnd();
+            focusEditorHwnd();wakeEditor("ipc");
             if (!path.empty()) {
                 double tk = (double)GetTickCount64();
                 if (g_app.editorWin.ready.load()) { Json ev = Json::object(); ev["path"] = path; ev["forwardedAtTick"] = tk; emitEvent(g_app.editorWin, "app.openFile", ev); }
@@ -2029,6 +2258,52 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     auto* slot = reinterpret_cast<WindowSlot*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) { SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams)); return DefWindowProcW(hwnd, msg, wParam, lParam); }
     if (!slot) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    if(slot==&g_app.editorWin&&parked&&msg==WM_NCCALCSIZE)return DefWindowProcW(hwnd,msg,wParam,lParam);
+    if(slot==&g_app.editorWin){
+        if(msg==wakeFailureMessage){abandonWake(wParam);return 0;}
+        if(msg==WM_TIMER&&wakeTimer&&wParam==wakeTimer){abandonWake(slot->generation.load());return 0;}
+        if(msg==parkMessage){if(parkingApproved){parkingApproved=false;parkEditor(*slot);}return 0;}
+        if(parked){
+            if(msg==WM_NCHITTEST){
+                auto hit=DefWindowProcW(hwnd,msg,wParam,lParam);
+                POINT pos{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};ScreenToClient(hwnd,&pos);
+                if(hit==HTCLIENT&&pos.y<MulDiv(40,GetDpiForWindow(hwnd),96))return HTCAPTION;
+                return hit;
+            }
+            if(msg==WM_PAINT){paintEmpty(hwnd);return 0;}
+            if(msg==WM_LBUTTONDOWN||msg==WM_KEYDOWN){
+                wakeEditor(msg==WM_KEYDOWN&&wParam=='O'&&GetKeyState(VK_CONTROL)<0?"open":"new");
+                return 0;
+            }
+            if(msg==WM_APP_POST_JS){
+                std::unique_lock lk(slot->queueMutex);
+                std::queue<std::string> queued;
+                while(!slot->jsQueue.empty()){
+                    auto& entry=slot->jsQueue.front();
+                    if(queued.size()<16&&entry.find("\"localAgent.request\"")!=std::string::npos)queued.push(std::move(entry));
+                    slot->jsQueue.pop();
+                }
+                std::swap(queued,slot->jsQueue);
+                const bool pending=!slot->jsQueue.empty();
+                lk.unlock();
+                if(pending)wakeEditor("agent");
+                return 0;
+            }
+        }
+    }
+    if(slot==&g_app.pdfWin&&native_preview::enabled()){
+        if(msg==WM_DESTROY){
+            Json r=Json::object();r["open"]=false;r["pdfPath"]=wideToUtf8(reader_window::file.wstring());
+            r["embedded"]=reader_window::docked;
+            reader_window::detach();emitEvent(g_app.editorWin,"pdf.stateChanged",r);
+        }else if(msg==WM_CLOSE&&reader_window::docked){
+            Json r=Json::object();r["closeDock"]=true;emitEvent(g_app.editorWin,"pdf.stateChanged",r);return 0;
+        }
+        else if(msg!=WM_CLOSE && msg!=WM_APP_POST_JS && !(msg==WM_TIMER&&wParam==TXL_WIN_ANIM_TIMER)){
+            if(reader_window::win==hwnd)return reader_window::dispatch(hwnd,msg,wParam,lParam);
+            return DefWindowProcW(hwnd,msg,wParam,lParam);
+        }
+    }
 
     switch (msg) {
         case WM_NCCALCSIZE:
@@ -2049,6 +2324,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             return hit;
         }
+        case WM_MOVE:
+            if (slot->controller && !slot->minimized) slot->controller->NotifyParentWindowPositionChanged();
+            break;
+        case WM_EXITSIZEMOVE:
+            reportChrome(*slot, true);
+            break;
         case WM_ENTERSIZEMOVE:
             cancelWindowAnim(*slot);
             break;
@@ -2058,6 +2339,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             break;
         }
         case WM_TIMER:
+            if (wParam == TXL_EMPTY_TIMER) {
+                KillTimer(hwnd, TXL_EMPTY_TIMER);
+                if (slot->emptyEditor && !slot->minimized) {
+                    if (slot->lowMemoryTarget) updateMemoryTarget(*slot, false);
+                    else {
+                        updateMemoryTarget(*slot, true);
+                        if (slot->lowMemoryTarget && !SetTimer(hwnd, TXL_EMPTY_TIMER, 1600, nullptr))
+                            updateMemoryTarget(*slot, false);
+                    }
+                }
+                return 0;
+            }
             if (wParam == TXL_MINIMIZED_TIMER) {
                 KillTimer(hwnd, TXL_MINIMIZED_TIMER);
                 if (slot->minimized && IsIconic(hwnd)) updateMemoryTarget(*slot, true);
@@ -2069,14 +2362,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == SIZE_MAXIMIZED || wParam == SIZE_MINIMIZED) cancelWindowAnim(*slot);
             if (slot->minimized != (wParam == SIZE_MINIMIZED)) {
                 slot->minimized = wParam == SIZE_MINIMIZED;
-                if (slot->minimized) SetTimer(hwnd, TXL_MINIMIZED_TIMER, 5000, nullptr);
+                KillTimer(hwnd, TXL_EMPTY_TIMER);
+                if (slot->minimized) {
+                    if (slot->controller) slot->controller->put_IsVisible(FALSE);
+                    SetTimer(hwnd, TXL_MINIMIZED_TIMER, 5000, nullptr);
+                }
                 else {
                     KillTimer(hwnd, TXL_MINIMIZED_TIMER);
                     updateMemoryTarget(*slot, false);
+                    resizeSlot(*slot);
+                    if (slot->controller) {
+                        slot->controller->NotifyParentWindowPositionChanged();
+                        slot->controller->put_IsVisible(TRUE);
+                    }
+                    slot->lastChromeState = -1;
                 }
             }
             resizeSlot(*slot);
-            if (!slot->anim.active && slot->webview) { Json st = Json::object(); st["maximized"] = (bool)IsZoomed(hwnd); st["fullscreen"] = slot->isFullscreen; emitEvent(*slot, "window.state", st); }
+            reportChrome(*slot);
             return 0;
         case WM_GETMINMAXINFO: {
             UINT dpi = GetDpiForWindow(hwnd);
@@ -2094,7 +2397,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (msg == WM_DISPLAYCHANGE || wParam == SPI_SETWORKAREA) PostMessageW(hwnd, WM_APP_CHECK_DISPLAY, 0, 0);
             break;
         case WM_APP_CHECK_DISPLAY: recoverWindowOnDisplayChange(*slot); return 0;
-        case WM_DPICHANGED: { cancelWindowAnim(*slot); const RECT* s = reinterpret_cast<const RECT*>(lParam); SetWindowPos(hwnd, nullptr, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE); resizeSlot(*slot); return 0; }
+        case WM_DPICHANGED: { cancelWindowAnim(*slot); slot->lastBounds = {}; const RECT* s = reinterpret_cast<const RECT*>(lParam); SetWindowPos(hwnd, nullptr, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE); resizeSlot(*slot); return 0; }
         case WM_DROPFILES: {
             HDROP hd = reinterpret_cast<HDROP>(wParam);
             UINT count = DragQueryFileW(hd, 0xFFFFFFFFU, nullptr, 0);
@@ -2112,6 +2415,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (u8.empty()) continue;
                 if (firstPath.empty()) firstPath = u8;
                 paths.push(std::move(u8));
+            }
+            if(parked&&slot==&g_app.editorWin&&!paths.arr.empty()){
+                for(auto& path:paths.arr)g_app.pendingOpenFiles.emplace_back(path.asString(),double(GetTickCount64()));
+                wakeEditor("ipc");DragFinish(hd);return 0;
             }
             if (!paths.arr.empty()) {
                 Json ev = Json::object();
@@ -2147,6 +2454,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             DestroyWindow(hwnd); return 0;
         case WM_DESTROY:
             KillTimer(hwnd, TXL_MINIMIZED_TIMER);
+            KillTimer(hwnd, TXL_EMPTY_TIMER);
+            slot->emptyEditor = true;
+            slot->lastChromeState = -1;
             slot->minimized = slot->lowMemoryTarget = false;
             cancelWindowAnim(*slot);
             if (slot->role == "map") {
@@ -2172,6 +2482,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (slot->role == "editor") {
                 g_app.shuttingDown.store(true);
+                livewriting::close();
                 g_localAgent.stop();
                 g_ipad.stop();
                 if (g_app.ipcHwnd) { DestroyWindow(g_app.ipcHwnd); g_app.ipcHwnd = nullptr; }
@@ -2189,6 +2500,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 std::queue<std::string> emptyQ;
                 std::swap(slot->jsQueue, emptyQ);
             }
+            if (native_preview::enabled()) native_preview::released(*slot);
             if (slot->controller) { slot->controller->Close(); slot->controller->Release(); slot->controller = nullptr; }
             if (slot->webview) { slot->webview->Release(); slot->webview = nullptr; }
             if (slot->role == "editor") {
@@ -2205,6 +2517,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc >= 2 && (wcscmp(argv[1], L"--mcp") == 0 || wcscmp(argv[1], L"ctl") == 0)) {
         int rc = LocalAgentControl::headless(argc, argv);
+        LocalFree(argv);
+        return rc;
+    }
+    // Route PDFs before the editor mutex, workspace, compiler and WebView initialization.
+    if (argv && texline::web_reader::requested(argc, argv)) {
+        int rc = texline::web_reader::run(hInstance, nCmdShow, argc, argv);
         LocalFree(argv);
         return rc;
     }
@@ -2321,29 +2639,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 
     RECT wa{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0); UINT dpi = sysDpi;
     int iw = std::min((int)(wa.right - wa.left) - 48, MulDiv(1020, dpi, 96)), ih = std::min((int)(wa.bottom - wa.top) - 48, MulDiv(760, dpi, 96));
+    // enqueueJs reserves generation zero for events without an owner check.
+    g_app.editorWin.generation.store(1);
     g_app.editorWin.hwnd = createNativeWindow(g_app.editorWin, L"TeXline", wa.left + 28, wa.top + ((int)(wa.bottom - wa.top) - ih) / 2, iw, ih, nCmdShow);
     if (!g_app.editorWin.hwnd) return 1;
 
-    HMODULE hLoader = LoadLibraryW((fs::path(g_app.exeDir) / L"WebView2Loader.dll").wstring().c_str());
-    if (!hLoader) hLoader = LoadLibraryW(L"WebView2Loader.dll");
-    auto createEnv = hLoader ? (CreateWebView2EnvWithOptionsFn)GetProcAddress(hLoader, "CreateCoreWebView2EnvironmentWithOptions") : nullptr;
-    if (!createEnv) { MessageBoxW(g_app.editorWin.hwnd, L"缺少或无法加载 WebView2Loader.dll", L"TeXline", MB_ICONERROR); return 1; }
-    auto* eh = new ComHandler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
-        IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, [](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
-            if (FAILED(hr) || !env) { MessageBoxW(g_app.editorWin.hwnd, L"WebView2 运行时初始化失败", L"TeXline", MB_ICONERROR); return hr; }
-            g_app.env = env; env->AddRef(); attachWebViewToSlot(g_app.editorWin); return S_OK;
-        });
-    // Ask Chromium to use its smaller cache budgets without disabling hardware
-    // compositing. Keep V8 speed optimizations for long CodeMirror documents.
-    // Leave explicit runtime overrides intact. Scope this to
-    // environment creation so child tools do not inherit the editor policy.
-    constexpr auto browserArgs = L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-    const bool ownArgs = !GetEnvironmentVariableW(browserArgs, nullptr, 0) &&
-        GetLastError() == ERROR_ENVVAR_NOT_FOUND &&
-        SetEnvironmentVariableW(browserArgs,
-            L"--enable-low-end-device-mode --js-flags=--no-optimize-for-size");
-    createEnv(nullptr, g_app.userDataDir.c_str(), nullptr, eh); eh->Release();
-    if (ownArgs) SetEnvironmentVariableW(browserArgs, nullptr);
+    if(!startEditorWeb())return 1;
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }

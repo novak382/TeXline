@@ -366,6 +366,10 @@ export const SETTINGS_SCHEMA = {
       { value: 'latexmk', label: 'Latexmk' },
     ],
   },
+  trialXeTeX: {
+    type: 'boolean', default: false, section: 'compile', resetTabs: ['compile'],
+    labelKey: 'trialXeTeX', keywords: 'TeXline Engine XeLaTeX pdfLaTeX',
+  },
   autoCompileMode: {
     type: 'enum', enum: AUTO_COMPILE_MODES, default: 'manual', section: 'compile', resetTabs: ['compile'],
     labelKey: 'setAutoCompileMode', keywords: 'auto compile 自动编译 保存 停顿 manual onSave onPause', selectWidth: 236,

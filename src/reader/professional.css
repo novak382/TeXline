@@ -1,0 +1,77 @@
+/* Reader-only surfaces. Keep the editor dock and paper geometry intact. */
+#r-head>button:not(#file){flex:none}
+#reader #r-head [aria-pressed=true],#reader #r-head [aria-expanded=true],
+#reader #find [aria-pressed=true],#menu [aria-current=true]{color:var(--blue);background:var(--r-hover)}
+#reader #r-head button:active:not(:disabled) svg{scale:.94}
+#reader #r-head button svg{transition:scale .16s var(--tl-settle)}
+#reader #drawer.has-thumbs{height:min(710px,calc(100vh - 68px))}
+#reader #drawer [role=tab]{width:42px}
+#reader #drawer svg,#reader #find svg,#reader #quote svg{width:16px;height:16px;stroke-width:1.28}
+#items .r-action button{color:var(--blue)!important}
+#reader #match-list{right:14px;top:94px;width:min(356px,100vw - 28px);max-height:min(320px,100vh - 108px);
+ height:auto;border-radius:18px;padding:6px;color:var(--r-ink)}
+#reader.full #match-list{top:56px}
+#reader #match-list.visible{display:block}
+#reader.night :is(#match-list,.r-split-page){background-color:#252933ee;color:var(--r-ink)}
+#reader #quote footer{gap:1px;flex-wrap:wrap;justify-content:flex-start}
+#reader #quote footer button{padding-inline:5px;font-size:12px}
+#reader #quote #quickInk{margin-left:auto}
+#reader #quote.compact:not(.expanded){display:flex;flex-direction:row;align-items:center;padding:5px 7px 5px 10px;flex-wrap:wrap;gap:2px}
+#reader #quote.compact:not(.expanded):not(.visible){display:none}
+#reader #quote.compact:not(.expanded) :is(#excerpt,#dismiss){display:none}
+#reader #quote.compact:not(.expanded) footer{padding:0;border:0;flex:1;flex-wrap:nowrap}
+#reader #quote.compact:not(.expanded) strong{padding:0 3px;font-size:12px}
+#reader #quote #clipMore[aria-expanded=true]{color:var(--blue);background:var(--r-hover)}
+#reader #clip-actions:not([hidden]){display:flex;justify-content:flex-end;padding-top:2px}
+#reader #clip-actions button{font-size:12px}
+#reader #quote.compact:not(.expanded) footer button{min-width:26px;white-space:nowrap}
+#reader #quote.compact:not(.expanded) footer #copy,#reader #quote.compact:not(.expanded) footer #mark{flex:none}
+#reader #notice{z-index:880;max-width:92vw;text-align:center}
+#reader #menu{scrollbar-width:thin}
+#reader #menu button{flex:none}
+#reader #menu :is([data-cmd="readerPro.organize"],[data-cmd="readerPro.layout"],[data-cmd="readerPro.split"]):not(:first-child){margin-top:6px}
+#reader #r-head #bookmark{opacity:0;transition:opacity .14s,background .12s}
+#reader #r-head :is(#file:hover + #bookmark,#file:focus-visible + #bookmark,#bookmark:hover,#bookmark:focus-visible,#bookmark[aria-pressed=true]){opacity:1}
+@media (hover:none){#reader #r-head #bookmark{opacity:1}}
+#desk.two-views>.pdf-pane-primary:first-child{flex:0 0 calc(var(--ratio) - 3px)}
+#desk.two-views>#r-secondary{flex:1 1 0}
+#r-secondary .pdf-scroll{padding:10px 24px 68px;gap:16px;outline:none;align-items:safe center;overscroll-behavior:none}
+#reader.full .r-split-page{display:none}
+#r-secondary .r-split-page{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);height:36px;max-width:99%;border-radius:19px;
+ color:var(--r-ink);font:500 12px/1.4 'Geist','Segoe UI',sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;z-index:60}
+.r-split-page button{display:grid;place-items:center;flex:none;background:none;border:none;color:inherit;font:inherit;border-radius:50%;width:26px;height:26px;padding:0}
+.r-split-page button[hidden]{display:none}
+.r-split-page button:hover{background:var(--r-hover)}
+.r-split-page button:disabled{opacity:.35}
+.r-split-page :is([data-do=plus],[data-do=minus]){font-size:17px;font-weight:400}
+.r-split-page .pdf-page-input{font:inherit;background:none;border:0;text-align:right;color:inherit;min-width:2ch;padding:0}
+.r-split-page .pdf-page-input[aria-invalid=true]{color:#d94141}
+.r-split-page svg{width:14px;height:14px}
+.r-divider{position:relative;flex:none;width:6px;cursor:col-resize;touch-action:none;background:var(--desk)}
+.r-divider::after{content:'';position:absolute;inset:calc(50% - 22px) 2px;border-radius:2px;background:var(--r-edge);transition:background .16s}
+.r-divider:is(:hover,:focus-visible,:active)::after{background:var(--blue)}
+@media(max-width:789px){
+  #desk.two-views{flex-direction:column}
+  .r-divider{height:6px;width:100%;cursor:row-resize}
+  .r-divider::after{inset:2px calc(50% - 22px)}
+}
+#desk>.pdf-pane-primary{container-type:inline-size}
+@container (max-width:524px){
+  #emb-pdf-dock :is(#emb-btn-loupe,#emb-btn-find,#emb-btn-view){display:none}
+}
+@container (max-width:400px){
+  #emb-pdf-dock :is(.emb-sep-zoom,.emb-zoom-group){display:none}
+}
+@container (max-width:308px){
+  #emb-pdf-dock :is(#rotate,#layout),.r-split-page :is([data-do=minus],[data-do=plus]){display:none}
+}
+@media(max-width:470px){#reader #r-head #bookmark{display:none}}
+@media(max-width:342px){#reader #r-head #region{display:none}}
+#reader #r-prompt{border:1px solid var(--r-edge);border-radius:22px;box-shadow:0 12px 42px #17284824;
+ background:color-mix(in srgb,var(--head) 88%,transparent);color:var(--r-ink);backdrop-filter:blur(20px);width:min(320px,94vw);padding:19px}
+#r-prompt::backdrop{background:#13294c20}
+#r-prompt form{display:grid;gap:14px}
+#r-prompt input{padding:7px;border:1px solid var(--r-edge);border-radius:9px;background:var(--r-hover);font:inherit;color:inherit}
+#r-prompt footer{display:flex;gap:5px;justify-content:flex-end}
+#r-prompt button{border:0;border-radius:16px;color:inherit;font:inherit;background:var(--r-hover);padding:6px 14px}
+#r-prompt #r-confirm{color:#fff;background:#2563eb}

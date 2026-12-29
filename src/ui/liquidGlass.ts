@@ -3,11 +3,11 @@ import { isWebKitEngine } from '../bridge/platform';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 export const LIQUID_LENS_SELECTOR = [
-  '.research-resume', '.status-group', '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill',
+  '.research-resume', '.status-group', '.tl-find-bar', '.pdf-find-bar', '.pdf-float-dock', '.pdf-link-preview', '.pdf-sel-pill', '.pdf-ann-seg',
   '.emb-top-pill', '.focus-capsule', '.ai-pilot-capsule', '.ambient-chip-btn',
   '.popover', '.submenu-panel', '.completion-popup', '.tl-peek-card', '.tl-diag-tooltip',
   '.tl-diag-quickfix', '.pdf-lt-badge', '.pdf-cite-picker',
-  '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast', '.bm-sheet-head',
+  '.beamer-pv-bar', '.math-preview-card', '.palette-box', '.settings-box', '.workbench-box', '.side-drawer', '.toast', '.bm-sheet-head',
 ].join(',');
 
 const IGNORED_SUBTREE_SELECTOR = '.cm-content, .cm-gutters, .cm-cursorLayer, .cm-selectionLayer, .pdf-text-layer';
@@ -54,7 +54,7 @@ function ensureSvgDefs(): SVGDefsElement {
   return (svgDefsEl = defs);
 }
 
-function evictOneFilter(): void {
+function activeFilterIds(): Set<string> {
   const activeIds = new Set<string>();
   for (const el of trackedElements) {
     if (!el.isConnected) {
@@ -64,6 +64,21 @@ function evictOneFilter(): void {
     const fid = elAppliedKey.get(el);
     if (fid) activeIds.add(fid);
   }
+  return activeIds;
+}
+
+export function trimUnusedLensFilters(): void {
+  const active = activeFilterIds();
+  for (const [key, bundle] of mapCache) {
+    if (!active.has(bundle.filterId)) {
+      bundle.filterEl.remove();
+      mapCache.delete(key);
+    }
+  }
+}
+
+function evictOneFilter(): void {
+  const activeIds = activeFilterIds();
   let victimKey: string | undefined;
   for (const [k, bundle] of mapCache.entries()) {
     if (!activeIds.has(bundle.filterId)) {
@@ -99,21 +114,46 @@ export function snellProfile(ior = 1.50) {
   return { SAMPLES, profile, maxMag };
 }
 
-function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, cssBezel: number, specStrength: number, isDark: boolean, ior = 1.50) {
+function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, cssBezel: number, specStrength: number, isDark: boolean, capsule: boolean, ior = 1.50) {
   const scaleDown = Math.min(1, 560 / Math.max(cssW, cssH, 1));
   const w = Math.max(16, Math.round(cssW * scaleDown)), h = Math.max(16, Math.round(cssH * scaleDown));
   const r = Math.max(4, Math.min(cssR * scaleDown, Math.min(w, h) * 0.5));
   const b = Math.max(6, Math.min(cssBezel * scaleDown, Math.min(w, h) * 0.48));
   const { SAMPLES, profile, maxMag } = snellProfile(ior);
   const dispScale = Math.min(34, Math.max(16, cssBezel * 1.16));
-  const mkCanvas = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; const ctx = c.getContext('2d')!; return { c, ctx, img: ctx.createImageData(w, h) }; };
+  const mkCanvas = () => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    // These scratch maps only encode CPU pixels to PNG. Avoid a GPU upload
+    // and synchronous readback before the compositor even sees the filter.
+    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+    return { c, ctx, img: ctx.createImageData(w, h) };
+  };
   const disp = mkCanvas(), spec = mkCanvas(), dd = disp.img.data, sd = spec.img.data;
   const cx = w * 0.5, cy = h * 0.5, hx = Math.max(0, cx - r), hy = Math.max(0, cy - r);
   const rimW = Math.max(1.5, 2.4 * scaleDown), menIn = Math.max(4.0, Math.min(b * 0.68, 11.5 * scaleDown));
 
+  // Beyond both the corner radius and the refractive rim, the nearer edge
+  // determines the sample. The flat region and straight sides repeat exactly.
+  const inset = Math.ceil(Math.max(r, b)) + 1;
+  const displacement = new Uint32Array(dd.buffer, dd.byteOffset, w * h);
+  const highlight = new Uint32Array(sd.buffer, sd.byteOffset, w * h);
   for (let y = 0; y < h; y++) {
+    if (y > inset && y < h - inset) {
+      displacement.copyWithin(y * w, inset * w, (inset + 1) * w);
+      highlight.copyWithin(y * w, inset * w, (inset + 1) * w);
+      continue;
+    }
     const py = y + 0.5 - cy, sy = py < 0 ? -1 : 1, qy = Math.abs(py) - hy;
     for (let x = 0; x < w; x++) {
+      if (x === inset + 1 && x < w - inset) {
+        const start = y * w + x, end = (y + 1) * w - inset;
+        displacement.fill(displacement[start-1], start, end);
+        highlight.fill(highlight[start-1], start, end);
+        x = w - inset - 1;
+        continue;
+      }
       const px = x + 0.5 - cx, sx = px < 0 ? -1 : 1, qx = Math.abs(px) - hx;
       let sdf: number, nx: number, ny: number;
       if (qx > 0 && qy > 0) { const d = Math.hypot(qx, qy), inv = d > 1e-5 ? 1 / d : 0; sdf = d - r; nx = sx * qx * inv; ny = sy * qy * inv; }
@@ -125,18 +165,33 @@ function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, 
         sd[idx] = sd[idx + 1] = sd[idx + 2] = 255; sd[idx + 3] = 0; continue;
       }
       const u = dEdge <= 0 ? 0 : dEdge / b, sPos = u * SAMPLES, s0 = Math.min(SAMPLES - 1, Math.floor(sPos));
-      const mag = (profile[s0] * (1 - (sPos - s0)) + profile[s0 + 1] * (sPos - s0)) / maxMag;
+      const snell = (profile[s0] * (1 - (sPos - s0)) + profile[s0 + 1] * (sPos - s0)) / maxMag;
+      // Ease the outermost sample into a curved shoulder. Leave the core
+      // at identity, with refraction confined to the last few CSS pixels.
+      const mag = capsule ? snell * (.52 + .48 * Math.min(1, u * 6)) : snell;
       dd[idx] = Math.max(0, Math.min(255, Math.round(128 - nx * mag * 127)));
       dd[idx + 1] = Math.max(0, Math.min(255, Math.round(128 - ny * mag * 127)));
       dd[idx + 2] = 128; dd[idx + 3] = 255;
       if (dEdge <= 0) { sd[idx] = sd[idx + 1] = sd[idx + 2] = 255; sd[idx + 3] = 0; continue; }
       const dot1 = Math.max(0, -0.7071 * (nx + ny)), dot2 = Math.max(0, 0.7071 * (nx + ny));
       let brightA = 0, darkA = 0;
-      if (dEdge < rimW) {
+      if (capsule) {
+        // Opposite arcs catch light. A narrower dark return on the inside
+        // separates the highlight from both white paper and dark artwork.
+        const z = dEdge / scaleDown;
+        const arc = Math.max(0, 1 - z / 1.65);
+        const shoulder = Math.max(0, 1 - Math.abs(z - 2.55) / 2.5);
+        const glint = Math.max(0, 1 - Math.abs(z - 4.6) / 3.8);
+        brightA = arc * (.13 + .71 * dot1 + .51 * dot2 + .30 * ny * ny)
+          + glint * glint * (.15 * dot2 + .06 * dot1);
+        if (specStrength < 1) brightA *= isDark ? .46 : specStrength;
+        darkA = shoulder * shoulder * (.052 + .095 * dot2 + .055 * nx * nx)
+          * (isDark ? 1.48 : 1) * (specStrength < 1 ? .58 : 1);
+      } else if (dEdge < rimW) {
         const rf = 1 - dEdge / rimW;
         brightA = rf * rf * (3 - 2 * rf) * specStrength * (0.32 + 0.68 * Math.pow(dot1, 1.45) + 0.58 * Math.pow(dot2, 1.75)) * (isDark ? 0.58 : 0.92);
       }
-      if (!isDark && dEdge > 1.4 * scaleDown && dEdge < menIn) {
+      if (!capsule && !isDark && dEdge > 1.4 * scaleDown && dEdge < menIn) {
         const bell = Math.sin(((dEdge - 1.4 * scaleDown) / Math.max(1, menIn - 1.4 * scaleDown)) * Math.PI);
         darkA = bell * bell * (0.20 + 0.80 * Math.max(0, ny * 0.75 + nx * 0.35)) * specStrength * 0.036;
         brightA = Math.max(brightA, bell * (Math.pow(dot1, 1.4) + 0.55 * Math.pow(dot2, 1.8)) * specStrength * 0.22);
@@ -146,13 +201,17 @@ function generateAppleLiquidGlassMaps(cssW: number, cssH: number, cssR: number, 
     }
   }
   disp.ctx.putImageData(disp.img, 0, 0); spec.ctx.putImageData(spec.img, 0, 0);
-  return { dispUrl: disp.c.toDataURL('image/png'), specUrl: spec.c.toDataURL('image/png'), dispScale };
+  try {
+    return { dispUrl: disp.c.toDataURL('image/png'), specUrl: spec.c.toDataURL('image/png'), dispScale };
+  } finally {
+    disp.c.width = spec.c.width = disp.c.height = spec.c.height = 0;
+  }
 }
 
-function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, blurPx: number, specStrength: number, isDark: boolean, transient = false): LensMapBundle {
+function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, blurPx: number, specStrength: number, isDark: boolean, transient = false, mode: 'bubble' | 'panel' | 'capsule' = 'bubble'): LensMapBundle {
   const ew = Math.max(20, Math.round(w)), eh = Math.max(18, Math.round(h));
   const er = Math.min(Math.round(r), Math.floor(Math.min(ew, eh) / 2)), eb = Math.round(bezel);
-  const key = `${ew}x${eh}r${er}b${eb}s${blurPx}p${specStrength}d${isDark ? 1 : 0}`;
+  const key = mode + '-' + `${ew}x${eh}r${er}b${eb}s${blurPx}p${specStrength}d${isDark ? 1 : 0}`;
   const existing = transient ? undefined : mapCache.get(key);
   if (existing && existing.filterEl.isConnected) {
     mapCache.delete(key);
@@ -162,29 +221,44 @@ function getOrCreateGlassFilter(w: number, h: number, r: number, bezel: number, 
   if (existing) mapCache.delete(key);
   while (!transient && mapCache.size >= MAX_FILTER_CACHE) evictOneFilter();
 
-  const { dispUrl, specUrl, dispScale } = generateAppleLiquidGlassMaps(ew, eh, er, eb, specStrength, isDark);
+  const { dispUrl, specUrl, dispScale } = generateAppleLiquidGlassMaps(ew, eh, er, eb, specStrength, isDark, mode === 'capsule');
   const defs = ensureSvgDefs(), filterId = `tl-lg-lens-${++filterSeq}`;
   const filter = svgEl('filter', { id: filterId, filterUnits: 'userSpaceOnUse', primitiveUnits: 'userSpaceOnUse', x: '0', y: '0', width: String(ew), height: String(eh), 'color-interpolation-filters': 'sRGB' }) as SVGFilterElement;
 
-  const bright = svgEl('feComponentTransfer', { in: 'vividSat', result: 'vivid' });
-  for (const ch of ['feFuncR', 'feFuncG', 'feFuncB']) bright.appendChild(svgEl(ch, { type: 'linear', slope: isDark ? '1.02' : '1.03', intercept: isDark ? '0.0' : '0.01' }));
+  if (mode !== 'bubble') {
+    // A single displacement pass. Navigation over a plain stage can sample
+    // the backdrop directly. Only soften ink behind controls covering a PDF.
+    if (blurPx > 0) filter.append(svgEl('feGaussianBlur', {
+      in: 'SourceGraphic', stdDeviation: String(blurPx), edgeMode: 'duplicate', result: 'paper',
+    }));
+    filter.append(
+      svgEl('feImage', { href: dispUrl, width: String(ew), height: String(eh), preserveAspectRatio: 'none', result: 'map' }),
+      svgEl('feDisplacementMap', { in: blurPx > 0 ? 'paper' : 'SourceGraphic', in2: 'map', scale: (dispScale * (mode === 'capsule' ? 1.08 : 1.36)).toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G', result: 'bent' }),
+      svgEl('feColorMatrix', { in: 'bent', type: 'saturate', values: mode === 'capsule' ? '1.08' : isDark ? '1.16' : '1.38', result: 'tint' }),
+      svgEl('feImage', { href: specUrl, width: String(ew), height: String(eh), preserveAspectRatio: 'none', result: 'rim' }),
+      svgEl('feComposite', { in: 'rim', in2: 'tint', operator: 'over' }),
+    );
+  } else {
+    const bright = svgEl('feComponentTransfer', { in: 'vividSat', result: 'vivid' });
+    for (const ch of ['feFuncR', 'feFuncG', 'feFuncB']) bright.appendChild(svgEl(ch, { type: 'linear', slope: isDark ? '1.02' : '1.03', intercept: isDark ? '0.0' : '0.01' }));
 
-  filter.append(
-    svgEl('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: String(blurPx), edgeMode: 'duplicate', result: 'softBg' }),
-    svgEl('feImage', { href: dispUrl, x: '0', y: '0', width: String(ew), height: String(eh), preserveAspectRatio: 'none', result: 'dispMap' }),
-    svgEl('feDisplacementMap', { in: 'softBg', in2: 'dispMap', scale: (dispScale * 1.032).toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G', result: 'refrR' }),
-    svgEl('feDisplacementMap', { in: 'softBg', in2: 'dispMap', scale: dispScale.toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G', result: 'refrG' }),
-    svgEl('feDisplacementMap', { in: 'softBg', in2: 'dispMap', scale: (dispScale * 0.968).toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G', result: 'refrB' }),
-    svgEl('feColorMatrix', { in: 'refrR', type: 'matrix', values: '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0', result: 'chR' }),
-    svgEl('feColorMatrix', { in: 'refrG', type: 'matrix', values: '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0', result: 'chG' }),
-    svgEl('feColorMatrix', { in: 'refrB', type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0', result: 'chB' }),
-    svgEl('feBlend', { in: 'chR', in2: 'chG', mode: 'screen', result: 'chRG' }),
-    svgEl('feBlend', { in: 'chRG', in2: 'chB', mode: 'screen', result: 'refracted' }),
-    svgEl('feColorMatrix', { in: 'refracted', type: 'saturate', values: isDark ? '1.30' : '1.62', result: 'vividSat' }),
-    bright,
-    svgEl('feImage', { href: specUrl, x: '0', y: '0', width: String(ew), height: String(eh), preserveAspectRatio: 'none', result: 'specMap' }),
-    svgEl('feComposite', { in: 'specMap', in2: 'vivid', operator: 'over' }),
-  );
+    filter.append(
+      svgEl('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: String(blurPx), edgeMode: 'duplicate', result: 'softBg' }),
+      svgEl('feImage', { href: dispUrl, x: '0', y: '0', width: String(ew), height: String(eh), preserveAspectRatio: 'none', result: 'dispMap' }),
+      svgEl('feDisplacementMap', { in: 'softBg', in2: 'dispMap', scale: (dispScale * 1.032).toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G', result: 'refrR' }),
+      svgEl('feDisplacementMap', { in: 'softBg', in2: 'dispMap', scale: dispScale.toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G', result: 'refrG' }),
+      svgEl('feDisplacementMap', { in: 'softBg', in2: 'dispMap', scale: (dispScale * 0.968).toFixed(2), xChannelSelector: 'R', yChannelSelector: 'G', result: 'refrB' }),
+      svgEl('feColorMatrix', { in: 'refrR', type: 'matrix', values: '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0', result: 'chR' }),
+      svgEl('feColorMatrix', { in: 'refrG', type: 'matrix', values: '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0', result: 'chG' }),
+      svgEl('feColorMatrix', { in: 'refrB', type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0', result: 'chB' }),
+      svgEl('feBlend', { in: 'chR', in2: 'chG', mode: 'screen', result: 'chRG' }),
+      svgEl('feBlend', { in: 'chRG', in2: 'chB', mode: 'screen', result: 'refracted' }),
+      svgEl('feColorMatrix', { in: 'refracted', type: 'saturate', values: isDark ? '1.30' : '1.62', result: 'vividSat' }),
+      bright,
+      svgEl('feImage', { href: specUrl, x: '0', y: '0', width: String(ew), height: String(eh), preserveAspectRatio: 'none', result: 'specMap' }),
+      svgEl('feComposite', { in: 'specMap', in2: 'vivid', operator: 'over' }),
+    );
+  }
   defs.appendChild(filter);
   const bundle: LensMapBundle = { filterId, key, filterEl: filter };
   if (!transient) mapCache.set(key, bundle);
@@ -264,6 +338,12 @@ export function collectLiquidGlassMutationTargets(
       const el = target as HTMLElement;
       if (typeof el.matches === 'function' && el.matches(LIQUID_LENS_SELECTOR)) {
         toSync.add(el);
+        continue;
+      }
+      // Focus and context strips hide by opacity, so ResizeObserver won't
+      // report the change. Reconcile only the children of that strip.
+      if (el.classList?.contains('focus-topbar') || el.classList?.contains('ambient-chip-bar')) {
+        for (const child of el.querySelectorAll<HTMLElement>('.focus-capsule,.ambient-chip-btn')) toSync.add(child);
         continue;
       }
       if (el.classList?.contains('modal-backdrop')) {
@@ -408,9 +488,35 @@ function resizeBubble(host: HTMLElement, size: ResizeObserverSize): void {
   }
 }
 
+function controlLens(el: HTMLElement) {
+  const c = el.classList;
+  return c.contains('focus-capsule') || c.contains('pdf-sel-pill') ||
+    c.contains('pdf-ann-seg') || c.contains('is-ai-pilot') || c.contains('ambient-chip-btn') || c.contains('ai-pilot-capsule');
+}
+
+function panelLens(el: HTMLElement) {
+  return el.classList.contains('workbench-box') || el.classList.contains('beamer-pv-bar') ||
+    el.classList.contains('bm-sheet-head');
+}
+
+function releaseElementLens(el: HTMLElement) {
+  const id = elAppliedKey.get(el);
+  elAppliedKey.delete(el);
+  el.style.removeProperty('--lg-lens-url');
+  evictFilterIfUnused(id);
+}
+
 function syncElementLens(el: HTMLElement): void {
   // The scrolling Beamer sheets use the lens on their header only.
   if (!el.isConnected || el.classList.contains('bm-sheet')) return;
+  const panel = panelLens(el);
+  const control = controlLens(el);
+  // The PDF status slot drops its AI class when it is hidden.
+  const ephemeral = panel || control || el.classList.contains('pdf-lt-badge');
+  if (control && el.closest('.focus-topbar:not(.visible),.ambient-chip-bar:not(.visible)')) {
+    releaseElementLens(el);
+    return;
+  }
   const reduced = document.documentElement.classList.contains('reduce-motion') || Boolean(el.closest('.shell.reduce-motion'));
   if (reduced) {
     const box = bubbleBoxes.get(el);
@@ -418,14 +524,19 @@ function syncElementLens(el: HTMLElement): void {
       resetBubble(el);
       bubbleBoxes.set(el, { width: box.width, height: box.height });
     }
-    el.style.removeProperty('--lg-lens-url');
-    elAppliedKey.delete(el);
+    releaseElementLens(el);
     return;
   }
   const w = el.offsetWidth, h = el.offsetHeight;
-  if (w < 18 || h < 16) return;
+  if (w < 18 || h < 16) {
+    if (ephemeral) releaseElementLens(el);
+    return;
+  }
   const cs = getComputedStyle(el);
-  if (cs.display === 'none' || cs.visibility === 'hidden') return;
+  if (cs.display === 'none' || cs.visibility === 'hidden') {
+    if (ephemeral) releaseElementLens(el);
+    return;
+  }
   const rad = parseFloat(cs.borderTopLeftRadius || '16') || 16;
   const isModal = el.classList.contains('settings-box') || el.classList.contains('workbench-box') || el.classList.contains('side-drawer');
   const isPalette = el.classList.contains('palette-box');
@@ -438,13 +549,21 @@ function syncElementLens(el: HTMLElement): void {
   const isPilot = el.classList.contains('ai-pilot-capsule');
   const isToast = el.classList.contains('toast');
   const isDark = isToast || (!window.__TEXLINE_APPEARANCE__ && Boolean(el.closest('.shell.pdf-night-mode, .pdf-window-body.tint-night, .emb-pdf-stage.pdf-night-mode'))) || document.documentElement.classList.contains('theme-dark');
-  const [bezel, blurPx, spec] = isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]
+  const slideBar = el.classList.contains('beamer-pv-bar');
+  const capsule = slideBar || control || el.classList.contains('pdf-float-dock');
+  const title = el.classList.contains('focus-island-pill');
+  const clear = slideBar || (el.classList.contains('focus-capsule') && !isPilot && !title);
+  const softening = clear ? 0 : title ? 3.2 : control ? 2.35 : 1.1;
+  const [bezel, blurPx, spec] = capsule ? [Math.min(12, h * .34), softening, control ? .82 : 1]
+    : panel ? (isModal ? [22, 4.6, 1.04] : [Math.min(15, h * .4), 2.1, .98])
+    : isModal ? [24, 3.8, 0.90] : isPalette ? [24, 2.8, 0.96]
     : isMenu ? [Math.min(20, h * 0.30), 2.4, 0.96] : isFindBar ? [Math.min(18, h * 0.36), 1.8, 0.98]
-    : isPilot ? [Math.min(14, h * 0.46), 1.4, 0.98]
     : isDock ? [Math.min(18, h * 0.46), 1.8, 0.98]
     : isToast ? [Math.min(14, h * 0.45), 1.5, 0.78] : [Math.min(15, h * 0.48), 1.2, 1.0];
-  const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isDark);
+  const previous = elAppliedKey.get(el);
+  const bundle = getOrCreateGlassFilter(w, h, rad, bezel, blurPx, spec, isDark, false, capsule ? 'capsule' : panel ? 'panel' : 'bubble');
   if (elAppliedKey.get(el) !== bundle.filterId) { el.style.setProperty('--lg-lens-url', `url(#${bundle.filterId})`); elAppliedKey.set(el, bundle.filterId); }
+  if (ephemeral && previous !== bundle.filterId) evictFilterIfUnused(previous);
 }
 
 function observeAndSyncElement(el: HTMLElement): void {
@@ -575,8 +694,9 @@ export function initLiquidGlassMotion(): void {
     const { toSync, removed } = collectLiquidGlassMutationTargets(records, trackedElements);
     for (const el of removed) {
       if (!el.isConnected) {
+        if (el === activeEl) clearActive();
         resetBubble(el);
-        const isTransient = Boolean(el.classList?.contains('ai-pilot-capsule'));
+        const isTransient = panelLens(el) || controlLens(el) || el.classList.contains('pdf-lt-badge');
         const fid = isTransient ? elAppliedKey.get(el) : undefined;
         sharedRo?.unobserve(el);
         observedElements.delete(el);
@@ -584,6 +704,7 @@ export function initLiquidGlassMotion(): void {
         pendingSync.delete(el);
         if (isTransient) {
           elAppliedKey.delete(el);
+          el.style.removeProperty('--lg-lens-url');
           evictFilterIfUnused(fid);
         }
       }

@@ -1,4 +1,5 @@
-import { readingDock } from './pdfReadingDock';
+import { EditorPdfTools } from './editorPdfTools';
+import { readingDock, embeddedDockMarkup } from './pdfReadingDock';
 import { bridge, AppSettings, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
 import { pdfSyncBeam } from './syncOptics';
 import { PdfViewerController, type AiInspectionReticleSpec, type OpticalImpactSummary } from '../pdf/pdfViewer';
@@ -71,6 +72,7 @@ const EMB_ICONS = {
 
 export class EmbeddedPdfPaneController {
   private viewer!: PdfViewerController;
+  private readerTools!: EditorPdfTools;
   private annManager!: PdfAnnotationManager;
   private currentPdfPath = '';
   private loadedPdfPath = '';
@@ -186,6 +188,7 @@ export class EmbeddedPdfPaneController {
         this.scheduleReportReadingState();
       },
       onFindReset: () => {
+        this.readerTools?.found(0);
         this.findStatusEl.textContent = '';
         this.findStatusEl.classList.remove('is-empty');
       },
@@ -204,6 +207,18 @@ export class EmbeddedPdfPaneController {
       ...(this.cb.onPinLinkDest ? { onPinLinkDest: (req) => this.cb.onPinLinkDest?.(req) } : {}),
     };
     this.viewer = new PdfViewerController(this.stageEl, this.scrollEl, viewerCallbacks);
+    this.readerTools = new EditorPdfTools({
+      viewer:this.viewer, scroll:this.scrollEl, total:this.pageTotalEl,
+      find:this.findBarEl, status:this.findStatusEl, lang:() => this.lang,
+      source:() => this.displayedPdfPath || this.loadedPdfPath || this.currentPdfPath,
+      prepare:() => {
+        this.toggleFindBar(false);
+        this.setPointToCiteArmed(false);
+        this.hideSelectionPill();
+        this.setLoupePinned(false);
+        this.cancelMarquee();
+      },
+    });
     this.annManager = new PdfAnnotationManager(() => this.syncAnnotationUi());
     this.bindEvents();
     this.applySettings(this.settings);
@@ -243,28 +258,7 @@ export class EmbeddedPdfPaneController {
         <div class="pdf-loupe-crosshair"></div>
         <span class="pdf-loupe-badge">2.5×</span>
       </div>
-      <div class="pdf-float-dock emb-pdf-dock" id="emb-pdf-dock" role="toolbar" aria-label="PDF 控制栏">
-        <button type="button" class="pdf-dock-btn emb-auto-hide" id="emb-btn-back" disabled>${EMB_ICONS.historyBack}</button>
-        <span class="pdf-dock-sep emb-auto-hide" id="emb-back-sep" aria-hidden="true"></span>
-        <div class="pdf-dock-group">
-          <button type="button" class="pdf-dock-btn" id="emb-btn-prev">${EMB_ICONS.back}</button>
-          <div class="pdf-dock-page"><input class="pdf-page-input" id="emb-page-input" value="0" /><span class="pdf-page-total" id="emb-page-total">/ 0</span></div>
-          <button type="button" class="pdf-dock-btn" id="emb-btn-next">${EMB_ICONS.next}</button>
-        </div>
-        <span class="pdf-dock-sep emb-sep-zoom" aria-hidden="true"></span>
-        <div class="pdf-dock-group emb-zoom-group">
-          <button type="button" class="pdf-dock-btn emb-zoom-step" id="emb-zoom-out">−</button>
-          <button type="button" class="pdf-dock-zoom" id="emb-zoom-label">100%</button>
-          <button type="button" class="pdf-dock-btn emb-zoom-step" id="emb-zoom-in">+</button>
-        </div>
-        <span class="pdf-dock-sep" aria-hidden="true"></span>
-        <div class="pdf-dock-group">
-          <button type="button" class="pdf-dock-btn" id="emb-btn-find">${EMB_ICONS.search}</button>
-          <button type="button" class="pdf-dock-btn" id="emb-btn-loupe" aria-pressed="false">${EMB_ICONS.loupe}</button>
-          <button type="button" class="pdf-dock-btn" id="emb-btn-view">${EMB_ICONS.view}</button>
-          <button type="button" class="pdf-dock-btn" id="emb-btn-more">${EMB_ICONS.more}</button>
-        </div>
-      </div>
+      ${embeddedDockMarkup()}
       <div class="pdf-sel-pill" id="emb-pdf-sel-pill" role="toolbar">
         <button type="button" class="pdf-sel-btn" id="emb-sel-copy">复制</button>
         <span class="pdf-sel-sep" aria-hidden="true"></span>
@@ -288,7 +282,7 @@ export class EmbeddedPdfPaneController {
     this.loupeEl = $('emb-pdf-loupe'); this.loupeCanvasEl = $('emb-pdf-loupe-canvas');
     this.dockEl = $('emb-pdf-dock'); this.navBackBtn = $('emb-btn-back');
     this.prevPageBtn = $('emb-btn-prev'); this.nextPageBtn = $('emb-btn-next');
-    this.updateReadingDock = readingDock($('emb-pdf-dock'));
+    this.updateReadingDock = readingDock($('emb-pdf-dock'), n => this.viewer.goToPage(n, true), this.scrollEl);
     this.pageInputEl = $('emb-page-input'); this.pageTotalEl = $('emb-page-total');
     this.zoomLabelEl = $('emb-zoom-label'); this.findToggleBtn = $('emb-btn-find');
     this.loupeBtn = $('emb-btn-loupe'); this.viewMenuBtn = $('emb-btn-view'); this.moreMenuBtn = $('emb-btn-more');
@@ -318,14 +312,6 @@ export class EmbeddedPdfPaneController {
     this.navBackBtn.addEventListener('click', () => this.viewer.goBack());
     this.prevPageBtn.addEventListener('click', () => this.viewer.goToPage(Math.max(1, this.viewer.getCurrentPageNumber() - 1), true));
     this.nextPageBtn.addEventListener('click', () => this.viewer.goToPage(Math.min(this.viewer.getNumPages(), this.viewer.getCurrentPageNumber() + 1), true));
-    this.pageInputEl.addEventListener('keydown', (ev) => {
-      if (ev.isComposing || ev.keyCode === 229) return;
-      if (ev.key !== 'Enter') return;
-      const p = parseInt(this.pageInputEl.value, 10);
-      if (!Number.isNaN(p)) this.viewer.goToPage(p, true);
-      this.scrollEl.focus({ preventScroll: true });
-    });
-    this.pageInputEl.addEventListener('focus', () => this.pageInputEl.select());
 
     this.hostEl.addEventListener('keydown', (ev) => {
       if (ev.isComposing || ev.keyCode === 229) return;
@@ -358,6 +344,10 @@ export class EmbeddedPdfPaneController {
         return;
       }
       if (mod && k === 'f') { ev.preventDefault(); ev.stopPropagation(); this.toggleFindBar(true); return; }
+      if (mod && !ev.shiftKey && !ev.altKey && k === 'g' && this.viewer.getNumPages() && this.pageInputEl.getClientRects().length) {
+        ev.preventDefault(); ev.stopPropagation();
+        this.pageInputEl.focus({ preventScroll: true }); this.pageInputEl.select(); return;
+      }
       if (mod && (ev.key === '=' || ev.key === '+')) { ev.preventDefault(); ev.stopPropagation(); this.viewer.zoomIn(); return; }
       if (mod && ev.key === '-') { ev.preventDefault(); ev.stopPropagation(); this.viewer.zoomOut(); return; }
       if (mod && ev.key === '0') { ev.preventDefault(); ev.stopPropagation(); this.cb.onPatchSettings({ pdfFitMode: 'actual' }); void this.viewer.setFitMode('actual'); return; }
@@ -402,6 +392,7 @@ export class EmbeddedPdfPaneController {
         this.findStatusEl.textContent = hits ? String(hits) + '…' : '…';
       });
       if (r.cancelled) return;
+      this.readerTools.found(r.currentIdx);
       const empty = hasQuery && r.matches === 0;
       this.findStatusEl.classList.toggle('is-empty', empty);
       this.findStatusEl.textContent = r.matches > 0
@@ -620,6 +611,7 @@ export class EmbeddedPdfPaneController {
   }
 
   public applyLanguageUi(): void {
+    this.readerTools?.localize();
     const l = this.lang;
     this.emptyTitleEl.textContent = tr(l, 'pdfSplitEmptyTitle');
     this.emptyCompileBtn.textContent = tr(l, 'pdfSplitEmptyAction');
@@ -1085,6 +1077,7 @@ export class EmbeddedPdfPaneController {
   }
 
   public pauseWatching(): void {
+    this.readerTools.close();
     if (this.deferredReloadTimer !== null) { window.clearTimeout(this.deferredReloadTimer); this.deferredReloadTimer = null; }
     this.pendingExternalReload = false;
     if (!this.watchingActive) return;
@@ -1345,8 +1338,11 @@ export class EmbeddedPdfPaneController {
 
   private syncAnnotationUi(): void {
     this.annSegEl.classList.toggle('visible', this.annManager.getAnnotations().length > 0);
-    this.annOrigBtn.classList.toggle('active', this.annManager.getViewMode() === 'original');
-    this.annViewBtn.classList.toggle('active', this.annManager.getViewMode() === 'annotated');
+    const annotated = this.annManager.getViewMode() === 'annotated';
+    this.annOrigBtn.classList.toggle('active', !annotated);
+    this.annViewBtn.classList.toggle('active', annotated);
+    this.annOrigBtn.setAttribute('aria-pressed', String(!annotated));
+    this.annViewBtn.setAttribute('aria-pressed', String(annotated));
     this.renderAnnotationBadges();
   }
 
@@ -1460,6 +1456,10 @@ export class EmbeddedPdfPaneController {
       sep();
     }
     add(tr(l, 'pdfPane.findInPdf'), '', () => this.toggleFindBar(true));
+    if (this.viewer.getReaderDocument()) {
+      add(tr(l,'readerPro.thumbs'), '', () => this.readerTools.show('thumbs'));
+      add(tr(l,'readerPro.region'), '', () => this.readerTools.show('region'));
+    }
     add(tr(l, 'pdfPane.printOpenExternally'), '', () => {
       if (this.displayedPdfPath || this.currentPdfPath) bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {});
     });

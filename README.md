@@ -16,6 +16,12 @@ The Windows installer is unsigned. The universal Mac preview is ad hoc signed an
 
 [![Try reviewing an AI edit in TeXline](docs/media/texline-review-en.png)](https://texline.dev/?lang=en)
 
+## Windows source preview
+
+The [2.3.5 source](docs/WINDOWS_RELEASE.md) includes Live Writing and a [PDF Reader](docs/READER.md). The downloads above still point to the published builds.
+
+Press Ctrl+K and choose Live Writing. Codex streams a draft at the cursor. By default, a completed response is applied in one undoable edit. To review individual changes first, turn on **Review first** under **…**. Only attach a selection you are allowed to share. **Quick draft** requests low reasoning effort for this writing session using your configured model. It is off by default.
+
 ## Review a revision
 
 Suppose you ask an assistant to shorten a proof. It trims a sentence you were happy to lose, but also changes “for sufficiently large `n`” to “for all `n`.” Those are two very different edits.

@@ -14,12 +14,19 @@ VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["versi
 
 
 def collect_files() -> dict[str, bytes]:
+    if __package__:
+        from .windows_release import build_info
+    else:
+        from windows_release import build_info
+    expected = build_info(BUILD)["files"]
     files = {
         "LICENSE": (ROOT / "LICENSE").read_bytes(),
         "ThirdPartyNotices.txt": (
             (ROOT / "apple/Shared/ThirdPartyNotices.txt").read_bytes()
             + b"\n\nMicrosoft WebView2 SDK\n"
-            + (ROOT / "docs/licenses/WebView2.txt").read_bytes()
+            + (ROOT / "native/vendor/webview2/LICENSE.txt").read_bytes()
+            + b"\n\nTeXline Reader\n"
+            + (ROOT / "public/reader-licenses.txt").read_bytes()
         ),
         "TeXline.exe": (BUILD / "TeXline-v2.exe").read_bytes(),
         "WebView2Loader.dll": (BUILD / "WebView2Loader.dll").read_bytes(),
@@ -29,6 +36,10 @@ def collect_files() -> dict[str, bytes]:
         if path.is_file():
             files[path.relative_to(BUILD).as_posix()] = path.read_bytes()
     files[".texline-installed"] = (VERSION + "\n").encode("ascii")
+    observed = {("TeXline-v2.exe" if key=="TeXline.exe" else key):sha256(data).hexdigest()
+                for key,data in files.items() if key.startswith("dist/") or key in ("TeXline.exe","WebView2Loader.dll")}
+    if observed != expected:
+        raise ValueError("Release changed while staging the setup files")
     return files
 
 

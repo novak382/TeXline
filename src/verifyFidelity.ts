@@ -108,6 +108,9 @@ export async function verifyFidelity(app: TeXlineAppInstance, dir: string) {
     await until(() => app.embeddedPdf?.getCurrentViewSummary().totalPages, 'fixture PDF', 18000);
     await sleep(460);
     await shot('original');
+    const dockGlass = document.querySelector('#emb-pdf-dock > .bubble-glass');
+    const dockId = dockGlass && getComputedStyle(dockGlass).backdropFilter.match(/tl-lg-lens-\d+/)?.[0];
+    check('pdf.refraction', !!dockId && !!document.getElementById(dockId)?.querySelector('feDisplacementMap'));
     check('pristine', !editor.isDirty() && editor.getText() === original);
     for (const spec of edits) {
       const { name, before, after } = spec;
@@ -138,9 +141,32 @@ export async function verifyFidelity(app: TeXlineAppInstance, dir: string) {
         recording = record;
         const edit = await open(spec);
         await capture();
+        if (name === 'table') check('table.cursorCell', document.activeElement === edit.input);
         if (name === 'table') check('table.nested', document.querySelector<HTMLInputElement>('#tb-cap')?.value === 'Two samples of \\textbf{canopy} cover');
         if (name === 'citation') check('citation.form', document.querySelector<HTMLSelectElement>('.ci-form')?.value === 'parencite');
+        const glassId = () => {
+          const box = edit.apply.closest('.workbench-box');
+          return box && getComputedStyle(box).backdropFilter.match(/tl-lg-lens-\d+/)?.[0];
+        };
+        if (name !== 'citation') {
+          const id = glassId();
+          check(name + '.refraction', !!id && document.getElementById(id)?.querySelectorAll('feDisplacementMap').length === 1);
+        }
         await shot(name);
+        if (name === 'table') {
+          const theme = document.documentElement.classList;
+          const dark = theme.contains('theme-dark');
+          const old = glassId();
+          try {
+            theme.toggle('theme-dark', !dark);
+            await sleep(390);
+            await shot(dark ? 'table-light' : 'table-dark');
+            check('table.themeRefresh', !!old && !!glassId() && old !== glassId() && !document.getElementById(old));
+          } finally {
+            theme.toggle('theme-dark', dark);
+            await sleep(390);
+          }
+        }
         await capture();
         const visibleText = name === 'citation' ? 'pp. 44–49' : after;
         if (recording) {
@@ -154,12 +180,51 @@ export async function verifyFidelity(app: TeXlineAppInstance, dir: string) {
         set(edit.input, visibleText);
         await sleep(340);
         await capture();
+        if (name === 'table') {
+          const detail = document.querySelector<HTMLDetailsElement>('.tb-detail')!;
+          check('table.lens', !!visible('.tb-lens'));
+          check('table.collapsed', !detail.open && !visible('#tb-code-preview'));
+          check('table.delta', edit.input.classList.contains('tb-dirty') &&
+            document.querySelector('.tb-delta')?.textContent === before + ' → ' + after);
+          detail.open = true;
+          await sleep(120);
+          check('table.sourceDiff', document.querySelector('#tb-code-preview mark')?.textContent === after);
+          detail.open = false;
+          await sleep(100);
+          check('table.release', !document.querySelector('#tb-code-preview')?.childNodes.length);
+        }
+        if (name === 'figure') {
+          const thumb = document.querySelector('.fig-thumb img');
+          const cards = document.querySelectorAll<HTMLButtonElement>('.fig-card');
+          cards[1].click(); cards[0].click();
+          check('figure.reuse', !!thumb && thumb === document.querySelector('.fig-thumb img'));
+          const range = document.querySelector<HTMLInputElement>('#fig-sel-panel input[type=range]')!;
+          const change = (value:string) => { range.value=value; range.dispatchEvent(new Event('input',{bubbles:true})); };
+          change('0.64');
+          check('figure.slide', document.querySelector<HTMLInputElement>('#fs-width')?.value === '0.64\\linewidth');
+          change('0.70');
+          check('figure.widthRestore', document.querySelector<HTMLInputElement>('#fs-width')?.value === '0.70\\linewidth');
+        }
         await shot(name + '-edited');
+        if (name === 'figure') {
+          const drag = (a: number,b: number) => {
+            const dataTransfer = new DataTransfer();
+            const cards = document.querySelectorAll<HTMLButtonElement>('.fig-card');
+            cards[a].dispatchEvent(new DragEvent('dragstart',{dataTransfer,bubbles:true}));
+            cards[b].dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true}));
+          };
+          drag(0,1);
+          check('figure.order',document.querySelector('.fig-cap')?.textContent === 'Valley');
+          drag(1,0);
+          check('figure.orderRestore',document.querySelector('.fig-cap')?.textContent === 'Ridge');
+        }
         check(name + '.editEnabled', !edit.apply.disabled);
+        const lastGlass = glassId();
         edit.apply.click();
         await capture();
         await sleep(360);
         await capture();
+        if (name !== 'citation') check(name + '.lensReleased', !!lastGlass && !document.getElementById(lastGlass));
         const edited = editor.getText(), expected = original.replace(before, after);
         await write(name + '-source', { edited });
         check(name + '.exact', edited === expected && editor.isDirty());
@@ -267,6 +332,112 @@ export async function verifyFidelity(app: TeXlineAppInstance, dir: string) {
     await sleep(500);
     check('released', !document.querySelector('.modal-backdrop.visible,.citation-bubble,[data-edit-citation]') &&
       [...document.querySelectorAll('.modal-backdrop')].every(element => staticBackdrops.has(element)));
+    // Only exercise the private synthetic document after the original fidelity checks.
+    await until(() => app.embeddedPdf?.getCurrentViewSummary().totalPages, 'lens PDF', 18000);
+    const lens = (node: Element) => {
+      const id = getComputedStyle(node).backdropFilter.match(/tl-lg-lens-\d+/)?.[0];
+      return id ? document.getElementById(id) : null;
+    };
+    const single = (node: Element) => lens(node)?.querySelectorAll('feDisplacementMap').length === 1;
+    const box = (node: Element) => {
+      const b = node.getBoundingClientRect();
+      return [b.x,b.y,b.width,b.height].map(Math.round);
+    };
+    const pane = app.embeddedPdf!;
+    if ('report' in pane) throw new Error('This WebView PDF test requires compatibility mode');
+    const findText = () => Array.from(document.querySelectorAll('#emb-pdf-scroll .pdf-text-layer span'))
+      .find(e => /two sites|Canopy structure/i.test(e.textContent || ''));
+    await until(findText,'selectable text');
+    const range = document.createRange();
+    range.selectNodeContents(findText()!);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    pane['inspectTextSelection']();
+    const pill = document.getElementById('emb-pdf-sel-pill')!;
+    await sleep(350);
+    const pickFilter = lens(pill);
+    check('glass.selection', single(pill) && pill.classList.contains('visible') && !!pickFilter?.querySelector('feGaussianBlur'));
+    report.details.selectionBox = box(pill);
+    await shot('lens-pdf');
+    selection.removeAllRanges();
+    pane['hideSelectionPill']();
+    await sleep(220);
+    check('glass.selectionRelease', !!pickFilter && !pickFilter.isConnected);
+
+    const ann = pane['annManager'];
+    const note = await ann.addAnnotation({page:1, xPt:90, yPt:100, wPt:45, hPt:14, sourceLine:9,
+      sourceFile:app.currentFilePath, excerpt:'matched stands', comment:'Check sampling interval'});
+    const seg = document.getElementById('emb-ann-seg')!;
+    const orig = document.getElementById('emb-ann-orig')!, annotated = document.getElementById('emb-ann-view')!;
+    await sleep(350);
+    const annFilter = lens(seg);
+    check('glass.switch', !!note && single(seg) && orig.getAttribute('aria-pressed') === 'true');
+    report.details.switchBox = box(seg);
+    await shot('lens-original');
+    annotated.click();
+    check('glass.pending', orig.getAttribute('aria-pressed') === 'true');
+    await until(() => ann.getViewMode() === 'annotated', 'annotated PDF', 40000);
+    await sleep(430);
+    check('glass.annotated', annotated.getAttribute('aria-pressed') === 'true' && lens(seg) === annFilter &&
+      new DOMMatrix(getComputedStyle(seg,'::after').transform).m41 > 30);
+    await shot('lens-annotated');
+    orig.click();
+    await until(() => ann.getViewMode() === 'original', 'original PDF', 15000);
+    await sleep(300);
+    check('glass.original', orig.getAttribute('aria-pressed') === 'true' && annotated.getAttribute('aria-pressed') === 'false');
+    if (note) await ann.deleteAnnotation(note.id);
+    await sleep(220);
+    check('glass.switchRelease', !!annFilter && !annFilter.isConnected);
+
+    const pos = original.indexOf('84.9');
+    view.dispatch({selection:{anchor:pos},scrollIntoView:true});
+    await sleep(280);
+    app.contextChips.update(view,false,true);
+    app.agentOptics?.update({active:true,phase:'editing',clientName:'Codex',line:23});
+    await sleep(460);
+    const chip = document.querySelector('.ambient-chip-bar.visible .ambient-chip-btn');
+    const pilot = document.getElementById('ai-pilot-capsule');
+    const chipFilter = chip && lens(chip), pilotFilter = pilot && lens(pilot);
+    check('glass.chip', !!chip && single(chip));
+    check('glass.pilot', !!pilot && single(pilot) && !pilot.querySelector('.ai-pilot-needle')?.getAnimations().some(a=>a.playState==='running'));
+    if (chip && pilot) report.details.actions = [box(chip),box(pilot)];
+    await shot('lens-actions');
+    app.contextChips.hide();
+    app.agentOptics?.clearImmediate();
+    await sleep(240);
+    check('glass.actionsRelease', !!chipFilter && !chipFilter.isConnected && !!pilotFilter && !pilotFilter.isConnected);
+
+    const theme = document.documentElement.classList, dark = theme.contains('theme-dark');
+    const caps = [...document.querySelectorAll('.focus-topbar .focus-capsule')];
+    try {
+      app.setFocusMode(true);
+      await sleep(360);
+      app.setFocusBarVisible(true);
+      await sleep(420);
+      check('glass.focus', caps.length === 3 && caps.every(single) &&
+        [caps[0],caps[2]].every(c=>!lens(c)?.querySelector('feGaussianBlur')));
+      check('glass.title', caps[1]?.classList.contains('focus-island-pill') &&
+        Number(lens(caps[1])?.querySelector('feGaussianBlur')?.getAttribute('stdDeviation')) >= 3 &&
+        getComputedStyle(caps[1]).backgroundImage.includes('linear-gradient'));
+      report.details.caps = caps.map(box);
+      await shot('lens-focus');
+      theme.toggle('theme-dark',!dark);
+      await sleep(400);
+      await shot('lens-focus-alt');
+      const ids = caps.map(lens);
+      app.setFocusBarVisible(false);
+      await sleep(350);
+      check('glass.focusRelease', ids.every(item=>!!item && !item.isConnected) && caps.every(c=>getComputedStyle(c).opacity==='0'));
+      theme.add('reduce-motion');
+      app.setFocusBarVisible(true);
+      await sleep(240);
+      check('glass.reduce', caps.every(c=>!lens(c)));
+    } finally {
+      theme.remove('reduce-motion');
+      theme.toggle('theme-dark',dark);
+      app.setFocusMode(false);
+    }
     check('completed', editor.getText() === original && !editor.isDirty());
   } catch (err) {
     report.errors.push(String(err));

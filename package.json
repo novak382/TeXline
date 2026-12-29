@@ -1,12 +1,13 @@
 {
   "name": "texline",
-  "version": "2.3.1",
+  "version": "2.3.5",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node tools/release_tests.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -15,7 +16,9 @@
     "@codemirror/search": "^6.5.10",
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.5",
+    "fflate": "0.8.2",
     "katex": "^0.16.21",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "^4.10.38",
     "qrcode-generator": "2.0.4"
   },

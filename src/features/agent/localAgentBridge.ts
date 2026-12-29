@@ -1080,7 +1080,7 @@ export class LocalAgentBridgeController {
     };
 
     const scale = dpi / 72;
-    const { openAuthenticPdfTask, renderPdfPageToCanvas } = await import('../../pdf/pdfViewer');
+    const { openAuthenticPdfTask, renderPdfPageToCanvas, isNative, captureGeometry } = await import('../../pdf/pdfViewer');
     check();
     const task = openAuthenticPdfTask(pdfPath, false);
     let fullCanvas: HTMLCanvasElement | undefined, out: HTMLCanvasElement | undefined;
@@ -1118,34 +1118,41 @@ export class LocalAgentBridgeController {
         },
       });
 
-      fullCanvas = await renderPdfPageToCanvas(page, scale, signal);
-      check();
-      const pxPerVpX = fullCanvas.width / Math.max(1, vp.width);
-      const pxPerVpY = fullCanvas.height / Math.max(1, vp.height);
+      const grid = captureGeometry(page, scale);
+      const pxPerVpX = grid.width / Math.max(1, vp.width);
+      const pxPerVpY = grid.height / Math.max(1, vp.height);
 
-      const hitX = Math.max(0, Math.min(fullCanvas.width, mappedVp.x * pxPerVpX));
-      const boxTopY = Math.max(0, Math.min(fullCanvas.height, mappedVp.topY * pxPerVpY));
-      const boxBottomY = Math.max(boxTopY + Math.max(16 * (dpi / 96), 1), Math.min(fullCanvas.height, mappedVp.bottomY * pxPerVpY));
+      const hitX = Math.max(0, Math.min(grid.width, mappedVp.x * pxPerVpX));
+      const boxTopY = Math.max(0, Math.min(grid.height, mappedVp.topY * pxPerVpY));
+      const boxBottomY = Math.max(boxTopY + Math.max(16 * (dpi / 96), 1), Math.min(grid.height, mappedVp.bottomY * pxPerVpY));
       const padY = Math.round(contextPx * pxPerVpY);
 
       const cropY = Math.max(0, Math.floor(boxTopY - padY));
-      const cropBottom = Math.min(fullCanvas.height, Math.ceil(boxBottomY + padY));
+      const cropBottom = Math.min(grid.height, Math.ceil(boxBottomY + padY));
       const cropH = Math.max(1, cropBottom - cropY);
       const cropX = 0;
-      const cropW = fullCanvas.width;
+      const cropW = grid.width;
 
-      const cropYFrac = fullCanvas.height > 0 ? cropY / fullCanvas.height : 0;
-      const cropHFrac = fullCanvas.height > 0 ? cropH / fullCanvas.height : 1;
+      const cropYFrac = grid.height > 0 ? cropY / grid.height : 0;
+      const cropHFrac = grid.height > 0 ? cropH / grid.height : 1;
 
-      out = document.createElement('canvas');
-      out.width = cropW;
-      out.height = cropH;
-      const ctx2d = out.getContext('2d', { alpha: false })!;
-      ctx2d.fillStyle = '#ffffff';
-      ctx2d.fillRect(0, 0, cropW, cropH);
-      ctx2d.drawImage(fullCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+      let pngBase64: string;
+      if (isNative(page)) {
+        pngBase64 = await page.png(cropW, cropH, Math.round(grid.vp.width), Math.round(grid.vp.height), cropY, signal);
+        check();
+      } else {
+        fullCanvas = await renderPdfPageToCanvas(page, scale, signal);
+        check();
+        out = document.createElement('canvas');
+        out.width = cropW;
+        out.height = cropH;
+        const ctx2d = out.getContext('2d', { alpha: false })!;
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, cropW, cropH);
+        ctx2d.drawImage(fullCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
 
-      const pngBase64 = canvasToPngBase64(out);
+        pngBase64 = canvasToPngBase64(out);
+      }
 
       if (ctx) {
         ctx.replyTelemetry = {
@@ -1198,7 +1205,7 @@ export class LocalAgentBridgeController {
     const revealPdf = args.reveal_pdf === true;
     const scale = dpi / 72;
 
-    const { openAuthenticPdfTask, renderPdfPageToCanvas } = await import('../../pdf/pdfViewer');
+    const { openAuthenticPdfTask, renderPdfPageToCanvas, isNative, captureGeometry } = await import('../../pdf/pdfViewer');
     check();
     const task = openAuthenticPdfTask(pdfPath, false);
     let cv: HTMLCanvasElement | undefined;
@@ -1215,11 +1222,15 @@ export class LocalAgentBridgeController {
       });
       const page = await doc.getPage(pageNum);
       check();
-      cv = await renderPdfPageToCanvas(page, scale, signal);
+      const { width, height, vp } = captureGeometry(page, scale);
+      let pngBase64: string;
+      if (isNative(page)) {
+        pngBase64 = await page.png(width, height, Math.round(vp.width), Math.round(vp.height), 0, signal);
+      } else {
+        cv = await renderPdfPageToCanvas(page, scale, signal);
+        pngBase64 = canvasToPngBase64(cv);
+      }
       check();
-      const width = cv.width;
-      const height = cv.height;
-      const pngBase64 = canvasToPngBase64(cv);
 
       if (ctx) {
         ctx.replyTelemetry = {

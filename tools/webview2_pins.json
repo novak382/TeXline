@@ -1,0 +1,6 @@
+{
+  "native/vendor/webview2/WebView2.h": "4e47763725f507235e8a12f35b9f41d7e348586153414c39fc1e9108875c181f",
+  "native/vendor/webview2/WebView2EnvironmentOptions.h": "f422e264f7c73e65f5ca5013e032e4d3f97cd588eb7c69e1b84a3dd6b07a442a",
+  "native/vendor/webview2/WebView2Loader.dll": "37996d81f0f3a13e93549f74f722fce25d70b00e93e4a470c34b75d7231bfd1d",
+  "native/vendor/webview2/LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55"
+}

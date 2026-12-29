@@ -1,8 +1,9 @@
 import { snellProfile } from '../../ui/liquidGlass';
 
 // A flat page only needs the optical rim. Project the shared Snell profile
-// on that rim once and discard the raster with the selected node.
-export function mountMapLens(scene: HTMLElement, card: HTMLElement): () => void {
+// on that rim once. A synchronous redraw can hand off one identical lens.
+// Nothing is cached after close, invalidation or a change of surface.
+export function mountMapLens(scene: HTMLElement, card: HTMLElement, previous?: HTMLCanvasElement): () => void {
   const skin = document.createElement('span');
   skin.className = 'pm-surface';
   skin.setAttribute('aria-hidden', 'true');
@@ -11,16 +12,27 @@ export function mountMapLens(scene: HTMLElement, card: HTMLElement): () => void 
   const pad = 16, radius = Math.min(32, cw / 2, ch / 2);
   const width = cw + 2 * pad, height = ch + 2 * pad;
   const scale = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(245760 / (width * height)));
-  const canvas = document.createElement('canvas');
+  const dark = document.documentElement.classList.contains('theme-dark');
+  const key = [width,height,scale,dark].join('/');
+  if (previous && previous.dataset.rim !== key) previous.width = previous.height = 0;
+  const canvas = previous?.dataset.rim === key ? previous : document.createElement('canvas');
   canvas.className = 'pm-lens';
   canvas.setAttribute('aria-hidden', 'true');
-  const w = canvas.width = Math.ceil(width * scale), h = canvas.height = Math.ceil(height * scale);
-  const g = canvas.getContext('2d', { willReadFrequently: true });
-  if (!g) return () => {};
   const left = card.offsetLeft - pad, top = card.offsetTop - pad;
   Object.assign(canvas.style, { position: 'absolute', pointerEvents: 'none',
     left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' });
-  const dark = document.documentElement.classList.contains('theme-dark');
+  const drop = () => {
+    canvas.width = canvas.height = 0;
+    canvas.remove();
+  };
+  if (canvas === previous) {
+    card.before(canvas);
+    return drop;
+  }
+  const w = canvas.width = Math.ceil(width * scale), h = canvas.height = Math.ceil(height * scale);
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  if (!g) { drop(); return () => {}; }
+  canvas.dataset.rim = key;
   const { profile, maxMag, SAMPLES } = snellProfile();
   const pixels = g.createImageData(w, h), data = pixels.data;
   const dx = width / w, dy = height / h;
@@ -61,8 +73,5 @@ export function mountMapLens(scene: HTMLElement, card: HTMLElement): () => void 
   }
   g.putImageData(pixels, 0, 0);
   card.before(canvas);
-  return () => {
-    canvas.width = canvas.height = 0;
-    canvas.remove();
-  };
+  return drop;
 }

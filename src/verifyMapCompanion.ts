@@ -107,6 +107,19 @@ export async function verifyMapCompanion(app: TeXlineAppInstance, dir: string): 
     await capture('single-menu');
     document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     check('escapeMenu', !query('.pm-actions') && document.activeElement === focus && focus.isConnected);
+    const glass = query('canvas.pm-lens') as HTMLCanvasElement;
+    const evidence = query('.pm-evidence title');
+    check('relationEvidence', evidence?.textContent?.includes('spectral.tex'));
+    hovered.click();
+    const newGlass = query('canvas.pm-lens') as HTMLCanvasElement;
+    check('singleLens', document.querySelectorAll('.pm-lens').length === 1 &&
+      !!newGlass && (newGlass === glass || !glass.width) && query(selected)?.dataset.pmNode === hovered.dataset.pmNode);
+    check('glide', !!query('.pm-surface')?.getAnimations().length || matchMedia('(prefers-reduced-motion: reduce)').matches);
+    await sleep(430);
+    const back = [...document.querySelectorAll<HTMLElement>('.pm-node')].find(n => n.dataset.pmNode === theorem.id);
+    back?.click();
+    await sleep(430);
+    check('glideReturn', query(selected)?.dataset.pmNode === theorem.id && !query('.pm-in-flight'));
     click('search');
     const input = query('.pm-input') as HTMLInputElement;
     input.value = 'spectral.tex';
@@ -241,6 +254,9 @@ export async function verifyMapCompanion(app: TeXlineAppInstance, dir: string): 
     } finally { ed.undo(); }
     await until(() => (state()?.revision ?? 0) > oldRevision && state()?.id === theorem.id, 'undo row edits');
     check('rowUndo', line() === 137 && ed.getText() === original && !ed.isDirty());
+    await probe(action('more'));
+    await sleep(130);
+    await capture('narrow-tools','map');
     await probe(action('dock'));
     await until(async () => !peer() && query(selected)?.dataset.pmNode === theorem.id && !(await bounds('map')).open, 'dock');
     check('docked', query('.paper-map')?.dataset.level === 'relations' && (await bounds('pdf')).open);

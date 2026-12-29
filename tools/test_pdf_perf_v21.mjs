@@ -127,6 +127,15 @@ class FakeElement {
     for (const n of nodes) this.appendChild(n);
   }
 
+  replaceChild(child, old) {
+    assert.equal(old.parentNode, this);
+    if (child.parentNode) child.remove();
+    this.children[this.children.indexOf(old)] = child;
+    old.parentNode = null;
+    child.parentNode = this;
+    return old;
+  }
+
   replaceChildren(...nodes) {
     this.innerHTML = '';
     this.append(...nodes);
@@ -303,6 +312,11 @@ class FakeCanvasElement extends FakeElement {
 }
 
 function createFakeEnvironment() {
+  // Surface checks distinguish real canvases from the optional image raster path.
+  globalThis.HTMLCanvasElement = FakeCanvasElement;
+  globalThis.HTMLImageElement = class FakeImage extends FakeElement {
+    constructor(doc) { super('img', doc); this.naturalWidth=0; this.naturalHeight=0; this.src=''; }
+  };
   let rafSeq = 0;
   let timerSeq = 0;
   const rafQueue = new Map();
@@ -315,6 +329,7 @@ function createFakeEnvironment() {
     body: null,
     createElement(tag) {
       if (String(tag).toLowerCase() === 'canvas') return new FakeCanvasElement(doc);
+      if (String(tag).toLowerCase() === 'img') return new HTMLImageElement(doc);
       return new FakeElement(tag, doc);
     },
     createDocumentFragment() {
@@ -747,6 +762,7 @@ async function testZoomMath(viewerMod) {
 async function testPdfViewerLifecycle() {
   const { win, doc, FakeResizeObserver, resizeObservers } = createFakeEnvironment();
   globalThis.window = win;
+  globalThis.location = win.location;
   globalThis.document = doc;
   globalThis.ResizeObserver = FakeResizeObserver;
   globalThis.Element = FakeElement;
@@ -759,6 +775,7 @@ async function testPdfViewerLifecycle() {
     async getPage(p) {
       return {
         pageNumber: p,
+        cleanup() { return true; },
         getViewport({ scale }) { return { width: 595 * scale, height: 842 * scale }; },
         render() { pageRenderCalls++; renderedPageOrder.push(p); return { promise: Promise.resolve(), cancel() {} }; },
         streamTextContent() { return {}; },
@@ -783,8 +800,8 @@ async function testPdfViewerLifecycle() {
               async render() {}
               cancel() {}
             }
-            export function getDocument() {
-              return globalThis.__mockGetDocument();
+            export function getDocument(options) {
+              return globalThis.__mockGetDocument(options);
             }
           `,
         }));
@@ -792,7 +809,11 @@ async function testPdfViewerLifecycle() {
     },
   ]);
 
-  globalThis.__mockGetDocument = () => {
+  globalThis.__mockGetDocument = options => {
+    assert.equal(options.useSystemFonts, false);
+    assert.equal(options.isEvalSupported, false);
+    assert.equal(options.cMapUrl, new URL('/pdfjs/cmaps/',win.location.href).href);
+    assert.equal(options.standardFontDataUrl, new URL('/pdfjs/standard_fonts/',win.location.href).href);
     getDocumentCalls++;
     return { promise: Promise.resolve(fakePdfDoc), destroy: async () => {} };
   };
@@ -813,10 +834,116 @@ async function testPdfViewerLifecycle() {
     onStatusChange: (cur, total, zoom) => statusLog.push({ cur, total, zoom }),
   });
 
+  // Metadata-only test: four large backing stores fit the page-count
+  // cap, but only two fit the pixel budget. Visible pages take priority.
+  const models = [1, 2, 3, 4].map(pageNum => ({
+    pageNum, lastUsedSeq: pageNum, hydrated: true,
+    canvas: { width: 2400, height: 2600 }, wrap: document.createElement('div'),
+  }));
+  viewer.evictFarPages.call({ pages: models }, new Set([1]));
+  assert.deepEqual(models.map(p => p.hydrated), [true, false, false, true]);
+  assert.equal(models[1].canvas.width + models[2].canvas.height, 0);
+  assert.equal(models[0].canvas.width, 2400);
+
   // Load fake 12-page PDF
   const ok = await viewer.loadPdf('/tmp/book.pdf');
   assert.equal(ok, true);
   assert.equal(getDocumentCalls, 1);
+
+  // A PDF can have the same page count and even valid page dictionaries
+  // while failing to decode the current page's content stream.
+  {
+    const original = globalThis.__mockGetDocument;
+    const active = viewer.getPageMeta(viewer.getCurrentPageNumber());
+    const old = active.canvas;
+    let discarded = 0;
+    const broken = {
+      ...fakePdfDoc,
+      async getPage(p) {
+        const page = await fakePdfDoc.getPage(p);
+        if (p === active.pageNum) page.render = () => ({ promise: Promise.reject(new Error('broken stream')) });
+        return page;
+      },
+    };
+    globalThis.__mockGetDocument = () => ({
+      promise: Promise.resolve(broken), destroy: async () => { discarded++; },
+    });
+    const log = console.error;
+    const failures = [];
+    console.error = (...args) => failures.push(args);
+    try {
+      assert.equal(await viewer.loadPdf('/tmp/book.pdf', { opticalReveal: false }), false);
+    } finally { console.error = log; globalThis.__mockGetDocument = original; }
+    assert.match(String(failures[0]), /broken stream/);
+    assert.equal(discarded, 1, 'Destroy the unpublished PDF on a failed same-length reload');
+    assert.equal(viewer.doc === fakePdfDoc, true, 'Keep reading the previous document after failed decode');
+    assert.equal(active.stale, false);
+    assert.equal(active.canvas === old && old.width > 0, true);
+    viewer.historyStack = [5, 8];
+    for (const fault of ['tree', 'content']) {
+      const refused = { ...fakePdfDoc, async getPage(p) {
+        if (fault === 'tree') throw Error('invalid page tree');
+        const page = await fakePdfDoc.getPage(p);
+        if (p === 1) page.render = () => ({ promise: Promise.reject(Error('invalid first stream')) });
+        return page;
+      }};
+      let closed = 0;
+      globalThis.__mockGetDocument = () => ({ promise: Promise.resolve(refused), destroy: async () => { closed++; } });
+      console.error = (...args) => failures.push(args);
+      try {
+        assert.equal(await viewer.loadPdf('/tmp/other.pdf'), false);
+      } finally { console.error = log; globalThis.__mockGetDocument = original; }
+      assert.equal(viewer.currentPath, '/tmp/book.pdf', 'A failed file switch must not relabel the visible PDF');
+      assert.deepEqual(viewer.historyStack, [5, 8]);
+      assert.equal(closed, 1);
+      assert.ok(viewer.doc === fakePdfDoc && active.canvas === old && old.width);
+    }
+    viewer.historyStack = [];
+
+    // Delay actual painting, ensure the old page remains usable until the
+    // replacement is rendered, then check that only the visible page blocked.
+    let resolveRender;
+    const requested = [];
+    const next = { ...fakePdfDoc, async getPage(p) {
+      const page = await fakePdfDoc.getPage(p);
+      page.render = () => {
+        requested.push(p);
+        return { promise: new Promise(resolve => { resolveRender = resolve; }) };
+      };
+      return page;
+    }};
+    globalThis.__mockGetDocument = () => ({ promise: Promise.resolve(next), destroy: async () => {} });
+    const update = viewer.loadPdf('/tmp/book.pdf', { opticalReveal: false });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(viewer.doc === fakePdfDoc && active.canvas === old && !active.stale);
+    assert.deepEqual(requested, [active.pageNum]);
+    resolveRender();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requested, [active.pageNum]);
+    assert.equal(await update, true);
+    assert.ok(viewer.doc === next && viewer.getPageMeta(active.pageNum) === active);
+    assert.ok(active.canvas !== old && !old.width && !old.height && !active.stale);
+    assert.ok(viewer.pages.every(m => m === active || (!m.hydrated && m.stale && !m.canvas.width)));
+    globalThis.__mockGetDocument = original;
+    // A retired PDF.js worker rejects the queued neighbour render on destroy.
+    // Do not propagate its failure to the replacement's hydration loop.
+    let rejectPending, pendingCancels = 0;
+    next.getPage = async p => {
+      const page = await fakePdfDoc.getPage(p);
+      page.render = () => ({ promise: new Promise((_, reject) => { rejectPending = reject; }),
+        cancel() { pendingCancels++; } });
+      return page;
+    };
+    const inFlight = viewer.ensureVisibleWindowHydrated();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof rejectPending, 'function');
+    next.destroy = async () => rejectPending(new Error('retired worker'));
+    assert.ok(await viewer.loadPdf('/tmp/book.pdf', { opticalReveal: false }));
+    win._flushRaf();
+    await Promise.all([inFlight, viewer.ensureVisibleWindowHydrated()]);
+    assert.equal(pendingCancels, 1, 'retired raster must be cancelled exactly once');
+    assert.equal(viewer.rasters.size, 0);
+  }
 
   const stageEl = scrollEl.querySelector('.pdf-zoom-stage');
   assert.ok(stageEl, 'PdfViewerController must mount .pdf-zoom-stage inside scrollEl');
@@ -1057,18 +1184,20 @@ async function testPdfViewerLifecycle() {
   assert.ok(win._pendingTimerCount() > 0);
   const prevMockGetDoc = globalThis.__mockGetDocument;
   let resolveNextDoc;
+  const nextDoc = new Promise(res => { resolveNextDoc = res; });
   globalThis.__mockGetDocument = () => ({
-    promise: new Promise((res) => { resolveNextDoc = res; }),
+    promise: nextDoc,
     destroy: async () => {},
   });
   const loadNextPromise = viewer.loadPdf('/tmp/paper_b.pdf');
   assert.equal(stageEl.classList.contains('is-zooming'), false, 'loadPdf must cancel pending GPU zoom immediately');
   assert.equal(win._pendingTimerCount(), 0, 'loadPdf must clear pending zoom timer before async PDF load resolves');
   resolveNextDoc(fakePdfDoc);
-  await loadNextPromise;
+  assert.equal(await loadNextPromise, true);
   globalThis.__mockGetDocument = prevMockGetDoc;
   const stageEl2 = scrollEl.querySelector('.pdf-zoom-stage');
   assert.ok(stageEl2, 'New PDF load must mount fresh .pdf-zoom-stage');
+  assert.notEqual(stageEl2 === stageEl, true, 'A different file must not inherit same-count page geometry');
 
   // 3g. Edge case: reduce-motion honors transition: none
   doc.documentElement.classList.add('reduce-motion');
@@ -1147,11 +1276,44 @@ async function testPdfViewerLifecycle() {
 
   // Live hydratePage at 350% zoom on a 2x HiDPI display must cap canvas pixels <= 6_500_000
   win.devicePixelRatio = 2;
+  const retired = viewer.getPageMeta(viewer.getCurrentPageNumber() || 1).canvas;
+  const completed = new Set();
+  const renderOffscreen = viewer.renderPageToOffscreen;
+  viewer.renderPageToOffscreen = async (...args) => {
+    const canvas = await renderOffscreen.apply(viewer, args);
+    completed.add(canvas);
+    return canvas;
+  };
   await viewer.setZoom(3.5);
   layoutGeometry2();
   await viewer.ensureVisibleWindowHydrated();
   const hiZoomMeta = viewer.getPageMeta(viewer.getCurrentPageNumber() || 1);
   assert.ok(hiZoomMeta && hiZoomMeta.canvas.width > 0 && hiZoomMeta.canvas.height > 0);
+  viewer.renderPageToOffscreen = renderOffscreen;
+  assert.ok(completed.has(hiZoomMeta.canvas), 'Display the completed PDF canvas without copying it');
+  {
+    const paint = viewer.paintPage;
+    const token = viewer.renderToken;
+    let starts = 0;
+    viewer.paintPage = async () => { starts++; };
+    try {
+      const a = viewer.hydratePage(viewer.doc, hiZoomMeta, token);
+      const b = viewer.hydratePage(viewer.doc, hiZoomMeta, token);
+      assert.equal(a,b,'SyncTeX and viewport should await one raster');
+      await Promise.all([a,b]);
+      assert.equal(starts,1);
+      assert.equal(viewer.inFlight.has(hiZoomMeta),false);
+      const far = viewer.pages.find(p=>!viewer.getWindowPageOrder(1).keepSet.has(p.pageNum));
+      assert.ok(far);
+      const saved = hiZoomMeta.canvas;
+      far.hydrated=true; far.canvas.width=18; far.canvas.height=17;
+      viewer.evictFarPages(viewer.getWindowPageOrder(1).keepSet,true);
+      assert.equal(far.canvas.width,0);
+      assert.equal(far.hydrated,false);
+      assert.ok(saved===hiZoomMeta.canvas && saved.width && saved.height);
+    } finally { viewer.paintPage=paint; }
+  }
+  assert.ok(!retired.width && !retired.height, 'Release the replaced page backing store');
   const hiZoomPixels = hiZoomMeta.canvas.width * hiZoomMeta.canvas.height;
   assert.ok(hiZoomPixels <= 6_500_000, `High-zoom backing pixels exceeded budget: ${hiZoomPixels}`);
   assert.ok(hiZoomPixels >= 5_500_000, `High-zoom backing pixels over-clamped: ${hiZoomPixels}`);
@@ -1493,7 +1655,8 @@ function testHardInvariants() {
   const citeUiSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pointToCiteUi.ts'), 'utf8');
   const linkSrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pdfLinkPreview.ts'), 'utf8');
 
-  assert.ok(viewerSrc.includes('useSystemFonts: false'), 'Must preserve useSystemFonts: false');
+  const compatibilitySrc = fs.readFileSync(path.join(ROOT, 'src/pdf/pdfCompatibility.ts'), 'utf8');
+  assert.ok(compatibilitySrc.includes('useSystemFonts: false'), 'Must preserve useSystemFonts: false');
   assert.ok(viewerSrc.includes('MAX_HYDRATED_PAGES = getMaxHydratedPdfPages()'), 'Must preserve MAX_HYDRATED_PAGES');
   assert.ok(viewerSrc.includes("new Worker(new URL('./opticalDiffWorker.ts', import.meta.url), { type: 'module' })") ||
             stageSrc.includes("new Worker(new URL('./opticalDiffWorker.ts', import.meta.url), { type: 'module' })"),

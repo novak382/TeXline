@@ -614,12 +614,14 @@ interface TableUndoSnapshot {
 }
 
 export function openTableWorkbench(opts: {
+  anchor?: { left: number; bottom: number } | null;
+  offset?: number;
   existingSource?: string;
   initialRows?: string[][];
   onApply: (latex: string, plan?: TablePatch) => boolean | void;
 }): void {
   if (opts.existingSource !== undefined) {
-    openExistingTable(opts.existingSource, plan => opts.onApply(plan.latex, plan) !== false);
+    openExistingTable(opts.existingSource, plan => opts.onApply(plan.latex, plan) !== false, opts.anchor, opts.offset);
     return;
   }
   let rows = opts.initialRows || [

@@ -781,6 +781,10 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
 }
 .buffer-tab-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .buffer-tab-dir { color: var(--ink-muted); font-weight: 400; margin-right: 1px; }
+.buffer-tab-name:has(.buffer-tab-dir) { display:flex; align-items:baseline; }
+.buffer-tab-name > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.buffer-tab-name .buffer-tab-dir { flex:0 2 auto; max-width:60%; }
+.buffer-tab:focus-visible { outline:1px solid var(--accent-cool); outline-offset:-2px; border-radius:7px; }
 .buffer-tab-tail { position: relative; flex: 0 0 18px; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; }
 .dirty-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-cool); flex: none; }
 .buffer-tab-dirty { position: absolute; pointer-events: none; transition: opacity 0.1s ease, transform 0.1s ease; }
@@ -790,7 +794,7 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
   opacity: 0; transition: opacity 0.1s ease, background-color 0.1s ease, color 0.1s ease;
 }
 .buffer-tab:hover .buffer-tab-close, .buffer-tab-close:focus-visible { opacity: 1; }
-.buffer-tab.is-dirty:hover .buffer-tab-dirty, .buffer-tab.is-dirty:focus-within .buffer-tab-dirty { opacity: 0; transform: scale(0.6); }
+.buffer-tab.is-dirty:hover .buffer-tab-dirty, .buffer-tab.is-dirty:has(.buffer-tab-close:focus-visible) .buffer-tab-dirty { opacity: 0; transform: scale(0.6); }
 .buffer-tab-close:hover { background: var(--bg-active); color: var(--ink-primary); }
 .buffer-tab-close svg { width: 10px; height: 10px; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; fill: none; }
 .pdf-header { flex: 0 0 44px; height: 44px; padding: 0 0 0 10px; gap: 3px; }
@@ -836,7 +840,7 @@ svg.tl-mono.tiny-chev { width: 12px; height: 12px; flex-basis: 12px; color: var(
 .chrome-top > .tb-btn.icon-only, #btn-sidebar { flex: none; }
 #btn-agent-top[data-ai-state=busy] { color: var(--accent-cool); background: color-mix(in srgb, var(--accent-cool) 8%, transparent); }
 #btn-sidebar.active { background: rgba(15, 23, 42, 0.075); color: var(--ink-primary); box-shadow: none; }
-#btn-scope { width: 60px; padding-inline: 6px; gap: 3px; }
+#btn-scope { flex: 0 1 auto; max-width: min(30vw, 360px); padding-inline: 6px; gap: 3px; }
 #scope-label { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #btn-scope > svg { flex: none; }
 #btn-problems { width: auto; padding-inline: 9px; }
@@ -933,6 +937,10 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   color: var(--ink-secondary);
 }
 .scope-banner.visible { display: flex; animation: bannerSlideIn 0.18s var(--ease-out); }
+#scope-banner { gap: 5px; padding-block: 2px; }
+#scope-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#scope-banner-range { color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#btn-scope-reset { flex: none; margin-inline-start: auto; }
 .btn-subtle {
   height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid rgba(15, 23, 42, 0.12);
   background: rgba(255, 255, 255, 0.88); color: var(--ink-primary); font-size: 12.3px; font-weight: 500; cursor: pointer;
@@ -1549,6 +1557,7 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   box-shadow: var(--pdf-paper-edge, inset 0 0.5px 0 rgba(255, 255, 255, 0.92), inset 0 0 0 0.5px rgba(13, 15, 18, 0.045));
 }
 .pdf-page-wrap canvas { display: block; }
+.pdf-page-wrap > img { display: block; pointer-events: none; user-select: none; }
 .pdf-text-layer {
   position: absolute; inset: 0; overflow: clip; opacity: 1; line-height: 1;
   text-align: initial; -webkit-text-size-adjust: none; text-size-adjust: none;
@@ -1975,10 +1984,13 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   pointer-events: none;
 }
 .palette-list {
-  min-height: 0; max-height: 368px; overflow-y: auto; padding: 5px 5px 16px; scroll-padding-block: 5px 16px;
-  display: flex; flex-direction: column; gap: 1px;
+  min-height: 0; max-height: min(368px, 100vh - 118px); overflow-y: auto; padding: 5px;
+  scroll-padding-block: 5px 20px; overscroll-behavior: contain; overflow-anchor: none;
 }
+.palette-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.palette-empty { padding: 10px 12px; font-size: 12.5px; color: var(--ink-secondary); }
 .palette-row {
+  height: var(--palette-row-size); margin: 0;
   width: 100%; border: none; background: transparent; padding: 7.5px 11px; display: flex; align-items: center;
   justify-content: space-between; gap: 12px; cursor: pointer; font-size: 12.6px; color: var(--ink-primary);
   text-align: left; position: relative; transition: background-color 0.08s ease;
@@ -2665,14 +2677,14 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   isolation: isolate; background: var(--lg-clear-fill);
   box-shadow: var(--lg-crystal-shadow); border: 0;
 }
-.focus-capsule, .tl-find-bar > .bubble-glass, .ambient-chip-btn, .preview-glass, .bm-sheet-head {
-  backdrop-filter: var(--lg-lens-url, blur(3px) saturate(160%));
-  -webkit-backdrop-filter: var(--lg-lens-url, blur(3px) saturate(160%));
+.focus-capsule, .tl-find-bar > .bubble-glass, .ambient-chip-btn, .preview-glass, .bm-sheet-head, :root.platform-windows .beamer-pv-bar {
+  backdrop-filter: var(--pane-filter, var(--lg-lens-url, blur(3px) saturate(160%)));
+  -webkit-backdrop-filter: var(--pane-filter, var(--lg-lens-url, blur(3px) saturate(160%)));
 }
-.status-group:not(.status-note), .status-note > .bubble-glass, .pdf-float-dock > .bubble-glass, .pdf-sel-pill, .emb-top-pill, .pdf-lt-badge, .tl-diag-quickfix {
+.status-group:not(.status-note), .status-note > .bubble-glass, .pdf-float-dock > .bubble-glass, .pdf-sel-pill, .emb-top-pill, .pdf-lt-badge, .tl-diag-quickfix, :root.platform-windows .pdf-ann-seg {
   isolation: isolate; background: var(--lg-dock-fill);
-  backdrop-filter: var(--lg-lens-url, blur(8px) saturate(168%));
-  -webkit-backdrop-filter: var(--lg-lens-url, blur(8px) saturate(168%)); border: 0;
+  backdrop-filter: var(--pane-filter, var(--lg-lens-url, blur(8px) saturate(168%)));
+  -webkit-backdrop-filter: var(--pane-filter, var(--lg-lens-url, blur(8px) saturate(168%))); border: 0;
   box-shadow: var(--lg-crystal-shadow);
 }
 .pdf-find-bar { background: var(--lg-menu-fill); }
@@ -2717,8 +2729,8 @@ svg.tl-mono.pdf-src-ico { width: 13px; height: 13px; flex-basis: 13px; color: va
   box-shadow: var(--lg-modal-shadow); border: 0;
 }
 :is(.settings-box, .workbench-box):where(:not(.bm-sheet)) {
-  backdrop-filter: var(--lg-lens-url, blur(20px)) blur(18px) saturate(145%);
-  -webkit-backdrop-filter: var(--lg-lens-url, blur(20px)) blur(18px) saturate(145%);
+  backdrop-filter: var(--pane-filter, var(--lg-lens-url, blur(20px)) blur(18px) saturate(145%));
+  -webkit-backdrop-filter: var(--pane-filter, var(--lg-lens-url, blur(20px)) blur(18px) saturate(145%));
 }
 .settings-rail { background: transparent; border: 0; border-radius: 10px; padding: 2px 0; }
 .settings-rail-btn { border-radius: 8px; padding: 7.5px 10px; }
@@ -5845,6 +5857,7 @@ body.focus-mode #editor-host .cm-lintRange-info {
 }
 .pdf-float-dock .pdf-page-input { appearance: none; border: 0; padding-inline: 3px; }
 .pdf-float-dock .pdf-page-input:focus { box-shadow: inset 0 0 0 1px var(--accent-cool); }
+.pdf-float-dock .pdf-page-input[aria-invalid=true] { box-shadow: inset 0 0 0 1px var(--accent-danger); }
 .pdf-float-dock .pdf-dock-page { gap: 0; }
 .pdf-float-dock .pdf-dock-zoom { display: inline-flex; align-items: center; justify-content: center; }
 .pdf-reading-count {
@@ -6264,4 +6277,259 @@ body.focus-mode #editor-host .cm-lintRange-info {
 :root.reduce-motion :is(#ai-scan-layer, .ai-scan-layer, .pdf-ai-reticle-sweep, .pdf-ai-capture-slit),
 .shell.reduce-motion :is(#ai-scan-layer, .ai-scan-layer, .pdf-ai-reticle-sweep, .pdf-ai-capture-slit) {
   display: none !important;
+}
+
+/* Existing tables use the same light footprint as a citation. */
+.modal-backdrop.tb-layer { background: transparent; }
+.tb-layer .tb-lens { position: absolute; width: min(610px, 94vw); height: auto; border-radius: 21px;
+  background: color-mix(in srgb, var(--surface-panel) 94%, transparent);
+  --pane-filter: blur(14px); box-shadow: 0 0 0 1px rgb(118 145 197 / 0.169),0 9px 34px rgb(36 56 100 / 0.125); }
+.tb-lens .wb-header, .tb-delta:empty, .tb-source [role=status]:empty { display:none }
+.tb-lens .tb-source-body { flex: 0 1 auto; overflow: auto; padding: 16px 16px 6px; gap: 10px; }
+.tb-lens .tb-fields label { flex-basis: 160px; min-width:0 }
+.tb-lens .tb-fields .settings-search { background:transparent; border:0; box-shadow:none; }
+.tb-lens .wb-table-wrap { flex:none; max-height:36vh; border:none; border-radius:0 }
+.tb-lens .wb-cell-table td { border:0; border-bottom:1px solid var(--border); }
+.tb-lens .wb-cell-table input { font-variant-numeric:tabular-nums; padding:8px; }
+.tb-source input.tb-dirty { color:var(--accent-cool); box-shadow:inset 0 -1.5px var(--accent-cool) !important }
+.tb-detail { min-height:0; overflow:auto; font-size:12px; }
+.tb-lens .tb-detail { flex:none; }
+.tb-detail summary { color:var(--ink-secondary); cursor:pointer; padding:4px; }
+.tb-detail .wb-code-preview { max-height:28vh; margin:4px 0; }
+.tb-source .workbench-foot { gap:8px; flex-wrap:wrap; }
+.tb-lens .workbench-foot { border:none; background:transparent; padding:4px 14px 12px; }
+.tb-source .workbench-foot > div { margin-left:auto }
+.tb-delta { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--accent-cool); font-size:12px; font-variant-numeric:tabular-nums; }
+.tb-source .workbench-foot:has([role=status]:not(:empty)) .tb-delta { display:none }
+
+.fig-studio .workbench-inspector .wb-section { background:none; box-shadow:none; border:0; padding:8px; }
+.fig-studio .fig-card { border-color: transparent; box-shadow:none; border-radius:12px; }
+.fig-studio .fig-card.active { background:color-mix(in srgb,var(--accent-cool) 5%,transparent); border-color:transparent; box-shadow:none; }
+.fig-studio .active .fig-cap { color:var(--accent-cool); }
+.fig-studio .fig-card[draggable=true] { cursor: grab }
+.fig-studio .fig-card.fig-target { box-shadow:inset 2px 0 var(--accent-cool); }
+.fig-studio #fig-sel-panel input[type=range] { accent-color:var(--accent-cool); height:14px; margin:0 2px 4px 64px; }
+.fig-studio summary { font-size:12px; cursor:pointer; color:var(--ink-secondary); padding:5px 0; }
+.fig-studio details > :not(summary) { margin-top:8px; }
+.fig-studio #fig-sel-panel .btn-subtle { padding-inline:7px; }
+@media (max-width:720px) {
+ .fig-studio .wb-split { display:flex; flex-direction:column; overflow:auto; }
+ .fig-studio .workbench-inspector { width:auto; flex:none; overflow:visible; }
+ .fig-studio .workbench-preview { min-height:200px; flex:none; }
+}
+
+/* One direction of travel from the gutter to the play control. */
+:root.platform-windows .shell:not(.focus-mode) > .chrome-top::after { display:none; }
+#btn-compile-main { position:relative; }
+#btn-compile-main::after { content:""; position:absolute; left:22%; bottom:1px; width:56%; height:1.5px;
+  pointer-events:none; background:var(--accent-cool); transform:scaleX(0); transform-origin:left; }
+#btn-compile-main.is-compiling::after { transform:scaleX(.7); }
+#btn-compile-main.tl-warn::after { left:auto; right:3px; top:3px; width:5px; height:5px; border-radius:50%; transform:none; background:rgb(206 133 35); }
+@keyframes tl-scan { 0% { transform:translateX(0) scaleX(.24) } 52% { transform:translateX(8%) scaleX(.85) } 100% { transform:translateX(76%) scaleX(.24) } }
+@keyframes tl-settled { from { transform:scaleX(1) } to { transform:scaleX(0) } }
+@media (prefers-reduced-motion:no-preference) {
+ :root:not(.reduce-motion) #btn-compile-main.is-compiling::after { animation:tl-scan 820ms ease-in-out infinite alternate; }
+ :root:not(.reduce-motion)[data-compile-phase=success] #btn-compile-main:not(.is-compiling,.tl-warn)::after { animation:tl-settled 420ms var(--tl-settle); }
+ :root:not(.reduce-motion) .bm-steps button::after { transition:background-color 140ms,opacity 140ms; }
+}
+#editor-host .cm-rev-tick { height:12px; width:2px; margin-top:6px; border-radius:0; }
+#editor-host .cm-rev-tick.kind-change { background:var(--accent-cool); }
+#editor-host .cm-rev-tick.kind-comment { background:color-mix(in srgb,var(--accent-cool) 55%,var(--ink-muted)); }
+.pdf-synctex-highlight { width:16px; }
+#bm-step-line:not([hidden]) { width:min(76%,340px); margin:0 auto 4px; }
+#bm-step-line .tb-btn, #bm-step-line button { padding-inline:1px; flex:1; max-width:48px; }
+#bm-step-line button::after { height:2px; border-radius:0; width:100%; }
+#bm-step-line.bm-many { background:linear-gradient(to right,var(--accent-cool) var(--bm-progress),var(--border) 0) center/100% 2px no-repeat; }
+#bm-step-info { font-size:11px!important; }
+#bm-rail { min-width:25px; font-size:16px; }
+.shell:not(.focus-mode) #sidebar.beamer-active.bm-rail:not(.hidden) { width:54px; min-width:54px; flex:0 0 54px; padding-inline:3px; }
+#sidebar.beamer-active.bm-rail > * { min-width:0; }
+#sidebar.bm-rail :is(.beamer-sb-top > :not(#bm-rail),.beamer-sb-foot,.beamer-sb-search,.beamer-sb-seg-row,.bm-title,.beamer-frame-row > :not(.bm-num)) { display:none; }
+#sidebar.bm-rail :is(.beamer-frame-row,.beamer-sb-top) { justify-content:center; padding-inline:0; }
+#sidebar.bm-rail .beamer-frame-list { justify-content:flex-start; padding-inline:0; }
+#sidebar.bm-rail .popover-section-label { display:none; }
+#sidebar.bm-rail .bm-num { text-align:center; flex:auto; }
+#bm-stack { margin-left:auto; }
+.beamer-preview-pane.expanded #bm-stack { display:none; }
+.shell.beamer-active:not(.focus-mode) .split-stage { --slide-direction: column; }
+.split-stage:has(> .bm-stacked.visible:not(.expanded)) { flex-direction:var(--slide-direction,row); }
+.shell.beamer-active:not(.focus-mode) .bm-stacked.visible:not(.expanded) { order:-1; width:auto; height:48%; border-left:0; }
+@media(max-width:960px) and (min-height:625px) {
+ .split-stage:has(> .beamer-preview-pane.visible:not(.expanded)) { flex-direction:var(--slide-direction,row); }
+ .shell.beamer-active:not(.focus-mode) .beamer-preview-pane.visible:not(.expanded) { display:flex!important; order:-1; width:auto; height:48%; border-left:0; }
+ #bm-show-preview,#bm-stack { display:none; }
+}
+@media(max-width:620px) and (min-height:625px) {
+ .shell.beamer-active:not(.focus-mode) #sidebar:not(.hidden,.bm-rail) { max-width:35vw; overflow:hidden; }
+}
+
+
+.modal-backdrop.fig-layer { background:transparent; }
+.workbench-box.fig-existing { height:min(508px,86vh); border-radius:21px; box-shadow:0 0 0 1px rgb(118 145 197 / 0.169),0 9px 34px rgb(36 56 100 / 0.125); }
+.fig-existing .workbench-preview { background:var(--surface-panel); }
+.fig-existing #fig-grid { align-content:center!important; align-items:center; }
+.fig-existing #fig-grid:has(.fig-card:nth-child(3)) { align-content:start!important; }
+.fig-existing .fig-thumb { height:auto; min-height:48px; max-height:220px; aspect-ratio:auto; }
+.fig-existing .fig-thumb img { max-height:220px; }
+.fig-existing .fig-card { background:transparent; }
+.fig-existing .fig-card.active { background:transparent; }
+.fig-existing .fig-card.active .fig-cap { text-decoration:underline; text-underline-offset:4px; }
+.fig-studio .fig-scale { appearance:none; background:transparent; cursor:ew-resize; }
+.fig-studio .fig-scale::-webkit-slider-runnable-track { background:var(--border-strong); height:2px; }
+.fig-studio .fig-scale::-webkit-slider-thumb { appearance:none; width:10px; height:10px; background:var(--accent-cool); border-radius:50%; margin-top:-4px; }
+#sidebar.bm-rail .beamer-sb-row2 { display:none; }
+
+.tb-detail:not([open]) > .wb-code-preview { display:none!important; }
+.bm-rail #bm-frame-list { overflow-anchor:none; }
+#sidebar.bm-rail .beamer-frame-row.active .bm-num { color:var(--accent-cool); }
+.bm-rail .beamer-frame-row.active { background:none; }
+#bm-stack { font-size:15px; }
+@media (prefers-reduced-motion:reduce) {
+ .beamer-notes-box, .bm-steps button::after, #editor-host .cm-rev-tick { transition:none!important; }
+}
+.reduce-motion :is(.beamer-notes-box,.bm-steps button::after,.cm-rev-tick) { transition:none!important; }
+
+/* One refracting outer surface. Ink, images and PDF canvases stay unfiltered. */
+@media (forced-colors: none) {
+  :root.platform-windows {
+    --pane-glass: linear-gradient(146deg, rgb(255 255 255 / .61), rgb(246 250 255 / .39) 46%, rgb(232 242 255 / .48) 96%);
+    --pane-line: rgb(96 126 164 / .19);
+    --pane-edge: rgb(255 255 255 / .94);
+    --pane-depth: rgb(87 121 174 / .15);
+    --pane-tint: rgb(255 255 255 / .42);
+    --pane-shadow: 0 0 0 .8px var(--pane-line), 0 16px 44px -12px rgb(28 54 86 / 0.2), 0 3px 10px -3px rgb(4 47 102 / 0.098),
+      inset 0 1.5px 1px var(--pane-edge), inset 0 -1px 1px var(--pane-edge),
+      inset 0 -4px 7px -2px var(--pane-depth), inset 1px 1px 5px var(--pane-tint);
+  }
+  :root.platform-windows.theme-dark {
+    --pane-glass: linear-gradient(144deg, rgb(38 46 62 / .78), rgb(20 26 38 / .62) 52%, rgb(40 52 72 / .72));
+    --pane-tint: rgb(20 27 42 / .48);
+    --pane-edge: rgb(231 244 255 / .3);
+    --pane-line: rgb(183 212 250 / .16);
+    --pane-depth: rgb(144 183 243 / .16);
+  }
+  :root.platform-windows .modal-backdrop:not(.tb-layer):has(> .workbench-box:not(.bm-sheet,.onboarding-box)) {
+    background:rgb(16 34 60 / .045);
+  }
+  :root.platform-windows .modal-backdrop.tb-layer { background:transparent; }
+  :root.platform-windows :is(.modal-backdrop > .workbench-box:not(.bm-sheet,.onboarding-box), .bm-sheet .bm-sheet-head) {
+    background:var(--pane-glass);
+    box-shadow:var(--pane-shadow);
+    --pane-filter:var(--lg-lens-url,blur(12px) saturate(138%));
+  }
+  :root.platform-windows .modal-backdrop > .workbench-box:not(.bm-sheet,.onboarding-box) {
+    border-radius:23px;
+  }
+  :root.platform-windows .workbench-box:not(.bm-sheet,.onboarding-box) > :is(.wb-header,.workbench-head,.workbench-foot) {
+    background:transparent; border-color:var(--pane-line);
+  }
+  :root.platform-windows .workbench-box:not(.bm-sheet,.onboarding-box) :is(.workbench-preview,.workbench-inspector,.wb-table-wrap,.wb-cell-table,.wb-section,.fig-thumb) {
+    background:transparent; border-color:var(--pane-line);
+  }
+  :root.platform-windows .workbench-box:not(.bm-sheet,.onboarding-box) :is(.workbench-inspector,.wb-cell-table) {
+    background:var(--pane-tint);
+  }
+  :root.platform-windows .workbench-box:not(.tb-lens,.bm-sheet) .settings-search:not(:focus) {
+    background:color-mix(in srgb,var(--surface-input) 54%, transparent);
+    border-color:var(--pane-line); box-shadow:none;
+  }
+  :root.platform-windows .workbench-box:not(.bm-sheet) .wb-code-preview { background:color-mix(in srgb,var(--surface-panel) 70%,transparent); }
+  :root.platform-windows .workbench-box.tb-lens .wb-cell-table { background:transparent; }
+  :root.platform-windows .workbench-box .workbench-inspector .wb-section-title { color:var(--ink-secondary); }
+  :root.platform-windows .tb-lens .wb-cell-table td { border-color:var(--pane-line); }
+  /* The page may stay white in a dark window. Keep one even tint under the digits. */
+  :root.platform-windows {
+    --lens-skin:linear-gradient(168deg, rgb(255 255 255 / .12), transparent 38% 64%, rgb(150 187 230 / .075));
+    --capsule-shadow:0 0 0 .75px rgb(19 41 84 / .19), 0 5px 11px -5px rgb(14 32 76 / .2),
+      inset 0 1px 1px rgb(255 255 255 / .64),inset 0 -1px 1px rgb(36 57 96 / .09);
+    --lens-seat:rgb(255 255 255 / .68);
+    --lens-edge:rgb(255 255 255 / .06);
+  }
+  :root.platform-windows.theme-dark,
+  :root.platform-windows :is(.pdf-night-mode,.tint-night) {
+    --lens-skin:linear-gradient(165deg, rgb(165 205 240 / .07), transparent 37% 67%, rgb(18 35 64 / .09));
+    --capsule-shadow:0 0 0 .75px rgb(149 181 232 / .26), 0 5px 11px -5px rgb(2 10 24 / .42),
+      inset 0 1px 1px rgb(214 234 255 / .26),inset 0 -1px 1px rgb(3 14 48 / .26);
+    --lens-seat:rgb(17 23 35 / .72);
+    --lens-edge:rgb(17 23 35 / .51);
+  }
+  :root.platform-windows .beamer-pv-bar {
+    --pane-filter:var(--lg-lens-url,blur(2px) saturate(112%));
+    border-radius:22px; background:var(--lens-skin); box-shadow:var(--capsule-shadow);
+  }
+  :root.platform-windows.theme-dark .beamer-pv-bar {
+    color:var(--ink-primary);
+  }
+  :root.platform-windows.theme-dark .beamer-pv-bar :is(.tb-btn:not(:disabled),#bm-step-info) {
+    color:var(--ink-primary);
+    text-shadow:0 1px 2px rgb(7 17 34 / .45);
+  }
+  :root.platform-windows .pdf-float-dock > .bubble-glass {
+    background:var(--lens-skin),linear-gradient(var(--lens-edge),var(--lens-seat) 27% 73%,var(--lens-edge));
+    box-shadow:var(--capsule-shadow);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root.platform-windows :is(.modal-backdrop > .workbench-box:not(.bm-sheet),.beamer-pv-bar,.bm-sheet-head,.pdf-float-dock > .bubble-glass) {
+    background:var(--surface-panel); --pane-filter:none;
+  }
+}
+
+
+/* One optical surface per control. Preserve the reading strip over ink. */
+@media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+  :root.platform-windows #ai-pilot-capsule,
+  :root.platform-windows :is(.focus-topbar .focus-capsule,.pdf-sel-pill,.pdf-ann-seg,.pdf-lt-badge.is-ai-pilot,.ambient-chip-btn) {
+    background:var(--lens-skin),linear-gradient(var(--lens-edge),var(--lens-seat) 25% 75%,var(--lens-edge));
+    box-shadow:var(--capsule-shadow);
+  }
+  :root.platform-windows .focus-topbar .focus-capsule {
+    background:var(--lens-skin);
+    will-change:auto;
+  }
+  :root.platform-windows.theme-dark .focus-topbar .focus-capsule {
+    --capsule-shadow:0 0 0 .6px rgb(138 166 217 / .16),0 4px 9px -4px rgb(0 0 0 / .22);
+    --lens-skin:linear-gradient(170deg,rgb(141 178 237 / .13),rgb(91 134 199 / .05) 55%,rgb(94 146 232 / .12));
+  }
+  :root.platform-windows .focus-topbar .focus-island-pill {
+    background:var(--lens-skin),linear-gradient(transparent,color-mix(in srgb,var(--bg-focus) 62%,transparent) 23% 77%,transparent);
+  }
+  :root.platform-windows .focus-island-pill .focus-island-sec { color:var(--ink-secondary); }
+  :root.platform-windows :is(.focus-capsule,.pdf-sel-pill,.pdf-ann-seg,.pdf-lt-badge.is-ai-pilot,.ambient-chip-btn)::before { display:none; }
+  :root.platform-windows .ambient-chip-btn { border:0; }
+  :root.platform-windows .ambient-chip-btn:hover { color:var(--accent-cool); }
+}
+:root.platform-windows #ai-pilot-capsule { will-change:auto; }
+:root.platform-windows :is(.ai-pilot-needle,.pdf-lt-ai-needle) {
+  animation:none; background:var(--accent-cool); box-shadow:none; height:1.5px;
+}
+:root.platform-windows .pdf-ann-seg {
+  position:relative; width:auto; height:28px; border-radius:14px; padding:2px; gap:0;
+  grid-template-columns:repeat(2,1fr); flex:none; border:0;
+}
+:root.platform-windows .pdf-ann-seg.visible { display:inline-grid; }
+:root.platform-windows :is(#pdf-ann-seg,#emb-ann-seg) button {
+  position:relative; z-index:1; height:24px; width:auto; min-width:44px; padding-inline:8px;
+  font-size:11.5px; font-weight:500; border:0; border-radius:12px; white-space:nowrap;
+  background:none; box-shadow:none; color:var(--ink-secondary);
+}
+:root.platform-windows :is(#pdf-ann-seg,#emb-ann-seg) button.active { color:var(--ink-primary); }
+:root.platform-windows .pdf-ann-seg::after {
+  content:''; position:absolute; pointer-events:none; inset:2px auto 2px 2px;
+  width:calc(50% - 2px); border-radius:12px;
+  background:color-mix(in srgb,var(--accent-cool) 12%,var(--surface-panel));
+}
+:root.platform-windows .pdf-ann-seg:has(> button:last-child.active)::after { transform:translateX(100%); }
+@keyframes pilotLineIn { from { transform:scaleX(.1); opacity:.25; } to { transform:scaleX(1); opacity:1; } }
+@media (prefers-reduced-motion:no-preference) {
+  :root.platform-windows:not(.reduce-motion) .pdf-ann-seg:not(.reduce-motion *)::after { transition:transform 175ms var(--tl-settle); }
+  :root.platform-windows:not(.reduce-motion) :is(.ai-pilot-needle,.pdf-lt-ai-needle):not(.reduce-motion *) { animation:pilotLineIn 210ms var(--tl-settle) both; }
+}
+@media (prefers-reduced-transparency:reduce), (forced-colors:active) {
+  :root.platform-windows :is(.focus-capsule,.pdf-sel-pill,.pdf-ann-seg,.pdf-lt-badge.is-ai-pilot,.ambient-chip-btn,#ai-pilot-capsule) {
+    background:var(--surface-panel); --pane-filter:none;
+  }
+}
+@media (forced-colors:active) {
+  :root.platform-windows .pdf-ann-seg button.active { outline:1px solid Highlight; }
 }

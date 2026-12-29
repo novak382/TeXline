@@ -24,6 +24,7 @@ export class CustomFindBarController {
   private replaceInput!: HTMLInputElement;
   private replaceRow!: HTMLElement;
   private countEl!: HTMLElement;
+  private hitActions: HTMLButtonElement[] = [];
   private btnToggleReplace!: HTMLButtonElement;
   private matchCase = false;
   private wholeWord = false;
@@ -53,9 +54,18 @@ export class CustomFindBarController {
 
   public isOpen(): boolean { return this.visible; }
   public refreshLang(): void {
+    const active = document.activeElement;
+    const field = active === this.findInput || active === this.replaceInput ? active as HTMLInputElement : null;
+    const caret = field ? { find: field === this.findInput, start: field.selectionStart,
+      end: field.selectionEnd, direction: field.selectionDirection } : null;
     const f = this.findInput?.value || '', r = this.replaceInput?.value || '';
     this.renderDom(); this.findInput.value = f; this.replaceInput.value = r;
     if (this.visible) this.syncQuery();
+    if (this.visible && caret) {
+      const target = caret.find ? this.findInput : this.replaceInput;
+      target.focus({preventScroll:true});
+      target.setSelectionRange(caret.start, caret.end, caret.direction ?? 'none');
+    }
   }
 
   private renderDom(): void {
@@ -83,6 +93,10 @@ export class CustomFindBarController {
 
     const $ = <T extends HTMLElement>(s: string) => this.el.querySelector<T>(s)!;
     this.findInput = $('#tl-find-input'); this.replaceInput = $('#tl-replace-input');
+    this.findInput.setAttribute('aria-label',this.findInput.placeholder);
+    this.findInput.setAttribute('aria-describedby','tl-find-count');
+    this.replaceInput.setAttribute('aria-label',this.replaceInput.placeholder);
+    this.hitActions = Array.from(this.el.querySelectorAll('#tl-find-prev,#tl-find-next,#tl-replace-one,#tl-replace-all'));
     this.replaceRow = $('#tl-replace-row'); this.countEl = $('#tl-find-count');
     this.btnToggleReplace = $('#tl-find-toggle-rep');
     this.scopeSelect = $('#tl-find-scope');
@@ -91,8 +105,10 @@ export class CustomFindBarController {
     this.scopeSelect.onkeydown = () => this.prepareChoices();
     this.scopeSelect.onpointerdown = () => this.prepareChoices();
     this.renderScope();
-    this.findInput.oninput = () => this.syncQuery();
-    this.replaceInput.oninput = () => this.syncQuery();
+    const commit = (ev: Event) => { if (!(ev as InputEvent).isComposing) this.syncQuery(); };
+    this.findInput.oninput = this.replaceInput.oninput = commit;
+    this.findInput.addEventListener('compositionend',commit);
+    this.replaceInput.addEventListener('compositionend',commit);
     this.findInput.onkeydown = (ev) => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') { ev.preventDefault(); this.close(); }
@@ -409,15 +425,22 @@ export class CustomFindBarController {
   }
   private scheduleCountUpdate(): void {
     if (this.countTimer !== null) { window.clearTimeout(this.countTimer); this.countTimer = null; }
-    if (this.scope === 'all' || this.view.state.doc.lines > 3000 || this.view.state.doc.length > 200000) {
+    if (this.findInput.value && (this.scope === 'all' || this.view.state.doc.lines > 3000 || this.view.state.doc.length > 200000)) {
       this.countTimer = window.setTimeout(() => { this.countTimer = null; this.updateCount(); }, 90);
     } else {
       this.updateCount();
     }
   }
 
+  private syncHitActions(available: boolean, invalid = false): void {
+    for (const button of this.hitActions) button.disabled = !available;
+    this.findInput.setAttribute('aria-invalid', String(invalid));
+    this.countEl.title = invalid ? tr(this.getLang(), 'findInvalidPattern') : '';
+  }
+
   private updateCount(): void {
     if (!this.findInput.value) {
+      this.syncHitActions(false);
       this.countEl.textContent = '';
       this.countEl.classList.remove('is-empty', 'is-invalid');
       this.findInput.classList.remove('is-no-match', 'is-invalid');
@@ -425,6 +448,7 @@ export class CustomFindBarController {
     }
     const q = this.buildQuery();
     if (!q.valid) {
+      this.syncHitActions(false, true);
       this.countEl.textContent = '!';
       this.countEl.classList.remove('is-empty');
       this.countEl.classList.add('is-invalid');
@@ -434,6 +458,7 @@ export class CustomFindBarController {
     }
     const { current, total, capped } = matchCount(this.targets(), q);
     const empty = total === 0;
+    this.syncHitActions(!empty);
     this.countEl.classList.remove('is-invalid');
     this.countEl.classList.toggle('is-empty', empty);
     this.findInput.classList.remove('is-invalid');

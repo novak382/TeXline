@@ -235,7 +235,7 @@ export function buildPaperGraph(input: PaperInput): PaperGraph {
   }
 
   function cite(from: PaperNode, kind: Evidence['kind'], filePath: string, line: number, column: number,
-                command: string, keys: string) {
+                command: string, keys: string, excerpt?: string) {
     const multi = kind === 'cite' || /^(?:[cC](?:page)?ref|labelc(?:page)?ref)\*?$/.test(command);
     for (const value of multi && keys.includes(',') ? keyList(keys) : [keys]) {
       let key = value.trim();
@@ -255,7 +255,7 @@ export function buildPaperGraph(input: PaperInput): PaperGraph {
       }
       if (!literal(key, filePath, line, command)) continue;
       if (evidence.length >= maxLinks) { graph.truncated = true; return; }
-      evidence.push({ from: from.id, kind, filePath, line, column, command: detached(command), key: detached(key) });
+      evidence.push({ from: from.id, kind, ...(excerpt ? { excerpt } : {}), filePath, line, column, command: detached(command), key: detached(key) });
     }
   }
 
@@ -792,6 +792,8 @@ export function buildPaperGraph(input: PaperInput): PaperGraph {
         continue;
       }
       const command = match[0].slice(1);
+      const evidenceText = (end: number) => evidence.length >= 1200 || end - pos > 120
+        ? undefined : detached(raw.slice(pos, end));
       if (refCommand.test(cmd)) {
         const arg = cmd === 'hyperref' ? group(text, at, '[') : group(text, skipOptions(text, at));
         if (!arg) {
@@ -801,10 +803,10 @@ export function buildPaperGraph(input: PaperInput): PaperGraph {
         }
         const scope = open.at(-1);
         const kind = scope?.proofRef === pos ? 'proof' : 'ref';
-        cite(current(), kind, filePath, line, column(), command, arg.text);
+        cite(current(), kind, filePath, line, column(), command, arg.text, evidenceText(arg.end));
         if (cmd.endsWith('range')) {
           const other = group(text, arg.end);
-          if (other) cite(current(), kind, filePath, line, column(), command, other.text);
+          if (other) cite(current(), kind, filePath, line, column(), command, other.text, evidenceText(other.end));
           else literal('', filePath, line, cmd);
         }
       } else if (citeCommand.test(cmd) || mergedKeys === 'mcite' && cmd === 'mciteSubRef') {
@@ -820,7 +822,7 @@ export function buildPaperGraph(input: PaperInput): PaperGraph {
             if (next === firstArg || /^[\[{]$/.test(text[spaces(text, next)] ?? '')) literal('', filePath, line, cmd);
             break;
           }
-          cite(current(), 'cite', filePath, line, column(), command, arg.text);
+          cite(current(), 'cite', filePath, line, column(), command, arg.text, evidenceText(arg.end));
           next = arg.end;
         } while (multi && evidence.length < maxLinks);
       }

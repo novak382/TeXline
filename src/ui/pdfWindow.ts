@@ -1,3 +1,4 @@
+import { EditorPdfTools } from './editorPdfTools';
 import { readingDock } from './pdfReadingDock';
 import { readingCenter, type PdfReadingCenter } from '../pdf/readingCenter';
 import { bridge, AppInitPayload, AppSettings, DEFAULT_SETTINGS, PdfFitMode, PdfPaperColor, PdfSyncMetaPayload } from '../bridge/nativeBridge';
@@ -35,6 +36,7 @@ interface PdfSavedReadingState { pdfPage?: number; pdfScrollTop?: number; pdfFit
 export class PdfWindowApp {
   private settings: AppSettings = { ...DEFAULT_SETTINGS };
   private viewer!: PdfViewerController;
+  private readerTools!: EditorPdfTools;
   private annManager!: PdfAnnotationManager;
   private currentPdfPath = '';
   private loadedPdfPath = '';
@@ -153,6 +155,7 @@ export class PdfWindowApp {
         this.scheduleReportReadingState();
       },
       onFindReset: () => {
+        this.readerTools?.found(0);
         this.findStatusEl.textContent = '';
         this.findStatusEl.classList.remove('is-empty');
       },
@@ -167,6 +170,19 @@ export class PdfWindowApp {
       getLang: () => this.lang,
       isOverlaySuppressed: () => this.marqueeArmed || this.loupeActive || this.viewer.isPointToCiteArmed(),
       isHoverPreviewEnabled: () => this.settings.pdfHoverPreviewEnabled !== false,
+    });
+    this.readerTools = new EditorPdfTools({
+      viewer:this.viewer, scroll:document.getElementById('pdf-scroll')!, total:this.pageTotalEl,
+      find:this.findBarEl, status:this.findStatusEl, lang:() => this.lang,
+      source:() => this.displayedPdfPath || this.loadedPdfPath || this.currentPdfPath,
+      prepare:() => {
+        this.toggleFindBar(false);
+        this.setPointToCiteArmed(false);
+        this.hideSelectionPill();
+        this.setLoupePinned(false);
+        this.marqueeArmed = false;
+        document.getElementById('pdf-scroll')?.classList.remove('marquee-active');
+      },
     });
     this.navBackBtn.classList.add('pdf-toolbar-auto-hide');
     this.recompileBtn.classList.add('pdf-toolbar-auto-hide');
@@ -688,7 +704,7 @@ export class PdfWindowApp {
     this.annOrigBtn = $('btn-ann-orig'); this.annViewBtn = $('btn-ann-view'); this.findBarEl = $('pdf-find-bar');
     this.findInputEl = $('pdf-find-input'); this.findStatusEl = $('pdf-find-status'); this.statusLeftEl = $('pdf-status-left');
     this.zoomLabelEl = $('pdf-zoom-label'); this.prevPageBtn = $('btn-pdf-prev'); this.nextPageBtn = $('btn-pdf-next');
-    this.updateReadingDock = readingDock($('pdf-float-dock'));
+    this.updateReadingDock = readingDock($('pdf-float-dock'), n => this.viewer.goToPage(n));
     this.pageInputEl = $('pdf-page-input'); this.pageTotalEl = $('pdf-page-total');
     this.loupeEl = $('pdf-loupe'); this.loupeCanvasEl = $('pdf-loupe-canvas');
     this.ltBadgeEl = $('pdf-lt-badge');
@@ -697,6 +713,7 @@ export class PdfWindowApp {
   }
 
   private applyLanguageUi(): void {
+    this.readerTools?.localize();
     const l = this.lang;
     setCurrentLang(l);
     applyI18nToDom(document, l);
@@ -1208,6 +1225,7 @@ export class PdfWindowApp {
         this.findStatusEl.textContent = hits ? String(hits) + '…' : '…';
       });
       if (r.cancelled) return;
+      this.readerTools.found(r.currentIdx);
       this.findStatusEl.classList.toggle('is-empty', r.matches === 0);
       this.findStatusEl.textContent = r.matches > 0
         ? (tr(this.lang, 'pdfPane.p', { currentIdx: r.currentIdx, matches: r.matches, currentPage: r.currentPage }))
@@ -1221,12 +1239,6 @@ export class PdfWindowApp {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.toggleFindBar(false); }
     });
     on('pdf-find-close', 'click', () => this.toggleFindBar(false));
-    this.pageInputEl.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter') return;
-      const n = parseInt(this.pageInputEl.value, 10);
-      if (!Number.isNaN(n)) this.viewer.goToPage(n);
-      this.pageInputEl.blur();
-    });
     window.addEventListener('mousedown', (e) => {
       const t = e.target as Node;
       if (this.activePopover && !this.activePopover.contains(t)) this.closePopovers();
@@ -1291,6 +1303,9 @@ export class PdfWindowApp {
         window.setTimeout(() => this.syncDockStatus(), 1200);
       }
       if (mod && k === 'f') { ev.preventDefault(); this.toggleFindBar(true); }
+      else if (mod && !ev.shiftKey && !ev.altKey && k === 'g' && this.viewer.getNumPages() && this.pageInputEl.getClientRects().length) {
+        ev.preventDefault(); this.pageInputEl.focus({ preventScroll: true }); this.pageInputEl.select();
+      }
       if (mod && ev.shiftKey && k === 't') { ev.preventDefault(); bridge.invoke('window.requestPublishPdf', { localPdfPath: this.syncMeta?.localPdfPath || '' }).catch(() => {}); }
       else if (mod && k === 't') { ev.preventDefault(); bridge.invoke('window.requestCompile').catch(() => {}); }
       if (mod && (ev.key === '=' || ev.key === '+')) { ev.preventDefault(); this.viewer.zoomIn(); }
@@ -1416,8 +1431,11 @@ export class PdfWindowApp {
 
   private syncAnnotationUi(): void {
     this.annSegEl.classList.toggle('visible', this.annManager.getAnnotations().length > 0);
-    this.annOrigBtn.classList.toggle('active', this.annManager.getViewMode() === 'original');
-    this.annViewBtn.classList.toggle('active', this.annManager.getViewMode() === 'annotated');
+    const annotated = this.annManager.getViewMode() === 'annotated';
+    this.annOrigBtn.classList.toggle('active', !annotated);
+    this.annViewBtn.classList.toggle('active', annotated);
+    this.annOrigBtn.setAttribute('aria-pressed', String(!annotated));
+    this.annViewBtn.setAttribute('aria-pressed', String(annotated));
     this.renderAnnotationBadges();
   }
 
@@ -1518,6 +1536,10 @@ export class PdfWindowApp {
       sep();
     }
     add(tr(l, 'findPlaceholder'), 'Ctrl+F', () => this.toggleFindBar(true));
+    if (this.viewer.getReaderDocument()) {
+      add(tr(l,'readerPro.thumbs'), '', () => this.readerTools.show('thumbs'));
+      add(tr(l,'readerPro.region'), '', () => this.readerTools.show('region'));
+    }
     add(tr(l, 'menuSideBySide'), '', () => bridge.invoke('window.sideBySide').catch(() => {}));
     add(tr(l, 'menuSwitchSingle'), '', () => bridge.invoke('window.requestLayoutMode', { mode: 'single' }).catch(() => {}));
     add(tr(l, 'pdfPane.printOpenExternally'), '', () => bridge.invoke('pdf.print', { pdfPath: this.displayedPdfPath || this.currentPdfPath }).catch(() => {}));

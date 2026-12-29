@@ -223,7 +223,8 @@ export class BeamerModeController {
     this.lastRenderedFramesSig = '';
     this.lastRenderedCanvasPage = -1;
     this.lastRenderedCanvasDoc = null;
-    this.sidebarEl.classList.remove('beamer-active');
+    this.sidebarEl.classList.remove('beamer-active', 'bm-rail');
+    this.previewEl.classList.remove('bm-stacked');
     this.previewEl.classList.remove('visible', 'expanded');
     this.hooks.setScopeLines(null);
     this.pdfLoadToken++;
@@ -610,7 +611,7 @@ export class BeamerModeController {
     this.sidebarMounted = true;
     this.sidebarLang = lang;
     this.lastRenderedFramesSig = '';
-    this.sidebarEl.innerHTML = `<div class="beamer-sb-top"><button class="beamer-sb-btn bm-primary" id="bm-new">${monoIcon('plus')}<span>${tr(en ? 'en' : 'zh', 'beamer.new')}</span></button><button class="beamer-sb-btn" id="bm-overview">${monoIcon('grid')}<span>${tr(en ? 'en' : 'zh', 'beamer.overview')}</span></button><button class="beamer-sb-btn bm-icon-only" id="bm-exit" title="${tr(en ? 'en' : 'zh', 'beamer.exitBeamerModeCtrl')}">${monoIcon('exit')}</button></div>
+    this.sidebarEl.innerHTML = `<div class="beamer-sb-top"><button class="beamer-sb-btn" id="bm-rail" title="${t('beamer.foldRail')}" aria-label="${t('beamer.foldRail')}" aria-pressed="${this.sidebarEl.classList.contains('bm-rail')}">≡</button><button class="beamer-sb-btn bm-primary" id="bm-new">${monoIcon('plus')}<span>${tr(en ? 'en' : 'zh', 'beamer.new')}</span></button><button class="beamer-sb-btn" id="bm-overview">${monoIcon('grid')}<span>${tr(en ? 'en' : 'zh', 'beamer.overview')}</span></button><button class="beamer-sb-btn bm-icon-only" id="bm-exit" title="${tr(en ? 'en' : 'zh', 'beamer.exitBeamerModeCtrl')}">${monoIcon('exit')}</button></div>
       <div class="beamer-sb-seg-row"><div class="seg-control" role="group"><button type="button" id="bm-single" class="${this.viewMode === 'single' ? 'active' : ''}">${tr(en ? 'en' : 'zh', 'beamer.slide')}</button><button type="button" id="bm-preamble" class="${this.viewMode === 'preamble' ? 'active' : ''}">${tr(en ? 'en' : 'zh', 'preambleLabel')}</button><button type="button" id="bm-full" class="${this.viewMode === 'full' ? 'active' : ''}">${tr(en ? 'en' : 'zh', 'fullDoc')}</button></div></div>
       <div class="beamer-sb-row2"><input class="beamer-sb-search" id="bm-search" placeholder="${tr(en ? 'en' : 'zh', 'filterPlaceholder')}" value="${escHtml(this.searchQuery)}" /><select class="beamer-sb-filter" id="bm-filter"><option value="all" ${this.filterKind === 'all' ? 'selected' : ''}>${tr(en ? 'en' : 'zh', 'beamer.all')}</option><option value="main" ${this.filterKind === 'main' ? 'selected' : ''}>${tr(en ? 'en' : 'zh', 'beamer.main')}</option><option value="backup" ${this.filterKind === 'backup' ? 'selected' : ''}>${tr(en ? 'en' : 'zh', 'beamer.backup')}</option><option value="sections" ${this.filterKind === 'sections' ? 'selected' : ''}>${tr(en ? 'en' : 'zh', 'beamer.section')}</option></select></div>
       <div class="beamer-frame-list" id="bm-frame-list" role="listbox" aria-multiselectable="true" aria-label="${tr(en ? 'en' : 'zh', 'beamer.slides')}" tabindex="0"></div>
@@ -628,6 +629,11 @@ export class BeamerModeController {
         this.syncViewModeButtons();
       };
     }
+    const compact = qs(this.sidebarEl, '#bm-rail');
+    compact.onclick = () => {
+      compact.setAttribute('aria-pressed', String(this.sidebarEl.classList.toggle('bm-rail')));
+      this.syncActiveFrameRows(true);
+    };
     qs(this.sidebarEl, '#bm-show-preview').onclick = () => this.setExpanded(true);
     const search = qs<HTMLInputElement>(this.sidebarEl, '#bm-search');
     search.onkeydown = ev => {
@@ -762,6 +768,7 @@ export class BeamerModeController {
       row.draggable = this.filterKind !== 'sections';
       row.dataset.idx = String(idx);
       row.title = `${f.index}. ${f.title}${f.estimatedSteps > 1 ? t('beamer.steps', { estimatedSteps: f.estimatedSteps }) : ''}`;
+      row.setAttribute('aria-label',row.title);
       row.innerHTML = `<span class="bm-num">${f.index}</span><span class="bm-title">${escHtml(f.title)}${f.isBackup ? t('beamer.b') : ''}</span>`;
       row.onclick = (ev) => {
         if ((ev.target as HTMLElement).closest('input')) return;
@@ -1054,6 +1061,7 @@ export class BeamerModeController {
     this.lastRenderedCanvasPage = -1;
     this.previewEl.innerHTML = `<div class="beamer-pv-head">
         <div style="display:flex;align-items:center;gap:7px;min-width:0"><span id="bm-pv-title" style="font-size:12.4px;font-weight:500;color:var(--ink-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><span class="bm-stale-pill" id="bm-stale-pill" hidden>${tr(en ? 'en' : 'zh', 'beamer.stale')}</span></div>
+        <button class="tb-btn" id="bm-stack" title="${t('beamer.stack')}" aria-label="${t('beamer.stack')}" aria-pressed="${this.previewEl.classList.contains('bm-stacked')}">⇅</button>
         <button class="tb-btn" id="bm-expand" style="height:24px;font-size:12px">${this.expandedPreview ? (tr(en ? 'en' : 'zh', 'beamer.back')) : (tr(en ? 'en' : 'zh', 'preambleFoldExpand'))}</button>
       </div>
       <div class="beamer-pv-canvas-box" id="bm-pv-canvas-box"></div>
@@ -1077,6 +1085,12 @@ export class BeamerModeController {
       this.resizeTimer = window.setTimeout(() => { void this.renderActiveSlideCanvas(); }, 80);
     });
     this.slideObserver.observe(stage);
+    const stack = qs(this.previewEl, '#bm-stack');
+    stack.onclick = () => {
+      stack.setAttribute('aria-pressed', String(this.previewEl.classList.toggle('bm-stacked')));
+      this.syncActiveFrameRows(true);
+      void this.renderActiveSlideCanvas();
+    };
     qs(this.previewEl, '#bm-expand').onclick = () => this.setExpanded(!this.expandedPreview);
     const prev = qs(this.previewEl, '#bm-step-prev'), next = qs(this.previewEl, '#bm-step-next');
     prev.title = t('beamer.prevPage');
@@ -1161,15 +1175,20 @@ export class BeamerModeController {
           }
         }
       }
-      if (pages.length > 12) line.textContent = `${step + 1} / ${pages.length}`;
+      line.classList.toggle('bm-many', pages.length > 12);
+      if (pages.length > 12) line.textContent = '';
       else for (const [i, button] of Array.from(line.children).entries()) {
         button.setAttribute('aria-pressed', String(step === i));
         button.classList.toggle('passed', i < step);
       }
     }
     const info = qs(this.previewEl, '#bm-step-info');
-    info.textContent = proof ? `${proof.step + 1} / ${proof.count}` : this.pdfDoc ? `${this.currentPreviewPage} / ${this.pdfDoc.numPages}` : '—';
-    info.title = pages && step >= 0 ? `${t('beamer.overlays')}  ${step + 1} / ${pages.length}` : '';
+    const known = pages && step >= 0;
+    info.textContent = known && pages.length > 1
+      ? t('beamer.stepCounter', {v0: step + 1, v1: pages.length})
+      : f ? (this.activeFrameIdx + 1) + ' / ' + this.frames.length : '—';
+    info.title = !proof && this.pdfDoc && !stale ? 'PDF · ' + this.currentPreviewPage + ' / ' + this.pdfDoc.numPages : '';
+    line.style.setProperty('--bm-progress', known ? (step+1)/pages.length*100 + '%' : '0%');
     qs<HTMLButtonElement>(this.previewEl, '#bm-step-prev').disabled = proof ? !proof.step && !this.activeFrameIdx : !this.pdfDoc || this.currentPreviewPage < 2;
     qs<HTMLButtonElement>(this.previewEl, '#bm-step-next').disabled = proof ? proof.step + 1 === proof.count && this.activeFrameIdx + 1 === this.frames.length : !this.pdfDoc || this.currentPreviewPage >= this.pdfDoc.numPages;
     qs<HTMLButtonElement>(this.previewEl, '#bm-overlay-btn').disabled = !f || f.isAgainFrame;
@@ -1241,6 +1260,8 @@ export class BeamerModeController {
       stage.appendChild(canvas);
       const old = box.querySelector('canvas');
       box.replaceChildren(stage);
+      if (old && !box.closest('.reduce-motion') && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+        stage.animate([{opacity:.94},{opacity:1}],{duration:105,easing:'ease-out'});
       if (old) old.width = old.height = 0;
       this.lastSlideScale = scale;
       this.lastSize = size;

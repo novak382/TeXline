@@ -258,7 +258,11 @@ export function mountAgentOptics(opts: MountAgentOpticsOptions): AgentOpticsHand
       lastScanY = nextY;
     };
 
-    // Defer one frame so any preceding CM6 jump/scrollIntoView settles before measuring.
+    // The first beam belongs to the same paint as the new CM gutter and caret.
+    // A busy compositor can defer rAF beyond the entire activity. Only pay for
+    // the initial measurement once, then coalesce moves in the frame below.
+    if (!scanLayerEl?.isConnected) commit();
+    // A pending CM6 jump/scrollIntoView may settle after the first measurement.
     scanRaf = window.requestAnimationFrame(() => {
       scanRaf = 0;
       commit();

@@ -196,7 +196,7 @@ struct SlideSession {
         return true;
     }
 
-    enum Result { Failed, Superseded, Converted };
+    enum Result { Failed, Superseded, Discarded, Converted };
 
     Result run(const PreviewConfig& c, const Fragment& f, const std::atomic<uint64_t>& generation,
                const std::atomic<int>& revision, Json& result) {
@@ -226,7 +226,13 @@ struct SlideSession {
             return Superseded;
         }
         result["fallbackReason"] = "slide-pdf";
-        if (!output->convert(generation, epoch, nullptr, L"driver", {}, &stream)) return Failed;
+        // Only cancel the disposable PDF converter. Acknowledged XeTeX
+        // input and the validated XDV chain stay available to the next edit.
+        const bool converted = output->convert(generation, epoch, nullptr, L"driver", {}, &stream,
+                                               &revision, f.revision);
+        if (generation.load() != epoch) return Failed;
+        if (revision.load() != f.revision) return Discarded;
+        if (!converted) return Failed;
         const auto file = output->dir / L"driver.pdf";
         std::string pdf;
         if (!readFileBytesFastW(file.wstring(), pdf, 24 * 1024 * 1024, true) ||

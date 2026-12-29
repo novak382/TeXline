@@ -95,6 +95,7 @@ class Memory:
         visited = set()
         private = working = webview = compiler = engines = missing = 0
         compiler_working = webview_working = 0
+        breakdown = [] if os.environ.get("TEXLINE_VERIFY_PID_MEMORY") == "1" else None
         for pid, name in queue:
             if pid in visited:
                 continue
@@ -109,6 +110,10 @@ class Memory:
                 if not self.read(handle, c.byref(counters), counters.size):
                     missing += 1
                     continue
+                if breakdown is not None:
+                    # Only images and PIDs in the private tree, never command lines or paths.
+                    breakdown.append(dict(pid=pid, image=name, privateKiB=counters.private // 1024,
+                                          workingSetKiB=counters.workingSet // 1024))
                 private += counters.private
                 working += counters.workingSet
                 if name == "msedgewebview2.exe":
@@ -124,7 +129,8 @@ class Memory:
                     webviewMiB=round(webview / 2**20, 2), compilerMiB=round(compiler / 2**20, 2),
                     compilerWorkingSetMiB=round(compiler_working / 2**20, 2),
                     webviewWorkingSetMiB=round(webview_working / 2**20, 2),
-                    compilerProcesses=engines, sampledProcesses=len(visited) - missing, missing=missing)
+                    compilerProcesses=engines, sampledProcesses=len(visited) - missing, missing=missing,
+                    **({"processes": breakdown} if breakdown is not None else {}))
 
 
 def percentiles(values):
@@ -238,6 +244,10 @@ def drive(root, cfg, samples):
                             expected = next(transitions, None)
                     if now >= next_sample or (phase, cycle) != previous:
                         row = dict(s=round(now - start, 3), phase=phase, cycle=cycle, **mem.sample(pid))
+                        # The frontend writes its report immediately before window.close.
+                        # Never treat a partially torn-down renderer as idle memory.
+                        if phase == "released" and (out / "performance-window.json").is_file():
+                            return
                         samples.append(row)
                         log.write(json.dumps(row) + "\n")
                         log.flush()
@@ -301,6 +311,17 @@ def memory_report(samples):
         if row["phase"] == "rest" and row["privateMiB"]:
             rest[row["cycle"]] = row["privateMiB"]
             rest_working[row["cycle"]] = row["workingSetMiB"]
+    # Do not present a 2.5 second smoke run as the 60 second plateau.
+    idle = [r for r in samples if r["phase"] in ("settling", "released")]
+    if idle and "s" in idle[0]:
+        summary["idlePrivateMiB"] = {}
+        for seconds in (2, 15, 60):
+            if idle[-1]["s"] - idle[0]["s"] < seconds:
+                continue
+            values = [r["privateMiB"] for r in idle if not r["missing"] and r["privateMiB"]
+                      and seconds - 1 <= r["s"] - idle[0]["s"] <= seconds]
+            if values:
+                summary["idlePrivateMiB"][str(seconds)] = percentiles(values)
     summary["endOfCyclePrivateMiB"] = rest
     summary["endOfCycleWorkingSetMiB"] = rest_working
     summary["missedProcessReads"] = sum(r["missing"] for r in samples)

@@ -1,7 +1,9 @@
+import { nativePaper } from '../../ui/applePaper';
+import { WheelSteps } from './wheelSteps';
 import { bindMapNodes } from './interactions';
 import { containsCursor, cursorLine, retainedNode, sameCursor, type Cursor } from './cursor';
 import { tr } from '../../ui/i18n';
-import { normalizePathForCompare as key } from '../../bridge/platform';
+import { IS_WINDOWS, normalizePathForCompare as key } from '../../bridge/platform';
 import { MapFlight, type FlightPoint } from './flight';
 import { mountScene } from './scene';
 import { nodeLabel } from './nodeLabel';
@@ -19,6 +21,7 @@ interface Host {
   refresh(signal: AbortSignal): Promise<PaperGraph>;
   measure(): void;
   dismissPreview(): void;
+  previewEquation?(): void;
   onClose(): void;
   onFail(): void;
 }
@@ -37,6 +40,51 @@ function create<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '') {
   const el = document.createElement(tag);
   el.className = cls;
   return el;
+}
+
+// Capture once. The compositor moves the single rim and its lens while the
+// continuous underline and wire stay registered in the new scene.
+function captureGlide(board: HTMLElement, id: string) {
+  if (document.documentElement.classList.contains('reduce-motion') ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const old = board.querySelector<HTMLElement>('.pm-focus');
+  const target = [...board.querySelectorAll<HTMLElement>('.pm-node')].find(n => n.dataset.pmNode === id);
+  if (!old || !target) return;
+  const wire = [...board.querySelectorAll<SVGPathElement>('.pm-connections path')].find(p =>
+    [p.dataset.pmFrom,p.dataset.pmTo].includes(id) &&
+    [p.dataset.pmFrom,p.dataset.pmTo].includes(old.dataset.pmNode));
+  const a = old.getBoundingClientRect(), b = target.getBoundingClientRect();
+  const point = (r:DOMRect) => ({x:r.left+r.width/2,y:r.top+r.height/2});
+  const start = point(a), end = point(b);
+  const samples = [start];
+  if (wire) {
+    const matrix = wire.getScreenCTM(), length = wire.getTotalLength();
+    if (matrix && length) {
+      const first = wire.getPointAtLength(0).matrixTransform(matrix);
+      const reverse = Math.hypot(first.x-end.x,first.y-end.y) < Math.hypot(first.x-start.x,first.y-start.y);
+      for (let i=1;i<=5;i++) samples.push(wire.getPointAtLength(length*(reverse ? 6-i : i)/6).matrixTransform(matrix));
+    }
+  }
+  samples.push(end);
+  return (focus: HTMLElement) => {
+    const rect = focus.getBoundingClientRect(), to = point(rect);
+    if (!rect.width || !rect.height) return;
+    const frames: Keyframe[] = samples.map(({x,y},i) => {
+      const t = i/(samples.length-1);
+      const sx = (1-t)*a.width/rect.width + t*Math.min(1,b.width/rect.width);
+      const sy = (1-t)*a.height/rect.height + t*Math.max(.35,b.height/rect.height);
+      return {transform:'translate('+(x-to.x)+'px,'+(y-to.y)+'px) scale('+sx+','+sy+')',offset:t*.55};
+    });
+    frames.push({transform:'scale(1.015,1.025)',offset:.91},{transform:'none'});
+    const surface = focus.querySelector<HTMLElement>('.pm-surface');
+    if (!surface) return;
+    const opts = {duration:335, easing:'cubic-bezier(.34,.12,.18,1)'};
+    const lens = focus.parentElement?.querySelector('.pm-lens');
+    lens?.animate(frames,opts);
+    focus.classList.add('pm-in-flight');
+    const flight = surface.animate(frames,opts);
+    flight.onfinish = flight.oncancel = () => focus.classList.remove('pm-in-flight');
+  };
 }
 
 export class PaperMapController {
@@ -66,6 +114,7 @@ export class PaperMapController {
   private refreshTimer = 0;
   private pending?: AbortController;
   private closing = false;
+  private readonly wheelSteps = IS_WINDOWS ? new WheelSteps() : null;
   private wheelAt = -Infinity;
   private lastCursor?: Cursor;
   private range?: ReturnType<typeof cursorLine>;
@@ -109,11 +158,28 @@ export class PaperMapController {
     tools.append(this.button('source', () => this.activate('source')), this.button('pdf', () => this.activate('pdf')));
     if (this.host.companion) {
       this.pin = this.button('pin', () => this.togglePin(this.selected));
-      tools.append(this.pin, this.button('tile', () => this.host.tile?.()));
+      nav.append(this.pin);
+      tools.append(this.button('tile', () => this.host.tile?.()));
     }
     if (this.host.transfer) tools.append(this.button(this.host.companion ? 'dock' : 'detach',
       () => { if (!this.stale) this.host.transfer?.(this.selected, this.level); }));
-    nav.append(tools);
+    const more = create('button', 'pm-more');
+    more.dataset.pmAction = "more";
+    more.textContent = '⋯';
+    more.title = tr(this.host.lang, 'map.moreTools');
+    more.setAttribute('aria-label', more.title);
+    const expand = (on: boolean) => {
+      tools.classList.toggle('pm-expanded', on);
+      more.setAttribute('aria-expanded', String(on));
+    };
+    expand(false);
+    more.onclick = () => expand(!tools.classList.contains('pm-expanded'));
+    tools.onclick = () => expand(false);
+    window.addEventListener('pointerdown', e => {
+      if (!tools.contains(e.target as Node) && !more.contains(e.target as Node)) expand(false);
+    }, { signal:this.abort.signal, capture:true });
+    nav.addEventListener('focusout', e => { if (!nav.contains(e.relatedTarget as Node)) expand(false); });
+    nav.append(more,tools);
     for (const depth of levels) {
       const choice = create('button');
       choice.textContent = tr(this.host.lang, `map.flow.${depth}`);
@@ -139,10 +205,21 @@ export class PaperMapController {
     this.panel.addEventListener('wheel', e => {
       if (this.panel.hasAttribute('data-find') || this.panel.querySelector('.pm-actions') || e.altKey || !e.deltaY) return;
       e.preventDefault();
-      const now = performance.now(), quiet = now - this.wheelAt > 225;
+      const now = performance.now();
+      if (this.wheelSteps) {
+        const delta = this.wheelSteps.feed(e, now);
+        if (delta) this.step(delta);
+        return;
+      }
+      const quiet = now - this.wheelAt > 225;
       this.wheelAt = now;
       if (quiet && Math.abs(e.deltaY) >= (e.ctrlKey ? .1 : 1)) this.step(e.deltaY < 0 ? 1 : -1);
     }, { signal, passive: false });
+    if (nativePaper) window.addEventListener('texline-paper-step', e => {
+      if (!this.panel.hasAttribute('data-find') && !this.panel.querySelector('.pm-actions')) {
+        this.step((e as CustomEvent<number>).detail);
+      }
+    }, { signal });
     this.show(level, start);
     if (!this.abort.signal.aborted) {
       this.observer.observe(this.board);
@@ -192,6 +269,13 @@ export class PaperMapController {
     });
     this.scale.style.setProperty('--pm-depth', String(index));
     this.draw(start === undefined ? 'zoom' : 'enter', start, previous);
+    if (nativePaper && level === 'source' && !this.host.companion && this.selected.kind === 'equation') {
+      const node = this.selected;
+      requestAnimationFrame(() => {
+        if (this.selected === node && !this.closing && !this.stale && !this.abort.signal.aborted &&
+            this.level === 'source' && containsCursor(node, this.host.cursor())) this.host.previewEquation?.();
+      });
+    }
   }
 
   private draw(mode: 'zoom' | 'enter' | 'still', source?: FlightPoint | null, previous?: FlightPoint | null) {
@@ -203,7 +287,7 @@ export class PaperMapController {
     this.flight.cancel();
     this.detach?.();
     this.detach = undefined;
-    this.scene?.dispose();
+    const previousLens = this.scene?.dispose(true);
     const graph = this.graph, selected = this.selected, lang = this.host.lang;
     const parent = graph.nodes.find(n => n.id === selected.parentId);
     const home = create('button');
@@ -233,7 +317,7 @@ export class PaperMapController {
       this.crumb.append(partial);
     }
     const scene = this.scene = mountScene(this.board, {
-      graph, selected, lang, width, height, level: this.level, page: this.page,
+      previousLens, graph, selected, lang, width, height, level: this.level, page: this.page,
       onSelect: n => this.select(n, this.level === 'overview' ? 'relations' : this.level),
       onActivate: n => this.activate('source', n),
       onPage: delta => { this.page = (this.page + delta + scene.pages) % scene.pages; this.draw('still'); },
@@ -245,6 +329,7 @@ export class PaperMapController {
     }
     this.host.changed?.(selected, this.level, this.pinned);
     if (this.level === 'source' && !this.host.companion) this.detach = this.flight.attach(this.root, scene.selected);
+    if (nativePaper) return;
     if (mode === 'zoom') void this.flight.zoom(this.root, scene.origin, previous);
     else if (mode === 'enter') void this.flight.enter(this.root, scene.origin, source);
   }
@@ -259,8 +344,10 @@ export class PaperMapController {
 
   private select(node: PaperNode, level: PaperLevel) {
     if (this.stale || !this.graph.nodes.includes(node)) return;
+    const glide = !nativePaper && node !== this.selected ? captureGlide(this.board, node.id) : undefined;
     this.selected = node;
     this.show(level);
+    if (glide && this.scene?.selected.dataset.pmNode === node.id) glide(this.scene.selected);
     this.root.focus({ preventScroll: true });
   }
 
@@ -326,6 +413,11 @@ export class PaperMapController {
   }
 
   private keydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && this.panel.querySelector('.pm-expanded')) {
+      this.panel.querySelector<HTMLButtonElement>('.pm-more')?.click();
+      this.panel.querySelector<HTMLButtonElement>('.pm-more')?.focus();
+      e.preventDefault(); e.stopImmediatePropagation(); return;
+    }
     if ((e.target as Element)?.closest?.('.pm-actions') || this.closing || e.defaultPrevented || e.isComposing || e.altKey) return;
     const inside = this.root.contains(e.target as Node);
     if (!this.host.companion && !inside && this.level === 'source' && (e.key !== 'Escape' ||
@@ -438,7 +530,7 @@ export class PaperMapController {
   async close() {
     if (this.closing) return;
     this.closing = true;
-    try { await this.flight.leave(this.root, this.scene?.origin); }
+    try { if (!nativePaper) await this.flight.leave(this.root, this.scene?.origin); }
     finally {
       if (!this.abort.signal.aborted) {
         this.dispose();
@@ -450,6 +542,7 @@ export class PaperMapController {
   dispose() {
     if (this.abort.signal.aborted) return;
     this.closing = true;
+    if (nativePaper && this.level === 'source') this.host.dismissPreview();
     this.abort.abort();
     this.observer.disconnect();
     cancelAnimationFrame(this.frame);

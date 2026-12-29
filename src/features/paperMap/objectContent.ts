@@ -1,4 +1,5 @@
 import './objectContent.css';
+import { nativePaper } from '../../ui/applePaper';
 import { tr } from '../../ui/i18n';
 import type { ContentOptions, MountContent, PaperNode } from './types';
 import { nodeLabel } from './nodeLabel';
@@ -45,6 +46,25 @@ function compose(signal: AbortSignal) {
         macros: getMergedKatexMacros(),
       });
       if (displayMode) {
+        if (host.closest('.pm-mini') || (nativePaper && host.closest('.pm-focus'))) {
+          // Keep intrinsic KaTeX layout intact. A font-size mutation can
+          // reach the WK snapshot one frame after the rest of the card. Fit
+          // with one centered transform shared by DOM and compositor.
+          Object.assign(host.style, {display:'flex',justifyContent:'center',alignItems:'center',height:'var(--po-h)'});
+          Object.assign(span.style, {flex:'none',transformOrigin:'center'});
+          const fit = () => {
+            if (signal.aborted || !span.isConnected || !host.clientWidth || !host.clientHeight) return;
+            const ratio = Math.min(1, (host.clientWidth-6)/span.offsetWidth, (host.clientHeight-8)/span.offsetHeight);
+            span.style.transform = ratio > 0 && ratio < 1 ? 'scale(' + ratio + ')' : 'none';
+          };
+          fit();
+          if (document.fonts.status === 'loading') void document.fonts.ready.then(() => {
+            if (signal.aborted || !span.isConnected) return;
+            fit();
+            if (host.closest('[data-paper-ink]')) host.dispatchEvent(new Event('texline-math-fit',{bubbles:true}));
+          });
+          return;
+        }
         const scale = Math.min(1, host.clientWidth / span.offsetWidth, host.clientHeight / span.offsetHeight);
         if (scale > 0 && scale < 1) span.style.transform = 'scale(' + scale + ')';
       }

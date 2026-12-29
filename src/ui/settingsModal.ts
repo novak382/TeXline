@@ -1,4 +1,4 @@
-import { APP_VERSION } from '../core/appVersion';
+import { APP_VERSION, BUILD_ID } from '../core/appVersion';
 import { getShortcutSheetEntries } from '../core/commandRegistry';
 import {
   getTabResetPatch,
@@ -56,6 +56,7 @@ export class SettingsModalController {
     private connections?: ConnectionHost,
     private getLivePaperSample?: () => string,
     private clearLocalVersions?: () => Promise<void>,
+    private readonly trialAvailable = false,
   ) {
     this.panel = new LocalAgentPanel({
       getLang: () => this.lang,
@@ -610,6 +611,7 @@ export class SettingsModalController {
     if (showTab('compile')) {
       const compSec = section(tr(l, 'setSecCompile'));
       schemaSelect(compSec.card, 'preferredEngine');
+      if (this.trialAvailable) schemaToggle(compSec.card, 'trialXeTeX');
       schemaSelect(compSec.card, 'autoCompileMode');
       schemaToggle(compSec.card, 'liveTexPreview');
       schemaToggle(compSec.card, 'autoHideOutput');
@@ -626,7 +628,7 @@ export class SettingsModalController {
     if (showTab('advanced')) {
       const adv = section(tr(l, 'setSecAdvanced'));
       const rows: [string, string][] = [
-        [tr(l, 'settings.aboutVersion'), tr(l, 'setAboutDesc', { version: APP_VERSION })],
+        [tr(l, 'settings.aboutVersion'), tr(l, 'setAboutDesc', { version: [APP_VERSION,BUILD_ID].filter(Boolean).join(' · ') })],
         [tr(l, 'settings.aboutBuildCache'), '.texline-cache'],
         [tr(l, 'settings.aboutSettingsFile'), '.webview2-data\\settings.json'],
       ];

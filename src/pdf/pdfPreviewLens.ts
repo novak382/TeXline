@@ -1,3 +1,4 @@
+import { nativePaper, projectFormula } from '../ui/applePaper';
 import type { PDFDocumentLoadingTask, RenderTask } from 'pdfjs-dist';
 import type { PdfPaperColor } from '../bridge/nativeBridge';
 import { tr } from '../ui/i18n';
@@ -55,12 +56,15 @@ export class PdfPreviewLens {
   private readonly status = document.createElement('span');
   private readonly slip = document.createElement('aside');
   private anchor?: () => { top: number; bottom: number; left: number; right: number } | null;
+  private blockBounds?: () => { top: number; bottom: number } | undefined;
   private dragged = false;
   private range = '';
   private firstLine?: number;
   private numbered = false;
 
-  context(first: number, last: number, anchor: NonNullable<PdfPreviewLens['anchor']>, numbered = false): void {
+  context(first: number, last: number, anchor: NonNullable<PdfPreviewLens['anchor']>, numbered = false,
+          blockBounds?: PdfPreviewLens['blockBounds']): void {
+    this.blockBounds = blockBounds;
     if (first !== this.firstLine) this.previousX = undefined;
     this.firstLine = first;
     this.range = 'L' + first + (first === last ? '' : '–' + last);
@@ -97,7 +101,14 @@ export class PdfPreviewLens {
     this.glassSize = '';
   }
 
+  private releasePaper?: () => void;
+  private releaseProjection(): void {
+    this.releasePaper?.();
+    this.releasePaper = undefined;
+  }
+
   private settleGlass(): void {
+    if (this.releasePaper) return;
     const dark = this.slip.dataset.paper === 'night';
     const size = [this.slip.offsetWidth, this.slip.offsetHeight, dark, this.motionAllowed].join('/');
     if (size === this.glassSize) return;
@@ -109,7 +120,8 @@ export class PdfPreviewLens {
     }, 225);
   }
 
-  private present(node: HTMLElement, lang: 'zh' | 'en', paper: PdfPaperColor, draft: boolean): void {
+  private present(node: HTMLElement, lang: 'zh' | 'en', paper: PdfPaperColor, draft: boolean, beamer = false): void {
+    this.releaseProjection();
     const { slip, content, glass } = this;
     const entering = !this.visible;
     // Sample the interpolated outline before cancelling, so rapid input can
@@ -134,6 +146,11 @@ export class PdfPreviewLens {
     this.label();
     if (entering) this.previousX = undefined;
     this.avoidCaret();
+    if (nativePaper && !beamer && (draft || node === this.canvas)) {
+      this.clearGlass();
+      this.releasePaper = projectFormula(slip, this.anchor);
+      return;
+    }
     this.settleGlass();
     if (!this.motionAllowed) return;
     const above = slip.dataset.side === 'above';
@@ -197,10 +214,13 @@ export class PdfPreviewLens {
       this.dragged = false;
     }
     // Hold the horizontal anchor during typing. Flip vertically before covering the caret.
-    const above = cursor.bottom + height + 50 > window.innerHeight && cursor.top > window.innerHeight - cursor.bottom;
+    const block = nativePaper && !this.dragged ? this.blockBounds?.() : undefined;
+    const bounds = block && block.top <= cursor.top && block.bottom >= cursor.bottom &&
+      (block.bottom + height + 50 <= innerHeight || block.top > height + 22) ? block : cursor;
+    const above = bounds.bottom + height + 50 > window.innerHeight && bounds.top > window.innerHeight - bounds.bottom;
     // Keep the preferred position, not the temporary viewport clamp.
     const x = this.previousX ??= cursor.left - Math.min(width * .32, 130);
-    const y = above ? cursor.top - height - 14 : cursor.bottom + 14;
+    const y = above ? bounds.top - height - 14 : bounds.bottom + 14;
     this.place(x, y);
     slip.dataset.side = above ? 'above' : 'below';
   }
@@ -241,10 +261,12 @@ export class PdfPreviewLens {
   private pixels = 0;
 
   clear(): void {
+    this.releaseProjection();
     this.lastFormula = undefined;
     this.painted.clear();
     this.pixels = 0;
     this.anchor = undefined;
+    this.blockBounds = undefined;
     this.dragged = false;
     this.slip.removeAttribute('style');
     this.stopMotion();
@@ -254,10 +276,10 @@ export class PdfPreviewLens {
     this.canvas.width = this.canvas.height = 0;
   }
 
-  private reveal(canvas: HTMLCanvasElement, lang: 'zh' | 'en', paper: PdfPaperColor): boolean {
+  private reveal(canvas: HTMLCanvasElement, lang: 'zh' | 'en', paper: PdfPaperColor, beamer: boolean): boolean {
 
     this.canvas = canvas;
-    this.present(canvas, lang, paper, false);
+    this.present(canvas, lang, paper, false, beamer);
     return true;
   }
   private loading?: PDFDocumentLoadingTask;
@@ -344,6 +366,7 @@ export class PdfPreviewLens {
   }
 
   failed(): void {
+    this.releaseProjection();
     if (!this.visible) return;
     this.slip.dataset.mode = this.hasDraft ? 'draft' : 'error';
     this.slip.dataset.failed = 'true';
@@ -368,6 +391,8 @@ export class PdfPreviewLens {
   }
 
   hide(): void {
+    const projected = !!this.releasePaper;
+    this.releaseProjection();
     this.invalidate();
     this.lastFormula = undefined;
     if (this.placementFrame) cancelAnimationFrame(this.placementFrame);
@@ -385,7 +410,7 @@ export class PdfPreviewLens {
       this.content.replaceChildren();
       if (this.canvas.width * this.canvas.height > 500_000) this.canvas.width = this.canvas.height = 0;
     };
-    if (!this.motionAllowed || !slip.isConnected) { finish(); return; }
+    if (projected || !this.motionAllowed || !slip.isConnected) { finish(); return; }
     const exit = this.motion = slip.animate([{opacity: 1}, {opacity: 0}],
       {duration: 105, easing: 'ease-in'});
     exit.onfinish = () => { if (exit === this.motion && slip.inert) finish(); };
@@ -403,7 +428,7 @@ export class PdfPreviewLens {
     if (hit) {
       this.painted.delete(key);
       this.painted.set(key, hit);
-      return this.reveal(hit, lang, paper);
+      return this.reveal(hit, lang, paper, beamer);
     }
     try {
       this.phase('previewDrawing');
@@ -469,7 +494,7 @@ export class PdfPreviewLens {
         this.painted.set(key, cropped);
         this.pixels += size;
       }
-      return this.reveal(cropped, lang, paper);
+      return this.reveal(cropped, lang, paper, beamer);
     } catch { return false; }
     finally {
       if (this.version === version) {

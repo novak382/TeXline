@@ -1,0 +1,44 @@
+.platform-apple .paper-map-open .research-resume { visibility: hidden; }
+
+/* Keep original buttons, text and pointer targets in WebKit. Only the
+   composited foreground changes ownership after native acknowledgement. */
+.pm-scene .pm-focus[data-paper-ink],
+.pm-scene .pm-focus[data-paper-bare],
+.tex-preview-lens[data-paper-ink] {
+  isolation: isolate;
+  outline-color: transparent;
+  box-shadow: none;
+  background: transparent;
+  transition: none !important;
+}
+[data-paper-ink=day] { background: white !important; }
+[data-paper-ink=night] { background: black !important; }
+.tex-preview-lens[data-paper-ink] .preview-glass,
+.tex-preview-lens[data-paper-ink]::before,
+.tex-preview-lens[data-paper-ink]::after { display: none !important; }
+[data-paper-ink=gliding],
+[data-paper-ink=live] { opacity: 0 !important; }
+.pm-scene .pm-connections[data-paper-wires] { visibility: hidden !important; }
+
+/* Retain the semantic boundary when the material moves into the editor.
+   An outline leaves the three connection points and glyph positions intact. */
+.paper-map[data-level=source] .pm-scene .pm-node.pm-focus[data-paper-bare] {
+  outline: 1px solid rgb(112 143 190 / 36%);
+  outline-offset: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.theme-dark .paper-map[data-level=source] .pm-scene .pm-node.pm-focus[data-paper-bare] {
+  outline-color: rgb(154 187 231 / 40%);
+}
+.pm-focus[data-paper-bare] .pm-media[data-source-key] > * { visibility: hidden; }
+.pm-focus[data-paper-bare] .pm-media[data-source-key]::after {
+  content: attr(data-source-key);
+  position: absolute;
+  max-width: 92%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-primary);
+  font: 500 16px/1.5 var(--font-mono-geist);
+}

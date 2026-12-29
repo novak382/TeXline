@@ -1,4 +1,6 @@
 declare const __APP_VERSION__: string | undefined;
+declare const __BUILD_ID__: string | undefined;
+export const BUILD_ID = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : '';
 
 /**
  * Single source of truth for the TeXline application version on the frontend.

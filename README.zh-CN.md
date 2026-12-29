@@ -6,6 +6,10 @@
 
 TeXline 是一款开源、轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
+[Windows 2.3.5 开发源码](docs/WINDOWS_RELEASE.md) 已加入实时写作和 [PDF Reader](docs/READER.md)。上方下载链接仍指向已发布版本。
+
+按 Ctrl+K 选择「实时写作」，Codex 的草稿会在光标处出现。默认收到终稿后一次写入，支持撤销。如需逐处取舍，在「…」下勾选「先审阅」。只附带你有权分享的选区。「快速起草」默认关闭，打开后仅在写作会话内请求当前模型的低推理强度。
+
 **2.3.1** · [对应源码](https://github.com/novak382/TeXline/tree/7ef7db363a022fdf216376bf7f73225a63f52a98) · [版本与校验](https://texline.dev/release?lang=zh)
 
 Windows 安装程序未签名，Mac 通用预览版未经 Apple 公证。iPhone 和 iPad 提供 Xcode 源码包。

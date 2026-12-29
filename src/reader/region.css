@@ -1,0 +1,49 @@
+:is(#reader,.editor-pdf-clip) .reader-region-plane {
+  position:fixed; overflow:hidden; z-index:732; cursor:crosshair;
+  user-select:none; touch-action:none; outline:none;
+}
+:is(#reader,.editor-pdf-clip) .reader-region-plane[aria-busy=true] {cursor:progress}
+.reader-region-bounds {
+  position:absolute; pointer-events:none; outline:1.25px solid var(--blue);
+  box-shadow:0 0 0 100vmax #15274626;
+}
+.reader-region-bounds::before,.reader-region-bounds::after {
+  content:''; position:absolute; width:5px; height:5px;
+  background:var(--blue); border:1px solid white; border-radius:50%;
+}
+.reader-region-bounds::before {top:-4px;left:-4px}
+.reader-region-bounds::after {bottom:-4px;right:-4px}
+:is(#reader,.editor-pdf-clip) .reader-region-tools {
+  position:fixed; z-index:737; flex-direction:column; align-items:stretch;
+  height:auto; max-height:calc(100vh - 58px);
+  gap:4px; border-radius:18px; color:var(--r-ink);
+}
+#reader .reader-region-tools {width:min(274px, calc(100vw - 16px)); padding:6px 9px 8px;}
+:is(#reader,.editor-pdf-clip) .reader-region-tools > div,:is(#reader,.editor-pdf-clip) .reader-region-tools > footer {
+  display:flex; align-items:center; gap:4px; flex:none;
+}
+:is(#reader,.editor-pdf-clip) .reader-region-tools > div {padding-left:6px}
+:is(#reader,.editor-pdf-clip) .reader-region-tools > div > span {
+  color:var(--r-sub); font-size:12px; font-variant-numeric:tabular-nums;
+}
+:is(#reader,.editor-pdf-clip) .reader-region-tools strong {
+  color:var(--blue); font:500 13px/1.4 'Geist Mono',monospace; margin-right:auto;
+}
+:is(#reader #desk,.editor-pdf-clip) .reader-region-tools footer button {height:30px;padding-inline:9px}
+:is(#reader,.editor-pdf-clip) .reader-region-tools button svg {flex:none}
+:is(#reader #desk,.editor-pdf-clip) .reader-region-tools button[data-action=copy] {
+  margin-right:auto; gap:6px; font-weight:500; color:var(--blue);
+}
+#reader.night .reader-region-tools {background-color:#252933e6}
+:is(#reader,.editor-pdf-clip) .reader-region-tools .reader-region-preview {
+  display:block; width:100%; height:clamp(40px,13vh,96px);
+  object-fit:contain; min-height:0; border-radius:9px;
+  background:#fff; box-shadow:0 0 0 .5px var(--r-edge); margin-block:1px 3px;
+}
+@media(max-height:206px) {
+  :is(#reader,.editor-pdf-clip) .reader-region-tools .reader-region-preview {display:none}
+}
+@media(max-width:262px) {
+  :is(#reader #desk,.editor-pdf-clip) .reader-region-tools footer button {padding-inline:4px}
+  :is(#reader,.editor-pdf-clip) .reader-region-tools button[data-action=copy] svg {display:none}
+}

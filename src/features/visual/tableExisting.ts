@@ -45,20 +45,23 @@ export function applyTablePatch(view: EditorView, base: number, raw: string, pla
   return true;
 }
 
-export function openExistingTable(raw: string, apply: (plan: TablePatch) => boolean): void {
+export function openExistingTable(raw: string, apply: (plan: TablePatch) => boolean, anchor?: { left: number; bottom: number } | null, offset = -1): void {
   const model = parseTableSource(raw);
   const editable = canEditTable(model);
-  let frame = 0;
+  let timer = 0;
+  const compact = editable && model.rows.length <= 60 && model.rows.every(row => row.cells.length <= 10);
+  let observer: ResizeObserver | undefined;
+  const dispose = new AbortController();
   const { box, close, isOpen } = mountModal({
     boxClass: 'workbench-box tb-source',
-    onClose: () => { if (frame) cancelAnimationFrame(frame); },
+    onClose: () => { clearTimeout(timer); observer?.disconnect(); dispose.abort(); },
     html: `<div class="wb-header"><strong class="wb-header-title">${t('chipTable')}</strong></div>
       <div class="tb-source-body">
         <div class="tb-fields"></div>
         <div id="tb-grid-wrap" class="wb-table-wrap"></div>
-        <pre id="tb-code-preview" class="wb-code-preview"></pre>
+        <details class="tb-detail"><summary>${t('table.sourceDiff')}</summary><pre id="tb-code-preview" class="wb-code-preview"></pre></details>
       </div>
-      <div class="workbench-foot"><span role="status"></span><div style="display:flex;gap:8px">
+      <div class="workbench-foot"><output class="tb-delta" dir="auto"></output><span role="status"></span><div style="display:flex;gap:8px">
         <button class="btn-subtle" id="tb-cancel">${t('setCancel')}</button>
         <button class="btn-save" id="tb-apply">${t('beamer.apply')}</button>
       </div></div>`,
@@ -68,7 +71,27 @@ export function openExistingTable(raw: string, apply: (plan: TablePatch) => bool
   const status = qs(box, '[role="status"]');
   const button = qs<HTMLButtonElement>(box, '#tb-apply');
   qs(box, '#tb-cancel').onclick = close;
-  code.textContent = raw;
+  const details = qs<HTMLDetailsElement>(box, '.tb-detail');
+  const delta = qs(box, '.tb-delta');
+  if (compact) {
+    box.parentElement!.classList.add('tb-layer');
+    box.classList.add('tb-lens');
+    function place() {
+      if (!isOpen()) return;
+      const w = box.offsetWidth, h = box.offsetHeight;
+      const x = anchor ? anchor.left - w * .36 : (innerWidth - w) / 2;
+      const y = anchor ? anchor.bottom + 12 : (innerHeight - h) / 2;
+      box.style.left = Math.max(12, Math.min(innerWidth - w - 12, x)) + 'px';
+      box.style.top = Math.max(12, Math.min(innerHeight - h - 12,
+        y + h + 12 > innerHeight && y > h + 64 ? y - h - 48 : y)) + 'px';
+    }
+    observer = new ResizeObserver(place);
+    observer.observe(box);
+    window.addEventListener('resize', place, {signal: dispose.signal});
+  } else {
+    details.open = true;
+    code.textContent = raw;
+  }
   if (!editable) {
     button.disabled = true;
     status.textContent = t(model.mode === 'readonly' ? 'table.readOnly' : 'table.editSource');
@@ -87,29 +110,35 @@ export function openExistingTable(raw: string, apply: (plan: TablePatch) => bool
   function plan(): TablePatch | null {
     return patchTableSource(model, Array.from(edits, ([{ from, to }, insert]) => ({ from, to, insert })));
   }
-  function preview(field: TableField) {
-    frame = 0;
+  function preview() {
+    if (!isOpen()) return;
     const next = plan();
     button.disabled = !next;
     status.textContent = next ? '' : t('table.editSource');
+    if (!details.open) return;
     if (!next?.changes.length) { code.textContent = raw; return; }
     const fragment = document.createDocumentFragment();
-    let pos = 0, active: HTMLElement | undefined;
+    let pos = 0;
     for (const change of next.changes) {
       const mark = document.createElement('mark');
       mark.textContent = change.insert;
       fragment.append(raw.slice(pos, change.from), mark);
       pos = change.to;
-      if (change.from === field.from) active = mark;
     }
     fragment.append(raw.slice(pos));
     code.replaceChildren(fragment);
-    if (active) {
-      const area = code.getBoundingClientRect(), range = active.getBoundingClientRect();
-      if (range.top < area.top || range.bottom > area.bottom) code.scrollTop += range.top - area.top - area.height / 2;
-      if (range.left < area.left || range.right > area.right) code.scrollLeft += range.left - area.left - area.width / 2;
-    }
   }
+  details.ontoggle = () => {
+    if (details.open) preview();
+    else code.replaceChildren();
+  };
+  function updateDelta(field: TableField) {
+    const active = edits.has(field) ? field : edits.keys().next().value;
+    const short = (v: string) => v.length > 32 ? v.slice(0, 31) + '…' : v || '∅';
+    delta.textContent = active ? short(tableText(model,active)) + ' → ' + short(edits.get(active)!) +
+      (edits.size > 1 ? '  +' + (edits.size - 1) : '') : '';
+  }
+  let target: HTMLInputElement | undefined;
   function input(field: TableField, name: string): HTMLInputElement {
     const el = document.createElement('input');
     const original = tableText(model, field);
@@ -121,12 +150,17 @@ export function openExistingTable(raw: string, apply: (plan: TablePatch) => bool
     else el.oninput = () => {
       if (el.value === original) edits.delete(field);
       else edits.set(field, el.value);
-      if (model.rows.length < 150 && raw.length < 32768) preview(field);
-      else {
-        if (frame) cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => preview(field));
-      }
+      el.classList.toggle('tb-dirty', edits.has(field));
+      updateDelta(field);
+      clearTimeout(timer);
+      button.disabled = false;
+      status.textContent = '';
+      if (details.open) code.replaceChildren();
+      timer = window.setTimeout(preview, 115);
     };
+    if (field.editable && offset >= field.from && offset <= field.to) target = el;
+    el.ondblclick = () => el.select();
+    el.onfocus = () => updateDelta(field);
     return el;
   }
   function title(field: TableField, id: string, name: string) {
@@ -155,10 +189,19 @@ export function openExistingTable(raw: string, apply: (plan: TablePatch) => bool
     }
   }
   grid.append(table);
+  if (compact) {
+    box.setAttribute('aria-label', t('chipTable'));
+    const first = grid.querySelector<HTMLInputElement>('input:not([readonly])');
+    (target ?? first)?.focus({preventScroll:true});
+    if (target) {
+      target.select();
+      target.scrollIntoView({block:'nearest', inline:'nearest'});
+    }
+  }
   button.onclick = () => {
     if (!isOpen()) return;
     const next = plan();
-    if (!next) return;
+    if (!next) { button.disabled = true; status.textContent = t("table.editSource"); return; }
     if (!next.changes.length || apply(next)) close();
     else {
       button.disabled = true;

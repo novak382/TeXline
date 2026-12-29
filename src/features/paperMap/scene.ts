@@ -1,4 +1,5 @@
 import './scene.css';
+import { nativePaper, projectMap } from '../../ui/applePaper';
 import { tr } from '../../ui/i18n';
 import { mountMapLens } from './staticLens';
 import { layoutScene, mapFontSize, mapTitle, type MapItem, type MapLayout } from './layout';
@@ -14,6 +15,7 @@ export interface SceneOptions {
   width: number;
   height: number;
   page: number;
+  previousLens?: HTMLCanvasElement;
   onSelect(node: PaperNode): void;
   onActivate(node: PaperNode): void;
   onPage(delta: number): void;
@@ -29,7 +31,7 @@ const span = (host: HTMLElement, cls: string, text = '') => {
 const svg = <K extends keyof SVGElementTagNameMap>(tag: K) =>
   document.createElementNS('http://www.w3.org/2000/svg', tag);
 
-function connectors(plan: MapLayout) {
+function connectors(plan: MapLayout, lang: PaperLang) {
   const root = svg('svg');
   root.setAttribute('aria-hidden', 'true');
   root.classList.add('pm-connections');
@@ -41,6 +43,15 @@ function connectors(plan: MapLayout) {
     if (to) link.dataset.pmTo = to;
     if (spine) link.dataset.pmSpine = '';
     if (edge) {
+      if (edge.origin !== 'structural') {
+        const title = svg('title');
+        const evidence = edge.origin === 'inferred' ? tr(lang, 'map.inferred')
+          : edge.excerpt || [edge.command && '\\' + edge.command, edge.key].filter(Boolean).join(' · ');
+        title.textContent = evidence + '  ·  ' + edge.filePath.split(/[\\/]/).pop() +
+          ' ' + edge.line + (edge.column ? ':' + edge.column : '');
+        link.append(title);
+        link.classList.add('pm-evidence');
+      }
       link.dataset.pmEdge = edge.kind;
       link.dataset.origin = edge.origin;
       if (edge.origin === 'inferred') link.setAttribute('stroke-dasharray', '3 5');
@@ -64,13 +75,16 @@ function caption(button: HTMLElement, item: MapItem, lang: PaperLang) {
   const { node, role, edge } = item;
   const kind = nodeLabel(node, lang);
   const direct = ['section', 'document', 'reference'].includes(node.kind);
-  const title = mapTitle(node, role === 'focus', kind);
+  const title = node.kind === 'equation' && !node.number && node.title === kind
+    ? node.label || node.labels?.[0] || (role !== 'focus' ? node.env : '') || kind : mapTitle(node, role === 'focus', kind);
   const showKind = !direct && title !== kind;
   const inferred = edge?.origin === 'inferred';
   const detail = inferred ? tr(lang, 'map.inferred') : '';
   const label = [detail, showKind ? kind : '', title].filter(Boolean).join(' ');
   button.title = label + ' · ' + node.filePath.split(/[\\/]/).pop() + ' ' + node.startLine;
   button.setAttribute('aria-label', label + ' · ' + tr(lang, 'preflight.line', { line: node.startLine }));
+  if (node.startColumn) button.title += ':' + node.startColumn;
+  if (node.row) button.setAttribute('aria-label', button.title);
   const head = span(button, 'pm-caption');
   if (inferred) span(head, 'pm-qualifier', detail);
   const excerpt = role === 'focus' && item.media && (node.kind === 'footnote' ||
@@ -90,6 +104,14 @@ function caption(button: HTMLElement, item: MapItem, lang: PaperLang) {
   if (item.lines && item.lines > 1 && !inferred) {
     head.classList.add('pm-wrap');
     if (item.lines === 3) head.classList.add('pm-long');
+  }
+  if (role !== 'focus' && node.kind === 'reference' && node.bib && item.h >= 42 && !item.media) {
+    const line = [node.bib.author, node.bib.year].filter(Boolean).join(' · ');
+    if (line && item.w >= 125) {
+      head.classList.add('pm-citation');
+      span(head,'pm-byline',line);
+      button.title = line + ' · ' + button.title;
+    }
   }
   return head;
 }
@@ -136,6 +158,7 @@ export function mountScene(host: HTMLElement, opts: SceneOptions) {
   const controller = new AbortController();
   let focus!: HTMLButtonElement;
   let origin!: HTMLElement;
+  let previews = 0;
   for (const item of plan.items) {
     const { node, role, x, y, w, h } = item;
     const active = role === 'focus';
@@ -157,8 +180,28 @@ export function mountScene(host: HTMLElement, opts: SceneOptions) {
       origin = gutter(focus, head, plan);
       if (level === 'source') span(focus, 'pm-port').dataset.pmPort = '';
     }
+    // Reuse the real object renderer, with a hard cap even for dense networks.
+    const satellite = !active && !item.media && item.edge?.origin !== 'inferred' &&
+      (role === 'compact' || role === 'neighbor') && previews < 3 && w >= 96 && h >= 32 &&
+      ((node.kind === 'equation' && !node.number && node.mathTex &&
+        node.mathTex.length < 120 && (node.mathTex.match(/\\\\/g)?.length ?? 0) < 2) ||
+       (node.kind === 'figure' && node.images?.length && h >= 48));
+    if (satellite) {
+      previews++;
+      const mini = span(button, 'pm-mini');
+      mountObjectContent(mini, node, { signal: controller.signal, mode:'satellite', lang,
+        rootPath: graph.rootPath, graphicsPaths: graph.graphicsPaths, width:w, height:h });
+      if (node.mathTex) {
+        const formula = node.mathTex.replace(/\\(?:begin|end)\{(?:aligned|gathered)\}/g,'');
+        button.setAttribute('aria-label', button.title + ' · ' + formula);
+      }
+    }
     if (item.media) {
       const media = span(button, 'pm-media');
+      if (nativePaper && active && level === 'source' && node.kind === 'equation') {
+        const identity = node.label ?? node.labels?.[0] ?? node.tag;
+        if (identity) media.dataset.sourceKey = identity;
+      }
       const inset = active ? node.kind === 'reference' ? 18 : 14 : 0;
       const mediaWidth = Math.floor(w - 2 * inset);
       Object.assign(media.style, {
@@ -179,16 +222,21 @@ export function mountScene(host: HTMLElement, opts: SceneOptions) {
       opts.onActivate(node);
     });
   }
-  root.append(connectors(plan));
+  root.append(connectors(plan, lang));
   if (plan.pages > 1) root.append(pager(plan, opts));
   host.append(root);
-  const release = mountMapLens(root, focus);
+  const release = nativePaper ? projectMap(focus, () => mountMapLens(root, focus)) : mountMapLens(root, focus, opts.previousLens);
   return {
     selected: focus, origin, pages: plan.pages,
-    dispose() {
-      release();
+    dispose(reuse = false) {
+      const lens = reuse && !nativePaper ? root.querySelector<HTMLCanvasElement>('canvas.pm-lens') : null;
+      if (lens) {
+        for (const animation of lens.getAnimations()) animation.cancel();
+        lens.remove();
+      } else release();
       controller.abort();
       root.remove();
+      return lens ?? undefined;
     },
   };
 }

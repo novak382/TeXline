@@ -18,6 +18,9 @@ export type RpcMethodName =
   | 'file.exportCopy'
   | 'file.copyAssetToFigures'
   | 'file.saveClipboardImage'
+  | 'pdf.native'
+  | 'live.command'
+  | 'reader.open'
   | 'file.openDialog'
   | 'file.saveDialog'
   | 'file.pickFolder'
@@ -127,6 +130,9 @@ export type LocalOnlyRpcMethod =
   | 'file.exportCopy'
   | 'file.copyAssetToFigures'
   | 'file.saveClipboardImage'
+  | 'pdf.native'
+  | 'live.command'
+  | 'reader.open'
   | 'file.openDialog'
   | 'file.saveDialog'
   | 'file.pickFolder'
@@ -261,6 +267,9 @@ export interface RpcRequestMap {
   'file.exportCopy': { srcPath: string; dstPath: string; overwrite?: boolean; [key: string]: unknown };
   'file.copyAssetToFigures': { docDir: string; srcFile: string; [key: string]: unknown };
   'file.saveClipboardImage': { docDir: string; base64Data: string; ext?: string; [key: string]: unknown };
+  'pdf.native': { action?: string; session?: string; [key: string]: unknown };
+  'live.command': { action?: string; session?: string; [key: string]: unknown };
+  'reader.open': { path?: string; [key: string]: unknown };
   'file.openDialog': { ipad?: boolean; [key: string]: unknown };
   'file.saveDialog': { defaultName?: string; [key: string]: unknown };
   'file.pickFolder': { title?: string; [key: string]: unknown };
@@ -341,7 +350,7 @@ export interface RpcRequestMap {
   'window.minimize': { [key: string]: unknown };
   'window.toggleMaximize': { [key: string]: unknown };
   'window.setFullscreen': { enabled: boolean; [key: string]: unknown };
-  'window.setTitle': { title: string; [key: string]: unknown };
+  'window.setTitle': { workspaceEmpty?: boolean; title: string; [key: string]: unknown };
   'window.getBounds': { target?: string; [key: string]: unknown };
   'window.setBounds': { target?: string; x?: number; y?: number; width?: number; height?: number; maximized?: boolean; animate?: boolean; [key: string]: unknown };
   'window.sideBySide': { animate?: boolean; [key: string]: unknown };
@@ -384,6 +393,9 @@ export interface RpcResponseMap {
   'file.exportCopy': { ok?: boolean; error?: string; [key: string]: unknown };
   'file.copyAssetToFigures': { ok?: boolean; relPath?: string; error?: string; [key: string]: unknown };
   'file.saveClipboardImage': { ok?: boolean; relPath?: string; error?: string; [key: string]: unknown };
+  'pdf.native': { [key: string]: unknown };
+  'live.command': { [key: string]: unknown };
+  'reader.open': { [key: string]: unknown };
   'file.openDialog': { path?: string; [key: string]: unknown };
   'file.saveDialog': { path?: string; exclusive?: boolean; [key: string]: unknown };
   'file.pickFolder': { path?: string; [key: string]: unknown };
@@ -507,6 +519,7 @@ export type RpcEventName =
   | 'localAgent.request'
   | 'localAgent.activity'
   | 'lsp.event'
+  | 'live.event'
   | 'app.openFile'
   | 'app.beforeClose'
   | 'app.toolsReady'
@@ -551,6 +564,7 @@ export interface RpcEventMap {
   'localAgent.request': { reqId?: string; operationId?: string; controlEpoch?: number; tool?: string; args?: Record<string, unknown>; client?: Record<string, unknown>; workspaceDir?: string; targetFile?: string; workspaceGen?: number; silent?: boolean; op?: string; params?: Record<string, unknown>; [key: string]: unknown };
   'localAgent.activity': { reqId?: string; operationId?: string; controlEpoch?: number; stage?: string; phase?: string; tool?: string; client?: Record<string, unknown>; silent?: boolean; timedOut?: boolean; file?: string; line?: number; endLine?: number; summary?: string; hunkCount?: number; mode?: string; pdf?: Record<string, unknown>; error?: string; [key: string]: unknown };
   'lsp.event': { method?: string; params?: any; [key: string]: unknown };
+  'live.event': { session?: string; kind?: string; [key: string]: unknown };
   'app.openFile': { path?: string; [key: string]: unknown };
   'app.beforeClose': { [key: string]: unknown };
   'app.toolsReady': { texTools?: Record<string, unknown>; [key: string]: unknown };

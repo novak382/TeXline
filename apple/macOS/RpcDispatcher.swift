@@ -116,6 +116,9 @@ public final class RpcDispatcher {
             return files.copyAssetToFigures(params: p)
         case "file.saveClipboardImage":
             return files.saveClipboardImage(params: p)
+        case "pdf.native": throw RpcError.unsupported("Windows only")
+        case "live.command": throw RpcError.unsupported("Windows only")
+        case "reader.open": throw RpcError.unsupported("Windows only")
         case "file.openDialog":
             return files.openDialog(params: p)
         case "file.saveDialog":

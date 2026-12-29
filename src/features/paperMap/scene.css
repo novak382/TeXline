@@ -172,3 +172,12 @@
 }
 .pm-scenes-pages button:first-child::before { transform: rotate(-135deg); }
 .pm-scenes-pages button:hover { color: var(--pm-blue); }
+
+.pm-connections path.pm-evidence { pointer-events:stroke; cursor:help; }
+.pm-connections path.pm-evidence:hover { opacity:1; color:var(--pm-blue); stroke-width:2; }
+.pm-node .pm-mini { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+.pm-mini .paper-object .po-display { font-size:1.04em; }
+.pm-node:has(.pm-mini :is(.katex,img,canvas)) .pm-caption { visibility:hidden; }
+.pm-node .pm-mini:not(:has(:is(.katex,img,canvas))) { visibility:hidden; }
+.pm-node .pm-caption.pm-citation { display:block; line-height:1.22; }
+.pm-citation .pm-byline { display:block; color:var(--ink-secondary); font:400 11px/16px var(--font-ui); }

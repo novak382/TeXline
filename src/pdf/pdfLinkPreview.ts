@@ -40,6 +40,7 @@ export async function resolvePdfDestination(
     try { arr = (await doc.getDestination(rawDest)) as unknown[] | null; } catch { return null; }
   } else if (Array.isArray(rawDest)) {
     arr = rawDest;
+    destName = (rawDest as {nativeDestName?:string}).nativeDestName || '';
   }
   if (!arr || arr.length === 0) return null;
 
@@ -75,10 +76,26 @@ export async function renderCroppedDestPreview(
   dest: PdfResolvedDest,
   baseScale: number,
   onTask?: (task: pdfjsLib.RenderTask | null) => void,
+  cancelled?: () => boolean | undefined,
 ): Promise<CroppedDestPreview | null> {
   if ((doc as any).destroyed) return null;
   let page: pdfjsLib.PDFPageProxy;
   try { page = await getPage(dest.pageNum); } catch { return null; }
+  if (cancelled?.()) return null;
+  const off = document.createElement('canvas');
+  try {
+    return await paintBand(off, page, dest, baseScale, onTask, cancelled);
+  } finally { off.width = off.height = 0; }
+}
+
+async function paintBand(
+  off: HTMLCanvasElement,
+  page: pdfjsLib.PDFPageProxy,
+  dest: PdfResolvedDest,
+  baseScale: number,
+  onTask?: (task: pdfjsLib.RenderTask | null) => void,
+  cancelled?: () => boolean | undefined,
+): Promise<CroppedDestPreview | null> {
   const vp1 = page.getViewport({ scale: 1.0 });
   const dpr = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
   const cssScale = Math.min(1.65, Math.max(1.22, baseScale * 1.06));
@@ -86,8 +103,10 @@ export async function renderCroppedDestPreview(
 
   const pageCssW = vp1.width * cssScale;
   const pageCssH = vp1.height * cssScale;
+  const anchor = (dest.xPt !== null || dest.yPt !== null)
+    ? vp1.convertToViewportPoint?.(dest.xPt ?? vp1.viewBox[0], dest.yPt ?? vp1.viewBox[3]) : undefined;
   const anchorCssY = dest.yPt !== null
-    ? Math.max(0, Math.min(pageCssH - 20, (vp1.height - dest.yPt) * cssScale))
+    ? Math.max(0, Math.min(pageCssH - 20, (anchor?.[1] ?? vp1.height - dest.yPt) * cssScale))
     : Math.min(pageCssH * 0.12, 56 * cssScale);
 
   const winAbove = dest.kind === 'equation' ? 24 : 16;
@@ -98,11 +117,16 @@ export async function renderCroppedDestPreview(
 
   const sliceTopCss = Math.max(0, Math.floor(anchorCssY - winAbove));
   const sliceBotCss = Math.min(Math.ceil(pageCssH), Math.ceil(anchorCssY + winBelow));
-  const sliceW = Math.max(1, Math.round(pageCssW * dpr));
+  const pagePixels = Math.round(pageCssW * dpr);
   const sliceH = Math.max(1, Math.round((sliceBotCss - sliceTopCss) * dpr));
+  // Oversize posters and scans can be hundreds of thousands of pixels wide.
+  // Crop around the link target at the same resolution as a normal preview.
+  const sliceW = Math.min(pagePixels, 8192, Math.floor(3_000_000 / sliceH));
+  if (!Number.isFinite(sliceW + sliceH)) return null;
   if (sliceW < 8 || sliceH < 8) return null;
+  const anchorX = anchor && dest.xPt !== null ? anchor[0] * renderScale : pagePixels / 2;
+  const left = Math.max(0, Math.min(pagePixels - sliceW, Math.round(anchorX - sliceW / 2)));
 
-  const off = document.createElement('canvas');
   off.width = sliceW;
   off.height = sliceH;
   const ctx = off.getContext('2d', { alpha: false, willReadFrequently: true });
@@ -114,11 +138,12 @@ export async function renderCroppedDestPreview(
   const renderTask = page.render({
     canvasContext: ctx,
     viewport: vpRender,
-    transform: [1, 0, 0, 1, 0, -sliceTopCss * dpr],
+    transform: [1, 0, 0, 1, -left, -sliceTopCss * dpr],
     canvas: off,
   } as any);
   onTask?.(renderTask);
   try { await renderTask.promise; } catch { return null; } finally { onTask?.(null); }
+  if (cancelled?.()) return null;
 
   // Content-aware pixel ink scan to frame equations / theorems / citations tightly
   const data = ctx.getImageData(0, 0, sliceW, sliceH).data;
@@ -191,6 +216,16 @@ export async function renderCroppedDestPreview(
   const proseJumpGap = Math.round(5 * ptPx);
   const proseIndentShift = Math.round(32 * ptPx);
 
+  // Some producers place XYZ on a short left-aligned heading. Allow a
+  // single additional block below that heading, without loosening the
+  // normal stop rule for centered equations or dense bibliography lines.
+  let firstRight = 0;
+  for (let y=bandTop;y<=eqProbeEnd;y++) firstRight=Math.max(firstRight,rowMaxX[y]);
+  const shortHeading = eqInitMinX < sliceW * .26 && firstRight - eqInitMinX < sliceW * .34;
+  const minContext = dest.kind === 'figure' ? 88 :
+    shortHeading && (dest.kind === 'equation' || dest.kind === 'cite') ? 28 : 0;
+  const contextBottom = bandTop + Math.round(minContext * ptPx);
+  const contextGap = Math.round((dest.kind === 'figure' ? 48 : 30) * ptPx);
   let downGap = 0;
   const scanEnd = Math.min(sliceH - 1, bandTop + maxBandH);
   for (let y = firstInk + 1; y <= scanEnd; y++) {
@@ -211,6 +246,7 @@ export async function renderCroppedDestPreview(
       bandBot = y;
       downGap = 0;
     } else if (++downGap > maxInternalGap && (bandBot - bandTop) >= minContentBeforeStop) {
+      if (bandBot < contextBottom && downGap <= contextGap) continue;
       break;
     }
   }
@@ -237,7 +273,7 @@ export async function renderCroppedDestPreview(
   out.width = cropW;
   out.height = cropH;
   const octx = out.getContext('2d', { alpha: false });
-  if (!octx) return null;
+  if (!octx) { out.width = out.height = 0; return null; }
   octx.fillStyle = '#ffffff';
   octx.fillRect(0, 0, cropW, cropH);
   octx.drawImage(off, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
@@ -342,6 +378,7 @@ export class PdfLinkHoverPopover {
 
   public destroy(): void {
     this.hideNow();
+    this.releasePreview();
     window.removeEventListener('keydown', this.onWinKeyDown, true);
     this.el.remove();
   }
@@ -363,6 +400,12 @@ export class PdfLinkHoverPopover {
     if (this.activeRenderTask) { try { this.activeRenderTask.cancel(); } catch { /* ignore */ } this.activeRenderTask = null; }
   }
 
+  private releasePreview(): void {
+    const canvas = this.bodyEl.querySelector('canvas');
+    if (canvas) canvas.width = canvas.height = 0;
+    this.bodyEl.innerHTML = '';
+  }
+
   public hideNow(): void {
     this.clearTimers();
     this.cancelRequest();
@@ -373,7 +416,8 @@ export class PdfLinkHoverPopover {
     if (!this.isVisible()) return;
     this.el.classList.remove('visible');
     afterSurfaceExit(this.el, () => {
-      this.bodyEl.innerHTML = '';
+      if (this.isVisible()) return;
+      this.releasePreview();
       this.bodyEl.style.width = '';
       this.bodyEl.style.height = '';
     });
@@ -416,8 +460,9 @@ export class PdfLinkHoverPopover {
       preview = await renderCroppedDestPreview(doc, this.hooks.getPage, dest, this.hooks.getScale(), (t) => {
         if (token === this.reqToken) this.activeRenderTask = t;
         else if (t) { try { t.cancel(); } catch { /* ignore */ } }
-      });
-      if (!preview || stale()) return false;
+      }, stale);
+      if (!preview) return false;
+      if (stale()) { preview.canvas.width = preview.canvas.height = 0; return false; }
     } catch {
       return false; // PDF.js may dispose a page while a replacement PDF loads.
     } finally {
@@ -439,7 +484,7 @@ export class PdfLinkHoverPopover {
       this.pinBtn.setAttribute('aria-label', this.pinBtn.title);
     }
     this.jumpBtn.textContent = tr(lang, 'pdfLink.jump');
-    this.bodyEl.innerHTML = '';
+    this.releasePreview();
     this.bodyEl.style.width = `${preview.cssWidth}px`;
     this.bodyEl.style.height = `${preview.cssHeight}px`;
     preview.canvas.className = 'pdf-lp-canvas';
@@ -493,6 +538,7 @@ export class PdfLinkHoverPopover {
 export interface MountLinkLayerOptions {
   doc: pdfjsLib.PDFDocumentProxy;
   page: pdfjsLib.PDFPageProxy;
+  viewport?: pdfjsLib.PageViewport;
   wrap: HTMLElement;
   scale: number;
   popover: PdfLinkHoverPopover;
@@ -513,7 +559,7 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
   wrap.querySelector('.pdf-link-layer')?.remove();
   if (!links.length) return null;
 
-  const vp = page.getViewport({ scale });
+  const vp = opts.viewport ?? page.getViewport({ scale });
   const layer = document.createElement('div');
   layer.className = 'pdf-link-layer';
 
@@ -531,7 +577,7 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
 
     if (a.dest) {
       el.dataset.hasDest = '1';
-      if (typeof a.dest === 'string') el.dataset.destName = a.dest;
+      if (typeof a.dest === 'string' || a.label) el.dataset.destName = a.label || a.dest;
       (el as any).__texlineDest = a.dest;
       el.addEventListener('mouseenter', (ev) => { if (ev.buttons === 0) popover.scheduleShow(el, a.dest); });
       el.addEventListener('mouseleave', () => popover.scheduleHide());
@@ -540,18 +586,18 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
           ev.preventDefault();
           ev.stopPropagation();
           popover.hideNow();
-          onPointToCiteLink?.(typeof a.dest === 'string' ? a.dest : '', ev);
+          onPointToCiteLink?.(typeof a.dest === 'string' ? a.dest : a.label || '', ev);
           return;
         }
         if (isPointToCiteArmed?.()) {
           ev.preventDefault();
           ev.stopPropagation();
           popover.hideNow();
-          onPointToCiteLink?.(typeof a.dest === 'string' ? a.dest : '', ev);
+          onPointToCiteLink?.(typeof a.dest === 'string' ? a.dest : a.label || '', ev);
           return;
         }
-        if (ev.ctrlKey || ev.metaKey || isSuppressed?.()) return;
         ev.preventDefault();
+        if (ev.ctrlKey || ev.metaKey || isSuppressed?.()) return;
         ev.stopPropagation();
         popover.hideNow();
         const resolved = await resolvePdfDestination(doc, a.dest);
@@ -563,8 +609,8 @@ export async function mountPdfLinkLayer(opts: MountLinkLayerOptions): Promise<HT
       el.rel = 'noopener noreferrer';
       el.title = a.url;
       el.addEventListener('click', (ev) => {
-        if (ev.ctrlKey || ev.metaKey || isSuppressed?.()) return;
         ev.preventDefault();
+        if (ev.ctrlKey || ev.metaKey || isSuppressed?.()) return;
         ev.stopPropagation();
         onOpenExternal?.(a.url);
       });
