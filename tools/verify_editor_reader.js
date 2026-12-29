@@ -53,7 +53,20 @@ async function exercise(emb,shot,recompile){
   click(prefix+'find-close');assert(!q(hit).hasAttribute('role'),'stale hit button');
   q(page+'input').value='1';key(q(page+'input'),'Enter');
   await until(()=>current()===1 && scroll.querySelector('[data-page="1"] canvas')?.width>0,'return to first');
+  // The page counter changes as soon as the first sheet enters view.
+  // The browser may still be scrolling across several thousand CSS pixels.
+  // Sample the real viewport on both builds, without changing scroll behavior.
   await wait(480);
+  const firstPage=scroll.querySelector('.pdf-page-wrap[data-page="1"]');
+  const top=()=>firstPage.getBoundingClientRect().top;
+  const topAtCounterWait=top();
+  let stableTop=topAtCounterWait,steady=0;
+  await until(()=>{
+    const y=top();
+    if(Math.abs(y-stableTop)>.05){stableTop=y;steady=0;return false}
+    return ++steady>=6;
+  },'first page did not settle before capture',4000);
+  assert(current()===1,'jump left the requested page');
   const menu=emb?'#emb-popover-more':'#popover-more';
   click(emb?'#emb-btn-more':'#btn-more-menu');
   const entry=[...q(menu).querySelectorAll('button')].find(b=>/框选截图|capture region/i.test(b.textContent));
@@ -80,6 +93,7 @@ async function exercise(emb,shot,recompile){
   inside('.reader-region-tools');
   assert(parseInt(sizes)>850&&!q('.reader-region-tools [data-action="save"]'),'resolution or extra controls');
   assert(!q('.reader-region-preview'),'compact mode retained a duplicate canvas');
+  assert(Math.abs(top()-stableTop)<=.05,'page moved during region selection');
   await shot('region');
   if(recompile)await recompile();
   else {
@@ -101,7 +115,7 @@ async function exercise(emb,shot,recompile){
     delete navigator.clipboard;
   }
   await until(()=>!q('.editor-pdf-clip'),'stale preview retained');
-  return {pages:9,thumbs:thumbs.length,hits:9,sizes,oldCanvasesReleased:true};
+  return {pages:9,thumbs:thumbs.length,hits:9,sizes,topAtCounterWait,stableTop,oldCanvasesReleased:true};
 }
 channel.onmessage=async ({data})=>{
   if(data!=='dual'||!q('#pdf-scroll'))return;

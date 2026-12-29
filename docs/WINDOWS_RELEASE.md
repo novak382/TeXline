@@ -72,10 +72,10 @@ python -B tools/bench_live_editor.py release "$lab/steer" --steer
 
 每个分支提交由 Desktop checks 在 Windows UCRT64 和 macOS 上构建，检查源码、资源、编辑器、RPC 和 Apple 应用。自动化只读仓库，不发布、不签名、不使用 Codex 账号。Windows 正式本地构建仍按上文使用 MXE。预览构建、主分支和公开下载分别管理，只有显式授权才发布正式安装包。
 
-在同一 Windows 主机上，保留新旧版的 verify_live2.py 输出至各自 replay 目录、verify_editor_reader.py --width 1030 输出至 reader 目录，以及三轮或以上的 verify_performance.py --diagnostics --quick --cycles 3 --settle 4 至 perf/01 等目录。使用已装 Pillow 的 Python 运行下面的检查。窗口尺寸必须相同。自动比较不能代替手动检查，任何超限都保留报告并阻断无条件放行。
+在同一 Windows 主机上，保留新旧版的 verify_live2.py 输出至各自 replay 目录、verify_editor_reader.py --width 1030 输出至 reader 目录，以及三轮或以上的 verify_performance.py --diagnostics --quick --cycles 3 --settle 4 至 perf/01 等目录。使用已装 Pillow 的 Python 运行下面的检查。窗口尺寸必须相同。框选截图等待平滑滚动稳定，并断言拖动期间纸面没有移动。自动比较不能代替手动检查，任何超限都保留报告并阻断无条件放行。
 
 ```powershell
 python -B tools/guard_desktop.py "$lab/before" "$lab/after" "$lab/comparison.json"
 ```
 
-新写作路径可用 bench_live_cli.py 的 --lean --text-only 配合 --disable features.apps --disable features.plugins --disable features.shell_snapshot。--task 支持 polish、translate、continue、proof。实机测试 bench_live_editor.py --early 包含连接等待。两者均使用真实订阅，只能在明确允许时运行。
+新写作路径可用 bench_live_cli.py 的 --lean --text-only 配合 --disable features.apps --disable features.plugins --disable features.shell_snapshot。--task 支持 polish、translate、continue、proof。实机测试 bench_live_editor.py --early 包含连接等待。加 --rewrite 选取含公式的合成英文句，校验确有改写、只替换选区、撤销还原、磁盘字节未变。两者均使用真实订阅，只能在明确允许时运行。

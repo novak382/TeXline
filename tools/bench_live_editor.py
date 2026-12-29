@@ -10,7 +10,10 @@ parser.add_argument("out",type=Path)
 parser.add_argument("--steer",action="store_true")
 parser.add_argument("--quick",action="store_true")
 parser.add_argument("--early",action="store_true",help="Submit immediately, including connection time")
+parser.add_argument("--rewrite",action="store_true",help="Polish an explicitly selected synthetic sentence")
 args=parser.parse_args()
+if args.rewrite:
+    PROMPT="Polish this sentence for a mathematics paper. Preserve all mathematics and return only the revised sentence."
 out=args.out.resolve()
 out.mkdir()
 app,doc,profile=(out/f for f in ("app","work","profile"))
@@ -50,9 +53,11 @@ const observer=new MutationObserver(()=>{
 observer.observe(view.contentDOM,{subtree:true,childList:true,characterData:true});
 try{
   app.settings.autoCompileMode='manual';
-  const at=before.indexOf('% here');
-  view.dispatch({selection:{anchor:at}});
-  stamp('open');await app.startWriting();stamp('prompt');
+  const at=before.indexOf(rewrite?'It is the case':'% here');
+  const end=rewrite?before.indexOf('\n',at):at;
+  if(at<0||end<at)throw Error('missing sample');
+  view.dispatch({selection:{anchor:at,head:end}});
+  stamp('open');await app.startWriting({attach:rewrite});stamp('prompt');
   const set=s=>{const el=q('.lw-prompt textarea');el.value=s;el.dispatchEvent(new Event('input',{bubbles:true}))};
   if(quick){
     q('.lw-options').click();
@@ -67,9 +72,10 @@ try{
   }
   await until(()=>ms.complete&&ms.twoFrames);
   await wait(300);
-  r.accepted=!!final&&app.editor.getText()===before.slice(0,at)+final+before.slice(at);
+  r.accepted=!!final&&app.editor.getText()===before.slice(0,at)+final+before.slice(end);
+  if(rewrite)r.changed=!!final&&before.slice(at,end)!==final;
   if(r.accepted)app.editor.undo();
-  r.ok=r.accepted&&app.editor.getText()===before&&!!ms.delta&&(!steer||!!ms.steered);
+  r.ok=(!rewrite||r.changed)&&r.accepted&&app.editor.getText()===before&&!!ms.delta&&(!steer||!!ms.steered);
   stamp('settled');await wait(2200);
 }catch{r.failed??='probe'}
 finally{
@@ -78,8 +84,8 @@ finally{
   await api.invoke('window.close');
 }
 """
-values=",".join([hit[2],hit[3],bridge,*map(json.dumps,[PROMPT,EXTRA,args.steer,args.quick,args.early])])
-probe="return await (async(app,dir,api,promptText,extra,steer,quick,early)=>{"+body+"})("+values+");"
+values=",".join([hit[2],hit[3],bridge,*map(json.dumps,[PROMPT,EXTRA,args.steer,args.quick,args.early,args.rewrite])])
+probe="return await (async(app,dir,api,promptText,extra,steer,quick,early,rewrite)=>{"+body+"})("+values+");"
 chunk.write_text(js[:start]+probe+js[start:],"utf8")
 source=br"""\documentclass{article}
 \usepackage{amsmath}
@@ -87,6 +93,8 @@ source=br"""\documentclass{article}
 % here
 \end{document}
 """
+if args.rewrite:
+    source=source.replace(b"% here",br"It is the case that the estimate $a_n=O(n^{-1})$ holds for all $n>0$.")
 f=doc/"notes.tex"
 f.write_bytes(source)
 def measure(desktop,pid):
