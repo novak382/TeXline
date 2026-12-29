@@ -40,7 +40,9 @@ def main():
             stream.write((d/"icons.bin").read_bytes())
         run("windres", "-J", "res", "app.res", "-O", "coff", "-o", "app.o", cwd=d)
         exe = dest/"TeXline-v2.exe"
-        run("g++", "-std=c++20", "-Os", "-s", "-static", "-ffunction-sections", "-fdata-sections",
+        # GCC 16 UCRT64 can emit an unresolved std::string move constructor
+        # under -Os. Keep size optimisation and the normal C++ ABI (GCC 125359).
+        run("g++", "-std=c++20", "-Os", "-fno-declone-ctor-dtor", "-s", "-static", "-ffunction-sections", "-fdata-sections",
             "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00", "-DNTDDI_VERSION=0x0A000005",
             "-DTEXLINE_WARM_DOCUMENT", "-I"+str(d), "-Isrc", "-Ivendor/webview2",
             *host.SOURCES, str(d/"app.o"), "-mwindows", "-municode",
