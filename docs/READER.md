@@ -1,4 +1,4 @@
-# TeXline Reader · Windows 2.3.3 集成阅读器
+# TeXline Reader · Windows 2.3.6 集成阅读器
 
 ## 编辑器中的编译预览
 

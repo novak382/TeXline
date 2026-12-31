@@ -117,7 +117,7 @@ const media = load('objectMedia', {
   '../../ui/i18n': i18n, './objectImages': load('objectImages'),
 });
 const { mountObjectContent, setCompiledFigureProvider } = load('objectContent', {
-  './objectContent.css': {}, './objectMedia': media, './objectModel': model, '../../ui/i18n': i18n,
+  '../../ui/applePaper': { nativePaper:false }, './objectContent.css': {}, './objectMedia': media, './objectModel': model, '../../ui/i18n': i18n,
   './nodeLabel': { nodeLabel: () => 'Fig. 1' },
 });
 

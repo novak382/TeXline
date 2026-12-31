@@ -114,7 +114,7 @@ const element = () => ({
 });
 const { Harness } = load('export class Harness {' + methods + '}', { './features/paperMap/objectSidebar': sidebar }, {
   document: { createElement: element, createDocumentFragment: () => ({...element(), fragment: true}) },
-  tr: i18n.tr, mapKey: s => s.toLowerCase(),
+  IS_IPADOS: false, tr: i18n.tr, mapKey: s => s.toLowerCase(),
 });
 let version = 0, builds = 0, delayed, pending;
 const actions = [];

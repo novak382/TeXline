@@ -285,6 +285,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.cycles <= 1000:
         parser.error("Expected 1..1000 cycles")
+    if args.companion and args.record:
+        parser.error("--record requires the in-editor map. Run --companion separately for the three-window checks.")
     if args.stress_only and args.record:
         parser.error("--stress-only skips the recording scenario")
     root = args.out_dir.resolve() if args.out_dir else Path(tempfile.mkdtemp(prefix="texline-map-"))

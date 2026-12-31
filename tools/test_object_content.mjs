@@ -104,11 +104,11 @@ const bridge = {
 const media = load('objectMedia', {
   '../../ui/i18n': i18n,
   '../../bridge/nativeBridge': { bridge },
-  '../../bridge/platform': { dirnamePath: path => path.slice(0, path.lastIndexOf('/')) },
+  '../../bridge/platform': load('../../bridge/platform'),
   './objectImages': images,
 });
 const { mountObjectContent } = load('objectContent', {
-  './objectContent.css': {}, './objectMedia': media, './objectModel': model, '../../ui/i18n': i18n,
+  '../../ui/applePaper': { nativePaper:false }, './objectContent.css': {}, './objectMedia': media, './objectModel': model, '../../ui/i18n': i18n,
   './nodeLabel': load('nodeLabel', { '../../ui/i18n': i18n }),
 });
 class Element {

@@ -26,6 +26,7 @@ modules.set('../../bridge/nativeBridge', { bridge: { on: () => () => {}, async i
   return { ok: true };
 } } });
 for (const id of ['./interactions', './scene', './flight', './controller.css']) modules.set(id, {});
+modules.set('../../ui/applePaper', { nativePaper:false });
 function load(id) {
   if (id.startsWith('./locales/')) id = '../../ui' + id.slice(1);
   if (modules.has(id)) return modules.get(id);

@@ -18,7 +18,10 @@ dest.mkdir(exist_ok=False)
 app=dest/'app'
 view=app/'dist'
 shutil.copytree(stage/'dist',view)
-for f in ['WebView2Loader.dll','TeXline.exe']:shutil.copyfile(stage/f,app/f)
+shutil.copyfile(stage/'WebView2Loader.dll',app/'WebView2Loader.dll')
+exe=stage/'TeXline.exe'
+if not exe.is_file():exe=stage/'TeXline-v2.exe'
+shutil.copyfile(exe,app/'TeXline.exe')
 html=view/'reader.html'
 html.write_text(html.read_text('utf8').replace('</body>', '<script type="module" src="./verify.js"></script></body>'),'utf8')
 js=Path('tools/verify_reader_plus.js').read_text('utf8')

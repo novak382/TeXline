@@ -338,7 +338,21 @@ async function organize() {
       await snap(2);action('save');break;
     }
   }
+  if(config.prune && ['extract','split'].includes(config.test)){
+    const requested=config.test==='split'?'exportSplit':'extract';
+    await until(()=>q('#r-prompt')?.open || q('#notice')?.dataset.key==='readerPro.saved','export guard');
+    if(q('#r-prompt')?.open){
+      check(!q('#r-prompt input'),'expected a link warning');
+      click('#r-prompt button[value=cancel]');
+      const button='[data-org-action="'+requested+'"]';
+      await until(()=>!q('#r-prompt') && q(button)?.getClientRects().length && !q(button).disabled,'dismiss export without writing');
+      check(q('#notice')?.dataset.key!=='readerPro.saved' && count()===report.pages,'cancel changed pages');
+      report.cancelledPruning=true;
+      action(requested);
+    }
+  }
   await saved();
+  if(report.cancelledPruning)check(report.confirmedPruning,'retry requires confirmation');
   if(q('#r-organize'))action('close');
   await until(()=>!q('#r-organize'),'close organizer');
 }
