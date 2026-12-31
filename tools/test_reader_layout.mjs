@@ -21,7 +21,7 @@ function group() {
     replaceChildren(frag) { this.children = frag.children; } };
 }
 const dom = { createElement:group, createDocumentFragment:group };
-Function('exports', 'require', 'window', 'document', js)(mod, () => ({ getMaxHydratedPdfPages: () => 6 }), win, dom);
+Function('exports', 'require', 'window', 'document', js)(mod, () => ({ IS_WINDOWS:true, getMaxHydratedPdfPages: () => 6 }), win, dom);
 const { PdfViewerController, rotateReaderPoint, readerFitScale, captureGeometry,
   MAX_PAGE_CANVAS_PIXELS, computeCappedRenderDpr, foldPdfText, joinPdfText, recordBreaks } = mod;
 const close = (x, y) => assert(Math.abs(x-y) < 1e-7, x + ' != ' + y);
@@ -76,6 +76,24 @@ try {
     scrollEl:{scrollTop:0, clientHeight:470, clientWidth:1050, style:{},querySelectorAll:()=>[]},
     fitMode:'fitWidth',callbacks:{},goToPage:n=>hits.push(n),
   });
+  // A prefetched raster must still scroll into view and acquire text on a find.
+  const pending = {pageNum:5,hydrated:true,wrap:{offsetTop:824,offsetHeight:400}};
+  const revealed=[];
+  const lens=Object.assign(Object.create(PdfViewerController.prototype),{
+    pages:[...pages.slice(0,4),pending],scrollEl:{scrollTop:0,clientHeight:470},
+    callbacks:{},goToPage:(n,instant)=>revealed.push([n,instant]),applyFindSpanHighlights(){},
+  });
+  win.getSelection=()=>({isCollapsed:true});
+  assert.equal(lens.needsInteraction(pending),false);
+  lens.scrollEl.scrollTop=320;
+  assert.equal(lens.needsInteraction(pending),true);
+  lens.scrollEl.scrollTop=0;
+  win.getSelection=()=>({isCollapsed:false});
+  assert.equal(lens.needsInteraction(pending),true);
+  win.getSelection=()=>null;
+  lens.revealFindHit('boundary',5,0);
+  assert.deepEqual(revealed,[[5,true]]);
+  assert.equal(lens.needsInteraction(pending),true);
   v.arrangeReader();
   assert.deepEqual(stage.children.map(row=>row.children.length),[2,2,1]);
   await v.ensurePageGeometry(doc,pages[0],1);

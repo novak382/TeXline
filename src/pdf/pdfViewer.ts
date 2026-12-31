@@ -1645,7 +1645,8 @@ export class PdfViewerController {
     this.activeFindQuery = needle;
     this.activeFindPage = this.pendingFindReveal = page;
     this.activeFindRank = rank;
-    if (!this.pages?.[page - 1]?.hydrated || this.readerLayout === 'single' && this.readerFocus !== page) this.goToPage(page, true);
+    const target = this.pages?.[page - 1];
+    if (!target?.hydrated || !target.textLayer || this.readerLayout === 'single' && this.readerFocus !== page) this.goToPage(page, true);
     else if (this.readerLayout === 'facing') { this.activateReader(page); this.reportCurrentPage(); }
     this.applyFindSpanHighlights(needle, page);
   }
@@ -2208,15 +2209,19 @@ export class PdfViewerController {
     // Raster prefetch runs farther ahead than the DOM. Let the text and
     // links attach just before the paper enters the viewport. When dragging
     // across pages or revealing a match, don't defer the interaction layer.
-    if (this.reader && (meta.pageNum===this.pendingFindReveal || window.getSelection()?.isCollapsed===false)) return true;
-    const lead=this.reader?this.scrollEl.clientHeight*.2:0;
-    return top<this.scrollEl.clientHeight+lead && top+meta.wrap.offsetHeight> -lead;
+    if (meta.pageNum === this.pendingFindReveal || window.getSelection()?.isCollapsed === false) return true;
+    const height = this.scrollEl.clientHeight;
+    if (!height) return true;
+    // Only skip distant prefetched text. A cached bitmap becomes interactive
+    // on approach, including when entering the viewport without a repaint.
+    const lead = height * (this.reader ? .2 : IS_WINDOWS ? .12 : 0);
+    return top < height + lead && top + meta.wrap.offsetHeight > -lead;
   }
 
   private async attachInteractiveLayers(doc: pdfjsLib.PDFDocumentProxy, page: pdfjsLib.PDFPageProxy, meta: PageMeta, token: number): Promise<void> {
     if (token !== this.renderToken || this.destroyed || !meta.wrap.isConnected) return;
     // Keep prefetch raster-only. An offscreen text run may require a compatibility document.
-    if ((isNative(page) || this.reader) && !this.needsInteraction(meta)) return;
+    if ((IS_WINDOWS || isNative(page) || this.reader) && !this.needsInteraction(meta)) return;
     const pinned = this.pinnedText?.delete(meta) && meta.textLayer && meta.wrap.querySelector<HTMLElement>('.pdf-text-layer');
     if (pinned && !this.pinnedText.size) document.removeEventListener('selectionchange', this.releaseSelectedText);
     const tlHost = pinned || await this.mountTextLayer(page, meta, token);
@@ -2520,7 +2525,7 @@ export class PdfViewerController {
           try {
             if (meta.hydrated && !meta.stale) {
               meta.lastUsedSeq = ++this.pageUseSeq;
-              if ((native || this.reader) && !meta.textLayer && this.needsInteraction(meta)) {
+              if ((IS_WINDOWS || native || this.reader) && !meta.textLayer && this.needsInteraction(meta)) {
                 const page=await this.getCachedPage(doc,p);
                 if (!meta.textLayer) await this.attachInteractiveLayers(doc,page,meta,token);
               }
