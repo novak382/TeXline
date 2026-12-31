@@ -4,6 +4,37 @@
   const $ = (q, root = document) => root.querySelector(q);
   const all = (q, root = document) => Array.from(root.querySelectorAll(q));
   const root = document.documentElement;
+  // Static before/after example. No typing animation, model call or document upload.
+  const pair = $('#collaboration');
+  if (pair) {
+    const edit = $('.folio-edit', pair), trace = $('.folio-trace', pair);
+    const ref = $('.folio-sheet a', pair), eq = $('#gap-eq', pair);
+    const toggleTrace = (show) => {
+      trace.setAttribute('aria-expanded', String(show));
+      ref.setAttribute('aria-expanded', String(show));
+      trace.children[0].hidden = show;
+      trace.children[1].hidden = !show;
+      eq.hidden = !show;
+    };
+    edit.onclick = () => {
+      const applied = edit.getAttribute('aria-pressed') !== 'true';
+      edit.setAttribute('aria-pressed', String(applied));
+      all('.draft', pair).forEach(node => node.hidden = applied);
+      all('.edited', pair).forEach(node => node.hidden = !applied);
+      toggleTrace(false);
+    };
+    ref.onclick = trace.onclick = event => {
+      event.preventDefault();
+      toggleTrace(eq.hidden);
+    };
+    pair.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !eq.hidden) {
+        event.preventDefault();
+        toggleTrace(false);
+      }
+    });
+  }
+
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const snapshot = $('.snapshot');
   if (snapshot && $('.sheet')) {

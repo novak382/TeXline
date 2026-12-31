@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>TeXline — A LaTeX editor for research</title>
-  <meta name="description" content="Explore references with Paper Map, edit LaTeX tables in place and review AI suggestions beside the PDF. A local-first research editor for Windows, with a Mac preview.">
+  <meta name="description" content="Explore Paper Map, try an inline revision and look up an equation without leaving the page. A local-first research editor for Windows, with a Mac preview.">
   <meta property="og:title" content="TeXline — A LaTeX editor for research">
-  <meta property="og:description" content="Explore references with Paper Map, edit LaTeX tables in place and review AI suggestions beside the PDF. A local-first research editor for Windows, with a Mac preview.">
+  <meta property="og:description" content="Explore Paper Map, try an inline revision and look up an equation without leaving the page. A local-first research editor for Windows, with a Mac preview.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://texline.dev/assets/texline-review.png">
   <meta property="og:image:width" content="1280">
@@ -128,6 +128,40 @@
             <img src="assets/map/garden-desktop.png" width="1563" height="992" loading="lazy" alt="Garden history" data-label-zh="江南园林">
           </picture>
         </template>
+      </section>
+      <section class="folio-pair" id="collaboration" aria-labelledby="collab-title">
+        <a class="folio-version" href="https://github.com/novak382/TeXline/blob/727e1fbe3c5b1c0044b5e30262264d2ffb75bbd7/docs/WINDOWS_RELEASE.md"
+           data-zh="Windows 2.3.6 · 源码预览">Windows 2.3.6 · Source preview</a>
+        <h2 id="collab-title" data-zh="改一句，回看它的依据">Revise a sentence. Trace its source.</h2>
+        <div class="folio-proof">
+          <div class="folio-tex">
+            <div class="folio-label">Live Writing<span>cycle.tex</span></div>
+            <div class="folio-lines" aria-live="polite" aria-atomic="true">
+              <code><span aria-hidden="true">136</span><b>\section</b>{Cycle graphs}</code>
+              <code class="folio-target"><span aria-hidden="true">137</span><span class="draft">It follows from <b>\eqref</b>{eq:gap} that the gap is of order <b>$</b>n^{-2}<b>$</b>.</span><span class="edited" hidden>By <b>\eqref</b>{eq:gap}, the gap decays as <b>$</b>n^{-2}<b>$</b>.</span></code>
+            </div>
+            <button class="folio-edit" type="button" aria-pressed="false">
+              <span class="draft" data-zh="采用精简改稿">Apply shorter draft</span>
+              <span class="edited" hidden data-zh="撤回改稿">Undo revision</span>
+            </button>
+          </div>
+          <div class="folio-pdf">
+            <div class="folio-label">PDF Reader<span>cycle.pdf</span></div>
+            <div class="folio-sheet">
+              <div class="folio-excerpt">
+                <strong>4&emsp;Cycle graphs</strong>
+                <p><span class="draft">It follows from </span><span class="edited" hidden>By </span><a href="#gap-eq" aria-expanded="false" aria-controls="gap-eq" data-label-zh="查看公式 7" aria-label="Look up equation 7">(7)</a><span class="draft"> that the gap is of order </span><span class="edited" hidden>, the gap decays as </span><i>n</i><sup>−2</sup>.</p>
+              </div>
+              <div id="gap-eq" hidden>
+                <div><i>λ</i><sub>2</sub> = 2 − 2 cos(2<i>π</i>/<i>n</i>) <span>(7)</span></div>
+                <small data-zh="第 4 页 · 环图的谱隙">p. 4 · Cycle graph</small>
+              </div>
+            </div>
+            <button type="button" class="folio-trace" aria-controls="gap-eq" aria-expanded="false">
+              <span data-zh="回查公式 (7)">Look up (7)</span><span hidden data-zh="收起公式">Close preview</span>
+            </button>
+          </div>
+        </div>
       </section>
       <section class="precision" id="table-editor">
         <h2 data-zh="把 LaTeX 源码变回表格">Edit LaTeX as a table.</h2>

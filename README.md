@@ -18,9 +18,9 @@ The Windows installer is unsigned. The universal Mac preview is ad hoc signed an
 
 ## Windows source preview
 
-The [2.3.5 source](docs/WINDOWS_RELEASE.md) includes Live Writing and a [PDF Reader](docs/READER.md). The downloads above still point to the published builds.
+The [Windows 2.3.6 source](docs/WINDOWS_RELEASE.md) includes Live Writing and a [PDF Reader](docs/READER.md). [Try both locally in your browser](https://texline.dev/?lang=en#collaboration). The demo uses a fixed example and does not contact a model. The installer above is the stable 2.3.1 build.
 
-Press Ctrl+K and choose Live Writing. Codex streams a draft at the cursor. By default, a completed response is applied in one undoable edit. To review individual changes first, turn on **Review first** under **…**. Only attach a selection you are allowed to share. **Quick draft** requests low reasoning effort for this writing session using your configured model. It is off by default.
+Press Alt+K for Live Writing. Codex streams a draft at the cursor. A completed draft normally lands as one undoable edit. A changed label, a missing citation or unmatched braces can trigger review. This check covers common syntax inside the selection only. To review individual changes first, turn on **Review first** under **…**. Only attach a selection you are allowed to share. **Quick draft** requests low reasoning effort for this writing session using your configured model. It is off by default. Codex requests use your account allowance. You can paste an existing revision for local comparison without launching Codex.
 
 ## Review a revision
 

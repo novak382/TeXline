@@ -706,3 +706,53 @@ html:has(.zoom[open]) {overflow:hidden}
   .clients {gap:5px 16px}
   .three-up h2 {font-size:clamp(24px,7vw,30px)}
 }
+
+/* A local edit and a linked PDF excerpt, sharing one compact example. */
+.folio-pair{width:min(1040px,91vw);margin:0 auto clamp(88px,11vw,158px);scroll-margin-top:86px}
+.folio-pair h2{margin:14px auto clamp(28px,4vw,52px);font-size:clamp(27px,3.9vw,57px);letter-spacing:-.043em;font-weight:600;line-height:1.13;text-wrap:balance}
+.folio-version{font:500 14px/1.5 var(--font-ui);color:var(--ink-secondary)}
+.folio-version:hover{text-decoration:underline;text-underline-offset:4px}
+.folio-proof{display:grid;grid-template-columns:1fr 1fr;gap:3.4%;text-align:left}
+.folio-proof>div{display:grid;grid-template-rows:auto 1fr auto;min-width:0;padding:clamp(18px,2.8vw,36px);border-radius:20px;align-items:center}
+.folio-tex{box-shadow:inset 0 0 0 1px var(--border-strong)}
+.folio-pdf{background:var(--bg-chrome)}
+.folio-label{display:flex;align-items:baseline;gap:8px;justify-content:space-between;font-size:clamp(17px,1.45vw,22px);font-weight:600;letter-spacing:-.024em}
+.folio-label span{color:var(--ink-secondary);font:400 13px/1.4 var(--font-mono);letter-spacing:-.03em}
+.folio-lines{display:flex;flex-direction:column;justify-content:center;margin:22px 0;min-height:9em;font:clamp(13px,1.35vw,16px)/1.8 var(--font-mono);letter-spacing:-.036em}
+.folio-lines code{position:relative;display:block;padding-inline-start:3.25em;font:inherit;overflow-wrap:anywhere}
+.folio-lines b{color:var(--accent-cool);font-weight:500}
+.folio-lines [aria-hidden]{position:absolute;inset-inline-start:0;color:var(--ink-muted)}
+.folio-target [aria-hidden]{color:var(--ink-primary);font-weight:600}
+.folio-target [aria-hidden]:after{content:"";position:absolute;left:100%;bottom:.31em;width:1em;height:2px;background:var(--accent-cool);transform-origin:left}
+.folio-lines .edited{background:color-mix(in srgb,var(--accent-cool) 8%,transparent)}
+.folio-sheet{position:relative;min-height:10em;display:grid;align-items:center;margin:18px 0;font:clamp(17px,1.62vw,21px)/1.55 var(--serif)}
+.folio-sheet p{margin:.36em 0 0}
+.folio-sheet:has([aria-expanded=true]) .folio-excerpt{transform:translateY(-2.36em)}
+.folio-sheet :is(sup,sub){line-height:0}
+.folio-sheet a{color:var(--accent-cool);text-decoration:underline;text-underline-offset:.16em;cursor:pointer}
+#gap-eq{position:absolute;inset:auto 0 .3em;width:min(100%,340px);margin-inline:auto;text-align:center;border-radius:22px;box-shadow:var(--lg-crystal-shadow);background:var(--lg-sheen),var(--lg-dock-fill);backdrop-filter:blur(14px) saturate(1.35);padding:.72em .35em}
+#gap-eq small{display:block;color:var(--ink-secondary);font:13px/1.4 var(--font-ui);margin-top:.52em}
+#gap-eq span{margin-left:.75em}
+.folio-proof [hidden]{display:none}
+.theme-dark #gap-eq{background:color-mix(in srgb,var(--bg-canvas) 92%,transparent);box-shadow:var(--shadow-cinema)}
+.folio-proof button{border:0;cursor:pointer;justify-self:start;padding:6px 0;min-height:36px;background:none;color:var(--accent-cool);font:500 15px/1.5 var(--font-ui);text-align:left}
+.folio-proof button::after{content:"→";display:inline-block;margin-left:.46em}
+.folio-proof button[aria-pressed=true]::after,.folio-proof button[aria-expanded=true]::after{content:"↶"}
+@media(prefers-reduced-motion:no-preference){
+  .folio-excerpt{transition:transform .26s var(--ease-out)}
+  #gap-eq:not([hidden]){animation:folio-lift .32s var(--spring);transform-origin:center bottom}
+  .folio-lines .edited:not([hidden]){animation:folio-land .4s ease-out}
+  .folio-proof button::after{transition:transform .16s}
+  .folio-proof button:hover::after{transform:translateX(3px)}
+  @keyframes folio-lift{from{opacity:0;transform:translateY(6px) scale(.96)}}
+  @keyframes folio-land{from{background:color-mix(in srgb,var(--accent-cool) 23%,transparent)}}
+}
+@media(max-width:740px){
+  .folio-proof{grid-template-columns:1fr;max-width:490px;gap:16px;margin:auto}
+  .folio-lines{min-height:7.2em;margin:16px 0 10px}
+  .folio-sheet{min-height:10.6em;margin:10px 0}
+  .folio-proof button{min-height:42px}
+}
+@media(prefers-reduced-motion:reduce){
+  .folio-excerpt,#gap-eq{transition:none!important;animation:none!important}
+}
