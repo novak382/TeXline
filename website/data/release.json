@@ -1,10 +1,10 @@
 {
-  "version": "2.3.1",
-  "releaseDate": "2026-12-28",
+  "version": "2.3.6",
+  "releaseDate": "2026-12-31",
   "platform": "Windows 10 / 11 x64",
-  "runtimeFootprint": "10.34 MB",
-  "exeSizeBytes": 2485248,
-  "exeSizeLabel": "2.49 MB",
+  "runtimeFootprint": "11.39 MB",
+  "exeSizeBytes": 2782720,
+  "exeSizeLabel": "2.78 MB",
   "githubRepo": "https://github.com/novak382/TeXline",
   "releasesUrl": "https://github.com/novak382/TeXline/releases",
   "issuesUrl": "https://github.com/novak382/TeXline/issues",
@@ -12,22 +12,22 @@
     "windows": {
       "labelEn": "Windows installer",
       "labelZh": "Windows 安装程序",
-      "filename": "TeXline-2.3.1-Setup-x64.exe",
-      "url": "/downloads/TeXline-2.3.1-Setup-x64.exe",
-      "size": "3.78 MB",
-      "sha256": "723A4C136D9C8AD24D316AC8A8E2A3AE5FF531A662457735D2F4AC742FEAE6C2",
+      "filename": "TeXline-2.3.6-Setup-x64.exe",
+      "url": "/downloads/TeXline-2.3.6-Setup-x64.exe",
+      "size": "4.14 MB",
+      "sha256": "41CB0853A238B46692AFCAA301FF8D46DCBC2AD259FC7747F528AD385F49E6AB",
       "quickConnect": true,
-      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.3.1-setup/TeXline-2.3.1-Setup-x64.exe",
+      "githubUrl": "https://github.com/novak382/TeXline/releases/download/windows-v2.3.6-setup/TeXline-2.3.6-Setup-x64.exe",
       "nativeCompanion": "Win32 Winsock2",
       "signed": false,
-      "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/windows-v2.3.1-setup",
-      "bytes": 3780873,
-      "version": "2.3.1"
+      "releaseUrl": "https://github.com/novak382/TeXline/releases/tag/windows-v2.3.6-setup",
+      "bytes": 4139654,
+      "version": "2.3.6"
     },
     "coreBinary": {
-      "filename": "TeXline.exe (v2.3.1 native host)",
-      "size": "2,485,248 bytes",
-      "sha256": "A6381B5A7C87E1CD0DD0AF49A0C68EAEC3BC6A3F6728A626484A21CB20382518"
+      "filename": "TeXline.exe (v2.3.6 native host)",
+      "size": "2,782,720 bytes",
+      "sha256": "9787BB6BA2C13FAE42D6EC35D1921CC0B5FB4475B187113F03DDF26CDE3B5468"
     },
     "mac": {
       "version": "2.3.1",
@@ -126,6 +126,6 @@
     "appStore": false,
     "version": "2.3.1"
   },
-  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.3.1-setup",
-  "sourceCommit": "7ef7db363a022fdf216376bf7f73225a63f52a98"
+  "windowsRelease": "https://github.com/novak382/TeXline/releases/tag/windows-v2.3.6-setup",
+  "sourceCommit": "192f5359e7e4a84528ad3c5f69c6808daf66d4b6"
 }

@@ -1,12 +1,13 @@
 # Changelog
 
-## 2.3.6 · Windows source preview
+## 2.3.6 · Windows · 2026-12-31
 
 - Live Writing now supports queued submission, explicit excerpts, revision follow-up,
   local comparison without a model call, and request usage when reported by Codex.
 - Preserve in-flight edits and selection, release distant PDF surfaces sooner, and
   keep Reader controls contextual. Apple uses the shared editor build.
-- Add unsigned desktop CI and paired visual and performance checks. Public downloads are unchanged.
+- Speed up exact save-point comparisons after local edits and render small pages together on direct PDF jumps within a bounded pixel budget.
+- Flag common changes to labels and citations for review. Expand the Windows regression checks to 44 suites.
 
 ## 2.3.5 · Windows source preview
 

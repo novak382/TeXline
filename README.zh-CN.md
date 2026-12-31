@@ -2,15 +2,15 @@
 
 [![AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-2563eb)](LICENSE) · [从源码构建](#从源码构建) · [参与贡献](CONTRIBUTING.md)
 
-[Windows · 3.78 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.3.1-setup/TeXline-2.3.1-Setup-x64.exe) · [Mac · 通用预览版 · 4.65 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.3.1-build.12/TeXline-2.3.1-macOS-12-Preview.dmg) · [iPad & iPhone · Xcode · 3.95 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.3.1-build.11/TeXline-Remote-2.3.1-iOS-11-Source.zip) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
+[Windows · 4.14 MB](https://github.com/novak382/TeXline/releases/download/windows-v2.3.6-setup/TeXline-2.3.6-Setup-x64.exe) · [Mac · 通用预览版 · 4.65 MB](https://github.com/novak382/TeXline/releases/download/macos-v2.3.1-build.12/TeXline-2.3.1-macOS-12-Preview.dmg) · [iPad & iPhone · Xcode · 3.95 MB](https://github.com/novak382/TeXline/releases/download/ios-v2.3.1-build.11/TeXline-Remote-2.3.1-iOS-11-Source.zip) · [官网演示](https://texline.dev/?lang=zh) · [更新日志](CHANGELOG.md) · [讨论区](https://github.com/novak382/TeXline/discussions) · [English](README.md)
 
 TeXline 是一款开源、轻量、本地优先的 LaTeX 编辑器，提供 Windows 正式版、macOS 预览版与 iPad / iPhone 联动端。论文保存在本机的 `.tex` 文件里；让 AI 润色一段话后，你可以在源码里逐处审阅修改，旁边就是编译好的 PDF。
 
-[Windows 2.3.5 开发源码](docs/WINDOWS_RELEASE.md) 已加入实时写作和 [PDF Reader](docs/READER.md)。上方下载链接仍指向已发布版本。
+[Windows 2.3.6](docs/WINDOWS_RELEASE.md) 内置实时写作和 [PDF Reader](docs/READER.md)。[试用官网示例](https://texline.dev/?lang=zh#collaboration)，演示使用固定文稿，不调用模型。
 
-按 Ctrl+K 选择「实时写作」，Codex 的草稿会在光标处出现。默认收到终稿后一次写入，支持撤销。如需逐处取舍，在「…」下勾选「先审阅」。只附带你有权分享的选区。「快速起草」默认关闭，打开后仅在写作会话内请求当前模型的低推理强度。
+按 Alt+K 开始实时写作，Codex 的草稿会在光标处出现。默认收到终稿后一次写入，支持撤销。选区内的常见标签、引用或括号结构异常时会转入审阅。Codex 请求会使用账号额度。粘贴已有改稿做本地对照无需调用模型。如需逐处取舍，在「…」下勾选「先审阅」。只附带你有权分享的选区。「快速起草」默认关闭，打开后仅在写作会话内请求当前模型的低推理强度。
 
-**2.3.1** · [对应源码](https://github.com/novak382/TeXline/tree/7ef7db363a022fdf216376bf7f73225a63f52a98) · [版本与校验](https://texline.dev/release?lang=zh)
+**Windows 2.3.6** · [对应源码](https://github.com/novak382/TeXline/tree/192f5359e7e4a84528ad3c5f69c6808daf66d4b6) · [版本与校验](https://texline.dev/release?lang=zh)
 
 Windows 安装程序未签名，Mac 通用预览版未经 Apple 公证。iPhone 和 iPad 提供 Xcode 源码包。
 
@@ -65,14 +65,14 @@ Windows 采用原生 Winsock2，Mac 采用 Swift Network.framework，两端均�
 ### Windows（10 / 11 x64）
 
 1. 系统需已安装 Microsoft Edge WebView2 Runtime；本地编译需安装 [TeX Live](https://tug.org/texlive/) 或 [MiKTeX](https://miktex.org/)。
-2. 下载 [TeXline-2.3.1-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.3.1-setup/TeXline-2.3.1-Setup-x64.exe)（`3.78 MB`），并与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.3.1-setup/SHA256SUMS) 核对哈希。
+2. 下载 [TeXline-2.3.6-Setup-x64.exe](https://github.com/novak382/TeXline/releases/download/windows-v2.3.6-setup/TeXline-2.3.6-Setup-x64.exe)（`4.14 MB`），并与 [SHA256SUMS](https://github.com/novak382/TeXline/releases/download/windows-v2.3.6-setup/SHA256SUMS) 核对哈希。
 3. 双击运行单用户安装程序（无需管理员权限），安装后从开始菜单启动。已内置 MCP v2 双窗光学接管、跨窗光学 SyncTeX 光束、液态玻璃公式气泡、原生 Winsock2 快捷联动、纯矢量入门引导与完整离线 PDF.js 字体。
 
 ```powershell
-Get-FileHash .\TeXline-2.3.1-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\TeXline-2.3.6-Setup-x64.exe -Algorithm SHA256
 ```
 
-[Windows 2.3.1 · SHA-256](https://texline.dev/release#downloads) · [Mac 2.3.1 · SHA-256](https://texline.dev/release#mac)
+[Windows 2.3.6 · SHA-256](https://texline.dev/release#downloads) · [Mac 2.3.1 · SHA-256](https://texline.dev/release#mac)
 
 ### macOS（14+ · Apple 芯片与 Intel）
 
