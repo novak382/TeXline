@@ -76,11 +76,38 @@ try {
     scrollEl:{scrollTop:0, clientHeight:470, clientWidth:1050, style:{},querySelectorAll:()=>[]},
     fitMode:'fitWidth',callbacks:{},goToPage:n=>hits.push(n),
   });
+  // Metadata may differ from the first page. Enforce the actual aggregate
+  // budget before starting any overlapping paint, even on mixed-size books.
+  {
+    let calls=0, active=0, peak=0, large=false, fail=false;
+    const book={};
+    const test=Object.assign(Object.create(PdfViewerController.prototype),{
+      doc:book,renderToken:1,activeScale:1,inFlight:new Map(),rasters:new Map(),
+      pages:[1,2,3,4].map(pageNum=>({pageNum,hydrated:false})),
+      getCachedPage:async (_d,p)=>({getViewport:()=>({width:400,height:p===2 && large?8000:600})}),
+      async hydratePage(_doc,m) {
+        calls++;peak=Math.max(peak,++active);
+        await Promise.resolve();active--;
+        if(fail && m.pageNum===2)throw Error('invalid stream');
+      },
+    });
+    const run=()=>test.hydrateLanding(book,1,[1,2,3,4]);
+    win.devicePixelRatio=1;
+    await run();assert.equal(peak,3);assert.equal(calls,3);
+    large=true;await run();assert.equal(calls,3);
+    large=false;win.devicePixelRatio=2;await run();assert.equal(calls,3);
+    win.devicePixelRatio=1;
+    const stale=run();test.renderToken++;await stale;assert.equal(calls,3);
+    test.renderToken=1;test.hydrateDirty=true;await run();assert.equal(calls,3);
+    test.hydrateDirty=false;fail=true;await assert.rejects(run(),/invalid stream/);
+    assert.equal(active,0);assert.equal(calls,6);
+    win.devicePixelRatio=2;
+  }
   // A prefetched raster must still scroll into view and acquire text on a find.
   const pending = {pageNum:5,hydrated:true,wrap:{offsetTop:824,offsetHeight:400}};
   const revealed=[];
   const lens=Object.assign(Object.create(PdfViewerController.prototype),{
-    pages:[...pages.slice(0,4),pending],scrollEl:{scrollTop:0,clientHeight:470},
+    currentPath:'current',pages:[...pages.slice(0,4),pending],scrollEl:{scrollTop:0,clientHeight:470},
     callbacks:{},goToPage:(n,instant)=>revealed.push([n,instant]),applyFindSpanHighlights(){},
   });
   win.getSelection=()=>({isCollapsed:true});

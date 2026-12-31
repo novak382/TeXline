@@ -2212,16 +2212,14 @@ export class PdfViewerController {
     if (meta.pageNum === this.pendingFindReveal || window.getSelection()?.isCollapsed === false) return true;
     const height = this.scrollEl.clientHeight;
     if (!height) return true;
-    // Only skip distant prefetched text. A cached bitmap becomes interactive
-    // on approach, including when entering the viewport without a repaint.
-    const lead = height * (this.reader ? .2 : IS_WINDOWS ? .12 : 0);
+    const lead = this.reader ? height * .2 : 0;
     return top < height + lead && top + meta.wrap.offsetHeight > -lead;
   }
 
   private async attachInteractiveLayers(doc: pdfjsLib.PDFDocumentProxy, page: pdfjsLib.PDFPageProxy, meta: PageMeta, token: number): Promise<void> {
     if (token !== this.renderToken || this.destroyed || !meta.wrap.isConnected) return;
     // Keep prefetch raster-only. An offscreen text run may require a compatibility document.
-    if ((IS_WINDOWS || isNative(page) || this.reader) && !this.needsInteraction(meta)) return;
+    if ((isNative(page) || this.reader) && !this.needsInteraction(meta)) return;
     const pinned = this.pinnedText?.delete(meta) && meta.textLayer && meta.wrap.querySelector<HTMLElement>('.pdf-text-layer');
     if (pinned && !this.pinnedText.size) document.removeEventListener('selectionchange', this.releaseSelectedText);
     const tlHost = pinned || await this.mountTextLayer(page, meta, token);
@@ -2497,6 +2495,29 @@ export class PdfViewerController {
     });
   }
 
+  // On an instant jump PDF.js otherwise waits for a separate display frame
+  // for each sheet. Only overlap the existing visible batch when its actual
+  // viewport sizes fit one small allocation budget, regardless of zoom/DPI.
+  private async hydrateLanding(doc: pdfjsLib.PDFDocumentProxy, token: number, order: readonly number[]): Promise<void> {
+    const batch = order.slice(0, 3).map(p => this.pages[p - 1]).filter(meta => meta && !meta.hydrated);
+    if (batch.length < 2 || this.inFlight.size || this.rasters.size) return;
+    const valid = () => token === this.renderToken && !this.destroyed && this.doc === doc && !this.hydrateDirty;
+    const sources = await Promise.all(batch.map(meta => this.getCachedPage(doc, meta.pageNum)));
+    if (!valid() || batch.some(meta => meta.hydrated || this.pages[meta.pageNum - 1] !== meta)) return;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    let pixels = 0;
+    for (const page of sources) {
+      const vp = viewOf(page, 1, this.readerRotation);
+      pixels += Math.ceil(Math.round(vp.width * this.activeScale) * dpr) *
+                Math.ceil(Math.round(vp.height * this.activeScale) * dpr);
+    }
+    if (!(pixels > 0 && pixels <= 2 * 1024 * 1024)) return;
+    // Keep one owner per page. A failed or superseded render must finish
+    // draining before a new viewport pass can use its surfaces.
+    const results = await Promise.allSettled(batch.map(meta => this.hydratePage(doc, meta, token)));
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  }
+
   private async runHydrateLoop(): Promise<void> {
     // Always yield one microtask so `this.hydratePromise = this.runHydrateLoop()` commits before `finally` can clear it
     await Promise.resolve();
@@ -2514,6 +2535,14 @@ export class PdfViewerController {
         const { order, keepSet } = this.getWindowPageOrder(buffer);
         if (native) this.evictFarPages(keepSet,true);
         else if (this.reader || IS_WINDOWS) this.evictFarPages(keepSet);
+        if (IS_WINDOWS && landed && !native && !this.reader && !this.zoomGesture &&
+            !this.pendingFindReveal && order.length > 1 && window.getSelection()?.isCollapsed !== false) {
+          try {
+            await this.hydrateLanding(doc, token, order);
+          } catch (error) {
+            if (token === this.renderToken && !this.destroyed && doc === this.doc) throw error;
+          }
+        }
         let interrupted = false;
         for (const p of order) {
           if (token !== this.renderToken || this.destroyed || doc !== this.doc || this.hydrateDirty) {
@@ -2525,7 +2554,7 @@ export class PdfViewerController {
           try {
             if (meta.hydrated && !meta.stale) {
               meta.lastUsedSeq = ++this.pageUseSeq;
-              if ((IS_WINDOWS || native || this.reader) && !meta.textLayer && this.needsInteraction(meta)) {
+              if ((native || this.reader) && !meta.textLayer && this.needsInteraction(meta)) {
                 const page=await this.getCachedPage(doc,p);
                 if (!meta.textLayer) await this.attachInteractiveLayers(doc,page,meta,token);
               }
