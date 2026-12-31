@@ -38,7 +38,7 @@ def prepare(dest, tracked):
     require(not dest.is_relative_to(ROOT), "Use a fresh directory outside the checkout")
     info = identity()
     files = info["files"] + ["LICENSE", "apple/Shared/ThirdPartyNotices.txt", "docs/IPAD_REMOTE.md",
-        "apple/Config/Version.xcconfig", "apple/Shared/AppVersion.swift", "apple/Shared/ThemePaletteGen.swift",
+        "apple/macOS/LocalAgentControl.swift", "apple/Config/Version.xcconfig", "apple/Shared/AppVersion.swift", "apple/Shared/ThemePaletteGen.swift",
         "tools/windows_release.py", "tools/package_windows.py", "tools/windows_setup.nsi", "tools/release_tests.mjs",
         "tools/prepare_local_update.py", "tools/update_reader17.ps1", "tools/test_windows_setup.py",
         "tools/test_windows_release.py", "docs/WINDOWS_RELEASE.md", "docs/READER.md",
