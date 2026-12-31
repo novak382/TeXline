@@ -2500,7 +2500,7 @@ export class PdfViewerController {
   // viewport sizes fit one small allocation budget, regardless of zoom/DPI.
   private async hydrateLanding(doc: pdfjsLib.PDFDocumentProxy, token: number, order: readonly number[]): Promise<void> {
     const batch = order.slice(0, 3).map(p => this.pages[p - 1]).filter(meta => meta && !meta.hydrated);
-    if (batch.length < 2 || this.inFlight.size || this.rasters.size) return;
+    if (batch.length < 2 || this.rasters.size || batch.some(meta => this.inFlight.has(meta))) return;
     const valid = () => token === this.renderToken && !this.destroyed && this.doc === doc && !this.hydrateDirty;
     const sources = await Promise.all(batch.map(meta => this.getCachedPage(doc, meta.pageNum)));
     if (!valid() || batch.some(meta => meta.hydrated || this.pages[meta.pageNum - 1] !== meta)) return;

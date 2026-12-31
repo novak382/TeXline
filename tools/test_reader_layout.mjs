@@ -82,7 +82,7 @@ try {
     let calls=0, active=0, peak=0, large=false, fail=false;
     const book={};
     const test=Object.assign(Object.create(PdfViewerController.prototype),{
-      doc:book,renderToken:1,activeScale:1,inFlight:new Map(),rasters:new Map(),
+      doc:book,renderToken:1,activeScale:1,inFlight:new WeakMap(),rasters:new Map(),
       pages:[1,2,3,4].map(pageNum=>({pageNum,hydrated:false})),
       getCachedPage:async (_d,p)=>({getViewport:()=>({width:400,height:p===2 && large?8000:600})}),
       async hydratePage(_doc,m) {
@@ -93,6 +93,8 @@ try {
     });
     const run=()=>test.hydrateLanding(book,1,[1,2,3,4]);
     win.devicePixelRatio=1;
+    test.inFlight.set(test.pages[0],{});await run();assert.equal(calls,0);
+    test.inFlight.delete(test.pages[0]);
     await run();assert.equal(peak,3);assert.equal(calls,3);
     large=true;await run();assert.equal(calls,3);
     large=false;win.devicePixelRatio=2;await run();assert.equal(calls,3);
