@@ -136,8 +136,19 @@ async function browse() {
   check(all('#match-list button[data-page]').some(el=>el.dataset.page==='1'),'missing page 1 search result');
   click('#match-list button[data-page="1"]');
   await until(()=>q('#emb-page-input').value==='1','result jump');
+  const rail=q('#match-list .r-strip');
+  if(Number(q('#hits').textContent.split('/')[1])>1){
+    const first=q('#hits').textContent;
+    press('#query','Enter');
+    await until(()=>q('#hits').textContent!==first,'next result');
+    check(rail===q('#match-list .r-strip'),'next result recreated list');
+    check(Number(q('#match-list [aria-current]').dataset.index)+1===Number(q('#hits').textContent.split('/')[0]),'active search row');
+    click('#up');
+    await until(()=>q('#hits').textContent===first && q('#emb-page-input').value==='1','previous result');
+  }
   if(visible('#find'))click('#hideFind');
   await wait(260);
+  check(!rail.isConnected,'search list disposed');
   const box=()=>q(page1).getBoundingClientRect();
   const before=box().width/box().height;
   click('#rotate');

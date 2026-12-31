@@ -495,15 +495,40 @@ export class PdfViewerController {
   private findTextCache = new Map<number, string>();
   private findChars = 0;
   private findExpiry = 0;
+  // Adjacent pages share a worker. Limit BOTH speculative and foreground
+  // reads across keystrokes and deduplicate requests for the same PDF page.
+  private findReads?: Map<number,Promise<string>>;
+
+  private readFindPage(doc:pdfjsLib.PDFDocumentProxy, p:number):Promise<string>|undefined {
+    const reads=this.findReads ??= new Map<number,Promise<string>>();
+    const queued=reads.get(p);
+    if(queued)return queued;
+    if(reads.size>=2)return;
+    const task=this.getCachedPage(doc,p).then(async page=>{
+      if(this.doc!==doc||this.destroyed||this.findReads!==reads)return '';
+      return foldPdfText(joinPdfText((await page.getTextContent()).items));
+    });
+    reads.set(p,task);
+    // A prefetched rejection must be handled even if its reader was cancelled.
+    const release=()=>{reads.delete(p);};
+    task.then(release,release);
+    return task;
+  }
 
   private dropPageText(): void {
     window.clearTimeout(this.findExpiry);
+    this.findReads=undefined;
     this.findTextCache.clear();
     this.findChars = 0;
   }
   private rememberPageText(page: number, text: string): void {
     // Limit both retained UTF-16 payload and per-entry overhead.
     if (text.length > 131072) return;
+    const old=this.findTextCache.get(page);
+    if(old!==undefined){
+      this.findChars-=old.length;
+      this.findTextCache.delete(page);
+    }
     while (this.findChars + text.length > 1048576 || this.findTextCache.size >= 512) {
       const first = this.findTextCache.keys().next().value!;
       this.findChars -= this.findTextCache.get(first)!.length;
@@ -1641,16 +1666,26 @@ export class PdfViewerController {
         this.applyFindSpanHighlights('', 0);
         const start = this.getCurrentPageNumber() || 1;
         let slice = performance.now(), total = 0;
+        let ahead:Promise<string>|undefined;
         for (let i = 0; i < doc.numPages; ++i) {
           const p = (start - 1 + direction * i + doc.numPages) % doc.numPages + 1;
           if (stale()) return cancelled;
           let text = this.findTextCache.get(p);
           if (text === undefined) {
-            const page = await this.getCachedPage(doc, p);
+            let task = ahead ?? this.readFindPage(doc,p);
+            ahead = undefined;
+            while(!task) {
+              // At most two previous reads can be draining on a direction change.
+              await Promise.race(this.findReads!.values()).catch(()=>{});
+              if(stale())return cancelled;
+              task=this.readFindPage(doc,p);
+            }
+            if(i+1<doc.numPages){
+              const next=(p-1+direction+doc.numPages)%doc.numPages+1;
+              if(!this.findTextCache.has(next))ahead=this.readFindPage(doc,next);
+            }
+            text=await task;
             if (stale()) return cancelled;
-            const tc = await page.getTextContent();
-            if (stale()) return cancelled;
-            text = foldPdfText(joinPdfText(tc.items));
             this.rememberPageText(p, text);
           }
           let count = 0;
@@ -1697,7 +1732,8 @@ export class PdfViewerController {
       throw error;
     } finally {
       if (this.findScan === scan) this.findScan = undefined;
-      if (gen === this.findGen || !this.activeFindQuery) {
+      if (gen === this.findGen || !this.findScan) {
+        if(scan && !this.destroyed && doc===this.doc && this.pages?.length)this.scheduleIdleTrim();
         window.clearTimeout(this.findExpiry);
         if (!this.destroyed && this.findTextCache.size) this.findExpiry = window.setTimeout(() => this.dropPageText(), 45000);
       }

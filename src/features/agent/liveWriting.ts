@@ -1,3 +1,4 @@
+import {safeDirectEdit} from './writingFidelity';
 import {Annotation,EditorSelection,StateEffect,StateField,Transaction,type EditorState,type Text} from '@codemirror/state';
 import {isolateHistory} from '@codemirror/commands';
 import {Decoration,EditorView,WidgetType,type DecorationSet} from '@codemirror/view';
@@ -39,24 +40,45 @@ class Ink extends WidgetType {
       (dom.firstChild as CharacterData).appendData(this.text.slice(previous.text.length));
       return true;
     }
-    const parts=document.createDocumentFragment();
+    // Keep the collaboration caret and unchanged glyph runs mounted between
+    // deltas. Re-lex the bounded fragment, since a later token can change style.
+    const last=dom.lastElementChild;
+    const caret=last?.classList.contains('lw-caret')?last:null;
+    let cursor:ChildNode|null=dom.firstChild;
+    function run(value:string, style=''){
+      if(!value)return;
+      if(cursor && cursor!==caret && (style ? cursor instanceof HTMLElement && cursor.className===style
+                                          : cursor.nodeType===Node.TEXT_NODE)){
+        if(cursor.textContent!==value)cursor.textContent=value;
+        cursor=cursor.nextSibling;
+        return;
+      }
+      if(!style)dom.insertBefore(document.createTextNode(value),cursor);
+      else{
+        const span=document.createElement('span');
+        span.className=style;span.textContent=value;
+        dom.insertBefore(span,cursor);
+      }
+    }
     let offset=0;
     if(this.text.length<=8192){
       const tree=latexStreamLanguage.parser.parse(this.text);
       highlightVisibleTex(tree,0,this.text.length,(a,b,style)=>{
-        if(a>offset)parts.append(this.text.slice(offset,a));
-        const span=document.createElement('span');
-        span.className=style;span.textContent=this.text.slice(a,b);
-        parts.append(span);offset=b;
+        if(a>offset)run(this.text.slice(offset,a));
+        run(this.text.slice(a,b),style);offset=b;
       });
     }
-    if(offset<this.text.length)parts.append(this.text.slice(offset));
-    if(this.writing){
-      const caret=document.createElement('span');
-      caret.className='lw-caret';caret.setAttribute('aria-hidden','true');
-      parts.append(caret);
+    if(offset<this.text.length)run(this.text.slice(offset));
+    while(cursor && cursor!==caret){
+      const nextNode:ChildNode|null=cursor.nextSibling;
+      cursor.remove();cursor=nextNode;
     }
-    dom.replaceChildren(parts);
+    if(!this.writing)caret?.remove();
+    else if(!caret){
+      const next=document.createElement('span');
+      next.className='lw-caret';next.setAttribute('aria-hidden','true');
+      dom.append(next);
+    }
     return true;
   }
 }
@@ -220,6 +242,7 @@ export function openWriting(host:Host):WritingSession{
   const original=view.state.doc.slice(from,to);
   const t=(key:MessageKey)=>tr(lang,key);
   let session=crypto.randomUUID(),draft='',submitted='';
+  let prepareTimer=0,preparing=false,prepared='';
   let waiting=false,canQueue=true,initialQuick=false;
   let usage:Usage|undefined;
   let disposed=false,connected=true,ready=false,pending=false,review=false,steering=false;
@@ -357,6 +380,7 @@ export function openWriting(host:Host):WritingSession{
   get('.lw-x').title=t('live.close');reject.textContent=t('live.reject');
   keep.textContent=t('live.keep');part.textContent=t('live.part');more.title=t('live.more');
   projects.title=t('live.project');chats.title=t('live.fork');
+  for(const control of [projects,chats,more])control.setAttribute('aria-label',control.title);
   function controls(){
     const compose=!review&&(!pending||adding);
     retry.hidden=connected||review;
@@ -464,7 +488,7 @@ export function openWriting(host:Host):WritingSession{
     if(composing||view.compositionStarted)return;
     if(auto){
       auto=false;
-      if(host.canCommit()){accept(false);if(disposed)return;}
+      if(!quietMode&&host.canCommit()){accept(false);if(disposed)return;}
     }
     project();
     controls();
@@ -478,7 +502,7 @@ export function openWriting(host:Host):WritingSession{
   }
   function release(){
     if(!connected)return;
-    connected=false;clearTimeout(timer);off();
+    connected=false;clearTimeout(timer);clearTimeout(prepareTimer);preparing=false;prepared='';off();
     void bridge.invoke('live.command',{session,action:'close'}).catch(()=>{});
   }
   function close(){
@@ -499,6 +523,29 @@ export function openWriting(host:Host):WritingSession{
     status.textContent=t(msg);controls();if(prompt.value)fitPrompt();
   }
   function arm(ms=90000){clearTimeout(timer);timer=window.setTimeout(()=>fail('live.failed'),ms);}
+  // Only a non-empty draft in the new-chat composer can prepare a connection.
+  // An ephemeral thread carries no selection, user prompt or turn. Keep the
+  // conversation choice mutable until Send, including a late change to a fork.
+  function prepareDraft(){
+    if(prepareTimer||preparing||prepared||!connected||!ready||pending||review||
+       expanded||chats.value||!prompt.value.trim())return;
+    prepareTimer=window.setTimeout(()=>{
+      prepareTimer=0;
+      if(!connected||!ready||pending||review||disposed||expanded||chats.value||
+         !prompt.value.trim()||!host.valid()||!current())return;
+      preparing=true;command('start',{threadId:''});
+    },140);
+  }
+  function sendQueued(id:string){
+    if(!pending||!ready||waiting||!queued||threadId)return;
+    if(!host.canCommit()||!host.valid()||!current()){fail('live.stale');return;}
+    threadId=id;command('send',{threadId,text:queued,quick:initialQuick});queued='';
+  }
+  function openTurn(){
+    if(preparing)return;
+    if(prepared&&!chats.value)sendQueued(prepared);
+    else command('start',{threadId:chats.value});
+  }
   function filter(){
     chats.replaceChildren(new Option(t('live.new'),''));
     for(const row of rows)if(!projects.value||row.cwd===projects.value){
@@ -517,8 +564,8 @@ export function openWriting(host:Host):WritingSession{
         if(waiting){
           waiting=false;
           if(!pending||!queued||!host.canCommit()){fail('live.stale');return;}
-          command('start',{threadId:''});
-        }else{status.textContent=t('live.local');loadHistory();}
+          openTurn();
+        }else{status.textContent=t('live.local');loadHistory();prepareDraft();}
         break;
       case 'login':fail('live.login');return;
       case 'unavailable':fail('live.noCli');return;
@@ -533,8 +580,12 @@ export function openWriting(host:Host):WritingSession{
         break;
       }
       case 'thread':
-        if(!pending||waiting||!ready||threadId||!queued||typeof e.threadId!=='string'||!e.threadId)return;
-        threadId=e.threadId;command('send',{threadId,text:queued,quick:initialQuick});queued='';break;
+        if(!ready||threadId||typeof e.threadId!=='string'||!e.threadId||e.threadId===prepared)return;
+        if(preparing){
+          prepared=e.threadId;preparing=false;
+          if(pending)openTurn();
+        }else sendQueued(e.threadId);
+        break;
       case 'turn':
         if(!pending||!threadId||turnId||typeof e.turnId!=='string'||!e.turnId)return;
         turnId=e.turnId;break;
@@ -547,6 +598,11 @@ export function openWriting(host:Host):WritingSession{
         if(!steering)return;
         draft+='\n'+prompt.value;submitted=draft;steering=false;adding=false;prompt.value='';prompt.style.height='';break;
       case 'error':
+        if(preparing&&e.request==='thread/start'){
+          preparing=false;
+          if(!pending)return;
+          if(chats.value){openTurn();return;}
+        }
         if(e.request==='thread/list'){cursor='';listRequested=false;if(!pending)status.textContent=t('live.unavailable');break;}
         if(e.request==='turn/steer'){steerFailed=true;steering=false;status.textContent=t('live.failed');break;}
         fail(e.request==='thread/fork'?'live.unavailable':e.request==='account/read'?'live.offline':'live.failed');return;
@@ -566,7 +622,7 @@ export function openWriting(host:Host):WritingSession{
         release();pending=false;review=true;output.readOnly=false;draft='';
         output.value=text;status.textContent=t('live.review');
         auto=!quietMode&&!manual.checked&&finalized&&!steering&&!steerFailed&&!adding&&
-           !prompt.value.trim()&&!!text.trim()&&!text.includes('```')&&!text.includes('\0');
+           !prompt.value.trim()&&safeDirectEdit(original.toString(),text);
         if(!raf)raf=requestAnimationFrame(paint);
         return;
     }
@@ -601,7 +657,7 @@ export function openWriting(host:Host):WritingSession{
       if(new TextEncoder().encode(queued).length>131072){host.notify(t('live.large'));return;}
       pending=true;expanded=false;prompt.value='';prompt.style.height='';status.textContent=t('live.loading');
       waiting=!ready;
-      if(!waiting)command('start',{threadId:chats.value});
+      if(!waiting)openTurn();
     }
     arm();controls();
     if(!adding)stop.focus({preventScroll:true});
@@ -614,6 +670,7 @@ export function openWriting(host:Host):WritingSession{
     const {from,to}=slot;
     const value=partial?output.value.slice(output.selectionStart,output.selectionEnd):output.value;
     if(!value||partial&&from!==to)return;
+    if(/[\0\uD800-\uDFFF]/u.test(value)){host.notify(t('live.failed'));return;}
     if(value.length>131072){host.notify(t('live.large'));return;}
     const restoreFocus=root.contains(document.activeElement);
     close();
@@ -646,7 +703,7 @@ export function openWriting(host:Host):WritingSession{
     prompt.style.height='auto';
     prompt.style.height=Math.min(76,prompt.scrollHeight)+'px';
   }
-  prompt.oninput=()=>{if(connected&&ready&&!pending)arm();fitPrompt();controls();};
+  prompt.oninput=()=>{if(connected&&ready&&!pending){arm();prepareDraft();}fitPrompt();controls();};
   output.oninput=()=>{
     text=output.value;
     if(text.length>131072){output.setCustomValidity(t('live.large'));keep.disabled=true;diff.hidden=true;part.hidden=true;edit.hidden=true;return;}

@@ -2069,7 +2069,7 @@ class TeXEditorApp {
     this.focusBarVisible = visible;
     const shown = visible && this.focusMode;
     this.focusTopbarEl.classList.toggle('visible', shown); (this.focusTopbarEl as any).inert = !shown;
-    if (shown) window.requestAnimationFrame(() => fitFocusName(this.focusFileSlotEl));
+    if (shown) this.scheduleFocusName();
   }
 
   private syncScopeTitle(heading: OutlineHeading | null): void {
@@ -2101,8 +2101,12 @@ class TeXEditorApp {
   private updateTitleUi(): void {
     const base = this.currentFilePath ? this.currentFilePath.split(/[\\/]/).pop() || tr(this.lang, 'untitled') : this.getActiveBuffer()?.recoveredName || tr(this.lang, 'untitled');
     const dirty = Boolean(this.editor?.isDirty());
-    this.fileNameEl.textContent = base; this.focusFileSlotEl.dataset.name = base; this.focusFileSlotEl.title = base;
-    this.focusIslandDirtyEl.style.display = dirty ? '' : 'none'; fitFocusName(this.focusFileSlotEl);
+    if (this.fileNameEl.textContent !== base) this.fileNameEl.textContent = base;
+    if (this.focusFileSlotEl.dataset.name !== base || this.focusFileSlotEl.title !== base) {
+      this.focusFileSlotEl.dataset.name = base; this.focusFileSlotEl.title = base;
+    }
+    this.focusIslandDirtyEl.style.display = dirty ? '' : 'none';
+    this.scheduleFocusName();
     this.pdfBtn.classList.toggle('primary-text', Boolean(this.currentPdfPath)); this.pdfBtn.classList.toggle('muted-text', !this.currentPdfPath);
     this.pdfBtn.dataset.available = String(Boolean(this.currentPdfPath));
     if (bridge.isNative) {
@@ -2117,7 +2121,18 @@ class TeXEditorApp {
     const sec = active && !active.isPreamble ? `§ ${active.title}` : '';
     this.focusIslandSecEl.textContent = sec;
     this.focusIslandSepEl.style.display = sec ? '' : 'none'; this.focusIslandSecEl.style.display = sec ? '' : 'none';
-    fitFocusName(this.focusFileSlotEl);
+    this.scheduleFocusName();
+  }
+
+  private focusNameFrame = 0;
+  private scheduleFocusName(): void {
+    // A hidden island has no title to measure. Avoid flushing the editor's
+    // layout synchronously during a selection change or an inverse edit.
+    if (!this.focusMode || !this.focusBarVisible || this.focusNameFrame) return;
+    this.focusNameFrame = requestAnimationFrame(() => {
+      this.focusNameFrame = 0;
+      if (this.focusMode && this.focusBarVisible) fitFocusName(this.focusFileSlotEl);
+    });
   }
 
   private syncActiveOutlineRow(): void {
@@ -6878,6 +6893,8 @@ class TeXEditorApp {
     this.previewLens = undefined;
     this.focusNameObserver?.disconnect();
     this.focusNameObserver = null;
+    if (this.focusNameFrame) cancelAnimationFrame(this.focusNameFrame);
+    this.focusNameFrame = 0;
     this.sidebarResize?.disconnect();
   }
 

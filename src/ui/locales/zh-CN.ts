@@ -245,7 +245,7 @@ export const zhCN = {
   "live.prev": "上一处",
   "live.next": "下一处",
   "live.large": "选区较长，请在编辑中审阅",
-  "live.noCli": "请先安装 Codex CLI",
+  "live.noCli": "请先安装 Codex 桌面版或 CLI",
   "live.unavailable": "无法读取该会话",
   "review.ledgerUnavailable": "无法核对 {file}，已保留原文件",
   "labelRef.invalid": "请输入有效的标签名",

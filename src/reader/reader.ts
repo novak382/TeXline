@@ -436,17 +436,22 @@ async function start(doc: Start) {
     show($('match-list'),false);$('match-list').replaceChildren();
   }
   async function results(){
+    if(resultsOpen && activeHit>=0 && shown(find) && releaseResults?.select){
+      releaseResults.select(activeHit);
+      return;
+    }
     clearList();
     $('results').setAttribute('aria-pressed',String(resultsOpen));
     if(!resultsOpen || activeHit<0 || !shown(find))return;
     const seq=resultId;
     const {resultRows}=await import('./navigation');
-    if(seq!==resultId)return;
+    if(disposed||seq!==resultId)return;
     const list=$('match-list');
     show(list,true);
     releaseResults=resultRows(list,viewer,query.value,activeHit,i=>{
       activeHit=i;viewer.goToReaderHit(i);
-      $('hits').textContent=(i+1)+' / '+viewer.readerMatches().reduce((a,h)=>a+h.count,0);
+      const last=viewer.readerMatches().at(-1);
+      if(last)$('hits').textContent=(i+1)+' / '+(last.before+last.count);
     });
   }
   bind('results','readerPro.results',()=>{resultsOpen=!resultsOpen;void results();});
@@ -464,7 +469,7 @@ async function start(doc: Start) {
     clearTimeout(findTimer);
     const id = ++searchId;
     if (!query.value.trim()) { viewer.clearFindHighlights(); $('hits').textContent = ''; return; }
-    const currentSearch = () => id === searchId && shown(find);
+    const currentSearch = () => !disposed && id === searchId && shown(find);
     const start = performance.now();
     try {
       const r = await viewer.findText(query.value,direction,() => {
@@ -528,7 +533,7 @@ async function start(doc: Start) {
   let secondary:ReturnType<typeof import('./second').secondPane>|undefined;
   let ink:Ink|undefined, disposed=false, detached=false, splitting=false;
   let modal:(()=>void)|undefined, job:AbortController|undefined;
-  let releaseThumbs:(()=>void)|undefined,releaseResults:(()=>void)|undefined;
+  let releaseThumbs:(()=>void)|undefined,releaseResults:import('./navigation').ResultRows|undefined;
   function conceal(){
     closeMenu();closePanel();hideCard();
     if(shown(find))closeFind();

@@ -245,7 +245,7 @@ export const en: Record<MessageKey, string> = {
   "live.prev": "Previous change",
   "live.next": "Next change",
   "live.large": "Use Edit to review this long selection",
-  "live.noCli": "Install Codex CLI first",
+  "live.noCli": "Install Codex Desktop or CLI first",
   "live.unavailable": "Cannot load this chat",
   "review.ledgerUnavailable": "Could not verify {file}. Original file preserved.",
   "labelRef.invalid": "Enter a valid label",

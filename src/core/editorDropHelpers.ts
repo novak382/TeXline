@@ -98,10 +98,11 @@ export function fitFocusName(slot: HTMLElement | null): void {
   const el = slot?.querySelector<HTMLElement>('#focus-island-title');
   if (!slot || !el) return;
   const name = slot.dataset.name || '';
-  if (!name || !_focusMeterCtx || slot.clientWidth <= 2) { el.textContent = name; return; }
+  const width = slot.clientWidth;
+  if (!name || !_focusMeterCtx || width <= 2) { el.textContent = name; return; }
   const font = getComputedStyle(el);
   _focusMeterCtx.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
-  const fits = (s: string) => _focusMeterCtx.measureText(s).width <= slot.clientWidth + 2;
+  const fits = (s: string) => _focusMeterCtx.measureText(s).width <= width + 2;
   if (fits(name)) { el.textContent = name; return; }
   const chars: string[] = _graphemeSeg ? Array.from(_graphemeSeg.segment(name), (p: any) => p.segment) : Array.from(name);
   let lo = 0, hi = chars.length;

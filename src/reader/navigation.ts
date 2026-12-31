@@ -120,6 +120,11 @@ function strip(list: HTMLElement, count: number, active: number, stride: number,
     if (!Object.hasOwn(targets,event.key)) return;
     event.preventDefault();
     const target = Math.max(0,Math.min(count-1,targets[event.key]));
+    reveal(target);
+    mounted.get(target)?.button.focus({preventScroll:true});
+  }, {signal});
+  function reveal(target:number){
+    if(signal.aborted || target<0 || target>=count)return;
     const y = target*stride;
     const h = list[size];
     const ratio = factor(h);
@@ -127,17 +132,16 @@ function strip(list: HTMLElement, count: number, active: number, stride: number,
     else if (y+stride > list[scroll]*ratio+h) list[scroll] = (y+stride-h) / ratio;
     rove(target);
     layout();
-    mounted.get(target)?.button.focus({preventScroll:true});
-  }, {signal});
+  }
   layout();
-  return () => {
+  return Object.assign(() => {
     lifecycle.abort();
     observer.disconnect();
     cancelAnimationFrame(frame);
     for (const row of mounted.values()) dispose(row);
     mounted.clear();
     rail.remove();
-  };
+  }, {reveal});
 }
 
 export function thumbnails(list:HTMLElement,viewer:PdfViewerController,current:number,t:(key:string)=>string,
@@ -241,8 +245,9 @@ export function thumbnails(list:HTMLElement,viewer:PdfViewerController,current:n
   };
 }
 
+export type ResultRows = (()=>void) & {select?:(index:number)=>void};
 export function resultRows(list:HTMLElement,viewer:PdfViewerController,text:string,active:number,
-    jump:(n:number)=>void):()=>void {
+    jump:(n:number)=>void):ResultRows {
   const doc = viewer.getReaderDocument();
   const groups = viewer.readerMatches();
   const last = groups.at(-1);
@@ -318,5 +323,15 @@ export function resultRows(list:HTMLElement,viewer:PdfViewerController,text:stri
         snippet(row, Number(row.dataset.index)-before);
     }
   });
-  return () => { stop(); cached = undefined; };
+  // Keep the mounted rows, thumbnail-sized text cache and keyboard focus
+  // while stepping through matches of this query.
+  return Object.assign(() => { stop(); cached = undefined; }, {
+    select(index:number){
+      if(active===index)return;
+      active=index;
+      list.querySelector('.r-result[aria-current]')?.removeAttribute('aria-current');
+      stop.reveal(index);
+      list.querySelector('.r-result[data-index="'+index+'"]')?.setAttribute('aria-current','true');
+    }
+  });
 }

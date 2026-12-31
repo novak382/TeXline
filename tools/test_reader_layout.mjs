@@ -111,6 +111,39 @@ try {
   assert.equal(hits.at(-1),3);
   v.goToReaderHit(9);
   assert.equal(hits.at(-1),3);
+  const runs=[], jumps=[];
+  let busy=0, peak=0;
+  const delay=ms=>new Promise(r=>setTimeout(r,ms));
+  const probe=Object.assign(Object.create(PdfViewerController.prototype), {
+    doc:{numPages:7},findGen:0,findChars:0,findTextCache:new Map(),findCache:{query:''},
+    scrollEl:v.scrollEl,getCurrentPageNumber:()=>5,applyFindSpanHighlights(){},
+    revealFindHit(needle,p,rank){jumps.push([needle,p,rank]);this.activeFindPage=p;this.activeFindRank=rank;},
+    getCachedPage:async(_,p)=>({async getTextContent(){
+      runs.push(p);peak=Math.max(peak,++busy);await delay(p===5?25:3);busy--;
+      return {items:[{str:'x y '+p+(p===5?' y':'')}]};
+    }})
+  });
+  const oldQuery=probe.findText('x');
+  await delay(1);
+  const replacement=probe.findText('y',-1);
+  assert.equal((await oldQuery).cancelled,true);
+  const answer=await replacement;
+  assert.deepEqual(jumps,[['y',5,1]]);
+  assert.equal(answer.currentIdx,6);
+  assert.equal(answer.matches,8);
+  assert.equal(peak,2);
+  assert.equal(runs.filter(i=>i===5).length,1);
+  assert.equal(probe.findReads.size,0);
+  assert.deepEqual(probe.readerMatches().map(h=>h.page),[1,2,3,4,5,6,7]);
+  probe.rememberPageText(5,'x');
+  assert.equal(probe.findChars,[...probe.findTextCache.values()].join('').length);
+  probe.dropPageText();
+  const stale=probe.findText('new');
+  await delay(1);
+  probe.clearFindHighlights();probe.dropPageText();
+  assert.ok((await stale).cancelled);
+  assert.equal(probe.findChars,0);
+  assert.equal(jumps.length,1);
   const split=Object.assign(Object.create(PdfViewerController.prototype),{
     loadToken:0, renderAllPages:async()=>{}, readerRotation:0,
   });

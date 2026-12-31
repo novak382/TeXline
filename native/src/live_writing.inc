@@ -17,6 +17,39 @@ static bool reader(const std::wstring& file, bool en) {
     if(!CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&pi))return false;
     CloseHandle(pi.hThread);CloseHandle(pi.hProcess);return true;
 }
+// Use the registered OpenAI x64 package, never an executable found in PATH or the paper.
+// App updates change the package full name. Resolve it anew on each connection.
+static fs::path desktopCli(){
+    wchar_t opt[2]{};
+    if(GetEnvironmentVariableW(L"TEXLINE_LIVE_USE_NPM",opt,2)==1&&opt[0]==L'1')return {};
+    HMODULE kernel=GetModuleHandleW(L"kernel32.dll");
+    using Packages=LONG(WINAPI*)(PCWSTR,UINT32*,PWSTR*,UINT32*,PWSTR);
+    using Location=LONG(WINAPI*)(PCWSTR,UINT32*,PWSTR);
+    if(!kernel)return {};
+    auto packages=reinterpret_cast<Packages>(GetProcAddress(kernel,"GetPackagesByPackageFamily"));
+    auto location=reinterpret_cast<Location>(GetProcAddress(kernel,"GetPackagePathByFullName"));
+    if(!packages||!location)return {};
+    constexpr auto family=L"OpenAI.Codex_2p2nqsd0c76g0";
+    UINT32 count=0,length=0;
+    if(packages(family,&count,nullptr,&length,nullptr)!=ERROR_INSUFFICIENT_BUFFER||
+       !count||count>64||!length||length>32768)return {};
+    std::vector<PWSTR> names(count);
+    std::vector<wchar_t> data(length);
+    if(packages(family,&count,names.data(),&length,data.data())!=ERROR_SUCCESS)return {};
+    for(UINT32 i=0;i<count;++i){
+        std::wstring name(names[i]);
+        if(!name.starts_with(L"OpenAI.Codex_")||!name.ends_with(L"_x64__2p2nqsd0c76g0"))continue;
+        UINT32 chars=0;
+        if(location(names[i],&chars,nullptr)!=ERROR_INSUFFICIENT_BUFFER||!chars||chars>32768)continue;
+        std::vector<wchar_t> path(chars);
+        if(location(names[i],&chars,path.data())!=ERROR_SUCCESS)continue;
+        auto exe=fs::path(path.data())/L"app/resources/codex.exe";
+        std::error_code ec;
+        if(exe.is_absolute()&&fs::is_regular_file(exe,ec))return exe;
+    }
+    return {};
+}
+
 struct Pipe {
     std::mutex lock;std::condition_variable cv;
     std::queue<std::string> outgoing;
@@ -70,7 +103,12 @@ struct Pipe {
                 a["developerInstructions"]=instructions;
             }else{
                 a["baseInstructions"]=instructions;
-                a["config"]["skills.include_instructions"]=false;
+                // Only new ephemeral text edits. Don't change the parent chat, user
+                // instructions, permission prompts, model, effort or service tier.
+                for(auto k:{"agents.enabled","features.view_image","features.image_generation",
+                            "features.unified_exec","features.sleep_tool","include_environment_context",
+                            "include_collaboration_mode_instructions","include_apps_instructions",
+                            "skills.include_instructions"})a["config"][k]=false;
                 a["config"]["skills.max_context_tokens"]=1;
             }
             return request(id.empty()?"thread/start":"thread/fork",a);
@@ -96,6 +134,12 @@ struct Pipe {
             std::string op;
             {std::lock_guard l(lock);auto it=pending.find(id->asInt());if(it==pending.end())return;op=it->second;pending.erase(it);}
             auto r=j.get("result");e["request"]=op;
+            if(op=="getAuthStatus"){
+                // Status only, no account profile or credentials. Use v2 if v1
+                // is absent. A fallback must never replay a writing turn.
+                if(r&&!j.get("error")&&!sArg(r,"authMethod").empty()){post("ready");return;}
+                Json a=Json::object();a["refreshToken"]=false;request("account/read",a);return;
+            }
             if(!r||j.get("error")){post("error",e);return;}
             if(op=="initialize"){
                 request("initialized",Json::object());
@@ -115,7 +159,8 @@ struct Pipe {
                     }
                 }
                 {std::lock_guard l(lock);textConfig=std::move(scoped);}
-                Json a=Json::object();a["refreshToken"]=false;request("account/read",a);
+                Json a=Json::object();a["refreshToken"]=false;a["includeToken"]=false;
+                request("getAuthStatus",a);
             }
             else if(op=="account/read"){auto user=r->get("account");post(user&&user->type==Json::Object?"ready":"login");}
             else if(op=="thread/list"){
@@ -159,7 +204,7 @@ struct Pipe {
     bool launch(){
         wchar_t roaming[MAX_PATH]={},local[MAX_PATH]={};
         if(FAILED(SHGetFolderPathW(nullptr,CSIDL_APPDATA,nullptr,0,roaming))||FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA,nullptr,0,local)))return false;
-        auto cli=fs::path(roaming)/L"npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe";
+        auto npm=fs::path(roaming)/L"npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe";
         auto dir=fs::path(g_app.userDataDir)/L"LiveWriting";
         std::error_code ec;fs::create_directories(dir,ec);if(ec)return false;
         SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
@@ -172,13 +217,22 @@ struct Pipe {
         SIZE_T bytes=0;InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
         std::vector<char> buf(bytes);si.lpAttributeList=(LPPROC_THREAD_ATTRIBUTE_LIST)buf.data();
         HANDLE handles[]={input,output,sink};
-        std::wstring cmd=L"\""+cli.wstring()+L"\" app-server --stdio -c features.shell_tool=false -c features.multi_agent=false -c web_search=\\\"disabled\\\""
+        const std::wstring args=L"\" app-server --stdio -c features.shell_tool=false -c features.multi_agent=false -c web_search=\\\"disabled\\\""
             L" -c features.apps=false -c features.plugins=false -c features.shell_snapshot=false";
         PROCESS_INFORMATION pi{};bool ok=false;
         if(InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&bytes)){
             if(SetHandleInformation(in,HANDLE_FLAG_INHERIT,0)&&SetHandleInformation(out,HANDLE_FLAG_INHERIT,0)&&
                 UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles,sizeof(handles),nullptr,nullptr))
-                ok=CreateProcessW(cli.c_str(),cmd.data(),nullptr,nullptr,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,dir.c_str(),&si.StartupInfo,&pi);
+            {
+                auto spawn=[&](const fs::path& cli){
+                    std::wstring cmd=L"\""+cli.wstring()+args;
+                    return CreateProcessW(cli.c_str(),cmd.data(),nullptr,nullptr,TRUE,
+                        EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW,
+                        nullptr,dir.c_str(),&si.StartupInfo,&pi)!=FALSE;
+                };
+                auto desktop=desktopCli();
+                ok=(!desktop.empty()&&spawn(desktop))||spawn(npm);
+            }
             DeleteProcThreadAttributeList(si.lpAttributeList);
         }
         CloseHandle(input);CloseHandle(output);CloseHandle(sink);

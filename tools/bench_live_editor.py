@@ -1,5 +1,5 @@
 """Real, opt-in first-output test. Synthetic document, hidden desktop, no screenshots."""
-from bench_live_cli import PROMPT, EXTRA, Memory, sample
+from bench_live_cli import PROMPT, EXTRA, Memory, sample, REWRITE, SENTENCE
 from hidden_desktop import launch_in_hidden_desktop
 from pathlib import Path
 import argparse, json, os, re, shutil, time
@@ -11,9 +11,11 @@ parser.add_argument("--steer",action="store_true")
 parser.add_argument("--quick",action="store_true")
 parser.add_argument("--early",action="store_true",help="Submit immediately, including connection time")
 parser.add_argument("--rewrite",action="store_true",help="Polish an explicitly selected synthetic sentence")
+parser.add_argument("--compose-ms",type=int,default=0,help="Simulated delay after entering the prompt, included in total elapsed time")
 args=parser.parse_args()
+if not 0<=args.compose_ms<=30000:parser.error("invalid compose time")
 if args.rewrite:
-    PROMPT="Polish this sentence for a mathematics paper. Preserve all mathematics and return only the revised sentence."
+    PROMPT=REWRITE
 out=args.out.resolve()
 out.mkdir()
 app,doc,profile=(out/f for f in ("app","work","profile"))
@@ -64,7 +66,8 @@ try{
     if(!q('.lw-quick').checked)q('.lw-quick').click();
     q('.lw-options').click();
   }
-  set(promptText);
+  stamp('draft');set(promptText);
+  if(composeMs)await wait(composeMs);
   await until(()=>(early||ms.ready)&&!q('.lw-send').disabled);
   stamp('sent');q('.lw-send').click();
   if(steer){
@@ -73,7 +76,10 @@ try{
   await until(()=>ms.complete&&ms.twoFrames);
   await wait(300);
   r.accepted=!!final&&app.editor.getText()===before.slice(0,at)+final+before.slice(end);
-  if(rewrite)r.changed=!!final&&before.slice(at,end)!==final;
+  if(rewrite){
+    r.changed=!!final&&before.slice(at,end)!==final;
+    r.math=final.includes('$a_n=O(n^{-1})$')&&final.includes('$n>0$');
+  }
   if(r.accepted)app.editor.undo();
   r.ok=(!rewrite||r.changed)&&r.accepted&&app.editor.getText()===before&&!!ms.delta&&(!steer||!!ms.steered);
   stamp('settled');await wait(2200);
@@ -84,8 +90,8 @@ finally{
   await api.invoke('window.close');
 }
 """
-values=",".join([hit[2],hit[3],bridge,*map(json.dumps,[PROMPT,EXTRA,args.steer,args.quick,args.early,args.rewrite])])
-probe="return await (async(app,dir,api,promptText,extra,steer,quick,early,rewrite)=>{"+body+"})("+values+");"
+values=",".join([hit[2],hit[3],bridge,*map(json.dumps,[PROMPT,EXTRA,args.steer,args.quick,args.early,args.rewrite,args.compose_ms])])
+probe="return await (async(app,dir,api,promptText,extra,steer,quick,early,rewrite,composeMs)=>{"+body+"})("+values+");"
 chunk.write_text(js[:start]+probe+js[start:],"utf8")
 source=br"""\documentclass{article}
 \usepackage{amsmath}
@@ -94,7 +100,7 @@ source=br"""\documentclass{article}
 \end{document}
 """
 if args.rewrite:
-    source=source.replace(b"% here",br"It is the case that the estimate $a_n=O(n^{-1})$ holds for all $n>0$.")
+    source=source.replace(b"% here",SENTENCE.encode("ascii"))
 f=doc/"notes.tex"
 f.write_bytes(source)
 def measure(desktop,pid):
@@ -112,4 +118,4 @@ assert rc==0 and source==f.read_bytes()
 r=json.loads((doc/"bench.json").read_text("utf-8-sig"))
 points=json.loads((out/"samples.json").read_text())
 print(r,max(points,key=lambda x:x[1]),points[-1],flush=True)
-assert r["ok"]
+assert r["ok"] and (not args.rewrite or r["math"])

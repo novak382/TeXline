@@ -11,6 +11,7 @@ import {
 } from '@codemirror/commands';
 import { bracketMatching, indentUnit, indentOnInput, foldGutter } from '@codemirror/language';
 import { search } from '@codemirror/search';
+import { SaveComparison } from './saveComparison';
 import { externalChangeSet } from './externalSync';
 import { sourceBytesExtension, diskBreaks } from './sourceBytes';
 import type { LineDiffSummary } from '../features/collaboration/hunkDiff';
@@ -634,7 +635,7 @@ export class LatexEditorController {
   // Versions guard asynchronous work. Undo creates a new version even when it
   // restores the exact saved text, so keep the immutable CodeMirror save point.
   private savedDoc: Text | null;
-  private lastComparison?: { doc: WeakRef<Text>; saved: WeakRef<Text>; dirty: boolean };
+  private readonly comparison = new SaveComparison();
   private currentVersion = 0;
   private readonly lineMotion: LineMotion;
   private pulseTimer: number | null = null;
@@ -784,6 +785,7 @@ export class LatexEditorController {
         this.callbacks.onReadingChange?.(u);
         let from = u.state.doc.length, to = 0;
         u.changes.iterChangedRanges((_a, _b, start, end) => { from = Math.min(from, start); to = Math.max(to, end); });
+        this.comparison.observe(u.startState.doc, u.state.doc, this.savedDoc, from, to);
         this.callbacks.onDocChange(this.isDirty(), u.transactions.some(tr => tr.isUserEvent('input.externalSync')) ? undefined : { from, to });
         const event = u.transactions.find(tr => tr.docChanged)?.annotation(Transaction.userEvent);
         if (event === 'undo') this.lineMotion?.cue('undo');
@@ -1003,19 +1005,7 @@ export class LatexEditorController {
     this.callbacks.onSavePointChange(this.isDirty());
   }
   getDocVersion(): number { return this.currentVersion; }
-  isDirty(): boolean {
-    const doc = this.view.state.doc, saved = this.savedDoc;
-    if (!saved) return true;
-    if (doc === saved) return false;
-    if (doc.length !== saved.length || doc.lines !== saved.lines) return true;
-    // Undo and equal-length replacements can require a full comparison.
-    // Reuse only this exact immutable pair, including the async save point.
-    const last = this.lastComparison;
-    if (last?.doc.deref() === doc && last.saved.deref() === saved) return last.dirty;
-    const dirty = !doc.eq(saved);
-    if (typeof WeakRef === 'function') this.lastComparison = { doc: new WeakRef(doc), saved: new WeakRef(saved), dirty };
-    return dirty;
-  }
+  isDirty(): boolean { return this.comparison.dirty(this.view.state.doc, this.savedDoc); }
 
   setLineNumbersVisible(v: boolean): void { this.lineNumbersVisible = v; this.view.dispatch({ effects: this.lineNumComp.reconfigure(v ? this.createLineNumbersExtension() : []) }); }
   private wrapExtension() {

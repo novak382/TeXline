@@ -43,6 +43,9 @@ try{
   check(!q('.lw-ink'),'ignore stale delta');
   fire('delta',{delta:after.slice(0,after.indexOf('\\end'))});await snap('stream');
   check(q('.lw-caret')&&app.editor.getText()===source,'projection');
+  const caret=q('.lw-caret'), run=q('.lw-ink').firstChild;
+  fire('delta',{delta:after.slice(after.indexOf('\\end'))});await wait(100);
+  check(q('.lw-caret')===caret&&q('.lw-ink').firstChild===run&&q('.lw-ink').textContent===after,'stream keeps runs and caret');
   const prefix='% local\n';
   view.dispatch({changes:{from:0,insert:prefix},selection:{anchor:2},userEvent:'input.type'});
   view.focus();await app.startWriting();await wait(100);
@@ -56,6 +59,11 @@ try{
   check(app.editor.getText()===keep.replace(after.replace('label',' label'),old.replace('label',' label')),'selective undo preserves later human edit');
   app.editor.undo();check(app.editor.getText()===keep,'undo withdraw');
   app.editor.undo();app.editor.undo();app.editor.undo();check(app.editor.getText()===source,'full undo');
+  for(const risky of [after.replace('eq:gap','eq:lost'),after+'{']){
+    await start(false);await finish(risky);
+    check(app.editor.getText()===source&&q('.lw-keep')&&!q('.lw-keep').hidden,'review structural changes');
+    q('.lw-reject').click();
+  }
   await start(true);await finish(after);
   q('.lw-diff').click();q('.lw-next').click();q('.lw-base').click();
   await snap('compare');
@@ -183,6 +191,40 @@ try{
   q('.lw-keep').click();await wait(60);
   check(app.editor.getText()===source.replace(old,after)&&!actions.length&&!receiver,'local application has zero live RPC');
   app.editor.undo();check(app.editor.getText()===source&&opens===closes,'local undo and close');
+  // A prepared thread is never allowed to submit a turn or capture a draft.
+  actions.length=0;
+  view.dispatch({selection:{anchor:from,head:to}});
+  await app.startWriting({attach:true});fire('ready');await wait(200);
+  check(actions.length===1,'empty composer stays idle');
+  prompt('First');prompt('Revised');await wait(220);
+  const starts=()=>actions.filter(a=>a.action==='start');
+  const sends=()=>actions.filter(a=>a.action==='send');
+  check(starts().length===1&&starts()[0].threadId===''&&!('text' in starts()[0])&&!sends().length,'one empty thread only');
+  fire('thread',{threadId:'warm'});prompt('Final');await wait(180);
+  check(!sends().length&&starts().length===1,'prepared thread carries no draft');
+  q('.lw-send').click();fire('thread',{threadId:'warm'});
+  check(sends().length===1&&sends()[0].threadId==='warm'&&sends()[0].text==='Final\n\n<excerpt>\n'+old+'\n</excerpt>','send latest once');
+  q('.lw-stop').click();q('.lw-x').click();
+  actions.length=0;await app.startWriting();fire('ready');prompt('Use history');await wait(210);
+  q('.lw-options').click();fire('list',{rows:[{id:'prior',cwd:'project',title:'Earlier'}]});
+  const chat=q('.lw-chat');chat.value='prior';chat.dispatchEvent(new Event('change'));
+  q('.lw-send').click();fire('thread',{threadId:'empty'});fire('thread',{threadId:'empty'});
+  check(!sends().length&&starts().length===2&&starts()[1].threadId==='prior','late fork bypasses empty thread');
+  fire('thread',{threadId:'fork'});
+  check(sends().length===1&&sends()[0].threadId==='fork','fork alone receives text');
+  q('.lw-stop').click();q('.lw-x').click();
+  actions.length=0;await app.startWriting();fire('ready');prompt('Never send');await wait(210);
+  q('.lw-send').click();const abandoned=receiver;
+  q('.lw-stop').click();abandoned({kind:'thread',session,threadId:'abandoned'});
+  check(!sends().length&&q('.lw-prompt textarea').value==='Never send','cancel during prepare keeps draft');
+  q('.lw-x').click();
+  actions.length=0;await app.startWriting();fire('ready');prompt('Try again');await wait(210);
+  fire('error',{request:'thread/start'});
+  check(!sends().length&&q('.lw-prompt textarea').value==='Try again','prepare error leaves draft untouched');
+  q('.lw-send').click();fire('thread');
+  check(starts().length===2&&sends().length===1,'explicit submit after prepare error');
+  q('.lw-stop').click();q('.lw-x').click();
+  check(opens===closes&&!receiver&&app.editor.getText()===source,'prepared sessions release and source stays intact');
   result.ok=true;
 }catch(error){result.failure=String(error);await snap('failure')}
 finally{

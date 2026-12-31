@@ -152,3 +152,29 @@ const bounded=applyTurn('x','A'.repeat(24577));
 assert.ok(api.lastWriting(bounded));
 assert.equal(api.lastWriting(bounded).block,undefined);
 console.log('Revision context passed: bounded target, unrelated edits and safe withdrawal');
+
+function guardModule(path, modules={}) {
+  const api={};
+  const body=ts.transpileModule(fs.readFileSync(path,'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+  }).outputText;
+  Function('exports','require',body)(api,key=>modules[key]);
+  return api;
+}
+const {safeDirectEdit}=guardModule('src/features/agent/writingFidelity.ts',{
+  '../paperMap/texScan':guardModule('src/features/paperMap/texScan.ts')
+});
+const sample=String.raw`See \eqref{eq:a} and \citep[pp.~3--4]{a,b}.
+\begin{align}x&=0\label{eq:a}\end{align}% preserve
+`;
+assert.ok(safeDirectEdit(sample,sample.replace('See','参见').replace('0','\\frac{1}{2}')));
+assert.ok(safeDirectEdit('A','Test \\$ and \\% and $1+\\{x\\}$ 中文 🌱'));
+assert.ok(safeDirectEdit('','\\[a+\\frac12\\]'));
+for(const bad of [sample.replace('eq:a','eq:b'),sample.replace('{a,b}','{b}'),
+  sample.replace('% preserve',''),sample.replace('end{align}','end{array}'),
+  sample.replace('label{eq:a}','label{eq:d}'),sample.replace('pp.~3','pp.~5'),
+  ...['\\input{other}','\\write18{test}','\\begin{align}','\\cite{key}','$$','\\[x\\)',
+    '$x','} {','\u0000','\udfff','```tex```'].map(x=>sample+x)]){
+  assert.equal(safeDirectEdit(sample,bad),false,bad);
+}
+console.log('Direct edit protection passed');
