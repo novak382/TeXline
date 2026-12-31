@@ -1,6 +1,7 @@
 """Build the Mac preview in a disposable copy of the shared web source."""
 from pathlib import Path
 import argparse
+import json
 import plistlib
 from tools.direct_runtime import sign
 import shutil
@@ -16,10 +17,13 @@ def run(cwd, *cmd):
 
 
 def build(work, output, tests, direct, identity, arch):
-    for name in ("LICENSE", "index.html", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts"):
-        shutil.copy2(ROOT / name, work)
-    for name in ("src", "public"):
-        shutil.copytree(ROOT / name, work / name)
+    # Vite hashes the full shared input list, including the Reader entry.
+    # Derive the disposable tree from the same manifest to prevent drift.
+    inputs = json.loads(subprocess.check_output(["node", "tools/build_identity.mjs"], cwd=ROOT))
+    for name in ["LICENSE", *inputs["files"]]:
+        target = work / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, target)
     mac = work / "apple"
     for name in ("Config", "macOS", "Shared", "tools", "sample", "iPadOS"):
         shutil.copytree(APPLE / name, mac / name)
