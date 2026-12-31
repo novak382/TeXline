@@ -68,6 +68,16 @@ python -B tools/bench_live_editor.py release "$lab/steer" --steer
 
 首个文本事件延迟用 delta 减 sent，连接等待用 ready 减 open。dom 记录编辑器内容变更，twoFrames 为之后两次浏览器帧回调，均无法证明物理屏幕的显示时间。samples.json 逐条记录相对毫秒、进程树私有提交 MiB、工作集 MiB、各类进程私有提交 KiB、读取失败进程数。峰值为采样下界。比较时区分连接、追加、推理设置和缓存条件，保留失败记录。测试不会记录聊天正文、登录凭据或历史标题。
 
+## 关闭最后一份文稿与重新打开
+
+```powershell
+python -B tools/verify_park_wake.py release "$lab/park-wake"
+```
+
+该测试仅修改副本中的验证入口，在私有桌面使用独立用户目录，给空白原生窗口发送一次按键消息。分别在关稿约 1、15、62 秒后恢复，打开含空格的中文路径，修改、撤销、逐字节核对磁盘文件。首次按键可能赶在 WebView2 完全退出之前。后两次记录 3 秒附近的进程数与私有提交，并从第 12 秒起检查是否持续只剩原生窗口。保留 tree.jsonl、result.json 和重新打开后的截图。firstWebProcessMs 仅指首次采到 WebView2 进程，可能包含正在退出的旧进程，不能作为首屏时间。
+
+不要把 verify_performance.py 的 --empty-after 当成功能验收。在销毁整个 WebView 的版本上，等待报告的页面会一起消失。常规性能回归保留一个标签，关稿单独用上述外部观察脚本。不要强停浏览器或清空工作集。
+
 ## 回归与发布
 
 每个分支提交由 Desktop checks 在 Windows UCRT64 和 macOS 上构建，检查源码、资源、编辑器、RPC 和 Apple 应用。自动化只读仓库，不发布、不签名、不使用 Codex 账号。Windows 正式本地构建仍按上文使用 MXE。预览构建、主分支和公开下载分别管理，只有显式授权才发布正式安装包。
